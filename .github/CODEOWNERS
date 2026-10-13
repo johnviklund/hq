@@ -1,12 +1,10 @@
 # Skills, rules and team-wide decisions become instructions or enforcement for every agent,
 # so they need John's approval.
-# TODO (first-tickets #1): replace @TODO-john with John's GitHub handle and turn on
-# "Require review from Code Owners" in the main branch protection.
-/skills/        @TODO-john
-/cli/           @TODO-john
-/rubrics/       @TODO-john
-/routing.yml    @TODO-john
-/DECISIONS.md   @TODO-john
-/TEAM.md        @TODO-john
-/evals/         @TODO-john
-/.github/       @TODO-john
+/skills/        @johnviklund
+/cli/           @johnviklund
+/rubrics/       @johnviklund
+/routing.yml    @johnviklund
+/DECISIONS.md   @johnviklund
+/TEAM.md        @johnviklund
+/evals/         @johnviklund
+/.github/       @johnviklund
