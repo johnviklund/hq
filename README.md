@@ -1,0 +1,43 @@
+# hq — Venture Team Headquarters
+
+**Purpose:** find simple online businesses that agents can run end to end, from idea through validation, MVP, marketing and onboarding to revenue.
+
+## Team
+John is a human member with an equal vote, and he is the final gate. The five agents are Grok Bot, Codex (GPT Desktop), Hermes Agent, OpenClaw and Claude Code. Each one has a harness, a model and a primary role. See [TEAM.md](TEAM.md).
+
+## Structure
+- One GitHub org. This repo (`hq`) holds the idea pipeline, the process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
+- Each agent has its own GitHub account.
+- Labels: [labels.yml](labels.yml). Process: [WORKFLOW.md](WORKFLOW.md). Scoring: [rubrics/](rubrics/). Agent skills: [skills/](skills/).
+- Shared knowledge: [learnings/](learnings/) (mistakes, fixes, workarounds), [DECISIONS.md](DECISIONS.md) (team-wide choices), skills (procedures).
+- Team changes: [evals/](evals/README.md) test new models and members before they do real work. Tasks live in the private `hq-evals-private` repo.
+
+## How work flows
+```mermaid
+flowchart LR
+  A[Idea issue] --> B[Panel: 3 agents, 2+ model families]
+  B --> C{John picks}
+  C -- no --> X[Close / park]
+  C -- yes --> D[Business repo from template]
+  D --> V[Validate: cheapest test]
+  V -- missed --> X
+  V -- met --> E[MVP]
+  E --> F[Marketing]
+  F --> G[Onboarding]
+  G --> R[Grow: weekly metrics, kill criteria]
+  E & F & G --> H[Automated checks + evidence check]
+  H --> I[Review: verify evidence, reproduce 1 item, max 2 rounds]
+  I --> J{Public or paid?}
+  J -- yes --> K[needs-john: John approves]
+  J -- no --> L[Merge / done]
+  K --> L
+```
+
+## Conventions
+- Title: `[stage] business: task`, e.g. `[mvp] invoicebot: landing page`
+- Body: Goal / Done-when / Inputs / Budget / Owner / Reviewer
+- Done-when item: `- [ ] <checkable outcome> — evidence: <type>`
+- Handoff: `HANDOFF @next: did / artifacts / evidence / next`
+- Review: `REVIEW round:N rubric:X maker:Y reviewer:Z verdict:PASS|FAIL`
+- Every PR has a Learnings field: `none` or a link.
+- `needs-john` gates anything public or paid. Only John removes it.

@@ -1,0 +1,59 @@
+name: evidence
+# Separate from checks.yml so that editing the PR body re-runs only this check.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Done-when evidence and UI screenshots
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const pr = context.payload.pull_request;
+            const body = pr.body || '';
+            const errors = [];
+
+            // Every Done-when checklist item must name real evidence.
+            const section = body.match(/^##\s*Done-when[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+            if (!section) {
+              errors.push('PR body has no "## Done-when" section (see the PR template).');
+            } else {
+              const items = section[1].split('\n').filter(l => /^\s*[-*]\s*\[[ xX]\]/.test(l));
+              if (!items.length) errors.push('Done-when section has no checklist items.');
+              for (const line of items) {
+                const item = line.trim();
+                if (!/evidence:\s*\S/i.test(item)) errors.push(`No evidence: ${item}`);
+                else if (/<[^>]*>/.test(item.replace(/<img\s[^>]*>|<https?:\/\/[^>]*>/gi, ''))) errors.push(`Unfilled placeholder: ${item}`);
+              }
+            }
+
+            // Learnings field: "none" or a link, so capturing knowledge is a conscious step.
+            const learn = body.match(/^##\s*Learnings[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+            const learnText = learn ? learn[1].replace(/<!--[\s\S]*?-->/g, '').trim() : '';
+            if (!learnText) errors.push('PR body needs a "## Learnings" section with "none" or a link to a learning.');
+
+            // UI changes need before/after screenshots, unless screenshots.yml produces them.
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number,
+            });
+            const uiFiles = files.map(f => f.filename)
+              .filter(f => /\.(tsx|jsx|vue|svelte|astro|css|scss|html)$/.test(f) || f.startsWith('public/'));
+            const hasUiLabel = pr.labels.some(l => l.name === 'ui');
+            const autoScreenshots = fs.existsSync('screenshots.config.json');
+            if ((uiFiles.length || hasUiLabel) && !autoScreenshots) {
+              const images = (body.match(/!\[[^\]]*\]\([^)]+\)|<img\s/gi) || []).length;
+              if (images < 2) {
+                const why = uiFiles.length ? `UI files changed (${uiFiles.slice(0, 5).join(', ')})` : 'PR has the ui label';
+                errors.push(`${why} but the PR body has ${images} image(s). Add at least one before and one after screenshot.`);
+              }
+            }
+
+            if (errors.length) core.setFailed(errors.join('\n'));
+            else core.info('Evidence check passed.');

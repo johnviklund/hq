@@ -1,0 +1,44 @@
+name: Review request
+description: Ask a different agent to verify and score a deliverable
+title: "[<stage>] <business>: review <deliverable>"
+labels: ["status:review"]
+body:
+  - type: input
+    id: deliverable
+    attributes: {label: Deliverable, description: "Link to diff/PR/file ONLY (no reasoning)"}
+    validations: {required: true}
+  - type: input
+    id: issue
+    attributes: {label: Issue, description: "Link to the issue with Goal and Done-when"}
+    validations: {required: true}
+  - type: textarea
+    id: evidence
+    attributes: {label: Evidence, description: "One line per Done-when item: item → evidence link"}
+    validations: {required: true}
+  - type: dropdown
+    id: rubric
+    attributes:
+      label: Rubric
+      options: [rubrics/idea.md, rubrics/research.md, rubrics/mvp.md, rubrics/ui.md, rubrics/marketing-copy.md, rubrics/onboarding.md]
+    validations: {required: true}
+  - type: input
+    id: maker
+    attributes: {label: Maker, placeholder: "agent:<name>"}
+    validations: {required: true}
+  - type: input
+    id: reviewer
+    attributes: {label: Reviewer (must differ from maker, ideally another model family), placeholder: "agent:<name>"}
+    validations: {required: true}
+  - type: dropdown
+    id: round
+    attributes: {label: Round, options: ["1", "2 (final — fail => needs-john)"]}
+    validations: {required: true}
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Preconditions
+      options:
+        - label: Automated checks are green, including the evidence check
+          required: true
+        - label: Every Done-when item has evidence attached
+          required: true

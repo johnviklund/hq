@@ -1,0 +1,64 @@
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Markdown lint
+        uses: DavidAnson/markdownlint-cli2-action@v16
+        with:
+          globs: "**/*.md"
+      - name: YAML lint
+        run: pip install yamllint && yamllint -d relaxed .
+  knowledge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check learnings and skills
+        run: |
+          if [ -f scripts/check-knowledge.py ]; then pip install pyyaml && python3 scripts/check-knowledge.py; else echo "no knowledge check in this repo"; fi
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link check
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --no-progress --exclude-mail "**/*.md"
+          fail: true
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        # Business repos set the repo variable REQUIRE_TESTS=true, so "no tests" fails there.
+        env:
+          REQUIRE_TESTS: ${{ vars.REQUIRE_TESTS }}
+        run: |
+          set -e
+          ran=no
+          if [ -f package.json ]; then
+            npm ci
+            if node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)"; then
+              npm test
+              ran=yes
+            fi
+          elif [ -f pyproject.toml ] || [ -f requirements.txt ]; then
+            if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install .; fi
+            pip install pytest
+            set +e; pytest -q; rc=$?; set -e
+            if [ "$rc" -eq 0 ]; then ran=yes; elif [ "$rc" -ne 5 ]; then exit "$rc"; fi
+          fi
+          if [ "$ran" = no ]; then
+            if [ "$REQUIRE_TESTS" = "true" ]; then
+              echo "::error::No tests found, and this repo requires tests (REQUIRE_TESTS=true)"
+              exit 1
+            fi
+            echo "No tests found (allowed because REQUIRE_TESTS is not true)"
+          fi

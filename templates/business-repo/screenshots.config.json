@@ -1,0 +1,10 @@
+{
+  "routes": [
+    { "name": "home", "path": "/" }
+  ],
+  "viewports": [
+    { "name": "390", "width": 390, "height": 844 },
+    { "name": "1440", "width": 1440, "height": 900 }
+  ],
+  "colorSchemes": ["light"]
+}

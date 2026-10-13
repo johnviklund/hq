@@ -1,0 +1,14 @@
+{
+  // Compact house style: long lines, inline HTML, no blank lines around headings/lists/tables/fences,
+  // compact tables and plain ``` fences are all fine. Rules that catch real breakage stay on.
+  "MD013": false,
+  "MD022": false,
+  "MD024": { "siblings_only": true },
+  "MD031": false,
+  "MD032": false,
+  "MD033": false,
+  "MD040": false,
+  "MD041": false,
+  "MD058": false,
+  "MD060": false
+}
