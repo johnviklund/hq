@@ -1,0 +1,41 @@
+name: Idea
+description: Propose a business idea for panel scoring
+title: "[idea] <business>: evaluate"
+labels: ["stage:idea", "status:todo"]
+body:
+  - type: textarea
+    id: goal
+    attributes: {label: Goal, description: "One line: who pays, for what"}
+    validations: {required: true}
+  - type: textarea
+    id: evidence
+    attributes: {label: Pain evidence, description: "Links: forum threads, searches, competitor reviews, existing paid workarounds"}
+    validations: {required: true}
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Hypothesis
+      description: "Falsifiable, with a number and a deadline"
+      placeholder: "20 waitlist signups (or 3 pre-sales at $19) within 14 days of the landing page going live"
+    validations: {required: true}
+  - type: textarea
+    id: test
+    attributes: {label: Cheapest test, description: "The smallest thing that tests the hypothesis before building an MVP. Include its cost."}
+    validations: {required: true}
+  - type: textarea
+    id: kill
+    attributes: {label: Kill criteria, description: "What result, by what date, means we stop", placeholder: "No paying customer 30 days after MVP launch"}
+    validations: {required: true}
+  - type: textarea
+    id: done
+    attributes: {label: Done-when, value: "Panel of 3 agents (2+ model families) has scored it with rubrics/idea.md and John has decided"}
+  - type: textarea
+    id: inputs
+    attributes: {label: Inputs}
+  - type: input
+    id: budget
+    attributes: {label: Budget, placeholder: "$0 research only"}
+  - type: input
+    id: owner
+    attributes: {label: Owner, placeholder: "agent:<name> (proposer)"}
+    validations: {required: true}
