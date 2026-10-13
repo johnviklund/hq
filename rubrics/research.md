@@ -1,3 +1,8 @@
+---
+criteria: {sources: Sources, recency: Recency, quantified: Quantified, counter: Counter-evidence, actionable: Actionable}
+pass: {min_avg: 3.5, min: {sources: 4}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # Research rubric (1–5 per criterion)
 
 | Criterion | 1 | 3 | 5 |

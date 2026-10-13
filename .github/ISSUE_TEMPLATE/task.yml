@@ -32,7 +32,7 @@ body:
     validations: {required: true}
   - type: input
     id: reviewer
-    attributes: {label: Reviewer, description: "From the routing table in TEAM.md. Must differ from the owner.", placeholder: "agent:<name>"}
+    attributes: {label: Reviewer, description: "From `hq route <type>` (routing.yml). Must differ from the owner.", placeholder: "agent:<name>"}
     validations: {required: true}
   - type: checkboxes
     id: flags

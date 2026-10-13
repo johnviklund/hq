@@ -76,6 +76,6 @@ Open these in `hq`. Tickets 1–2 need `needs-john` because they create accounts
 ## 10. `[idea] hq: knowledge system live`
 - **Goal:** Install the `learn` and `skill-authoring` skills for every agent, and run the first monthly gardening pass after a month of work.
 - **Done-when:**
-  - [ ] Each agent runs `scripts/learnings.sh` on a test task and quotes the result — evidence: doc (links)
+  - [ ] Each agent runs `hq learn search` on a test task and quotes the result — evidence: doc (links)
   - [ ] First gardening PR merged, and the scorecard's knowledge table filled in — evidence: url
 - **Budget:** $0 / 1h now, plus 2h after a month. **Owner:** agent:grok-bot. **Reviewer:** agent:claude.

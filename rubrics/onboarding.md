@@ -1,3 +1,8 @@
+---
+criteria: {ttv: Time to first value, steps: Steps, clarity: Clarity, recovery: Failure recovery, activation: Activation tracked, followup: Follow-up, evidence: Evidence}
+pass: {min_all: 3, min: {evidence: 5, activation: 4}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # Onboarding rubric (1–5 per criterion)
 Covers the path from signup to the user's first real result ("first value").
 

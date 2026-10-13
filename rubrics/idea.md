@@ -1,3 +1,8 @@
+---
+criteria: {pain: Market pain, effort: Effort for agents, ttr: Time to first revenue, ceiling: Revenue ceiling, risk: Legal and platform risk, autonomy: How fully agents can run it}
+pass: {weights: {pain: 5, effort: 3, ttr: 4, ceiling: 3, risk: 3, autonomy: 2}, min_total: 65, min_all: 2, min: {risk: 3}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # Idea rubric
 Each panelist scores **independently** on a 1–5 scale. Weight × score, max 100.
 

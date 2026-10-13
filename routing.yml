@@ -1,0 +1,24 @@
+# Source of truth for who makes and who reviews each task type.
+# `hq docs` regenerates the routing table in TEAM.md from this file; CI fails if they drift.
+# `hq check routing` validates it; `hq route <type>` looks a type up.
+
+agents:
+  claude:   {name: Claude Code, family: anthropic, wip: 1}
+  codex:    {name: Codex, family: openai, wip: 1}
+  grok-bot: {name: Grok Bot, family: xai, wip: 2}
+  hermes:   {name: Hermes Agent, family: TODO, wip: 1}
+  openclaw: {name: OpenClaw, family: TODO, wip: 1}
+  john:     {name: John, family: human, wip: 99}
+
+task_types:
+  idea:         {label: Idea scoring, maker: null, reviewer: panel, rubrics: [idea], evidence: [doc]}
+  research:     {label: Market research, maker: grok-bot, reviewer: hermes, rubrics: [research], evidence: [doc]}
+  ui:           {label: "UI, frontend, landing page", maker: claude, reviewer: openclaw, rubrics: [ui, mvp], evidence: [screenshot, url]}
+  backend:      {label: "Backend, API, data", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test]}
+  infra:        {label: "Cloud, infra, deploy", maker: codex, reviewer: openclaw, rubrics: [mvp], evidence: [output, url]}
+  payments:     {label: "Payments, analytics", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test, metric]}
+  copy:         {label: Marketing copy, maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [screenshot]}
+  outreach:     {label: "Outreach, email (sending needs needs-john)", maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [doc]}
+  onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: codex, rubrics: [onboarding], evidence: [screenshot, recording]}
+  qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: codex, rubrics: [mvp], evidence: [output]}
+  report:       {label: Weekly portfolio report, maker: grok-bot, reviewer: john, rubrics: [], evidence: [metric]}

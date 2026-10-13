@@ -1,3 +1,8 @@
+---
+criteria: {clarity: Clarity, pain: Pain and benefit, proof: Specificity and proof, cta: CTA, truth: Truthfulness and compliance, voice: Voice and length}
+pass: {min_avg: 3.5, min: {truth: 5}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # Marketing copy rubric (1–5 per criterion)
 
 | Criterion | 1 | 3 | 5 |

@@ -17,10 +17,12 @@ The team's shared memory of mistakes, fixes and workarounds. One short file per 
 - An incident, a platform or tool quirk with a workaround, or a `needs-john` rejection.
 - A stage closed. Post a short retro on the issue (worked / didn't / change), and turn each "change" into a learning.
 
-Before writing, search: `scripts/learnings.sh <keywords>`. If a learning already covers it, update `last-confirmed` and add your source instead of creating a duplicate.
+Search first with `hq learn search <keywords>`. If a learning already covers it, run `hq learn confirm <file> --source <url>` instead of creating a duplicate.
 
 ## Format
-File name: `YYYY-MM-DD-short-slug.md`. Copy [TEMPLATE.md](TEMPLATE.md). Keep it under about 20 lines. CI checks the front matter (`scripts/check-knowledge.py`).
+Create learnings with `hq learn new` (see the `learn` skill). It names the file, writes valid front matter, warns about likely duplicates, and runs the knowledge check. [TEMPLATE.md](TEMPLATE.md) shows the result. Keep entries under about 20 lines. CI runs `hq check knowledge`.
+
+Other commands: `hq learn confirm`, `promote`, `retire`, and `report` (stale entries, duplicates, promotion candidates).
 
 ## Lifecycle
 `active → promoted | retired`

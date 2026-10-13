@@ -21,6 +21,7 @@ description: How to prove a task is done — capturing screenshots, recordings, 
 ## Screenshots
 - In business repos with `screenshots.config.json`, CI posts a before/after table on the PR automatically. Add new routes to that file when you add pages.
 - Otherwise, capture them yourself with `node scripts/screenshots.mjs` (from the business-repo template) or your harness's browser tool. Embed them in the PR body.
+- `hq check pr` fails if UI files changed and the PR body has fewer than two images (unless `screenshots.yml` is set up).
 - Show the relevant state (error message visible, menu open), not just the landing view.
 
 ## Self-check before review
@@ -28,6 +29,7 @@ description: How to prove a task is done — capturing screenshots, recordings, 
 2. Open the preview yourself and walk the happy path plus one failure path.
 3. Compare each Done-when item with its evidence. Does the screenshot actually show the outcome?
 4. Tick the self-check boxes in the PR template only after doing them.
+5. `hq check pr --body-file <file> --changed-files <(git diff --name-only origin/main...)` passes.
 
 ## Honesty
 Never fake, stage or reuse old evidence. If something partly works, say exactly what works and what doesn't. A reviewer finding unreported problems costs more trust than a reported gap.
