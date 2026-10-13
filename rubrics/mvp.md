@@ -1,3 +1,8 @@
+---
+criteria: {core: Core job works, done: Done-when met, tests: Tests, simplicity: Simplicity, security: Security and secrets, ops: Operability by agents}
+pass: {min_all: 3, min: {security: 5}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # MVP rubric (1–5 per criterion)
 
 | Criterion | 1 | 3 | 5 |

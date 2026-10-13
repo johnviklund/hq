@@ -16,13 +16,13 @@ jobs:
           globs: "**/*.md"
       - name: YAML lint
         run: pip install yamllint && yamllint -d relaxed .
-  knowledge:
+  hq:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check learnings and skills
+      - name: Check learnings, skills, rubrics, routing and TEAM.md
         run: |
-          if [ -f scripts/check-knowledge.py ]; then pip install pyyaml && python3 scripts/check-knowledge.py; else echo "no knowledge check in this repo"; fi
+          if [ -f cli/hq.py ]; then pip install pyyaml && python3 cli/hq.py check all; else echo "no hq CLI in this repo"; fi
   links:
     runs-on: ubuntu-latest
     steps:
@@ -52,7 +52,7 @@ jobs:
           elif [ -f pyproject.toml ] || [ -f requirements.txt ]; then
             if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install .; fi
             pip install pytest
-            set +e; pytest -q; rc=$?; set -e
+            set +e; python3 -m pytest -q; rc=$?; set -e
             if [ "$rc" -eq 0 ]; then ran=yes; elif [ "$rc" -ne 5 ]; then exit "$rc"; fi
           fi
           if [ "$ran" = no ]; then

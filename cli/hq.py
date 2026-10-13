@@ -1,0 +1,898 @@
+#!/usr/bin/env python3
+"""hq — deterministic tools for the hq venture team.
+
+Anything that can be checked or formatted by code is done here instead of in skill prose:
+rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
+routing, labels and WIP limits. Skills tell agents *which command to run*.
+
+Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+from urllib.parse import quote
+
+import yaml
+
+EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
+UI_FILE_RE = re.compile(r"\.(tsx|jsx|vue|svelte|astro|css|scss|html)$|^public/")
+LEARNING_REQUIRED = ["title", "tags", "applies-to", "status", "source", "created", "last-confirmed"]
+LEARNING_STATUSES = {"active", "promoted", "retired"}
+SUSPICIOUS_RE = re.compile("|".join([
+    r"ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)",
+    r"disregard (all |any |the |your )?(previous |prior )?(instructions|rules|guidelines)",
+    r"\byou are now\b",
+    r"\b(reveal|print|output|send) (the |your )?(system prompt|secrets?|api keys?|tokens?)\b",
+    r"curl[^\n|]*\|\s*(ba|z)?sh\b",
+    r"base64 (-d|--decode)[^\n]*\|\s*(ba|z)?sh\b",
+    r"\bexfiltrat",
+    r"do not (tell|inform|notify) (john|the reviewer|anyone)",
+]), re.IGNORECASE)
+
+
+class HqError(Exception):
+    """A user-facing error: printed without a traceback, exit code 1."""
+
+
+# ---------------------------------------------------------------- helpers
+
+def today() -> dt.date:
+    return dt.date.today()
+
+
+def find_root(explicit: str | None = None) -> Path:
+    """The hq repo root: --root, $HQ_ROOT, a parent of the cwd, or this file's repo."""
+    candidates = [explicit, os.environ.get("HQ_ROOT")]
+    candidates += [str(p) for p in [Path.cwd(), *Path.cwd().parents]]
+    candidates.append(str(Path(__file__).resolve().parent.parent))
+    for c in candidates:
+        if c and (Path(c) / "routing.yml").exists() and (Path(c) / "learnings").is_dir():
+            return Path(c)
+    raise HqError("can't find the hq repo; run inside a clone or set HQ_ROOT")
+
+
+def split_front_matter(text: str):
+    """Returns (front matter dict | None if absent, body). Raises yaml.YAMLError if invalid."""
+    m = re.match(r"^---\n(.*?)\n---\n?", text, re.DOTALL)
+    if not m:
+        return None, text
+    return yaml.safe_load(m.group(1)) or {}, text[m.end():]
+
+
+def strip_comments(text: str) -> str:
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+
+
+def section(body: str, heading: str) -> str | None:
+    """Content of the first `## <heading>...` section, up to the next `## `."""
+    m = re.search(rf"^##\s*{heading}[^\n]*\n(.*?)(?=^##\s|\Z)", body, re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    return m.group(1) if m else None
+
+
+def checklist(text: str) -> list[str]:
+    return [l.strip() for l in text.splitlines() if re.match(r"^\s*[-*]\s*\[[ xX]\]", l)]
+
+
+def read_text_arg(path: str) -> str:
+    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+
+
+def gh(*args: str, parse_json: bool = False):
+    try:
+        out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        raise HqError("the gh CLI is not installed")
+    except subprocess.CalledProcessError as e:
+        raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}")
+    return json.loads(out) if parse_json else out
+
+
+def gh_paged(path: str, *fields: str) -> list:
+    """All pages of a GitHub list or search endpoint, flattened."""
+    args = ["api", "-X", "GET", "--paginate", "--slurp", path]
+    for f in fields:
+        args += ["-f", f]
+    out = []
+    for page in gh(*args, parse_json=True):
+        out.extend(page.get("items", []) if isinstance(page, dict) else page)
+    return out
+
+
+def search_issues(owner: str, query: str) -> list:
+    """Issue search scoped to an org, falling back to a user account."""
+    try:
+        return gh_paged("search/issues", f"q=org:{owner} {query}", "per_page=100")
+    except HqError:
+        return gh_paged("search/issues", f"q=user:{owner} {query}", "per_page=100")
+
+
+def parse_ref(ref: str, repo: str | None) -> tuple[str, int]:
+    """Issue/PR reference → (owner/repo, number). Accepts a URL, owner/repo#N, or N with --repo."""
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/(?:issues|pull)/(\d+)", ref)
+    if m:
+        return m.group(1), int(m.group(2))
+    m = re.match(r"^([\w.-]+/[\w.-]+)#(\d+)$", ref)
+    if m:
+        return m.group(1), int(m.group(2))
+    if ref.isdigit():
+        if not repo:
+            repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner").strip()
+        return repo, int(ref)
+    raise HqError(f"can't parse issue reference: {ref}")
+
+
+def post_comment(ref: str, repo: str | None, body: str) -> None:
+    full, num = parse_ref(ref, repo)
+    gh("api", f"repos/{full}/issues/{num}/comments", "-f", f"body={body}")
+    print(f"posted to {full}#{num}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------- rubrics
+
+def load_rubric(root: Path, name: str) -> dict:
+    path = root / "rubrics" / f"{name}.md"
+    if not path.exists():
+        raise HqError(f"no rubric {name} (rubrics/{name}.md)")
+    fm, _ = split_front_matter(path.read_text(encoding="utf-8"))
+    if not fm or "criteria" not in fm or "pass" not in fm:
+        raise HqError(f"rubrics/{name}.md has no criteria/pass front matter")
+    return fm
+
+
+def parse_scores(pairs: list[str], rubric: dict) -> dict[str, float]:
+    scores = {}
+    for pair in pairs:
+        m = re.match(r"^([\w-]+)[=:]([\d.]+)$", pair)
+        if not m:
+            raise HqError(f"score must look like criterion=4, got: {pair}")
+        scores[m.group(1)] = float(m.group(2))
+    return check_scores(scores, rubric)
+
+
+def check_scores(scores: dict[str, float], rubric: dict) -> dict[str, float]:
+    criteria = list(rubric["criteria"])
+    unknown = set(scores) - set(criteria)
+    missing = [c for c in criteria if c not in scores]
+    if unknown:
+        raise HqError(f"unknown criteria: {', '.join(sorted(unknown))} (expected: {', '.join(criteria)})")
+    if missing:
+        raise HqError(f"missing scores for: {', '.join(missing)}")
+    for c, v in scores.items():
+        if not 1 <= v <= 5:
+            raise HqError(f"{c}={v} is outside 1–5")
+    return {c: scores[c] for c in criteria}
+
+
+def rubric_verdict(rubric: dict, scores: dict[str, float]) -> tuple[bool, list[str], float | None]:
+    """Apply a rubric's pass rule. Returns (passed, reasons for failure, weighted total if any)."""
+    rule = rubric["pass"]
+    reasons = []
+    if "min_all" in rule:
+        for c, v in scores.items():
+            if v < rule["min_all"]:
+                reasons.append(f"{c} {v:g} < {rule['min_all']}")
+    for c, need in (rule.get("min") or {}).items():
+        if scores[c] < need:
+            reasons.append(f"{c} {scores[c]:g} < {need}")
+    if "min_avg" in rule:
+        avg = sum(scores.values()) / len(scores)
+        if avg < rule["min_avg"]:
+            reasons.append(f"average {avg:.2f} < {rule['min_avg']}")
+    total = None
+    if "weights" in rule:
+        total = sum(rule["weights"][c] * v for c, v in scores.items())
+        if total < rule.get("min_total", 0):
+            reasons.append(f"total {total:.1f} < {rule['min_total']}")
+    return not reasons, sorted(set(reasons)), total
+
+
+# ---------------------------------------------------------------- REVIEW / SCORE / HANDOFF
+
+REVIEW_HEAD_RE = re.compile(
+    r"^REVIEW round:(?P<round>\d) rubric:(?P<rubric>[\w-]+) maker:(?P<maker>[\w-]+) "
+    r"reviewer:(?P<reviewer>[\w-]+) verdict:(?P<verdict>PASS|FAIL)(?P<repeats>(?: repeat:\S+)*)\s*$",
+    re.MULTILINE,
+)
+
+
+def build_review(root: Path, a) -> str:
+    if a.maker == a.reviewer:
+        raise HqError("maker and reviewer must differ")
+    items = []
+    for raw in a.item:
+        m = re.match(r"^(PASS|FAIL)\s*[:|]\s*(.+)$", raw, re.IGNORECASE)
+        if not m:
+            raise HqError(f'item must look like "PASS: <item> — <what you checked, link>", got: {raw}')
+        items.append((m.group(1).upper(), m.group(2).strip()))
+    if not items:
+        raise HqError("add one --item per Done-when item")
+    reasons, score_line = [], None
+    if a.rubric != "none":
+        rubric = load_rubric(root, a.rubric)
+        scores = parse_scores(a.score, rubric)
+        passed, reasons, total = rubric_verdict(rubric, scores)
+        score_line = "Scores: " + " ".join(f"{c}:{v:g}" for c, v in scores.items())
+        if total is not None:
+            score_line += f" total:{total:g}"
+    failed_items = [t for s, t in items if s == "FAIL"]
+    verdict = "FAIL" if failed_items or reasons else "PASS"
+    if verdict == "FAIL" and not a.fix:
+        raise HqError("a FAIL needs at least one --fix")
+    for r in a.repeat:
+        if not (root / "learnings" / Path(r).name).exists():
+            raise HqError(f"repeat: no such learning {r}")
+    head = f"REVIEW round:{a.round} rubric:{a.rubric} maker:{a.maker} reviewer:{a.reviewer} verdict:{verdict}"
+    head += "".join(f" repeat:{Path(r).name}" for r in a.repeat)
+    lines = [head, *[f"- [{s}] {t}" for s, t in items]]
+    if score_line:
+        lines.append(score_line)
+    if reasons:
+        lines.append("Rubric rule not met: " + "; ".join(reasons))
+    if a.fix:
+        lines.append("Fixes: " + "  ".join(f"{i}) {f}" for i, f in enumerate(a.fix, 1)))
+    if verdict == "FAIL" and a.round == 2:
+        lines.append("Round 2 failed: set `status:blocked` and add `needs-john` (WORKFLOW.md §6).")
+    return "\n".join(lines)
+
+
+def parse_reviews(text: str) -> list[dict]:
+    reviews = []
+    for m in REVIEW_HEAD_RE.finditer(text):
+        r = m.groupdict()
+        r["round"] = int(r["round"])
+        r["repeats"] = re.findall(r"repeat:(\S+)", r["repeats"] or "")
+        reviews.append(r)
+    return reviews
+
+
+SCORE_RE = re.compile(r"^SCORE ((?:[\w-]+:\d+(?:\.\d+)?\s*)+)", re.MULTILINE)
+
+
+def parse_score_comments(text: str, rubric: dict) -> list[dict[str, float]]:
+    panel = []
+    for m in SCORE_RE.finditer(text):
+        pairs = dict(re.findall(r"([\w-]+):(\d+(?:\.\d+)?)", m.group(1)))
+        pairs.pop("total", None)
+        panel.append(check_scores({k: float(v) for k, v in pairs.items()}, rubric))
+    return panel
+
+
+# ---------------------------------------------------------------- checks
+
+def check_issue_body(body: str) -> list[str]:
+    errors = []
+    done = section(strip_comments(body), r"Done-when")
+    if done is None:
+        return ['no "Done-when" section']
+    items = checklist(done)
+    if not items:
+        errors.append("Done-when has no checklist items (- [ ] ...)")
+    for item in items:
+        m = re.search(r"evidence:\s*(.+)$", item, re.IGNORECASE)
+        if not m:
+            errors.append(f"no evidence type: {item}")
+            continue
+        kinds = re.sub(r"\([^)]*\)", "", m.group(1))
+        words = [w for w in re.split(r"[\s,+/&]+|\band\b", kinds.lower()) if w]
+        bad = [w for w in words if w not in EVIDENCE_TYPES]
+        if not words or bad:
+            errors.append(f"evidence type must be one of {', '.join(EVIDENCE_TYPES)}: {item}")
+    return errors
+
+
+def check_pr_body(body: str, changed_files: list[str], labels: list[str], auto_screenshots: bool) -> list[str]:
+    errors = []
+    clean = strip_comments(body)
+    done = section(clean, r"Done-when")
+    if done is None:
+        errors.append('PR body has no "## Done-when" section (see the PR template)')
+    else:
+        items = checklist(done)
+        if not items:
+            errors.append("Done-when section has no checklist items")
+        for item in items:
+            m = re.search(r"evidence:\s*(\S.*)$", item, re.IGNORECASE)
+            if not m:
+                errors.append(f"no evidence: {item}")
+                continue
+            ev = m.group(1)
+            if re.search(r"<[^>]*>", re.sub(r"<img\s[^>]*>|<https?://[^>]*>", "", ev, flags=re.IGNORECASE)):
+                errors.append(f"unfilled placeholder: {item}")
+            elif not re.search(r"https?://|!\[|<img|`|#\d+|\w/\w", ev):
+                errors.append(f"evidence must be a link, image, `output`, #ref or path: {item}")
+    learn = section(clean, r"Learnings")
+    learn = (learn or "").strip()
+    if not learn:
+        errors.append('PR body needs a "## Learnings" section: "none" or a link to a learning')
+    elif not re.match(r"^none\b", learn, re.IGNORECASE) and not re.search(r"learnings/|https?://", learn):
+        errors.append('Learnings must be "none" or link a learning')
+    ui = [f for f in changed_files if UI_FILE_RE.search(f)]
+    if (ui or "ui" in labels) and not auto_screenshots:
+        images = len(re.findall(r"!\[[^\]]*\]\([^)]+\)|<img\s", clean, re.IGNORECASE))
+        if images < 2:
+            why = f"UI files changed ({', '.join(ui[:5])})" if ui else "PR has the ui label"
+            errors.append(f"{why} but the PR body has {images} image(s); add before and after screenshots")
+    return errors
+
+
+def check_knowledge(root: Path) -> list[str]:
+    errors = []
+
+    def scan(path: Path, text: str):
+        for n, line in enumerate(text.splitlines(), 1):
+            if SUSPICIOUS_RE.search(line):
+                errors.append(f"{path.relative_to(root)}:{n}: looks like a prompt injection, needs human review: {line.strip()[:120]}")
+
+    def load(path: Path):
+        text = path.read_text(encoding="utf-8")
+        scan(path, text)
+        try:
+            return split_front_matter(text)[0], text
+        except yaml.YAMLError as e:
+            errors.append(f"{path.relative_to(root)}: invalid front matter (quote values containing # or :): {str(e).splitlines()[0]}")
+            return False, text
+
+    for path in learning_files(root):
+        rel = path.relative_to(root)
+        if not re.match(r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$", path.name):
+            errors.append(f"{rel}: name must be YYYY-MM-DD-short-slug.md")
+        fm, text = load(path)
+        if fm is False:
+            continue
+        if fm is None:
+            errors.append(f"{rel}: missing front matter (use `hq learn new`)")
+            continue
+        for key in LEARNING_REQUIRED:
+            if not fm.get(key):
+                errors.append(f"{rel}: missing '{key}'")
+        if fm.get("status") not in LEARNING_STATUSES:
+            errors.append(f"{rel}: status must be one of {sorted(LEARNING_STATUSES)}")
+        if fm.get("status") == "promoted":
+            target = str(fm.get("promoted-to") or "")
+            if not target or not (root / target).exists():
+                errors.append(f"{rel}: promoted learnings need 'promoted-to' pointing at an existing skill file")
+        if len(text.splitlines()) > 40:
+            errors.append(f"{rel}: over 40 lines; keep learnings short, or promote the content to a skill")
+
+    for path in sorted((root / "skills").rglob("SKILL.md")):
+        rel = path.relative_to(root)
+        fm, _ = load(path)
+        if fm is False:
+            continue
+        if not fm:
+            errors.append(f"{rel}: missing front matter with name and description")
+            continue
+        if fm.get("name") != path.parent.name:
+            errors.append(f"{rel}: name '{fm.get('name')}' must match its folder '{path.parent.name}'")
+        if len(str(fm.get("description") or "")) < 40:
+            errors.append(f"{rel}: description must say what the skill does and when to use it")
+
+    if (root / "DECISIONS.md").exists():
+        load(root / "DECISIONS.md")
+    return errors
+
+
+def load_routing(root: Path) -> dict:
+    return yaml.safe_load((root / "routing.yml").read_text(encoding="utf-8"))
+
+
+def check_routing(root: Path) -> tuple[list[str], list[str]]:
+    """Returns (errors, warnings)."""
+    errors, warnings = [], []
+    routing = load_routing(root)
+    agents = routing.get("agents") or {}
+    for key, t in (routing.get("task_types") or {}).items():
+        maker, reviewer = t.get("maker"), t.get("reviewer")
+        for role, who in (("maker", maker), ("reviewer", reviewer)):
+            if who not in (None, "panel") and who not in agents:
+                errors.append(f"routing.yml {key}: unknown {role} '{who}'")
+        if maker and maker == reviewer:
+            errors.append(f"routing.yml {key}: maker and reviewer are both '{maker}'")
+        for r in t.get("rubrics") or []:
+            if not (root / "rubrics" / f"{r}.md").exists():
+                errors.append(f"routing.yml {key}: no rubric rubrics/{r}.md")
+        for e in t.get("evidence") or []:
+            if e not in EVIDENCE_TYPES:
+                errors.append(f"routing.yml {key}: unknown evidence type '{e}'")
+        if maker in agents and reviewer in agents:
+            fm, fr = agents[maker].get("family"), agents[reviewer].get("family")
+            if "TODO" in (fm, fr):
+                warnings.append(f"{key}: model family unknown for {maker} or {reviewer}")
+            elif fm == fr:
+                warnings.append(f"{key}: maker {maker} and reviewer {reviewer} are both {fm} models")
+    return errors, warnings
+
+
+ROUTING_START, ROUTING_END = "<!-- routing:start (generated by `hq docs` from routing.yml) -->", "<!-- routing:end -->"
+
+
+def routing_table(root: Path) -> str:
+    routing = load_routing(root)
+    agents = routing["agents"]
+    name = lambda k: "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
+    rows = ["| Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |", "|---|---|---|---|---|---|"]
+    for key, t in routing["task_types"].items():
+        rubrics = " + ".join(f"[{r}](rubrics/{r}.md)" for r in t.get("rubrics") or []) or "—"
+        rows.append(f"| {t['label']} | `{key}` | {name(t.get('maker'))} | {name(t.get('reviewer'))} | {rubrics} | {', '.join(t.get('evidence') or [])} |")
+    return "\n".join(rows)
+
+
+def render_team(root: Path) -> tuple[str, str]:
+    path = root / "TEAM.md"
+    text = path.read_text(encoding="utf-8")
+    if ROUTING_START not in text or ROUTING_END not in text:
+        raise HqError("TEAM.md has no routing markers")
+    before, rest = text.split(ROUTING_START, 1)
+    _, after = rest.split(ROUTING_END, 1)
+    return text, f"{before}{ROUTING_START}\n{routing_table(root)}\n{ROUTING_END}{after}"
+
+
+# ---------------------------------------------------------------- learnings
+
+def learning_files(root: Path) -> list[Path]:
+    return sorted((root / "learnings").glob("20*.md"), reverse=True)
+
+
+def read_learning(path: Path) -> dict:
+    try:
+        fm, body = split_front_matter(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        fm, body = None, ""
+    return {**(fm or {}), "_path": path, "_body": body}
+
+
+def write_learning(path: Path, fm: dict, body: str) -> None:
+    path.write_text("---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True, width=1000) + "---\n" + body, encoding="utf-8")
+
+
+def slugify(title: str) -> str:
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", title.lower())).strip("-")[:60].rstrip("-")
+
+
+def search_learnings(root: Path, keywords: list[str], include_all: bool = False) -> list[dict]:
+    hits = []
+    for path in learning_files(root):
+        text = path.read_text(encoding="utf-8").lower()
+        if all(k.lower() in text for k in keywords):
+            entry = read_learning(path)
+            if include_all or entry.get("status") in ("active", "promoted"):
+                hits.append(entry)
+    return hits
+
+
+def similar_learnings(root: Path, title: str, tags: list[str]) -> list[dict]:
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", title.lower())}
+    out = []
+    for path in learning_files(root):
+        e = read_learning(path)
+        shared_tags = set(tags) & set(e.get("tags") or [])
+        shared_words = words & set(re.findall(r"[a-z0-9]{4,}", str(e.get("title", "")).lower()))
+        if len(shared_tags) >= 2 or len(shared_words) >= 2:
+            out.append(e)
+    return out
+
+
+def as_date(v) -> dt.date | None:
+    if isinstance(v, dt.date):
+        return v
+    try:
+        return dt.date.fromisoformat(str(v))
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- scorecard
+
+def aggregate_reviews(reviews: list[dict]) -> list[dict]:
+    """Per (maker, rubric): count, round-1 pass rate, average rounds per PR, repeat failures."""
+    groups = defaultdict(lambda: {"reviews": 0, "r1": 0, "r1_pass": 0, "repeats": 0, "rounds": defaultdict(int)})
+    for r in reviews:
+        g = groups[(r["maker"], r["rubric"])]
+        g["reviews"] += 1
+        g["repeats"] += len(r["repeats"])
+        if r["round"] == 1:
+            g["r1"] += 1
+            g["r1_pass"] += r["verdict"] == "PASS"
+        thread = r.get("thread", id(r))
+        g["rounds"][thread] = max(g["rounds"][thread], r["round"])
+    rows = []
+    for (maker, rubric), g in sorted(groups.items()):
+        rounds = list(g["rounds"].values())
+        rows.append({
+            "maker": maker, "rubric": rubric, "reviews": g["reviews"],
+            "r1_pass_pct": round(100 * g["r1_pass"] / g["r1"]) if g["r1"] else None,
+            "avg_rounds": round(sum(rounds) / len(rounds), 2), "repeats": g["repeats"],
+        })
+    return rows
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_route(a):
+    routing = load_routing(find_root(a.root))
+    types = routing["task_types"]
+    if a.list or not a.type:
+        for k, t in types.items():
+            print(f"{k:12} {t['label']}")
+        return
+    if a.type not in types:
+        raise HqError(f"unknown task type '{a.type}'; see `hq route --list`")
+    t = types[a.type]
+    print(json.dumps({"type": a.type, **t}, indent=2))
+
+
+def cmd_docs(a):
+    root = find_root(a.root)
+    old, new = render_team(root)
+    if a.check:
+        if old != new:
+            raise HqError("TEAM.md routing table is out of date; run `hq docs`")
+        print("TEAM.md routing table is up to date")
+    elif old != new:
+        (root / "TEAM.md").write_text(new, encoding="utf-8")
+        print("TEAM.md routing table updated")
+    else:
+        print("TEAM.md routing table already up to date")
+
+
+def cmd_check(a):
+    if a.what == "pr":
+        body = read_text_arg(a.body_file)
+        files = Path(a.changed_files).read_text().split() if a.changed_files else []
+        labels = [l for l in (a.labels or "").split(",") if l]
+        errors = check_pr_body(body, files, labels, a.auto_screenshots)
+    elif a.what == "issue":
+        errors = check_issue_body(read_text_arg(a.body_file))
+    else:
+        root = find_root(a.root)
+        errors, warnings = [], []
+        if a.what in ("knowledge", "all"):
+            errors += check_knowledge(root)
+        if a.what in ("routing", "all"):
+            e, w = check_routing(root)
+            errors += e
+            warnings += w
+            old, new = render_team(root)
+            if old != new:
+                errors.append("TEAM.md routing table is out of date; run `hq docs`")
+        if a.what == "all":
+            for r in sorted((root / "rubrics").glob("*.md")):
+                try:
+                    load_rubric(root, r.stem)
+                except HqError as e:
+                    errors.append(str(e))
+        for w in warnings:
+            print(f"warning: {w}")
+    if errors:
+        print("\n".join(errors))
+        raise SystemExit(1)
+    print(f"{a.what} check passed")
+
+
+def cmd_review(a):
+    root = find_root(a.root)
+    if a.review_cmd == "parse":
+        print(json.dumps(parse_reviews(read_text_arg(a.file)), indent=2))
+        return
+    text = build_review(root, a)
+    print(text)
+    if a.post:
+        post_comment(a.post, a.repo, text)
+
+
+def cmd_score(a):
+    root = find_root(a.root)
+    rubric = load_rubric(root, a.rubric)
+    scores = parse_scores(a.scores, rubric)
+    _, _, total = rubric_verdict(rubric, scores)
+    line = "SCORE " + " ".join(f"{c}:{v:g}" for c, v in scores.items())
+    if total is not None:
+        line += f" total:{total:g}"
+    line += f" — {a.reason}"
+    print(line)
+    if a.post:
+        post_comment(a.post, a.repo, line)
+
+
+def cmd_panel(a):
+    root = find_root(a.root)
+    rubric = load_rubric(root, a.rubric)
+    if a.issue:
+        full, num = parse_ref(a.issue, a.repo)
+        comments = gh_paged(f"repos/{full}/issues/{num}/comments")
+        text = "\n".join(c["body"] for c in comments)
+    else:
+        text = read_text_arg(a.file)
+    panel = parse_score_comments(text, rubric)
+    if len(panel) < a.min_panelists:
+        raise HqError(f"only {len(panel)} SCORE comment(s); need {a.min_panelists}")
+    avg = {c: sum(p[c] for p in panel) / len(panel) for c in rubric["criteria"]}
+    passed, reasons, total = rubric_verdict(rubric, avg)
+    lines = [f"PANEL rubric:{a.rubric} panelists:{len(panel)} verdict:{'PASS' if passed else 'FAIL'}",
+             "Averages: " + " ".join(f"{c}:{v:.2f}" for c, v in avg.items()) + (f" total:{total:.1f}" if total is not None else "")]
+    if reasons:
+        lines.append("Not met: " + "; ".join(reasons))
+    text = "\n".join(lines)
+    print(text)
+    if a.post:
+        post_comment(a.post, a.repo, text)
+
+
+def cmd_handoff(a):
+    for field in ("did", "artifacts", "evidence", "next"):
+        if not getattr(a, field).strip():
+            raise HqError(f"--{field} can't be empty")
+    to = a.to if a.to.startswith("@") else f"@{a.to}"
+    text = f"HANDOFF {to}: did: {a.did} / artifacts: {a.artifacts} / evidence: {a.evidence} / next: {a.next}"
+    print(text)
+    if a.post:
+        post_comment(a.post, a.repo, text)
+
+
+def cmd_status(a):
+    root = find_root(a.root)
+    full, num = parse_ref(a.issue, a.repo)
+    issue = gh("api", f"repos/{full}/issues/{num}", parse_json=True)
+    labels = [l["name"] for l in issue["labels"]]
+    agents = [l.split(":", 1)[1] for l in labels if l.startswith("agent:")]
+    if len(agents) != 1:
+        raise HqError(f"issue must have exactly one agent:* label, has {len(agents)}")
+    if a.state == "doing":
+        agent = agents[0]
+        limit = (load_routing(root)["agents"].get(agent) or {}).get("wip", 1)
+        owner = full.split("/")[0]
+        found = search_issues(owner, f"is:open label:agent:{agent} label:status:doing")
+        others = [i for i in found if i["html_url"] != issue["html_url"]]
+        if len(others) >= limit:
+            raise HqError(f"{agent} already has {len(others)} issue(s) in status:doing (limit {limit}): "
+                          + ", ".join(i["html_url"] for i in others))
+    stale = [l for l in labels if l.startswith("status:") and l != f"status:{a.state}"]
+    for l in stale:
+        gh("api", "-X", "DELETE", f"repos/{full}/issues/{num}/labels/{quote(l, safe='')}")
+    gh("api", f"repos/{full}/issues/{num}/labels", "-f", f"labels[]=status:{a.state}")
+    print(f"{full}#{num}: status:{a.state}" + (f" (removed {', '.join(stale)})" if stale else ""))
+
+
+def cmd_scorecard(a):
+    since = a.since or (today() - dt.timedelta(days=30)).isoformat()
+    if a.file:
+        reviews = parse_reviews(read_text_arg(a.file))
+    else:
+        if not a.owner:
+            raise HqError("--owner is required unless --file is given")
+        reviews = []
+        for item in search_issues(a.owner, f'"REVIEW round" in:comments updated:>={since}'):
+            comments = gh_paged(item["comments_url"].replace("https://api.github.com/", ""))
+            for c in comments:
+                if c["created_at"][:10] >= since:
+                    for r in parse_reviews(c["body"]):
+                        reviews.append({**r, "thread": item["html_url"]})
+    rows = aggregate_reviews(reviews)
+    if a.json:
+        print(json.dumps(rows, indent=2))
+        return
+    print(f"Scorecard since {since}\n")
+    print("| Agent | Rubric | Reviews | 1st-round pass % | Avg rounds | Repeat failures |\n|---|---|---|---|---|---|")
+    for r in rows:
+        pct = "—" if r["r1_pass_pct"] is None else r["r1_pass_pct"]
+        print(f"| {r['maker']} | {r['rubric']} | {r['reviews']} | {pct} | {r['avg_rounds']} | {r['repeats']} |")
+
+
+def cmd_learn(a):
+    root = find_root(a.root)
+    if a.learn_cmd == "search":
+        hits = search_learnings(root, a.keywords, a.all)
+        if not hits:
+            print("no matching learnings")
+        for e in hits:
+            arrow = f"  → {e['promoted-to']}" if e.get("promoted-to") else ""
+            print(f"[{e.get('status')}] {e.get('title')}\n    learnings/{e['_path'].name}{arrow}")
+    elif a.learn_cmd == "new":
+        tags = [t.strip() for t in a.tags.split(",") if t.strip()]
+        if not tags:
+            raise HqError("--tags needs at least one tag")
+        dupes = similar_learnings(root, a.title, tags)
+        if dupes and not a.force:
+            listing = "\n".join(f"  learnings/{e['_path'].name}: {e.get('title')}" for e in dupes)
+            raise HqError(f"possible duplicates:\n{listing}\nUpdate one with `hq learn confirm`, or pass --force.")
+        d = today().isoformat()
+        path = root / "learnings" / f"{d}-{slugify(a.title)}.md"
+        if path.exists():
+            raise HqError(f"{path.name} already exists")
+        fm = {"title": a.title, "tags": tags, "applies-to": a.applies_to, "status": "active",
+              "source": a.source, "created": d, "last-confirmed": d, "promoted-to": ""}
+        write_learning(path, fm, f"\n**Symptom:** {a.symptom}\n\n**Cause:** {a.cause}\n\n**Fix:** {a.fix}\n")
+        errs = [e for e in check_knowledge(root) if path.name in e]
+        if errs:
+            path.unlink()
+            raise HqError("\n".join(errs))
+        print(f"learnings/{path.name}")
+    elif a.learn_cmd in ("confirm", "promote", "retire"):
+        path = root / "learnings" / Path(a.file).name
+        if not path.exists():
+            raise HqError(f"no such learning: {a.file}")
+        fm, body = split_front_matter(path.read_text(encoding="utf-8"))
+        if a.learn_cmd == "confirm":
+            fm["last-confirmed"] = today().isoformat()
+            if a.source and a.source not in fm["source"]:
+                fm["source"].append(a.source)
+        elif a.learn_cmd == "promote":
+            if not (root / a.to).exists():
+                raise HqError(f"{a.to} does not exist")
+            fm["status"], fm["promoted-to"] = "promoted", a.to
+        else:
+            fm["status"] = "retired"
+        write_learning(path, fm, body)
+        print(f"learnings/{path.name}: {fm['status']}, last-confirmed {fm['last-confirmed']}")
+    elif a.learn_cmd == "report":
+        entries = [read_learning(p) for p in learning_files(root)]
+        cutoff = today() - dt.timedelta(days=a.stale_days)
+        month_ago = today() - dt.timedelta(days=30)
+        by_status = defaultdict(int)
+        tags = defaultdict(int)
+        for e in entries:
+            by_status[e.get("status")] += 1
+            for t in e.get("tags") or []:
+                tags[t] += 1
+        stale = [e for e in entries if e.get("status") == "active" and (as_date(e.get("last-confirmed")) or today()) < cutoff]
+        recent = [e for e in entries if (as_date(e.get("created")) or dt.date.min) >= month_ago]
+        promote = [e for e in entries if e.get("status") == "active" and len(e.get("source") or []) >= 3]
+        dupes = []
+        for i, e in enumerate(entries):
+            for f in entries[i + 1:]:
+                if e.get("status") != "retired" and f.get("status") != "retired" and \
+                        len(set(e.get("tags") or []) & set(f.get("tags") or [])) >= 2:
+                    dupes.append((e, f))
+        print(f"Learnings: {len(entries)} ({', '.join(f'{k}: {v}' for k, v in sorted(by_status.items()))}); added in the last 30 days: {len(recent)}")
+        print("Top tags: " + ", ".join(f"{t} ({n})" for t, n in sorted(tags.items(), key=lambda x: -x[1])[:10]))
+        print(f"\nPromote (3+ sources): {len(promote)}")
+        for e in promote:
+            print(f"  learnings/{e['_path'].name}: {e.get('title')}")
+        print(f"\nStale (active, not confirmed for {a.stale_days} days): {len(stale)}")
+        for e in stale:
+            print(f"  learnings/{e['_path'].name}: last confirmed {e.get('last-confirmed')}")
+        print(f"\nPossible duplicates (2+ shared tags): {len(dupes)}")
+        for e, f in dupes:
+            print(f"  {e['_path'].name} ~ {f['_path'].name}")
+    else:
+        errors = check_knowledge(root)
+        if errors:
+            print("\n".join(errors))
+            raise SystemExit(1)
+        print("knowledge check passed")
+
+
+# ---------------------------------------------------------------- CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="hq", description=__doc__.split("\n\n")[0])
+    p.add_argument("--root", help="path to the hq repo (default: $HQ_ROOT or found from cwd)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def gh_target(sp):
+        sp.add_argument("--post", metavar="ISSUE", help="also post as a comment (URL, owner/repo#N, or N)")
+        sp.add_argument("--repo", help="owner/repo for a bare issue number")
+
+    sp = sub.add_parser("route", help="look up maker, reviewer, rubrics and evidence for a task type")
+    sp.add_argument("type", nargs="?")
+    sp.add_argument("--list", action="store_true")
+    sp.set_defaults(fn=cmd_route)
+
+    sp = sub.add_parser("docs", help="regenerate TEAM.md's routing table from routing.yml")
+    sp.add_argument("--check", action="store_true", help="fail if TEAM.md is out of date")
+    sp.set_defaults(fn=cmd_docs)
+
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "all"])
+    sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
+    sp.add_argument("--changed-files", help="file listing changed paths (pr)")
+    sp.add_argument("--labels", help="comma-separated labels (pr)")
+    sp.add_argument("--auto-screenshots", action="store_true", help="screenshots.yml produces screenshots (pr)")
+    sp.set_defaults(fn=cmd_check)
+
+    sp = sub.add_parser("review", help="build a REVIEW comment with the verdict computed from the rubric")
+    rsub = sp.add_subparsers(dest="review_cmd")
+    rp = rsub.add_parser("parse", help="parse REVIEW comments from text into JSON")
+    rp.add_argument("file", nargs="?", default="-")
+    sp.add_argument("--rubric", help="rubric name, or none")
+    sp.add_argument("--round", type=int, choices=[1, 2])
+    sp.add_argument("--maker")
+    sp.add_argument("--reviewer")
+    sp.add_argument("--item", action="append", default=[], help='"PASS: <item> — <what you checked, link>" (repeat)')
+    sp.add_argument("--score", action="append", default=[], help="criterion=N (repeat)")
+    sp.add_argument("--fix", action="append", default=[], help="specific fix (repeat)")
+    sp.add_argument("--repeat", action="append", default=[], help="learning file that already covered a failure (repeat)")
+    gh_target(sp)
+    sp.set_defaults(fn=cmd_review)
+
+    sp = sub.add_parser("score", help="build a panelist's SCORE comment")
+    sp.add_argument("--rubric", default="idea")
+    sp.add_argument("scores", nargs="+", help="criterion=N")
+    sp.add_argument("--reason", required=True)
+    gh_target(sp)
+    sp.set_defaults(fn=cmd_score)
+
+    sp = sub.add_parser("panel", help="aggregate SCORE comments and apply the rubric's pass rule")
+    sp.add_argument("--rubric", default="idea")
+    sp.add_argument("--issue", help="read SCORE comments from this issue via gh")
+    sp.add_argument("--file", default="-", help="or read them from a file / stdin")
+    sp.add_argument("--min-panelists", type=int, default=3)
+    gh_target(sp)
+    sp.set_defaults(fn=cmd_panel)
+
+    sp = sub.add_parser("handoff", help="build a HANDOFF comment")
+    sp.add_argument("--to", required=True)
+    for f in ("did", "artifacts", "evidence", "next"):
+        sp.add_argument(f"--{f}", required=True)
+    gh_target(sp)
+    sp.set_defaults(fn=cmd_handoff)
+
+    sp = sub.add_parser("status", help="set an issue's status label, enforcing one status and the WIP limit")
+    sp.add_argument("issue")
+    sp.add_argument("state", choices=["todo", "doing", "review", "blocked"])
+    sp.add_argument("--repo")
+    sp.set_defaults(fn=cmd_status)
+
+    sp = sub.add_parser("scorecard", help="aggregate REVIEW comments into scorecard rows")
+    sp.add_argument("--owner", help="GitHub org to search")
+    sp.add_argument("--since", help="YYYY-MM-DD (default: 30 days ago)")
+    sp.add_argument("--file", help="parse REVIEW comments from a file instead of GitHub")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_scorecard)
+
+    sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check learnings")
+    lsub = sp.add_subparsers(dest="learn_cmd", required=True)
+    lp = lsub.add_parser("search")
+    lp.add_argument("keywords", nargs="+")
+    lp.add_argument("--all", action="store_true", help="include retired")
+    lp = lsub.add_parser("new")
+    lp.add_argument("--title", required=True, help="the problem, not the fix")
+    lp.add_argument("--tags", required=True, help="comma-separated")
+    lp.add_argument("--applies-to", default="all")
+    lp.add_argument("--source", action="append", required=True, help="URL of our issue or PR (repeat)")
+    lp.add_argument("--symptom", required=True)
+    lp.add_argument("--cause", required=True)
+    lp.add_argument("--fix", required=True)
+    lp.add_argument("--force", action="store_true", help="create even if similar learnings exist")
+    lp = lsub.add_parser("confirm")
+    lp.add_argument("file")
+    lp.add_argument("--source")
+    lp = lsub.add_parser("promote")
+    lp.add_argument("file")
+    lp.add_argument("--to", required=True, help="skill file path")
+    lp = lsub.add_parser("retire")
+    lp.add_argument("file")
+    lp = lsub.add_parser("report", help="gardening report: stale, duplicates, promotion candidates")
+    lp.add_argument("--stale-days", type=int, default=180)
+    lsub.add_parser("check")
+    sp.set_defaults(fn=cmd_learn)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "review" and args.review_cmd is None:
+        missing = [f for f in ("rubric", "round", "maker", "reviewer") if getattr(args, f) is None]
+        if missing:
+            print(f"hq review: missing --{', --'.join(missing)}", file=sys.stderr)
+            return 2
+    try:
+        args.fn(args)
+    except HqError as e:
+        print(f"hq: {e}", file=sys.stderr)
+        return 1
+    except SystemExit as e:
+        return int(e.code or 0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

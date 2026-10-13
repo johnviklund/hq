@@ -41,3 +41,17 @@ flowchart LR
 - Review: `REVIEW round:N rubric:X maker:Y reviewer:Z verdict:PASS|FAIL`
 - Every PR has a Learnings field: `none` or a link.
 - `needs-john` gates anything public or paid. Only John removes it.
+
+## The hq CLI
+Rules that code can enforce live in [cli/hq.py](cli/hq.py), not in instructions. Rubric verdicts, REVIEW/SCORE/HANDOFF comments, PR and issue checks, labels and WIP limits, learnings and routing all go through it. CI runs the same commands.
+
+```bash
+pipx install git+https://github.com/<owner>/hq    # or: pip install -e . inside a clone
+hq --help
+hq route ui                          # who makes, who reviews, which rubric
+hq learn search stripe webhook       # before starting a task
+hq check pr --body-file pr.md        # before asking for review
+hq review --rubric ui --round 1 ...  # verdict computed from the rubric
+```
+
+Commands that read data (`learn`, `route`, `review`, `docs`, `check knowledge`) find the hq repo from the current directory or `$HQ_ROOT`. Tests: `pip install -e '.[test]' && pytest`.

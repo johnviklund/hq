@@ -1,3 +1,8 @@
+---
+criteria: {hierarchy: Visual hierarchy, layout: Layout and responsive, states: States, a11y: Accessibility, consistency: Consistency, copy: Copy in the UI, evidence: Evidence}
+pass: {min_all: 3, min: {evidence: 5, a11y: 4}}
+---
+<!-- Front matter is read by the hq CLI: `hq review` computes the verdict from it. Keep it in sync with the table. -->
 # UI rubric (1–5 per criterion)
 Use for anything with the `ui` label, together with [mvp.md](mvp.md) if it includes code. The reviewer checks the preview deploy themselves, not just the maker's screenshots.
 

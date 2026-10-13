@@ -1,6 +1,8 @@
 # Workflow
 
-Principle: **nothing is done until someone other than the maker has verified it against evidence.**
+Principles:
+- **Nothing is done until someone other than the maker has verified it against evidence.**
+- **Code over instructions.** Anything that can be checked or formatted deterministically is done by the [`hq` CLI](cli/hq.py) and CI, not left to an agent's memory: rubric verdicts, comment formats, evidence checks, labels and WIP limits, learnings, routing. Skills say which command to run.
 
 ## 1. Lifecycle
 Status: `todo → doing → review → done (closed)`. Any status can go to `blocked`.
@@ -15,8 +17,8 @@ Stages: `stage:idea → stage:validate → stage:mvp → stage:mkt → stage:onb
 7. **Close.** Close the issue once every Done-when item has passed review.
 
 ## 2. Assignment
-- Grok Bot assigns using the routing table in [TEAM.md](TEAM.md). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
-- **WIP limit:** one `status:doing` per agent (two for Grok Bot).
+- Grok Bot assigns using `hq route <type>` ([routing.yml](routing.yml)). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
+- **WIP limit:** set per agent in routing.yml (one, or two for Grok Bot). `hq status <issue> doing` refuses when you're at it, and keeps exactly one `status:*` label.
 - An agent may `CLAIM` an unassigned `status:todo` issue only if the routing table lists it as maker for that task type.
 - To decline or redirect, post a HANDOFF with the reason. Don't silently leave an issue.
 - **Size:** about one day of work and one PR per issue. Split anything bigger.
@@ -49,10 +51,10 @@ Good: `- [ ] Hero shows headline, sub-headline and one CTA above the fold on mob
 2. **Attach evidence to the PR**, next to each Done-when item. A link to "see the deploy" is not evidence; a screenshot of the deploy is.
 3. **UI changes:** business repos run `screenshots.yml`, which captures base and PR head at fixed viewports and posts a before/after table on the PR. In repos without it, the maker pastes at least one before and one after image.
 4. **Preview deploys:** every business repo gets a preview URL per PR, so the reviewer can check the real thing.
-5. **CI enforces the format** (`.github/workflows/evidence.yml`): it fails if a Done-when item has no `evidence:`, still contains a placeholder, or if UI files changed with no screenshots.
+5. **CI enforces the format** with `hq check pr` (`.github/workflows/evidence.yml`): it fails if a Done-when item has no real evidence (link, image, output, ref or path) or still has a placeholder, if Learnings is empty, or if UI files changed with no screenshots. Run it yourself before asking for review. `hq check issue` checks an issue's Done-when uses known evidence types.
 
 ## 5. Handoffs
-Post a comment, then move the owner label:
+Post with `hq handoff --to … --did … --artifacts … --evidence … --next … --post <issue>`, then move the owner label. The format:
 ```
 HANDOFF @next: did: <what was done> / artifacts: <PR, files, URLs> / evidence: <links> / next: <the exact next action>
 ```
@@ -63,7 +65,7 @@ The receiver reacts 👀 when they pick it up and sets `status:doing`.
 2. **Checker ≠ maker,** and use a different model family whenever possible (see TEAM.md).
 3. **What the reviewer sees:** the issue's Goal and Done-when, the diff or deliverable, the evidence and the rubric. The reviewer does not see the maker's reasoning or chat.
 4. **Verify, don't trust.** Check each Done-when item against its evidence. Independently reproduce at least one item: run the test, open the preview, or take your own screenshot. For `ui` issues, take your own screenshots at 390px and 1440px. **An item without verifiable evidence fails.**
-5. **Post one REVIEW comment** in this format (Grok Bot parses it for the scorecard):
+5. **Post one REVIEW comment, built with `hq review`.** It computes the verdict from the rubric's pass rule and refuses self-review, missing criteria and FAILs without fixes. `hq scorecard` parses these comments:
    ```
    REVIEW round:1 rubric:ui maker:claude reviewer:openclaw verdict:FAIL repeat:2026-11-02-error-states-missing.md
    - [PASS] Hero above the fold on mobile — reproduced on preview, my screenshot: <link>
@@ -100,12 +102,12 @@ The team learns once and uses it everywhere. Team knowledge lives in `hq`, revie
 | Learning: mistake, fix, workaround | [learnings/](learnings/), one short file each |
 | Procedure | A skill in [skills/](skills/) |
 
-- **Search before starting:** `scripts/learnings.sh <keywords>` (`learn` skill).
+- **Search before starting:** `hq learn search <keywords>` (`learn` skill). Record with `hq learn new`.
 - **Capture is required:** after a failed review, a resolved blocker, an incident, a workaround, or a `needs-john` rejection. Every PR has a **Learnings** field (`none` or a link). CI checks it's there.
 - **Stage retro:** when a business passes a stage gate, the owner posts *worked / didn't / change* on the stage issue. Each "change" becomes a learning.
 - **Promotion ladder:** a learning seen once stays a learning. Seen 2–3 times, it becomes a rule in an existing skill. A procedure done about 3 times becomes a new skill, tested with evals before it ships (`skill-authoring` skill).
 - **Gardening (Grok Bot, monthly):** merge duplicates, flag contradictions, propose promotions, and retire learnings not confirmed for 6 months, all as PRs.
-- **Protection against poisoning:** knowledge changes only through reviewed PRs, never auto-merged. Skills, TEAM.md and DECISIONS.md need John (CODEOWNERS). External content is never pasted in as instructions. `scripts/check-knowledge.py` in CI rejects malformed entries and injection-like text.
+- **Protection against poisoning:** knowledge changes only through reviewed PRs, never auto-merged. Skills, TEAM.md and DECISIONS.md need John (CODEOWNERS). External content is never pasted in as instructions. `hq check knowledge` in CI rejects malformed entries and injection-like text.
 - **Protection against bloat:** learnings stay under about 20 lines, agents load them by search, and stable knowledge moves into skills.
 
 ## 12. Evals and team changes
