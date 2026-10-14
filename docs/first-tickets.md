@@ -27,7 +27,7 @@ Open these in `hq`. Tickets 1–2 need `needs-john` because they create accounts
 - **Budget:** $0 / 1h. **Owner:** agent:codex. **Reviewer:** agent:claude.
 
 ## 4. `[idea] hq: fill in the Models table`
-- **Goal:** Record which model each harness runs (including where Fable and Astra run), plus the model family and cost tier.
+- **Goal:** Run the first evals for the probation models (Fable 5.1, Sol, Astra) in the seats routing.yml gives them, and fill in TEAM.md's "Strong at" and "Watch for" from the results.
 - **Done-when:**
   - [ ] Every TODO in the TEAM.md Models table that John or the agents can answer directly is filled — evidence: doc (PR diff)
   - [ ] Every maker/reviewer pair in the routing table uses two model families, or the exceptions are listed — evidence: doc

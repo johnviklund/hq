@@ -403,12 +403,22 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     routing = load_routing(root)
     agents = routing.get("agents") or {}
-    deny = [d.lower() for d in (routing.get("model_policy") or {}).get("deny") or []]
+    policy = routing.get("model_policy") or {}
+    deny = [d.lower() for d in policy.get("deny") or []]
+    build_only = [d.lower() for d in policy.get("build_only") or []]
     for key, a in agents.items():
-        for m in [a.get("model") or "", *(a.get("helpers") or [])]:
+        if a.get("family") == "human":
+            continue
+        for field in ("build", "plan_review"):
+            if not a.get(field):
+                errors.append(f"routing.yml {key}: missing {field} model")
+        for m in [a.get("build") or "", a.get("plan_review") or "", *(a.get("helpers") or [])]:
             hit = next((d for d in deny if d in m.lower()), None)
             if hit:
                 errors.append(f"routing.yml {key}: model '{m}' is denied by model_policy ('{hit}')")
+        hit = next((d for d in build_only if d in (a.get("plan_review") or "").lower()), None)
+        if hit:
+            errors.append(f"routing.yml {key}: '{a['plan_review']}' is build-only and can't plan or review")
     for key, t in (routing.get("task_types") or {}).items():
         maker, reviewer = t.get("maker"), t.get("reviewer")
         for role, who in (("maker", maker), ("reviewer", reviewer)):
@@ -427,7 +437,7 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
             if "TODO" in (fm, fr):
                 warnings.append(f"{key}: model family unknown for {maker} or {reviewer}")
             elif fm == fr:
-                warnings.append(f"{key}: maker {maker} and reviewer {reviewer} are both {fm} models")
+                errors.append(f"routing.yml {key}: maker {maker} and reviewer {reviewer} are both {fm}; review must cross model families")
     return errors, warnings
 
 
@@ -450,15 +460,17 @@ def routing_table(root: Path) -> str:
 
 def seats_table(root: Path) -> str:
     routing = load_routing(root)
-    rows = ["| Member | Model | Helper models | Family | Runs on | Pays from | WIP |", "|---|---|---|---|---|---|---|"]
+    rows = ["| Member | Builds with | Plans and reviews with | Helpers | Family | Runs on | Pays from | WIP |",
+            "|---|---|---|---|---|---|---|---|"]
     for a in routing["agents"].values():
         if a.get("family") == "human":
             continue
-        rows.append(f"| {a['name']} | {a.get('model', 'TODO')} | {', '.join(a.get('helpers') or []) or '—'} | "
-                    f"{a.get('family', 'TODO')} | {a.get('runs_on', 'TODO')} | {a.get('billing', 'TODO')} | {a.get('wip', 1)} |")
+        rows.append(f"| {a['name']} | {a.get('build', 'TODO')} | {a.get('plan_review', 'TODO')} | "
+                    f"{', '.join(a.get('helpers') or []) or '—'} | {a.get('family', 'TODO')} | "
+                    f"{a.get('runs_on', 'TODO')} | {a.get('billing', 'TODO')} | {a.get('wip', 1)} |")
     jev = routing.get("jev")
     if jev:
-        rows.append(f"| `hq` CLI | Jev (`{jev['model']}`) | — | typesafe | CI and every machine | TypeSafe API | — |")
+        rows.append(f"| `hq` CLI | — | Jev (`{jev['model']}`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |")
     return "\n".join(rows)
 
 
