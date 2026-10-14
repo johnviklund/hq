@@ -27,16 +27,21 @@ Which model each member runs, where it runs and what pays for it. The source of 
 | Member | Model | Helper models | Family | Runs on | Pays from | WIP |
 |---|---|---|---|---|---|---|
 | Claude Code | Opus 5.5 | Haiku 5.5 | anthropic | Any of John's machines | Claude Max (subscription) | 1 |
-| Codex | Sol | — | openai | Any of John's machines | ChatGPT Pro (subscription) | 1 |
+| Codex | Sol (gpt-5.6-sol) | — | openai | Any of John's machines | ChatGPT Pro (subscription) | 1 |
 | Grok Bot | Grok (picks per task) | — | xai | xAI-hosted cloud VM | xAI | 2 |
 | Hermes Agent | Sonnet 5.5 | Haiku 5.5 | anthropic | Dedicated laptop | Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro | 1 |
-| OpenClaw | Astra | — | openai | Dedicated laptop | ChatGPT Pro (subscription) | 1 |
+| OpenClaw | Astra (gpt-6-astra) | — | openai | Dedicated laptop | ChatGPT Pro (subscription | 1 |
 | `hq` CLI | Jev (`jev-1.13.0`) | — | typesafe | CI and every machine | TypeSafe API | — |
 <!-- seats:end -->
 
 **Usage limits are shared.** Every Claude Code session draws from the one Claude Max pool (5-hour window plus a weekly cap), on whichever machine it runs. Codex and OpenClaw share the ChatGPT Pro pool. The WIP limits keep that in check; don't run a second session of the same member on a second machine.
 
-**Hermes pays with an API key, not the Claude login.** Anthropic's terms limit subscription logins to Anthropic's own apps, so Hermes uses an Anthropic API key funded by the API credits included in Max. If those run out or don't apply, Hermes moves to ChatGPT Pro. That makes Hermes an OpenAI model, so run `hq check routing` and move any review pair it flags.
+**Claude models outside Claude Code.** Two ways to pay, with different trade-offs:
+
+- *Through the Max subscription:* OpenClaw documents reusing the Claude CLI (`claude -p`) as a sanctioned path. It costs nothing extra but draws from the same pool as Claude Code.
+- *Through an API key:* uses the API credits included in Max, a separate budget that doesn't slow Claude Code down.
+
+Hermes uses an API key until we confirm Hermes supports the Claude CLI path the way OpenClaw does. If Hermes moves to ChatGPT Pro instead, it becomes an OpenAI model: run `hq check routing` and move any review pair it flags.
 
 **Jev is not a member.** It answers narrow typed questions inside `hq` (for example `hq route --suggest`). It never makes or reviews work and never sees `hq-evals-private`.
 
@@ -49,8 +54,8 @@ Which model each member runs, where it runs and what pays for it. The source of 
 | Opus 5.5 | `claude-opus-5-5` | Anthropic | Claude Code | member | Design and coding | TODO | Claude Max | — |
 | Sonnet 5.5 | `claude-sonnet-5-5` | Anthropic | Hermes Agent | member | Knowledge writing: wiki, docs, copy | TODO | API credits | — |
 | Haiku 5.5 | `claude-haiku-5-5` | Anthropic | Helper for Claude Code and Hermes | member | Cheap small tasks: scans, summaries, small edits | Not for judgment calls | Low | — |
-| Sol | TODO | OpenAI | Codex | probation | TODO (eval: Astra vs Sol in Codex) | TODO | ChatGPT Pro | — |
-| Astra | TODO | OpenAI | OpenClaw | probation | TODO | TODO | ChatGPT Pro | — |
+| Sol (GPT-5.6) | `gpt-5.6-sol` | OpenAI | Codex | probation | TODO (eval: Astra vs Sol in Codex) | Older line than Astra | ChatGPT Pro | — |
+| Astra (GPT-6) | `gpt-6-astra` | OpenAI | OpenClaw | probation | TODO | Defaults to medium reasoning effort in OpenClaw | ChatGPT Pro | — |
 | Grok | picks per task | xAI | Grok Bot | member | Real-time web and X signal | Model changes without notice | xAI | — |
 | Jev 1.13 | `jev-1.13.0` | TypeSafe | `hq` CLI | member | Typed decisions with calibrated confidence: routing, triage, duplicate checks | Text only, 64k tokens; literal reading; option order (asked both ways) | ~$0.04 per million tokens | — |
 | Fable 5.1 | `claude-fable-5-1` | Anthropic | — | candidate | TODO | Max includes it at 50% of weekly limits | Claude Max | — |
