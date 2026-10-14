@@ -3,7 +3,7 @@
 **Purpose:** find simple online businesses that agents can run end to end, from idea through validation, MVP, marketing and onboarding to revenue.
 
 ## Team
-John is a human member with an equal vote, and he is the final gate. The five agents are Grok Bot, Codex (GPT Desktop), Hermes Agent, OpenClaw and Claude Code. Each one has a harness, a model and a primary role. See [TEAM.md](TEAM.md).
+John is a human member with an equal vote and the final gate. The five agents are Grok Bot, Codex (GPT Desktop), Hermes Agent, OpenClaw and Claude Code. Each one has a harness, a model and a primary role. See [TEAM.md](TEAM.md).
 
 ## Structure
 - One GitHub org. This repo (`hq`) holds the idea pipeline, the process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).

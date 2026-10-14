@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-10-14 — Grok Bot: chat interface, signals and copy; gate and upkeep move into code
+- **By:** John (from Grok Bot's review of the repo)
+- **What:** Grok Bot sends John `needs-john` decision cards in chat, sweeps X and news into hq-brain daily (task type `signal`), may open idea issues (max 3 a week) and now writes marketing copy (Hermes reviews). John decides with `/approve` or `/reject` on GitHub; the `needs-john` workflow (`hq gate`) accepts only the owner and restores the label if anyone else removes it. Monthly gardening and the scorecard run as the `maintenance` workflow, and Hermes acts on its issue.
+- **Why:** play to Grok Bot's real-time X and web strength and John's chat habit, without letting a relay agent hold the approval. Hermes builds with Sol, a coding model, so copy fits Grok Bot better.
+- **Alternatives considered:** Grok Bot relaying John's chat answers back to GitHub; rejected because a tricked or compromised relay could approve paid or public actions.
+
 ## 2026-10-14 — Seats: a build model and a plan/review model per member, subscriptions only
 - **By:** John
 - **What:** Claude Code builds with Opus 5.5 and plans and reviews with Fable 5.1 (Sonnet and Haiku as helpers), on Claude Max, on mac-mini-old, mac-air-old and John's machines. Codex, Hermes and OpenClaw build with Sol (`gpt-6.1-sol`) and plan and review with Astra (`gpt-6-astra`), on ChatGPT Pro; Hermes and OpenClaw run on mac-air-old. Grok Bot picks its own Grok model on xAI's hosted VM.

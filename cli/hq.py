@@ -3,7 +3,7 @@
 
 Anything that can be checked or formatted by code is done here instead of in skill prose:
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
-routing, labels, WIP limits and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
+routing, labels, WIP limits, the needs-john gate and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
 Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
@@ -753,6 +753,56 @@ def search_index(db: Path, query: str, kinds: list[str] | None = None, limit: in
     return [{"path": p, "kind": k, "title": t, "snippet": " ".join(sn.split())} for p, k, t, sn in rows]
 
 
+# ---------------------------------------------------------------- needs-john gate
+
+GATE_LABEL = "needs-john"
+GATE_CMD_RE = re.compile(r"^/(approve|reject)\b[ \t]*(.*)", re.IGNORECASE)
+WORKFLOW_BOTS = {"github-actions[bot]"}
+
+
+def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str = "", label: str = "") -> dict:
+    """Decide what the needs-john workflow does. Only the owner approves, rejects or removes the label.
+
+    event: "comment" (a new issue/PR comment) or "unlabeled" (a label was removed).
+    Returns {"action", "add", "remove", "reply"}; action is approve, reject, refuse, restore or none.
+    """
+    none = {"action": "none", "add": [], "remove": [], "reply": None}
+    is_owner = actor.lower() == owner.lower()
+    if event == "unlabeled":
+        if label != GATE_LABEL or is_owner or actor in WORKFLOW_BOTS:
+            return none
+        return {"action": "restore", "add": [GATE_LABEL], "remove": [],
+                "reply": f"@{actor} removed `{GATE_LABEL}`. Only @{owner} can do that, so it's back. "
+                         f"@{owner}: comment `/approve` or `/reject <reason>`."}
+    if event != "comment":
+        raise HqError(f"unknown gate event '{event}'")
+    m = GATE_CMD_RE.match(body.strip())
+    if not m:
+        return none
+    cmd, reason = m.group(1).lower(), m.group(2).strip()
+    if not is_owner:
+        return {"action": "refuse", "add": [], "remove": [],
+                "reply": f"Only @{owner} can `/{cmd}`. Nothing changed."}
+    if GATE_LABEL not in labels:
+        return {**none, "reply": f"There's no `{GATE_LABEL}` label here, so there's nothing to {cmd}."}
+    if cmd == "approve":
+        return {"action": "approve", "add": [], "remove": [GATE_LABEL],
+                "reply": f"Approved by @{owner}" + (f": {reason}" if reason else "") + ". The gated action may run now."}
+    return {"action": "reject", "add": ["status:blocked"], "remove": [],
+            "reply": f"Rejected by @{owner}" + (f": {reason}" if reason else "") + ". `needs-john` stays, so the "
+                     "action can't run. Revise it and ask again, and record a learning (WORKFLOW.md §11)."}
+
+
+def apply_gate(repo: str, number: int, result: dict) -> None:
+    base = f"repos/{repo}/issues/{number}"
+    for name in result["add"]:
+        gh("api", f"{base}/labels", "-f", f"labels[]={name}")
+    for name in result["remove"]:
+        gh("api", "-X", "DELETE", f"{base}/labels/{quote(name, safe='')}")
+    if result["reply"]:
+        gh("api", f"{base}/comments", "-f", f"body={result['reply']}")
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_route(a):
@@ -1020,6 +1070,17 @@ def cmd_learn(a):
 
 # ---------------------------------------------------------------- CLI
 
+def cmd_gate(a):
+    labels = [l for l in (a.labels or "").split(",") if l]
+    body = read_text_arg(a.body_file) if a.event == "comment" else ""
+    result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "")
+    print(json.dumps(result, indent=2))
+    if a.apply and (result["action"] != "none" or result["reply"]):
+        if not (a.repo and a.number):
+            raise HqError("--apply needs --repo and --number")
+        apply_gate(a.repo, a.number, result)
+
+
 def cmd_brain(a):
     try:
         root = find_root(a.root)
@@ -1163,6 +1224,18 @@ def build_parser() -> argparse.ArgumentParser:
     lp.add_argument("--stale-days", type=int, default=180)
     lsub.add_parser("check")
     sp.set_defaults(fn=cmd_learn)
+    sp = sub.add_parser("gate", help="needs-john gate: decide (and apply) /approve, /reject and label removals")
+    sp.add_argument("--event", required=True, choices=["comment", "unlabeled"])
+    sp.add_argument("--actor", required=True, help="GitHub login that commented or removed the label")
+    sp.add_argument("--owner", required=True, help="the only login allowed to approve (John)")
+    sp.add_argument("--labels", help="comma-separated labels currently on the issue or PR")
+    sp.add_argument("--label", help="the label that was removed (unlabeled)")
+    sp.add_argument("--body-file", default="-", help="comment body file, or - for stdin (comment)")
+    sp.add_argument("--repo", help="owner/repo (--apply)")
+    sp.add_argument("--number", type=int, help="issue or PR number (--apply)")
+    sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh")
+    sp.set_defaults(fn=cmd_gate)
+
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
     sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN or ../hq-brain)")
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)

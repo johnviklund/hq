@@ -13,10 +13,10 @@ All agents share the same **baseline skills** ([skills/baseline](skills/baseline
 | Member | Harness / trigger | Primary role | Review role | Skill packs | Tool and credential scope |
 |---|---|---|---|---|---|
 | **John** (human) | GitHub notifications, `needs-john` | Final gate: picks ideas, approves public or paid actions | Anything, at will | — | Owns all accounts, billing, domains |
-| **Grok Bot** | GitHub routines (scheduled or event-driven) | Research & coordination | Marketing copy (claims, market fit) | baseline, research | Web and X search, GitHub triage (labels, assignment). No deploy credentials, no sending. |
+| **Grok Bot** | Schedules; PR opened, pushed, merged and commented. Also John's chat interface. | Research, X and news signals, coordination, marketing copy | Outreach (claims, market fit) | baseline, research, growth | Web and X search, GitHub triage (labels, assignment), messages to John. No deploy credentials, no sending to customers. |
 | **Claude Code** | `@claude` via `claude-code-action`, CLI | Product & design: UI, frontend, landing pages | Engineering (code review) | baseline, design | Repo write, browser and screenshots, preview deploys (read) |
 | **Codex** | `@codex` in an issue or PR | Engineering & cloud: backend, data, payments, infra | Ops and onboarding flows | baseline, engineering | Repo write, CI, deploy-scoped cloud credentials, payments in test mode |
-| **Hermes Agent** | Webhook → agent, acts via `gh` | Growth & marketing: copy, SEO, outreach, launch | Research | baseline, growth | Analytics (read). Email and social **drafts only**; sending needs `needs-john`. |
+| **Hermes Agent** | Webhook → agent, acts via `gh` | Growth: outreach, SEO, launch. Wiki curator; YouTube and paper signals; monthly gardening | Research, signals, copy | baseline, growth | Analytics (read). Email and social **drafts only**; sending needs `needs-john`. |
 | **OpenClaw** | Webhook → agent, acts via `gh` | Ops & QA: deploys, monitoring, onboarding flows | Visual QA (UI review) | baseline, ops-qa, design (review only) | Browser, monitoring, deploy logs (read), uptime alerts |
 
 ## Seats
@@ -30,7 +30,7 @@ Which models each member runs, where it runs and what pays for it. Members build
 | Codex | Sol (gpt-6.1-sol) | Astra (gpt-6-astra) | — | openai | Any of John's machines | ChatGPT Pro | 1 |
 | Hermes Agent | Sol (gpt-6.1-sol) | Astra (gpt-6-astra) | — | openai | mac-air-old | ChatGPT Pro | 1 |
 | OpenClaw | Sol (gpt-6.1-sol) | Astra (gpt-6-astra) | — | openai | mac-air-old | ChatGPT Pro | 1 |
-| Grok Bot | Grok (picks per task) | Grok (picks per task) | — | xai | xAI-hosted cloud VM | xAI | 2 |
+| Grok Bot | Grok (picks per task) | Grok (picks per task) | — | xai | xAI-hosted cloud VM | xAI | 3 |
 | `hq` CLI | — | Jev (`jev-1.13.0`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |
 <!-- seats:end -->
 
@@ -71,12 +71,13 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 | Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |
 |---|---|---|---|---|---|
 | Idea scoring | `idea` | — | Panel of 3, 2+ model families | [idea](rubrics/idea.md) | doc |
+| X and news signals into hq-brain raw/ | `signal` | Grok Bot | Hermes Agent | — | url |
 | Market research | `research` | Grok Bot | Hermes Agent | [research](rubrics/research.md) | doc |
 | UI, frontend, landing page | `ui` | Claude Code | OpenClaw | [ui](rubrics/ui.md) + [mvp](rubrics/mvp.md) | screenshot, url |
 | Backend, API, data | `backend` | Codex | Claude Code | [mvp](rubrics/mvp.md) | test |
 | Cloud, infra, deploy | `infra` | Codex | Claude Code | [mvp](rubrics/mvp.md) | output, url |
 | Payments, analytics | `payments` | Codex | Claude Code | [mvp](rubrics/mvp.md) | test, metric |
-| Marketing copy | `copy` | Hermes Agent | Grok Bot | [marketing-copy](rubrics/marketing-copy.md) | screenshot |
+| Marketing copy | `copy` | Grok Bot | Hermes Agent | [marketing-copy](rubrics/marketing-copy.md) | screenshot |
 | Outreach, email (sending needs needs-john) | `outreach` | Hermes Agent | Grok Bot | [marketing-copy](rubrics/marketing-copy.md) | doc |
 | Onboarding flow | `onboarding` | OpenClaw | Claude Code | [onboarding](rubrics/onboarding.md) | screenshot, recording |
 | Monitoring, QA | `qa` | OpenClaw | Claude Code | [mvp](rubrics/mvp.md) | output |
@@ -92,7 +93,8 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 - Every change to this file needs John's approval (CODEOWNERS) and an entry in [DECISIONS.md](DECISIONS.md).
 
 ## Rules
-- Each member has an `agent:<name>` label and their own GitHub account.
+- Each member has an `agent:<name>` label and their own GitHub account. Agents on John's machines log in to `gh` as themselves, never as John.
+- Grok Bots are cheap to spin up (each with its own VM, skills and tools). Another one joins the team only like any member: its own account and label, an entry here, and the eval ladder.
 - The maker never reviews their own work.
 - An agent never removes `needs-john`.
 - Credentials follow the scope column. An agent asks for a handoff instead of borrowing another agent's access.
