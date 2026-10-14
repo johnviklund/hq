@@ -30,7 +30,8 @@ jobs:
       - name: Link check
         uses: lycheeverse/lychee-action@v2
         with:
-          args: --no-progress "**/*.md"
+          # Private team repos return 404 to an anonymous checker.
+          args: --no-progress --exclude "^https://github.com/johnviklund/hq-" "**/*.md"
           fail: true
   tests:
     runs-on: ubuntu-latest
