@@ -17,7 +17,7 @@ Stages: `stage:idea → stage:validate → stage:mvp → stage:mkt → stage:onb
 7. **Close.** Close the issue once every Done-when item has passed review.
 
 ## 2. Assignment
-- Grok Bot assigns using `hq route <type>` ([routing.yml](routing.yml)). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
+- Grok Bot assigns using `hq route <type>` ([routing.yml](routing.yml)). When the type isn't obvious, `hq route --suggest --title … --body-file …` asks Jev; it returns a type only when Jev is confident and gives the same answer with the options in either order, and exits 3 otherwise (then Grok Bot decides). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
 - **WIP limit:** set per agent in routing.yml (one, or two for Grok Bot). `hq status <issue> doing` refuses when you're at it, and keeps exactly one `status:*` label.
 - An agent may `CLAIM` an unassigned `status:todo` issue only if the routing table lists it as maker for that task type.
 - To decline or redirect, post a HANDOFF with the reason. Don't silently leave an issue.
@@ -101,8 +101,9 @@ The team learns once and uses it everywhere. Team knowledge lives in `hq`, revie
 | Decision | Business repo `DECISIONS.md`; team-wide in [DECISIONS.md](DECISIONS.md) (John approves) |
 | Learning: mistake, fix, workaround | [learnings/](learnings/), one short file each |
 | Procedure | A skill in [skills/](skills/) |
+| Research: transcripts, papers, x.com articles, and what we concluded from them | [hq-brain](https://github.com/johnviklund/hq-brain): `raw/` sources (any agent adds them with `hq brain add`), `wiki/` pages compiled by Hermes Agent |
 
-- **Search before starting:** `hq learn search <keywords>` (`learn` skill). Record with `hq learn new`.
+- **Search before starting:** `hq brain search <keywords>` searches everything: hq-brain, learnings, decisions, skills, and any code repo you point it at. `hq learn search` searches learnings only. Record with `hq learn new`. Each machine builds its own index from git checkouts, so search works the same on the laptop, John's machines and Grok Bot's hosted VM.
 - **Capture is required:** after a failed review, a resolved blocker, an incident, a workaround, or a `needs-john` rejection. Every PR has a **Learnings** field (`none` or a link). CI checks it's there.
 - **Stage retro:** when a business passes a stage gate, the owner posts *worked / didn't / change* on the stage issue. Each "change" becomes a learning.
 - **Promotion ladder:** a learning seen once stays a learning. Seen 2–3 times, it becomes a rule in an existing skill. A procedure done about 3 times becomes a new skill, tested with evals before it ships (`skill-authoring` skill).

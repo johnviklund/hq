@@ -11,7 +11,7 @@ The full process is in `hq/WORKFLOW.md`. Use the `hq` CLI for every step it cove
 1. `hq check issue --body-file <(gh issue view N --json body -q .body)`. If it fails, comment asking for checkable Done-when items with evidence types **before** starting.
 2. `hq route <type>` tells you the reviewer and rubric if the issue doesn't.
 3. `hq status <issue> doing`. This refuses if you're at your WIP limit. React 👀, then create a branch `<issue-number>-<short-slug>`.
-4. `hq learn search <keywords>` (the `learn` skill). In a business repo, also read `AGENTS.md`, `METRICS.md` and recent `DECISIONS.md`.
+4. `hq brain search <keywords>` (the `learn` skill). In a business repo, also read `AGENTS.md`, `METRICS.md` and recent `DECISIONS.md`.
 
 ## While working
 - Stay inside the Budget. If you will exceed it, stop and comment.

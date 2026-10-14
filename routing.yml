@@ -3,22 +3,40 @@
 # `hq check routing` validates it; `hq route <type>` looks a type up.
 
 agents:
-  claude:   {name: Claude Code, family: anthropic, wip: 1}
-  codex:    {name: Codex, family: openai, wip: 1}
-  grok-bot: {name: Grok Bot, family: xai, wip: 2}
-  hermes:   {name: Hermes Agent, family: TODO, wip: 1}
-  openclaw: {name: OpenClaw, family: TODO, wip: 1}
-  john:     {name: John, family: human, wip: 99}
+  # model: what the harness runs (pin exact IDs in TEAM.md's Models table once known).
+  # billing: which plan or key pays. runs_on: where the harness lives.
+  claude:
+    {name: Claude Code, family: anthropic, wip: 1, model: Opus 5.5, helpers: [Haiku 5.5],
+     runs_on: Any of John's machines, billing: Claude Max (subscription)}
+  codex:
+    {name: Codex, family: openai, wip: 1, model: Sol,
+     runs_on: Any of John's machines, billing: ChatGPT Pro (subscription)}
+  grok-bot:
+    {name: Grok Bot, family: xai, wip: 2, model: Grok (picks per task),
+     runs_on: xAI-hosted cloud VM, billing: xAI}
+  hermes:
+    {name: Hermes Agent, family: anthropic, wip: 1, model: Sonnet 5.5, helpers: [Haiku 5.5],
+     runs_on: Dedicated laptop, billing: "Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro"}
+  openclaw:
+    {name: OpenClaw, family: openai, wip: 1, model: Astra,
+     runs_on: Dedicated laptop, billing: ChatGPT Pro (subscription)}
+  john: {name: John, family: human, wip: 99}
+
+# Jev (TypeSafe) makes narrow typed decisions inside `hq` (e.g. `hq route --suggest`).
+# Key: $TYPESAFE_API_KEY. Never send it anything from hq-evals-private.
+jev:
+  model: jev-1.13.0
+  act_above: 0.7   # confidence needed to act without asking
 
 task_types:
   idea:         {label: Idea scoring, maker: null, reviewer: panel, rubrics: [idea], evidence: [doc]}
   research:     {label: Market research, maker: grok-bot, reviewer: hermes, rubrics: [research], evidence: [doc]}
   ui:           {label: "UI, frontend, landing page", maker: claude, reviewer: openclaw, rubrics: [ui, mvp], evidence: [screenshot, url]}
   backend:      {label: "Backend, API, data", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test]}
-  infra:        {label: "Cloud, infra, deploy", maker: codex, reviewer: openclaw, rubrics: [mvp], evidence: [output, url]}
+  infra:        {label: "Cloud, infra, deploy", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [output, url]}
   payments:     {label: "Payments, analytics", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test, metric]}
   copy:         {label: Marketing copy, maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [screenshot]}
   outreach:     {label: "Outreach, email (sending needs needs-john)", maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [doc]}
-  onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: codex, rubrics: [onboarding], evidence: [screenshot, recording]}
-  qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: codex, rubrics: [mvp], evidence: [output]}
+  onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: hermes, rubrics: [onboarding], evidence: [screenshot, recording]}
+  qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: claude, rubrics: [mvp], evidence: [output]}
   report:       {label: Weekly portfolio report, maker: grok-bot, reviewer: john, rubrics: [], evidence: [metric]}

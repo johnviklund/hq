@@ -8,7 +8,7 @@ description: Using and growing the team's shared memory with `hq learn` — sear
 What one agent learns has to reach all the others. Your harness's own memory doesn't do that. **`hq/learnings`, `DECISIONS.md` and skills do.**
 
 ## Before a task
-`hq learn search <2–3 keywords>` (stack, tool, area). Read the hits. A `promoted` one points to the skill that now covers it. In a business repo, also read "Known pitfalls" in `AGENTS.md`.
+`hq brain search <2–3 keywords>` (stack, tool, area) searches research, learnings, decisions and skills at once; `hq learn search` searches learnings only. Read the hits. A `promoted` one points to the skill that now covers it. In a business repo, also read "Known pitfalls" in `AGENTS.md`.
 
 ## After a task: record a learning when
 your work failed a review, you resolved a blocker, you found a workaround for a tool or platform quirk, an incident happened, or John rejected a `needs-john` item.

@@ -49,9 +49,12 @@ Rules that code can enforce live in [cli/hq.py](cli/hq.py), not in instructions.
 pipx install git+https://github.com/<owner>/hq    # or: pip install -e . inside a clone
 hq --help
 hq route ui                          # who makes, who reviews, which rubric
-hq learn search stripe webhook       # before starting a task
+hq brain search stripe webhook       # before starting a task: research, learnings, decisions, code
+hq route --suggest --title "…" --body-file issue.md   # Jev suggests the task type
 hq check pr --body-file pr.md        # before asking for review
 hq review --rubric ui --round 1 ...  # verdict computed from the rubric
 ```
 
 Commands that read data (`learn`, `route`, `review`, `docs`, `check knowledge`) find the hq repo from the current directory or `$HQ_ROOT`. Tests: `pip install -e '.[test]' && pytest`.
+
+`hq route --suggest` needs `TYPESAFE_API_KEY` in the environment (a repo secret in CI). `hq brain` needs a checkout of [hq-brain](https://github.com/johnviklund/hq-brain) next to this repo, or `$HQ_BRAIN`.
