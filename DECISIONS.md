@@ -2,14 +2,11 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
-## 2026-10-14 — OpenAI models: GPT-6.x only
+## 2026-10-14 — Seats: a build model and a plan/review model per member, subscriptions only
 - **By:** John
-- **What:** no agent runs a GPT-5.x model (Sol, Terra, Luna, 5.5). Enforced by `model_policy` in routing.yml.
-
-## 2026-10-14 — Seats: models, machines and billing per member
-- **By:** John
-- **What:** Claude Code runs Opus 5.5 (Haiku 5.5 helpers) on Claude Max. Codex and OpenClaw run Astra (`gpt-6-astra`) on ChatGPT Pro. Hermes Agent runs Sonnet 5.5 on an Anthropic API key and curates the wiki. Grok Bot picks its own Grok model on xAI's hosted VM. Hermes and OpenClaw share a dedicated laptop.
-- **Why:** two $100-tier subscriptions cover the heavy work; maker and reviewer stay in different model families (`hq check routing`). Onboarding is now reviewed by Hermes, and infra and QA by Claude Code, because Codex and OpenClaw are both OpenAI.
+- **What:** Claude Code builds with Opus 5.5 and plans and reviews with Fable 5.1 (Sonnet and Haiku as helpers), on Claude Max, on mac-mini-old, mac-air-old and John's machines. Codex, Hermes and OpenClaw build with Sol (`gpt-6.1-sol`) and plan and review with Astra (`gpt-6-astra`), on ChatGPT Pro; Hermes and OpenClaw run on mac-air-old. Grok Bot picks its own Grok model on xAI's hosted VM.
+- **Rules (enforced by `hq check routing`):** OpenAI models are GPT-6.x only; Sol never plans or reviews; maker and reviewer are always different model families.
+- **Why:** no API billing (too expensive), so Anthropic models run only inside Claude Code. Sol is a strong, cheap builder but not a planner or reviewer; Fable and Astra are. With three OpenAI members, Claude Code reviews all their code (onboarding, infra, QA, backend, payments), and OpenClaw reviews Claude's UI.
 - **See:** TEAM.md "Seats", [routing.yml](routing.yml)
 
 ## 2026-10-14 — Jev makes narrow typed decisions inside hq, never work or reviews
@@ -19,7 +16,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-10-14 — The hq brain is git plus a local search index, not a server
 - **By:** John
 - **Why:** Grok Bot runs on an xAI-hosted VM that can't join Tailscale, and a laptop-only brain disappears when the laptop is off. Git is the source of truth everyone can reach; each machine builds its own SQLite index. Sources follow the LLM-wiki pattern: immutable raw text, a curated wiki, an index and a log.
-- **Alternatives considered:** brain hosted on the dedicated laptop behind Tailscale; may return later as an optional semantic-search server.
+- **Alternatives considered:** brain hosted on mac-air-old behind Tailscale; may return later as an optional semantic-search server.
 - **See:** [hq-brain](https://github.com/johnviklund/hq-brain)
 
 ## 2026-10-13 — New models and members join only through evals

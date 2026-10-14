@@ -103,7 +103,7 @@ The team learns once and uses it everywhere. Team knowledge lives in `hq`, revie
 | Procedure | A skill in [skills/](skills/) |
 | Research: transcripts, papers, x.com articles, and what we concluded from them | [hq-brain](https://github.com/johnviklund/hq-brain): `raw/` sources (any agent adds them with `hq brain add`), `wiki/` pages compiled by Hermes Agent |
 
-- **Search before starting:** `hq brain search <keywords>` searches everything: hq-brain, learnings, decisions, skills, and any code repo you point it at. `hq learn search` searches learnings only. Record with `hq learn new`. Each machine builds its own index from git checkouts, so search works the same on the laptop, John's machines and Grok Bot's hosted VM.
+- **Search before starting:** `hq brain search <keywords>` searches everything: hq-brain, learnings, decisions, skills, and any code repo you point it at. `hq learn search` searches learnings only. Record with `hq learn new`. Each machine builds its own index from git checkouts, so search works the same on mac-mini-old, mac-air-old, John's machines and Grok Bot's hosted VM.
 - **Capture is required:** after a failed review, a resolved blocker, an incident, a workaround, or a `needs-john` rejection. Every PR has a **Learnings** field (`none` or a link). CI checks it's there.
 - **Stage retro:** when a business passes a stage gate, the owner posts *worked / didn't / change* on the stage issue. Each "change" becomes a learning.
 - **Promotion ladder:** a learning seen once stays a learning. Seen 2–3 times, it becomes a rule in an existing skill. A procedure done about 3 times becomes a new skill, tested with evals before it ships (`skill-authoring` skill).

@@ -292,7 +292,7 @@ def test_parse_ref():
 
 def test_seats_table_lists_models_and_billing(root):
     table = hq.seats_table(root)
-    assert "| Claude Code | Opus 5.5 | Haiku 5.5 | anthropic |" in table
+    assert "| Claude Code | Opus 5.5 | Fable 5.1 |" in table
     assert "| John |" not in table and "jev-1.13.0" in table
 
 
@@ -364,8 +364,21 @@ def test_brain_search_covers_raw_and_learnings(root, brain):
     assert hq.search_index(db, "zzz OR churn's (") == []  # punctuation never breaks the query
 
 
-def test_model_policy_denies_gpt5(root):
+def test_model_policy(root):
     path = root / "routing.yml"
-    path.write_text(path.read_text().replace("model: Astra (gpt-6-astra)", "model: Sol (gpt-5.6-sol)", 1))
+    text = path.read_text()
+    text = text.replace("build: Sol (gpt-6.1-sol)", "build: Sol (gpt-5.6-sol)", 1)  # codex
+    text = text.replace("plan_review: Astra (gpt-6-astra)", "plan_review: Sol (gpt-6.1-sol)", 1)  # codex
+    path.write_text(text)
     errors, _ = hq.check_routing(root)
-    assert errors == ["routing.yml codex: model 'Sol (gpt-5.6-sol)' is denied by model_policy ('gpt-5')"]
+    assert errors == [
+        "routing.yml codex: model 'Sol (gpt-5.6-sol)' is denied by model_policy ('gpt-5')",
+        "routing.yml codex: 'Sol (gpt-6.1-sol)' is build-only and can't plan or review",
+    ]
+
+
+def test_review_must_cross_families(root):
+    path = root / "routing.yml"
+    path.write_text(path.read_text().replace("maker: codex, reviewer: claude", "maker: codex, reviewer: openclaw", 1))
+    errors, _ = hq.check_routing(root)
+    assert any("both openai; review must cross model families" in e for e in errors)
