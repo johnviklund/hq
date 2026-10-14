@@ -362,3 +362,10 @@ def test_brain_search_covers_raw_and_learnings(root, brain):
     assert [h["kind"] for h in hq.search_index(db, "pricing churn")] == ["raw"]
     assert hq.search_index(db, "churn", kinds=["learning"]) == []
     assert hq.search_index(db, "zzz OR churn's (") == []  # punctuation never breaks the query
+
+
+def test_model_policy_denies_gpt5(root):
+    path = root / "routing.yml"
+    path.write_text(path.read_text().replace("model: Astra (gpt-6-astra)", "model: Sol (gpt-5.6-sol)", 1))
+    errors, _ = hq.check_routing(root)
+    assert errors == ["routing.yml codex: model 'Sol (gpt-5.6-sol)' is denied by model_policy ('gpt-5')"]

@@ -9,18 +9,22 @@ agents:
     {name: Claude Code, family: anthropic, wip: 1, model: Opus 5.5, helpers: [Haiku 5.5],
      runs_on: Any of John's machines, billing: Claude Max (subscription)}
   codex:
-    {name: Codex, family: openai, wip: 1, model: Sol (gpt-5.6-sol),
+    {name: Codex, family: openai, wip: 1, model: Astra (gpt-6-astra),
      runs_on: Any of John's machines, billing: ChatGPT Pro (subscription)}
   grok-bot:
     {name: Grok Bot, family: xai, wip: 2, model: Grok (picks per task),
      runs_on: xAI-hosted cloud VM, billing: xAI}
   hermes:
     {name: Hermes Agent, family: anthropic, wip: 1, model: Sonnet 5.5, helpers: [Haiku 5.5],
-     runs_on: Dedicated laptop, billing: "Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro"}
+     runs_on: Dedicated laptop, billing: "Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro with Astra"}
   openclaw:
     {name: OpenClaw, family: openai, wip: 1, model: Astra (gpt-6-astra),
      runs_on: Dedicated laptop, billing: ChatGPT Pro (subscription, ChatGPT OAuth)}
   john: {name: John, family: human, wip: 99}
+
+# Models no agent may run. `hq check routing` fails if a model or helper matches (case-insensitive).
+model_policy:
+  deny: [gpt-5]   # OpenAI: GPT-6.x only (DECISIONS.md 2026-10-14)
 
 # Jev (TypeSafe) makes narrow typed decisions inside `hq` (e.g. `hq route --suggest`).
 # Key: $TYPESAFE_API_KEY. Never send it anything from hq-evals-private.

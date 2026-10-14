@@ -27,9 +27,9 @@ Which model each member runs, where it runs and what pays for it. The source of 
 | Member | Model | Helper models | Family | Runs on | Pays from | WIP |
 |---|---|---|---|---|---|---|
 | Claude Code | Opus 5.5 | Haiku 5.5 | anthropic | Any of John's machines | Claude Max (subscription) | 1 |
-| Codex | Sol (gpt-5.6-sol) | — | openai | Any of John's machines | ChatGPT Pro (subscription) | 1 |
+| Codex | Astra (gpt-6-astra) | — | openai | Any of John's machines | ChatGPT Pro (subscription) | 1 |
 | Grok Bot | Grok (picks per task) | — | xai | xAI-hosted cloud VM | xAI | 2 |
-| Hermes Agent | Sonnet 5.5 | Haiku 5.5 | anthropic | Dedicated laptop | Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro | 1 |
+| Hermes Agent | Sonnet 5.5 | Haiku 5.5 | anthropic | Dedicated laptop | Anthropic API key (Max's monthly API credits); fallback: ChatGPT Pro with Astra | 1 |
 | OpenClaw | Astra (gpt-6-astra) | — | openai | Dedicated laptop | ChatGPT Pro (subscription | 1 |
 | `hq` CLI | Jev (`jev-1.13.0`) | — | typesafe | CI and every machine | TypeSafe API | — |
 <!-- seats:end -->
@@ -41,7 +41,7 @@ Which model each member runs, where it runs and what pays for it. The source of 
 - *Through the Max subscription:* OpenClaw documents reusing the Claude CLI (`claude -p`) as a sanctioned path. It costs nothing extra but draws from the same pool as Claude Code.
 - *Through an API key:* uses the API credits included in Max, a separate budget that doesn't slow Claude Code down.
 
-Hermes uses an API key until we confirm Hermes supports the Claude CLI path the way OpenClaw does. If Hermes moves to ChatGPT Pro instead, it becomes an OpenAI model: run `hq check routing` and move any review pair it flags.
+Hermes uses an API key. Don't log Hermes in with Claude Max: per Hermes's provider docs, that path bills only purchased extra usage, never the included allowance. If Hermes moves to ChatGPT Pro (Astra) instead, it becomes an OpenAI model: run `hq check routing` and move any review pair it flags.
 
 **Jev is not a member.** It answers narrow typed questions inside `hq` (for example `hq route --suggest`). It never makes or reviews work and never sees `hq-evals-private`.
 
@@ -54,13 +54,12 @@ Hermes uses an API key until we confirm Hermes supports the Claude CLI path the 
 | Opus 5.5 | `claude-opus-5-5` | Anthropic | Claude Code | member | Design and coding | TODO | Claude Max | — |
 | Sonnet 5.5 | `claude-sonnet-5-5` | Anthropic | Hermes Agent | member | Knowledge writing: wiki, docs, copy | TODO | API credits | — |
 | Haiku 5.5 | `claude-haiku-5-5` | Anthropic | Helper for Claude Code and Hermes | member | Cheap small tasks: scans, summaries, small edits | Not for judgment calls | Low | — |
-| Sol (GPT-5.6) | `gpt-5.6-sol` | OpenAI | Codex | probation | TODO (eval: Astra vs Sol in Codex) | Older line than Astra | ChatGPT Pro | — |
-| Astra (GPT-6) | `gpt-6-astra` | OpenAI | OpenClaw | probation | TODO | Defaults to medium reasoning effort in OpenClaw | ChatGPT Pro | — |
+| Astra (GPT-6) | `gpt-6-astra` | OpenAI | Codex, OpenClaw | probation | TODO | Defaults to medium reasoning effort in OpenClaw | ChatGPT Pro | — |
 | Grok | picks per task | xAI | Grok Bot | member | Real-time web and X signal | Model changes without notice | xAI | — |
 | Jev 1.13 | `jev-1.13.0` | TypeSafe | `hq` CLI | member | Typed decisions with calibrated confidence: routing, triage, duplicate checks | Text only, 64k tokens; literal reading; option order (asked both ways) | ~$0.04 per million tokens | — |
 | Fable 5.1 | `claude-fable-5-1` | Anthropic | — | candidate | TODO | Max includes it at 50% of weekly limits | Claude Max | — |
 
-**Status:** `candidate → shadow → probation → member` (see [evals](evals/README.md)). Sol and Astra start on probation until their first eval. **Pinned version:** the exact model ID the harness runs. A model or harness upgrade goes through the eval fast path before this column changes.
+**Status:** `candidate → shadow → probation → member` (see [evals](evals/README.md)). Astra starts on probation until its first eval. OpenAI models are GPT-6.x only; `model_policy` in routing.yml enforces it. **Pinned version:** the exact model ID the harness runs. A model or harness upgrade goes through the eval fast path before this column changes.
 
 ## Routing
 

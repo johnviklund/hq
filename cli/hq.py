@@ -403,6 +403,12 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     routing = load_routing(root)
     agents = routing.get("agents") or {}
+    deny = [d.lower() for d in (routing.get("model_policy") or {}).get("deny") or []]
+    for key, a in agents.items():
+        for m in [a.get("model") or "", *(a.get("helpers") or [])]:
+            hit = next((d for d in deny if d in m.lower()), None)
+            if hit:
+                errors.append(f"routing.yml {key}: model '{m}' is denied by model_policy ('{hit}')")
     for key, t in (routing.get("task_types") or {}).items():
         maker, reviewer = t.get("maker"), t.get("reviewer")
         for role, who in (("maker", maker), ("reviewer", reviewer)):
