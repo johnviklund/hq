@@ -20,3 +20,4 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-10-13 — Nothing is done without evidence verified by a different agent
 - **By:** John
 - **Why:** reviewers need something to judge. Every Done-when item names its evidence; UI work needs before and after screenshots; the reviewer reproduces at least one item.
+
