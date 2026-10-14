@@ -382,3 +382,45 @@ def test_review_must_cross_families(root):
     path.write_text(path.read_text().replace("maker: codex, reviewer: claude", "maker: codex, reviewer: openclaw", 1))
     errors, _ = hq.check_routing(root)
     assert any("both openai; review must cross model families" in e for e in errors)
+
+
+# ---- needs-john gate
+
+OWNER = "johnviklund"
+
+
+def test_gate_owner_approves():
+    r = hq.gate_action("comment", "JohnViklund", OWNER, ["needs-john", "ui"], "/approve ship it")
+    assert r["action"] == "approve" and r["remove"] == ["needs-john"] and "ship it" in r["reply"]
+
+
+def test_gate_reject_keeps_label_and_blocks():
+    r = hq.gate_action("comment", OWNER, OWNER, ["needs-john"], "/reject too expensive")
+    assert r["action"] == "reject" and r["remove"] == [] and r["add"] == ["status:blocked"]
+
+
+@pytest.mark.parametrize("body", ["/approve", "/APPROVE now", "/reject no"])
+def test_gate_refuses_anyone_else(body):
+    r = hq.gate_action("comment", "hq-grok", OWNER, ["needs-john"], body)
+    assert r["action"] == "refuse" and not r["add"] and not r["remove"]
+
+
+@pytest.mark.parametrize("body", ["looks good", "please /approve this", "/approved"])
+def test_gate_ignores_other_comments(body):
+    assert hq.gate_action("comment", OWNER, OWNER, ["needs-john"], body)["action"] == "none"
+
+
+def test_gate_restores_label_removed_by_others():
+    r = hq.gate_action("unlabeled", "hq-codex", OWNER, [], label="needs-john")
+    assert r["action"] == "restore" and r["add"] == ["needs-john"]
+    assert hq.gate_action("unlabeled", OWNER, OWNER, [], label="needs-john")["action"] == "none"
+    assert hq.gate_action("unlabeled", "github-actions[bot]", OWNER, [], label="needs-john")["action"] == "none"
+    assert hq.gate_action("unlabeled", "hq-codex", OWNER, [], label="ui")["action"] == "none"
+
+
+def test_gate_apply_calls_gh(monkeypatch):
+    calls = []
+    monkeypatch.setattr(hq, "gh", lambda *args, **kw: calls.append(args))
+    hq.apply_gate("o/r", 7, hq.gate_action("unlabeled", "x", OWNER, [], label="needs-john"))
+    assert calls[0] == ("api", "repos/o/r/issues/7/labels", "-f", "labels[]=needs-john")
+    assert calls[1][:2] == ("api", "repos/o/r/issues/7/comments")

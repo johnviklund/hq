@@ -1,0 +1,56 @@
+name: needs-john
+# Only the repo owner (John) approves, rejects or removes the needs-john label.
+# John comments `/approve` or `/reject <reason>` (works from GitHub's phone app).
+# The decision logic is `hq gate`, which has tests; this file only wires events to it.
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [unlabeled]
+  # _target so the token can relabel PRs from forks. No PR code is checked out.
+  pull_request_target:
+    types: [unlabeled]
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+concurrency:
+  group: needs-john-${{ github.event.issue.number || github.event.pull_request.number }}
+jobs:
+  gate:
+    if: >-
+      (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/'))
+      || github.event.label.name == 'needs-john'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cli
+      # Business repos don't contain the CLI; fetch it from the owner's hq repo.
+      - name: Fetch the hq CLI
+        if: hashFiles('cli/hq.py') == ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/hq
+          path: .hq
+          sparse-checkout: cli
+          token: ${{ secrets.HQ_READ_TOKEN || github.token }}
+      - name: Decide and apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name == 'issue_comment' && 'comment' || 'unlabeled' }}
+          ACTOR: ${{ github.event.comment.user.login || github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          # An empty array is truthy in expressions, so join both and let the shell combine them.
+          ISSUE_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          LABEL: ${{ github.event.label.name }}
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          pip install --quiet pyyaml
+          HQ=cli/hq.py; [ -f "$HQ" ] || HQ=.hq/cli/hq.py
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          python3 "$HQ" gate --event "$EVENT" --actor "$ACTOR" --owner "$OWNER" \
+            --labels "$ISSUE_LABELS,$PR_LABELS" --label "$LABEL" --body-file "$RUNNER_TEMP/body.md" \
+            --repo "$GITHUB_REPOSITORY" --number "$NUMBER" --apply

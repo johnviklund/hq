@@ -41,7 +41,7 @@ agents:
   grok-bot:
     name: Grok Bot
     family: xai
-    wip: 2
+    wip: 3
     build: Grok (picks per task)
     plan_review: Grok (picks per task)
     runs_on: xAI-hosted cloud VM
@@ -61,12 +61,13 @@ jev:
 
 task_types:
   idea:         {label: Idea scoring, maker: null, reviewer: panel, rubrics: [idea], evidence: [doc]}
+  signal:       {label: "X and news signals into hq-brain raw/", maker: grok-bot, reviewer: hermes, rubrics: [], evidence: [url]}
   research:     {label: Market research, maker: grok-bot, reviewer: hermes, rubrics: [research], evidence: [doc]}
   ui:           {label: "UI, frontend, landing page", maker: claude, reviewer: openclaw, rubrics: [ui, mvp], evidence: [screenshot, url]}
   backend:      {label: "Backend, API, data", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test]}
   infra:        {label: "Cloud, infra, deploy", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [output, url]}
   payments:     {label: "Payments, analytics", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test, metric]}
-  copy:         {label: Marketing copy, maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [screenshot]}
+  copy:         {label: Marketing copy, maker: grok-bot, reviewer: hermes, rubrics: [marketing-copy], evidence: [screenshot]}
   outreach:     {label: "Outreach, email (sending needs needs-john)", maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [doc]}
   onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: claude, rubrics: [onboarding], evidence: [screenshot, recording]}
   qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: claude, rubrics: [mvp], evidence: [output]}
