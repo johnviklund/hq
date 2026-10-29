@@ -3,7 +3,7 @@
 
 Anything that can be checked or formatted by code is done here instead of in skill prose:
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
-routing, labels, WIP limits, the needs-john gate, the j-skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
+routing, labels, WIP limits, the pipeline board, the needs-john gate, the j-skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
 Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
@@ -806,6 +806,65 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
         gh("api", f"{base}/comments", "-f", f"body={result['reply']}")
 
 
+# ---------------------------------------------------------------- board (the hq pipeline project)
+
+BOARD_STATUS = {"status:todo": "Todo", "status:doing": "Doing", "status:review": "Review"}
+
+
+def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False) -> dict:
+    """The project fields an issue or PR should show. Labels are the source of truth."""
+    if closed:
+        status = "Done"
+    elif "status:blocked" in labels:
+        status = "Blocked"  # also a /reject: John isn't being asked anymore
+    elif "needs-john" in labels:
+        status = "Needs John"
+    else:
+        status = next((BOARD_STATUS[l] for l in labels if l in BOARD_STATUS), None)
+        status = status or ("Doing" if draft else "Review" if is_pr else "Todo")
+    pick = lambda prefix: next((l[len(prefix):] for l in labels if l.startswith(prefix)), None)
+    return {"Status": status, "Stage": pick("stage:"), "Agent": pick("agent:")}
+
+
+def gql(query: str, **variables) -> dict:
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    return gh(*args, parse_json=True)["data"]
+
+
+def sync_board(project: str, repo: str, number: int) -> dict:
+    """Add the issue or PR to the project (idempotent) and set its fields from its labels."""
+    owner, num = project.split("/")
+    node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
+        id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}}""",
+               o=owner, n=int(num))["repositoryOwner"]["projectV2"]
+    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
+    is_pr = "pull_request" in issue
+    content = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True) if is_pr else issue
+    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+                          is_pr, bool(content.get("draft")))
+    item = gql("mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
+               p=node["id"], c=content["node_id"])["addProjectV2ItemById"]["item"]["id"]
+    by_name = {f["name"]: f for f in node["fields"]["nodes"] if f}
+    for name, value in fields.items():
+        field = by_name.get(name)
+        if not field:
+            print(f"warning: project has no '{name}' field", file=sys.stderr)
+            continue
+        if value is None:
+            gql("mutation($p:ID!,$i:ID!,$f:ID!){clearProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f}){clientMutationId}}",
+                p=node["id"], i=item, f=field["id"])
+            continue
+        option = next((o["id"] for o in field["options"] if o["name"] == value), None)
+        if not option:
+            print(f"warning: project field '{name}' has no option '{value}'", file=sys.stderr)
+            continue
+        gql("""mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
+            fieldId:$f,value:{singleSelectOptionId:$o}}){clientMutationId}}""", p=node["id"], i=item, f=field["id"], o=option)
+    return fields
+
+
 # ---------------------------------------------------------------- j-skills (pinned upstream + hq overlays)
 
 OVERLAY_UPSTREAM_RE = re.compile(r"^(none|wanted|https://github\.com/johnviklund/j-skills/pull/\d+)$")
@@ -1188,6 +1247,16 @@ def cmd_gate(a):
         apply_gate(a.repo, a.number, result)
 
 
+def cmd_board(a):
+    if a.labels is not None:
+        labels = [l for l in a.labels.split(",") if l]
+        print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft), indent=2))
+        return
+    if not (a.project and a.repo and a.number):
+        raise HqError("give --labels to preview, or --project, --repo and --number to sync")
+    print(json.dumps(sync_board(a.project, a.repo, a.number), indent=2))
+
+
 def cmd_brain(a):
     try:
         root = find_root(a.root)
@@ -1351,6 +1420,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--number", type=int, help="issue or PR number (--apply)")
     sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh")
     sp.set_defaults(fn=cmd_gate)
+
+    sp = sub.add_parser("board", help="put an issue or PR on the hq pipeline project, its columns set from labels")
+    sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. johnviklund/3")
+    sp.add_argument("--repo", help="owner/repo of the issue or PR")
+    sp.add_argument("--number", type=int, help="issue or PR number")
+    sp.add_argument("--labels", help="preview only: comma-separated labels; prints the fields, touches nothing")
+    sp.add_argument("--closed", action="store_true", help="preview: it is closed or merged")
+    sp.add_argument("--pr", action="store_true", help="preview: it is a PR")
+    sp.add_argument("--draft", action="store_true", help="preview: it is a draft PR")
+    sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
     sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN or ../hq-brain)")

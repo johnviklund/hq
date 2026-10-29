@@ -468,3 +468,16 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
     (mine / "workflow").mkdir(parents=True)
     with pytest.raises(hq.HqError, match="wasn't installed by hq"):
         hq.install_skills(root, mine, cache, url=str(up))
+
+
+# ---- board
+
+def test_board_columns_follow_labels():
+    f = hq.board_fields(["status:doing", "stage:mvp", "agent:codex"], closed=False)
+    assert f == {"Status": "Doing", "Stage": "mvp", "Agent": "codex"}
+    assert hq.board_fields(["status:review", "needs-john"], False)["Status"] == "Needs John"
+    assert hq.board_fields(["needs-john", "status:blocked"], False)["Status"] == "Blocked"  # rejected
+    assert hq.board_fields(["needs-john"], closed=True)["Status"] == "Done"
+    assert hq.board_fields([], False) == {"Status": "Todo", "Stage": None, "Agent": None}
+    assert hq.board_fields([], False, is_pr=True)["Status"] == "Review"
+    assert hq.board_fields([], False, is_pr=True, draft=True)["Status"] == "Doing"
