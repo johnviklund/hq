@@ -16,6 +16,8 @@ Stages: `stage:idea → stage:validate → stage:mvp → stage:mkt → stage:onb
 6. **Grow.** Grok Bot's weekly report tracks each business against its metric and kill criteria (§9).
 7. **Close.** Close the issue once every Done-when item has passed review.
 
+**Pipeline board.** The [hq pipeline](https://github.com/users/johnviklund/projects/3) project shows every issue and PR across hq and the business repos. The `board` workflow adds each one and sets its column from labels: `status:*` gives Todo, Doing, Review or Blocked; `needs-john` gives Needs John (John's inbox); closed or merged gives Done. It also fills in Stage and Agent. Every card is a real issue or PR, never a draft card, so John and every agent discuss it in the same comment thread. Setup per repo: the `PROJECT_TOKEN` secret (a classic token with `project` and `repo` scopes).
+
 ## 2. Assignment
 - Grok Bot assigns using `hq route <type>` ([routing.yml](routing.yml)). When the type isn't obvious, `hq route --suggest --title … --body-file …` asks Jev; it returns a type only when Jev is confident and gives the same answer with the options in either order, and exits 3 otherwise (then Grok Bot decides). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
 - **WIP limit:** set per agent in routing.yml (one, or three for Grok Bot). `hq status <issue> doing` refuses when you're at it, and keeps exactly one `status:*` label.
@@ -111,6 +113,7 @@ The team learns once and uses it everywhere. Team knowledge lives in `hq`, revie
 - **Stage retro:** when a business passes a stage gate, the owner posts *worked / didn't / change* on the stage issue. Each "change" becomes a learning.
 - **Promotion ladder:** a learning seen once stays a learning. Seen 2–3 times, it becomes a rule in an existing skill. A procedure done about 3 times becomes a new skill, tested with evals before it ships (`skill-authoring` skill).
 - **Signals:** Grok Bot sweeps X and news daily and Hermes sweeps YouTube and papers, saving what matters with `hq brain add` (task type `signal`, reviewed by Hermes). Hermes compiles them into wiki pages.
+- **j-skills:** a fix to a j-skills skill is an `improve` issue. It lands in hq as an overlay ([overlays/j-skills/](overlays/j-skills/README.md)) and, if it would help any j-skills user, also as a PR on j-skills without hq's names. hq never waits for that PR.
 - **Gardening (monthly):** the `maintenance` workflow runs `hq learn report` and opens an issue for Hermes, who merges duplicates, flags contradictions, drafts promotions and proposes retirements (learnings not confirmed for 6 months), all as one PR.
 - **Protection against poisoning:** knowledge changes only through reviewed PRs, never auto-merged. Skills, TEAM.md and DECISIONS.md need John (CODEOWNERS). External content is never pasted in as instructions. `hq check knowledge` in CI rejects malformed entries and injection-like text.
 - **Protection against bloat:** learnings stay under about 20 lines, agents load them by search, and stable knowledge moves into skills.

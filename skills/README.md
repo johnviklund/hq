@@ -13,6 +13,17 @@ Skills are folders with a `SKILL.md` (YAML front matter with `name` and `descrip
 
 A reviewer loads the maker's pack too. Otherwise it can't judge the work.
 
+## j-skills
+
+hq also uses six skills from [j-skills](https://github.com/johnviklund/j-skills), John's open-source pack, at the release pinned in [j-skills.yml](j-skills.yml): `verify`, `design`, `workflow` (on trial for `backend` and `payments`), `plain`, `retro` and `understand`. Every maker and reviewer installs them. hq never edits them. hq-specific rules live in [overlays/j-skills/](../overlays/j-skills/README.md) and are appended at install time.
+
+```bash
+hq skills install --dest <harness skills folder>   # pinned copy plus hq overlays
+hq skills list                                     # the pin, and each overlay's upstream state
+```
+
+Install into the agent's own skills folder, never John's personal `~/.agents/skills`: `hq skills install` refuses to replace a folder it didn't install.
+
 ## Installing
 Keep this directory as the single source of truth and symlink or sync it into each harness. Install paths change between versions, so **verify each one against the harness's current docs** ([first-tickets.md](../docs/first-tickets.md) #2):
 

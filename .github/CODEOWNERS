@@ -1,6 +1,7 @@
 # Skills, rules and team-wide decisions become instructions or enforcement for every agent,
 # so they need John's approval.
 /skills/        @johnviklund
+/overlays/      @johnviklund
 /cli/           @johnviklund
 /rubrics/       @johnviklund
 /routing.yml    @johnviklund

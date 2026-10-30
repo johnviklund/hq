@@ -1,0 +1,42 @@
+name: board
+# Puts every issue and PR on the hq pipeline project and sets its columns from labels.
+# The mapping is `hq board`, which has tests; this file only wires events to it.
+# Needs the PROJECT_TOKEN secret: a classic token with `project` and `repo` scopes. GITHUB_TOKEN
+# can't write to a project owned by a user account. Without the secret the job skips.
+on:
+  issues:
+    types: [opened, reopened, closed, labeled, unlabeled]
+  # _target so the token can read PRs from forks. No PR code is checked out.
+  pull_request_target:
+    types: [opened, reopened, closed, labeled, unlabeled, ready_for_review, converted_to_draft]
+permissions:
+  contents: read
+concurrency:
+  group: board-${{ github.event.issue.number || github.event.pull_request.number }}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cli
+      # Business repos don't contain the CLI; fetch it from the owner's hq repo.
+      - name: Fetch the hq CLI
+        if: hashFiles('cli/hq.py') == ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/hq
+          path: .hq
+          sparse-checkout: cli
+          token: ${{ secrets.HQ_READ_TOKEN || github.token }}
+      - name: Sync to the board
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          # OWNER/NUMBER of the project. A repo variable HQ_BOARD overrides it.
+          BOARD: ${{ vars.HQ_BOARD || 'johnviklund/3' }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "PROJECT_TOKEN isn't set; skipping"; exit 0; fi
+          pip install --quiet pyyaml
+          HQ=cli/hq.py; [ -f "$HQ" ] || HQ=.hq/cli/hq.py
+          python3 "$HQ" board --project "$BOARD" --repo "$GITHUB_REPOSITORY" --number "$NUMBER"

@@ -72,3 +72,4 @@ task_types:
   onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: claude, rubrics: [onboarding], evidence: [screenshot, recording]}
   qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: claude, rubrics: [mvp], evidence: [output]}
   report:       {label: Weekly portfolio report, maker: grok-bot, reviewer: john, rubrics: [], evidence: [metric]}
+  improve:      {label: "Process and skill improvements (hq, j-skills overlays)", maker: claude, reviewer: codex, rubrics: [], evidence: [test, output]}
