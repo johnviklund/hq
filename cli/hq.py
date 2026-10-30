@@ -3,7 +3,7 @@
 
 Anything that can be checked or formatted by code is done here instead of in skill prose:
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
-routing, labels, WIP limits, the needs-john gate and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
+routing, labels, WIP limits, the pipeline board, the needs-john gate, the j-skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
 Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -389,6 +390,8 @@ def check_knowledge(root: Path) -> list[str]:
         if len(str(fm.get("description") or "")) < 40:
             errors.append(f"{rel}: description must say what the skill does and when to use it")
 
+    for path in overlay_files(root):
+        scan(path, path.read_text(encoding="utf-8"))
     if (root / "DECISIONS.md").exists():
         load(root / "DECISIONS.md")
     return errors
@@ -803,6 +806,152 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
         gh("api", f"{base}/comments", "-f", f"body={result['reply']}")
 
 
+# ---------------------------------------------------------------- board (the hq pipeline project)
+
+BOARD_STATUS = {"status:todo": "Todo", "status:doing": "Doing", "status:review": "Review"}
+
+
+def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False) -> dict:
+    """The project fields an issue or PR should show. Labels are the source of truth."""
+    if closed:
+        status = "Done"
+    elif "status:blocked" in labels:
+        status = "Blocked"  # also a /reject: John isn't being asked anymore
+    elif "needs-john" in labels:
+        status = "Needs John"
+    else:
+        status = next((BOARD_STATUS[l] for l in labels if l in BOARD_STATUS), None)
+        status = status or ("Doing" if draft else "Review" if is_pr else "Todo")
+    pick = lambda prefix: next((l[len(prefix):] for l in labels if l.startswith(prefix)), None)
+    return {"Status": status, "Stage": pick("stage:"), "Agent": pick("agent:")}
+
+
+def gql(query: str, **variables) -> dict:
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    return gh(*args, parse_json=True)["data"]
+
+
+def sync_board(project: str, repo: str, number: int) -> dict:
+    """Add the issue or PR to the project (idempotent) and set its fields from its labels."""
+    owner, num = project.split("/")
+    node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
+        id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}}""",
+               o=owner, n=int(num))["repositoryOwner"]["projectV2"]
+    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
+    is_pr = "pull_request" in issue
+    content = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True) if is_pr else issue
+    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+                          is_pr, bool(content.get("draft")))
+    item = gql("mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
+               p=node["id"], c=content["node_id"])["addProjectV2ItemById"]["item"]["id"]
+    by_name = {f["name"]: f for f in node["fields"]["nodes"] if f}
+    for name, value in fields.items():
+        field = by_name.get(name)
+        if not field:
+            print(f"warning: project has no '{name}' field", file=sys.stderr)
+            continue
+        if value is None:
+            gql("mutation($p:ID!,$i:ID!,$f:ID!){clearProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f}){clientMutationId}}",
+                p=node["id"], i=item, f=field["id"])
+            continue
+        option = next((o["id"] for o in field["options"] if o["name"] == value), None)
+        if not option:
+            print(f"warning: project field '{name}' has no option '{value}'", file=sys.stderr)
+            continue
+        gql("""mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
+            fieldId:$f,value:{singleSelectOptionId:$o}}){clientMutationId}}""", p=node["id"], i=item, f=field["id"], o=option)
+    return fields
+
+
+# ---------------------------------------------------------------- j-skills (pinned upstream + hq overlays)
+
+OVERLAY_UPSTREAM_RE = re.compile(r"^(none|wanted|https://github\.com/johnviklund/j-skills/pull/\d+)$")
+INSTALL_MARKER = ".hq-installed.json"
+
+
+def load_pin(root: Path) -> dict:
+    return yaml.safe_load((root / "skills" / "j-skills.yml").read_text(encoding="utf-8")) or {}
+
+
+def overlay_files(root: Path) -> list[Path]:
+    return sorted((root / "overlays" / "j-skills").glob("*/*.md"))
+
+
+def check_skills(root: Path) -> list[str]:
+    errors = []
+    pin = load_pin(root)
+    for key in ("repo", "version", "ref", "skills"):
+        if not pin.get(key):
+            errors.append(f"skills/j-skills.yml: missing '{key}'")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("ref") or "")):
+        errors.append("skills/j-skills.yml: ref must be a full 40-character commit SHA, so the pin can't move")
+    adopted = set(pin.get("skills") or [])
+    for path in overlay_files(root):
+        rel = path.relative_to(root)
+        try:
+            fm, body = split_front_matter(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as e:
+            errors.append(f"{rel}: invalid front matter: {str(e).splitlines()[0]}")
+            continue
+        fm = fm or {}
+        if path.parent.name not in adopted:
+            errors.append(f"{rel}: '{path.parent.name}' is not one of the skills in skills/j-skills.yml")
+        if not OVERLAY_UPSTREAM_RE.match(str(fm.get("upstream") or "")):
+            errors.append(f"{rel}: upstream must be none, wanted, or a j-skills pull request URL")
+        if not fm.get("why"):
+            errors.append(f"{rel}: missing 'why'")
+        if not body.strip():
+            errors.append(f"{rel}: empty overlay")
+    return errors
+
+
+def git(*args: str) -> str:
+    try:
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as e:
+        raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}")
+
+
+def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) -> list[str]:
+    """Copy the pinned j-skills into dest/<name>, each SKILL.md followed by hq's overlays for it."""
+    pin = load_pin(root)
+    url = url or f"https://github.com/{pin['repo']}.git"
+    if not (cache / ".git").exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        git("clone", "--quiet", url, str(cache))
+    git("-C", str(cache), "fetch", "--quiet", url)
+    git("-C", str(cache), "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", pin["ref"])
+    overlays = defaultdict(list)
+    for path in overlay_files(root):
+        overlays[path.parent.name].append(path)
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in pin["skills"]:
+        src = cache / ".github" / "skills" / name
+        if not (src / "SKILL.md").exists():
+            raise HqError(f"{pin['repo']} {pin['version']} has no skill '{name}'")
+        target = dest / name
+        if target.is_symlink() or (target.exists() and not (target / INSTALL_MARKER).exists()):
+            raise HqError(f"{target} wasn't installed by hq (it may be your own j-skills install); "
+                          "refusing to replace it, pick another --dest")
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(src, target)
+        bodies = [split_front_matter(p.read_text(encoding="utf-8"))[1].strip() for p in overlays[name]]
+        if bodies:
+            skill = target / "SKILL.md"
+            skill.write_text(
+                skill.read_text(encoding="utf-8").rstrip("\n")
+                + f"\n\n## hq overlay\n\nAdded by `hq skills install` from hq's `overlays/j-skills/{name}/`. "
+                "Where these rules and the text above disagree, these win.\n\n" + "\n\n".join(bodies) + "\n",
+                encoding="utf-8")
+        (target / INSTALL_MARKER).write_text(json.dumps(
+            {"repo": pin["repo"], "version": pin["version"], "ref": pin["ref"],
+             "overlays": [p.name for p in overlays[name]]}, indent=2) + "\n", encoding="utf-8")
+    return list(pin["skills"])
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_route(a):
@@ -861,6 +1010,8 @@ def cmd_check(a):
             old, new = render_team(root)
             if old != new:
                 errors.append("TEAM.md generated tables are out of date; run `hq docs`")
+        if a.what in ("skills", "all"):
+            errors += check_skills(root)
         if a.what == "all":
             for r in sorted((root / "rubrics").glob("*.md")):
                 try:
@@ -873,6 +1024,21 @@ def cmd_check(a):
         print("\n".join(errors))
         raise SystemExit(1)
     print(f"{a.what} check passed")
+
+
+def cmd_skills(a):
+    root = find_root(a.root)
+    pin = load_pin(root)
+    if a.skills_cmd == "install":
+        cache = Path(a.cache).expanduser() if a.cache else Path.home() / ".cache" / "hq" / "j-skills"
+        names = install_skills(root, Path(a.dest).expanduser(), cache)
+        print(f"installed j-skills {pin['version']} ({pin['ref'][:7]}) into {a.dest}: {', '.join(names)}")
+        return
+    print(f"j-skills {pin['version']} @ {pin['ref'][:7]}: {', '.join(pin['skills'])}")
+    for path in overlay_files(root):
+        fm, _ = split_front_matter(path.read_text(encoding="utf-8"))
+        fm = fm or {}
+        print(f"overlay {path.parent.name}/{path.stem}  upstream:{fm.get('upstream')}  {fm.get('why')}")
 
 
 def cmd_review(a):
@@ -1081,6 +1247,16 @@ def cmd_gate(a):
         apply_gate(a.repo, a.number, result)
 
 
+def cmd_board(a):
+    if a.labels is not None:
+        labels = [l for l in a.labels.split(",") if l]
+        print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft), indent=2))
+        return
+    if not (a.project and a.repo and a.number):
+        raise HqError("give --labels to preview, or --project, --repo and --number to sync")
+    print(json.dumps(sync_board(a.project, a.repo, a.number), indent=2))
+
+
 def cmd_brain(a):
     try:
         root = find_root(a.root)
@@ -1140,13 +1316,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--check", action="store_true", help="fail if TEAM.md is out of date")
     sp.set_defaults(fn=cmd_docs)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "all"])
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, the j-skills pin, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "skills", "all"])
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
     sp.add_argument("--auto-screenshots", action="store_true", help="screenshots.yml produces screenshots (pr)")
     sp.set_defaults(fn=cmd_check)
+
+    sp = sub.add_parser("skills", help="the pinned j-skills release and hq's overlays on it")
+    ssub = sp.add_subparsers(dest="skills_cmd", required=True)
+    ssub.add_parser("list", help="show the pin and each overlay with its upstream state")
+    ip = ssub.add_parser("install", help="copy the pinned skills plus overlays into a harness's skills folder")
+    ip.add_argument("--dest", required=True,
+                    help="skills folder to install into; never your personal ~/.agents/skills")
+    ip.add_argument("--cache", help="j-skills clone to reuse (default ~/.cache/hq/j-skills)")
+    sp.set_defaults(fn=cmd_skills)
 
     sp = sub.add_parser("review", help="build a REVIEW comment with the verdict computed from the rubric")
     rsub = sp.add_subparsers(dest="review_cmd")
@@ -1235,6 +1420,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--number", type=int, help="issue or PR number (--apply)")
     sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh")
     sp.set_defaults(fn=cmd_gate)
+
+    sp = sub.add_parser("board", help="put an issue or PR on the hq pipeline project, its columns set from labels")
+    sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. johnviklund/3")
+    sp.add_argument("--repo", help="owner/repo of the issue or PR")
+    sp.add_argument("--number", type=int, help="issue or PR number")
+    sp.add_argument("--labels", help="preview only: comma-separated labels; prints the fields, touches nothing")
+    sp.add_argument("--closed", action="store_true", help="preview: it is closed or merged")
+    sp.add_argument("--pr", action="store_true", help="preview: it is a PR")
+    sp.add_argument("--draft", action="store_true", help="preview: it is a draft PR")
+    sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
     sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN or ../hq-brain)")

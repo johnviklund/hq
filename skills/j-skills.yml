@@ -1,0 +1,12 @@
+# hq uses j-skills (https://github.com/johnviklund/j-skills) like any other user: a pinned release.
+# `hq skills install --dest <dir>` copies these skills at `ref` and appends hq's overlays
+# (overlays/j-skills/<skill>/*.md). `hq check skills` validates this file and the overlays.
+# Moving the pin is a harness upgrade: open an `eval` issue first (WORKFLOW.md §12).
+repo: johnviklund/j-skills
+version: 2.3.0
+ref: 5e94f5e5ca182db1d2f0703d16f6f35411425e4e
+# Adopted: verify and design feed hq's evidence rules; workflow is on trial for backend and
+# payments issues; plain, retro and understand support copy, the retro loop and John's reviews.
+# Left out on purpose: evals, memory.*, agent-docs and checkup duplicate hq's evals, learnings,
+# skill-authoring and scorecard.
+skills: [verify, design, workflow, plain, retro, understand]

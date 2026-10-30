@@ -82,6 +82,7 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 | Onboarding flow | `onboarding` | OpenClaw | Claude Code | [onboarding](rubrics/onboarding.md) | screenshot, recording |
 | Monitoring, QA | `qa` | OpenClaw | Claude Code | [mvp](rubrics/mvp.md) | output |
 | Weekly portfolio report | `report` | Grok Bot | John | — | metric |
+| Process and skill improvements (hq, j-skills overlays) | `improve` | Claude Code | Codex | — | test, output |
 <!-- routing:end -->
 
 **Model-family check:** `hq check routing` fails when a maker/reviewer pair shares a model family, and warns when a family is unknown.
