@@ -353,70 +353,87 @@ lane.
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed.
 
+### How to run an item
+
+Each item has a slug and a way to run it. Start the session in the repo the Run column names, and
+link this plan by its URL, never a local path, because j-skills is public.
+
+- **jflow** (most items): a fresh session in that repo, sent
+  `jflow spec <slug>: roadmap item <#> in https://github.com/johnviklund/hq/blob/main/docs/jflow-standalone-and-hq-roadmap.md`. The spec session reads the item and its budget
+  and asks you the rest. Every later step takes only the slug, as its card says.
+- **plain**: one session in that repo, sent `Roadmap item <#> in <this URL>. Slug: <slug>.`, for work
+  with nothing to prove on a running app: a data file, an eval run or a deletion.
+- **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
+  upgrade.
+- **conductor**: `conductor <slug>` in the product repo, once 1.5 has shipped.
+
+`jflow done` keeps only its own repo's `TODO.md` and `ROADMAP.md` true. When an item ships, set its
+Status here to `done` with the commit, in an hq commit. Work data never goes into any of these runs.
+
 ### Phase 0: now, during the trial, until the verdict on 14 Nov or later
 
-| # | Item | Where | Budget | Status |
-|---|---|---|---|---|
-| 0.1 | Run the three step-8 runs, one with a Sol builder and Opus at check | product repos | no code | open |
-| 0.2 | Run record: `jflow.py record` and `summary` | j-skills | 150 lines | done, `7a0d989`, 158 lines |
-| 0.3 | Cap receipt evidence at two lines per row; raw output stays in the temp folder | j-skills | text only | open |
-| 0.4 | At `done`, delete `drive.py` or move its reusable part into the repo's `verify-*` control CLI | j-skills | text only | open |
-| 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | j-skills evals | one file | open |
-| 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | j-skills evals | one script run | open |
+| # | Item | Budget | Slug | Run | Status |
+|---|---|---|---|---|---|
+| 0.1 | Run the three step-8 runs, one with a Sol builder and Opus at check | no code | v13-watch-status, v13-cleanup, danger-scope | jflow · product repos | done 2026-11-07: 3, 3 and 5 sessions, median 3 |
+| 0.2 | Run record: `jflow.py record` and `summary` | 150 lines | run-record | jflow · j-skills | done, `7a0d989`; counts from git since `01f9bba`, 177 lines |
+| 0.3 | Cap receipt evidence at two lines per row; raw output stays in the temp folder | text only | `receipt-evidence-cap` | jflow · j-skills | open |
+| 0.4 | At `done`, delete `drive.py` or move its reusable part into the repo's `verify-*` control CLI | text only | `drive-py-at-done` | jflow · j-skills | open |
+| 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | one file | `replay-seed` | plain · j-skills-evals | open |
+| 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | open |
 
 Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the trial stays
-comparable.
+comparable. j-skills-evals is private, so the seed may name personal repos and commits.
 
 ### Phase 1: jflow's code core, after a trial win, in j-skills v4
 
-| # | Item | Budget |
-|---|---|---|
-| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script |
-| 1.2 | `jflow.py next <slug> --json`, replacing the prose table | about 150 lines, tests no larger than the script |
-| 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines |
-| 1.4 | Wait points as blockers in `next --json` | about 30 lines |
-| 1.5 | conductor drives jflow from `next --json`. It reads seats from the repo's `.jflow/config.json` or hq's project config, calls Jev through its own client at wait points when a key is set and config allows it, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo |
-| 1.6 | Delete `workflow` and the scripts only it uses | deletion |
+| # | Item | Budget | Slug | Run |
+|---|---|---|---|---|
+| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills |
+| 1.2 | `jflow.py next <slug> --json`, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 |
+| 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills |
+| 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 |
+| 1.5 | conductor drives jflow from `next --json`. It reads seats from the repo's `.jflow/config.json` or hq's project config, calls Jev through its own client at wait points when a key is set and config allows it, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4 |
+| 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass |
 
 The whole jflow skill, scripts included, stays under about 50 KB.
 
 ### Phase 2: hq as the factory definition
 
-| # | Item | Where |
-|---|---|---|
-| 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq |
-| 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` |
-| 2.3 | `projects/<name>.yml` with repos, available models, data rules, lanes and seat overrides, starting with my-volvo-cars | hq |
-| 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI |
-| 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI |
-| 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq |
-| 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines |
-| 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars |
+| # | Item | Where | Slug | Run |
+|---|---|---|---|---|
+| 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq | `needs-human-label` | jflow · hq; renaming the GitHub label waits for you |
+| 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` | `seat-rules` | jflow · hq |
+| 2.3 | `projects/<name>.yml` with repos, available models, data rules, lanes and seat overrides, starting with my-volvo-cars | hq | `project-files` | jflow · hq |
+| 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI | `lanes` | jflow · hq, after 2.3 |
+| 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI | `jflow-config-install` | jflow · hq, after 1.1 and 2.3 |
+| 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 |
+| 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq |
+| 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 |
 
 ### Phase 3: scoreboard and learning
 
-| # | Item | Where |
-|---|---|---|
-| 3.1 | `hq scores index` reads `run.jsonl` from project repos and judge scores from `scores/`, and builds `.hq/scores.db` | hq CLI |
-| 3.2 | Code scorers in `scorers/`, and the scorecard page generated from the index | hq |
-| 3.3 | Replay benchmark in `benchmarks/`, required for any seat change | hq, j-skills evals |
-| 3.4 | Escaped-defect sweep seven days after `done`, run by a schedule | hq |
-| 3.5 | First judge scorer, redundant tests, calibrated on about ten graded runs | hq |
-| 3.6 | `retro` and `memory.compact` read `run.jsonl` and the scores | j-skills |
-| 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores and retros | hq |
+| # | Item | Where | Slug | Run |
+|---|---|---|---|---|
+| 3.1 | `hq scores index` reads `run.jsonl` from project repos and judge scores from `scores/`, and builds `.hq/scores.db` | hq CLI | `scores-index` | jflow · hq |
+| 3.2 | Code scorers in `scorers/`, and the scorecard page generated from the index | hq | `code-scorers` | jflow · hq, after 3.1 |
+| 3.3 | Replay benchmark in `benchmarks/`, required for any seat change | hq, j-skills evals | `replay-benchmark` | jflow · hq, after 0.6 |
+| 3.4 | Escaped-defect sweep seven days after `done`, run by a schedule | hq | `defect-sweep` | jflow · hq |
+| 3.5 | First judge scorer, redundant tests, calibrated on about ten graded runs | hq | `redundant-tests-scorer` | jflow · hq, once you have graded the ten runs |
+| 3.6 | `retro` and `memory.compact` read `run.jsonl` and the scores | j-skills | `retro-reads-scores` | jflow · j-skills, after 3.1 |
+| 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores and retros | hq | `improve-agent` | jflow · hq, after 3.2 |
 
 ### Phase 4: hq launches work
 
 Start when Phase 3 shows at least five hq runs with no escaped defect that lost data or showed wrong
 data as correct.
 
-| # | Item |
-|---|---|
-| 4.1 | After the human approves a spec, scheduled hq agents run build and check through HANDOFF comments. Fixes go back to the builder with `notes.md` as its memory |
-| 4.2 | Measure fixes in a fresh session against fixes in a resumed one. Ray Amjad's replay found same-session fixes better and 38% cheaper, on 10 PRs |
-| 4.3 | Jev picks lanes at triage without asking, above its threshold |
-| 4.4 | Grok Bot sends spec approvals and blocked runs to the human as chat cards |
-| 4.5 | A read-only web UI over GitHub and `.hq/scores.db`: runs, projects, scores and benchmarks. Every change still goes through a PR or an issue comment |
+| # | Item | Slug | Run |
+|---|---|---|---|
+| 4.1 | After the human approves a spec, scheduled hq agents run build and check through HANDOFF comments. Fixes go back to the builder with `notes.md` as its memory | `hq-runs-build-check` | jflow · hq |
+| 4.2 | Measure fixes in a fresh session against fixes in a resumed one. Ray Amjad's replay found same-session fixes better and 38% cheaper, on 10 PRs | `fix-session-replay` | plain · j-skills-evals |
+| 4.3 | Jev picks lanes at triage without asking, above its threshold | `jev-triage` | jflow · hq, after 2.4 |
+| 4.4 | Grok Bot sends spec approvals and blocked runs to the human as chat cards | `grok-cards` | jflow · hq |
+| 4.5 | A read-only web UI over GitHub and `.hq/scores.db`: runs, projects, scores and benchmarks. Every change still goes through a PR or an issue comment | `web-ui` | jflow · the repo chosen at its spec |
 
 The spec stays a live session with the human in every phase.
 
