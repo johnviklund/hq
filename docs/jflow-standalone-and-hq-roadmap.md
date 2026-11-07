@@ -22,7 +22,7 @@ Three parts, each with one job:
 - **jflow** is the flow for a behaviour change: spec, build, check, done. It works on its own in any
   CLI, including Copilot on the work laptop.
 - **conductor** is the foreman, the daily driver that starts work and moves it from step to step
-  without someone watching each step. It moves into hq.
+  without someone watching each step. It stays in its own repo and runs with or without hq.
 - **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
   runs the scheduled agents and the scoreboard.
 
@@ -44,7 +44,7 @@ Models are never fixed by rule. Seats change when a scored comparison on our own
 | 8 | jflow files and all machine output are JSON. hq keeps YAML for files people edit and writes jflow's JSON from them. TOML needs Python 3.11, and the work laptop runs 3.9.6. `jflow.py` passes its tests on 3.9. |
 | 9 | Jev is called only from conductor and hq, never from inside jflow. Without an API key, the caller skips Jev and uses its default. |
 | 10 | The flow file and default seats ship with jflow in j-skills. hq and conductor supply their own seats. |
-| 11 | conductor merges into hq. hq then has one Jev client, one seats config and one foreman. |
+| 11 | conductor stays in its own repo and runs jflow without hq, for example on the work laptop. When hq is present, conductor uses hq's project config. conductor has its own small Jev client, used only when a key is set and switched off by config at work. This reverses an earlier choice to merge conductor into hq, which would have made the work laptop depend on the private hq repo and on Python 3.10. |
 | 12 | The daily projects are my-volvo-cars and cx-intelligence. my-volvo-cars is hq's first project. cx-intelligence is a work project: its settings live only on the work laptop, and hq never sees its data. |
 
 ## What Warp's factory shows
@@ -375,7 +375,7 @@ comparable.
 | 1.2 | `jflow.py next <slug> --json`, replacing the prose table | about 150 lines, tests no larger than the script |
 | 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines |
 | 1.4 | Wait points as blockers in `next --json` | about 30 lines |
-| 1.5 | Move conductor into hq with its history, then make it drive jflow from `next --json`. It calls Jev through the hq CLI at wait points when a key exists, and logs each decision in `run.jsonl` | hq |
+| 1.5 | conductor drives jflow from `next --json`. It reads seats from the repo's `.jflow/config.json` or hq's project config, calls Jev through its own client at wait points when a key is set and config allows it, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo |
 | 1.6 | Delete `workflow` and the scripts only it uses | deletion |
 
 The whole jflow skill, scripts included, stays under about 50 KB.
@@ -431,10 +431,8 @@ The spec stays a live session with the human in every phase.
 
 ## Open questions
 
-- How does conductor get installed from hq? `npx skills add` from a private repo is untested, and
-  `hq skills install` refuses the human's own skills folder today.
-- Does conductor run on the work laptop for cx-intelligence? If so, that machine needs the hq repo
-  but must never send data to hq, and the hq CLI needs Python 3.10 while the laptop has 3.9.6.
+None at the moment. conductor installs as today, with `npx skills add johnviklund/conductor`, and
+the work laptop needs no hq.
 
 ## Risks
 
