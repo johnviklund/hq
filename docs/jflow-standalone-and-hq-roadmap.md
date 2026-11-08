@@ -625,8 +625,9 @@ link this plan by its URL, never a local path, because j-skills is public.
 Status here to `done` with the commit, in an hq commit.
 
 After any commit to this file, update the page. A Claude session does it in hq: run
-`python3 cli/roadmap_page.py build`, publish `.hq/roadmap-page.html` to the page's URL with the
-Artifact tool, then run `python3 cli/roadmap_page.py published`. A session without the Artifact tool
+`uv run -q --no-project --with markdown==3.7 python cli/roadmap_page.py build`, publish
+`.hq/roadmap-page.html` to the page's URL with the Artifact tool, then run the same command with
+`published`. Plain `python3` fails where the `markdown` module is not installed. A session without the Artifact tool
 leaves it to the daily check, which runs `status` and republishes when the page is behind. Work data never goes into any of these runs.
 
 ### Phase 0: now, during the trial, until the verdict on 14 Nov or later
