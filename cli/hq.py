@@ -399,6 +399,68 @@ def check_knowledge(root: Path) -> list[str]:
     return errors
 
 
+def load_projects(root: Path) -> tuple[list[dict], list[str]]:
+    projects, errors, repos = [], [], {}
+    for path in sorted((root / "projects").glob("*/project.yml")):
+        rel = path.relative_to(root)
+        try:
+            project = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, UnicodeError, OSError) as e:
+            errors.append(f"{rel}: cannot read project: {str(e).splitlines()[0]}")
+            continue
+        if not isinstance(project, dict):
+            errors.append(f"{rel}: project must be a map")
+            continue
+        def error(message):
+            errors.append(f"{rel}: {message}")
+        required = {"name", "repos", "owners", "models", "data", "lanes", "seats"}
+        for field in sorted(required - project.keys()):
+            error(f"missing '{field}'")
+        if project.get("name") != path.parent.name:
+            error("name must equal its folder name")
+        for field in ("repos", "owners", "models", "lanes"):
+            values = project.get(field)
+            if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+                error(f"{field} must be a list of strings")
+                continue
+            if field == "repos" and not values:
+                error("repos must contain at least one owner/name")
+            for value in values:
+                if field == "owners" and not re.fullmatch(r"[A-Za-z0-9-]+", value):
+                    error(f"owners entry '{value}' must be a GitHub login")
+                if field != "repos":
+                    continue
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+                    error(f"repo '{value}' must be owner/name")
+                key = value.casefold()
+                if key in repos and repos[key] != rel:
+                    error(f"repo '{value}' also listed in {repos[key]}")
+                repos[key] = rel
+        data = project.get("data")
+        if not isinstance(data, dict):
+            error("data must be a map with jev, hosted_agents and notes")
+        else:
+            for field, kind in (("jev", bool), ("hosted_agents", bool), ("notes", str)):
+                if type(data.get(field)) is not kind:
+                    error(f"data.{field} must be {'a boolean' if kind is bool else 'text'}")
+        seats = project.get("seats")
+        if not isinstance(seats, dict):
+            error("seats must be a map")
+        else:
+            for role, seat in seats.items():
+                if not isinstance(role, str) or not isinstance(seat, dict):
+                    error(f"seat '{role}' must map a role to model, effort and reason")
+                    continue
+                for field in ("model", "effort", "reason"):
+                    if not isinstance(seat.get(field), str) or not seat[field].strip():
+                        error(f"seat '{role}' needs {field}")
+                models = project.get("models")
+                if isinstance(models, list) and seat.get("model") not in models:
+                    error(f"seat '{role}' model is outside models")
+        projects.append(project)
+    return projects, errors
+
+
 def load_routing(root: Path) -> dict:
     return yaml.safe_load((root / "routing.yml").read_text(encoding="utf-8"))
 
@@ -956,6 +1018,20 @@ def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) 
 
 # ---------------------------------------------------------------- commands
 
+def cmd_projects(a):
+    projects, errors = load_projects(find_root(a.root))
+    if errors:
+        raise HqError("\n".join(errors))
+    for project in projects:
+        if a.repo is None:
+            print(f"{project['name']}: {', '.join(project['repos'])}")
+        elif any(repo.casefold() == a.repo.casefold() for repo in project["repos"]):
+            print(project["name"])
+            return
+    if a.repo is not None:
+        raise HqError(f"unknown repo '{a.repo}'")
+
+
 def cmd_route(a):
     root = find_root(a.root)
     if a.suggest:
@@ -1014,6 +1090,8 @@ def cmd_check(a):
                 errors.append("TEAM.md generated tables are out of date; run `hq docs`")
         if a.what in ("skills", "all"):
             errors += check_skills(root)
+        if a.what in ("projects", "all"):
+            errors += load_projects(root)[1]
         if a.what == "all":
             for r in sorted((root / "rubrics").glob("*.md")):
                 try:
@@ -1436,8 +1514,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--check", action="store_true", help="fail if TEAM.md is out of date")
     sp.set_defaults(fn=cmd_docs)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, the j-skills pin, or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "skills", "all"])
+    sp = sub.add_parser("projects", help="list projects and their repos, or find a repo's project")
+    sp.add_argument("--repo", help="owner/name to look up")
+    sp.set_defaults(fn=cmd_projects)
+
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, projects, the j-skills pin, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "projects", "skills", "all"])
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
