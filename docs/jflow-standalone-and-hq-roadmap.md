@@ -1,7 +1,7 @@
 # jflow standalone and with hq: investigation and roadmap
 
 Updated 7 Nov 2026, after a discussion with the human that settled the decisions below. The target
-state for many projects and one chief of staff was added on 8 Nov. It checks
+state for many projects, one conductor and a foreman per project was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
 
@@ -31,8 +31,8 @@ Three parts, each with one job:
 - **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
   runs the scheduled agents and the scoreboard.
 
-Later, conductor has two modes: a project lead for each project, and one chief of staff over them
-that the human talks to. See [Target state](#target-state-many-projects-one-chief-of-staff).
+Later, conductor is the one agent the human talks to, with a foreman for each project under it.
+Any harness can fill any seat. See [Target state](#target-state-many-projects-one-conductor).
 
 Code owns the flow and markdown owns the craft. A small script decides which step is next, checks
 each step's output and writes the run record. The skill text says how to grill, build and attack.
@@ -54,6 +54,9 @@ Models are never fixed by rule. Seats change when a scored comparison on our own
 | 10 | The flow file and default seats ship with jflow in j-skills. hq and conductor supply their own seats. |
 | 11 | conductor stays in its own repo and runs jflow without hq, for example on the work laptop. When hq is present, conductor uses hq's project config. conductor has its own small Jev client, used only when a key is set and switched off by config at work. This reverses an earlier choice to merge conductor into hq, which would have made the work laptop depend on the private hq repo and on Python 3.10. |
 | 12 | The daily projects are my-volvo-cars and cx-intelligence. my-volvo-cars is hq's first project. cx-intelligence is a work project: its settings live only on the work laptop, and hq never sees its data. |
+| 13 | Names: **conductor** is the one agent the human talks to, in whatever interface they use. A **foreman** runs each project, as Warp has one foreman per factory. Both ship from the conductor repo. Settled 8 Nov. |
+| 14 | A project is a list of repos that ship together. Most lists hold one repo. Settled 8 Nov. |
+| 15 | A person's preferences file is visible to the whole instance and changes by PR, so people learn from each other. Settled 8 Nov. |
 
 ## What Warp's factory shows
 
@@ -356,14 +359,15 @@ lane.
 | Rubric taste criteria | Human checks | `design check` on screenshots |
 | `needs-john` | `needs-human` | Rename the label, `hq gate` and the workflows |
 
-## Target state: many projects, one chief of staff
+## Target state: many projects, one conductor
 
 Short term, this is one person's coding harness. Long term, a team of 5 to 10 people, each with
 their own repos, runs a copy of it at work.
 
 Brian Armstrong described the same shape on 7 Nov 2026:
 
-- one lead agent per area of focus, and a chief of staff agent over them;
+- one lead agent per area of focus, and a chief of staff agent over them. Here those are the
+  foremen and the conductor;
 - one prioritized queue for everything he must decide or review, with screenshots and a video demo
   for each product review, cleared in batches by voice and keyboard;
 - his judgment distilled into a "Brian brain", so drafts improve before they reach him, aiming at
@@ -376,10 +380,10 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 ```text
 human
   |  one chat, one queue, one feed
-chief of staff (conductor, hq mode)
-  |-- project lead: my-volvo-cars     -- builder, checker, verify, design ...
-  |-- project lead: oma-space-launch  -- ...
-  `-- project lead: <next repo>       -- ...
+conductor   (a session you open in T3 Code, Herdr, VS Code or any CLI)
+  |-- foreman: my-volvo-cars     -- builder, checker, designer ...
+  |-- foreman: oma-space-launch  -- ...
+  `-- foreman: <next project>    -- ...
 
 shared by all projects:  scoreboard, benchmarks, roles, skills, global learnings, hq-brain research
 kept per project:        config, roster and seats, tools, secret names, project memory, project evals
@@ -391,13 +395,73 @@ kept per project:        config, roster and seats, tools, secret names, project 
 |---|---|---|---|
 | Instance | One hq: the factory definition for one person or one team | its own repo: hq now, a clone at work later | hq |
 | Project | One product: a repo, or repos that ship together | `projects/<name>/` in the instance | planned, 2.3 |
-| Chief of staff | The one agent the human talks to. It routes requests to leads, ranks the queue and writes a daily brief. It never builds | conductor in hq mode | Grok Bot's cards do part of it |
-| Project lead | One per project. It takes the project's issues, picks the lane, drives each run to done and sends decisions up | conductor in project mode | conductor drives one run |
-| Roles and seats | builder, checker, designer, reviewer, each with a seat | defined once in hq. A project's roster picks roles and overrides a seat with a reason | seats in `SKILL.md` |
+| Conductor | The one agent the human talks to. It routes requests to foremen, ranks the queue and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | Grok Bot's cards do part of it |
+| Foreman | One per project. It takes the project's issues, picks the lane, drives each run to done and sends decisions up | the `foreman` skill, from the conductor repo | conductor drives one run |
+| Roles | builder, checker, designer, researcher, foreman, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
+| Harnesses | Claude Code, Codex, Copilot CLI, Grok Bot, Hermes Agent, OpenClaw: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
+| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a project's roster with a reason for each change | `routing.yml`, `SKILL.md` |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
 | Feed | Everything that happened, per project and across all | a view built from GitHub events and `run.jsonl` | the hq pipeline board |
 | Queue | Only what needs a human, ranked, with the evidence to decide | the same view, filtered to `needs-human` items and wait points | the board's Needs John column |
 | Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
+
+### Agents in any harness
+
+hq already describes each agent as harness, model and role (`TEAM.md`). The target state keeps that
+and makes every part replaceable. A role says what the job is. A harness is the program that runs it:
+Claude Code, Codex, Copilot CLI, Grok Bot, Hermes Agent or OpenClaw. A seat puts a harness and a
+model at an effort level into a role, and the scoreboard scores seats, so a harness wins a seat the
+same way a model does.
+
+What makes harnesses swappable is one contract, the same for all of them:
+
+- **In:** the issue, the repo's `AGENTS.md`, the skill for the role, and the run folder.
+- **Out:** commits on a branch, `run.jsonl` lines, receipts, and `HANDOFF` or `REVIEW` comments.
+- **Asking a human:** the `needs-human` label, which puts the item in the queue.
+
+Any harness that can read an issue and push a branch can take a seat. The conductor talks to foremen
+the same way, through GitHub and the hq CLI, never through one interface's own tools. T3 Code's
+threads and schedules are a speed-up when present, so the conductor also runs in Herdr, VS Code or a
+plain terminal.
+
+Harnesses wake in one of four ways, and `harnesses/<name>.yml` says which:
+
+| Wake | How | Harnesses today |
+|---|---|---|
+| Session | A runner starts it headless in a checkout: `claude -p`, `codex exec`, `copilot -p`, or a T3 Code thread | Claude Code, Codex, Copilot CLI |
+| Mention | An `@claude` or `@codex` comment on an issue or PR starts the vendor's GitHub app | Claude Code, Codex |
+| Webhook | A GitHub event reaches an agent on a machine, which acts through `gh` | Hermes Agent, OpenClaw |
+| Resident | The agent runs on its own host, on its own schedule and on GitHub events | Grok Bot |
+
+Who wakes whom:
+
+- **The human** opens a session with the conductor, in any interface, on a model such as Opus 5.5 or
+  Sonnet 5.5. Which model and effort suit the conductor is a seat question for the scoreboard.
+- **The conductor** wakes a foreman by labelling or commenting on that project's issue, or with
+  `hq wake <project>`.
+- **A schedule** wakes each foreman too, from a GitHub Actions cron or the host's own schedule. A
+  foreman with nothing to do ends at once.
+- **A foreman** starts each step in its seat's harness with `hq run <role> --project <name> --slug
+  <slug>`, which picks the session, mention or webhook path from the harness file.
+- **Any agent** wakes the human only through the queue.
+
+Each harness file holds what it takes to start a session there: the command or mention, where it can
+run, which models it offers, which subscription pays, and the names of the secrets it needs. Warp's
+factory files do the same with `runners/` and a `harness` field per agent.
+
+### What a project of several repos gives
+
+A project lists the repos that ship together. Most lists hold one repo, so the cost is a list with
+one entry. With more than one:
+
+- One foreman, one queue slice, one roster and one set of data rules cover the product, instead of
+  one per repo.
+- A change that spans repos, such as an API and the app that calls it, stays one piece of work: one
+  issue with a run in each repo, both linked to it, and done when both are.
+- At work, a team that owns a product of several repos gets one feed and one scoreboard slice for
+  it.
+
+Each run still lives in one repo, so jflow never has to handle more than one.
 
 ### Knowledge: what goes where
 
@@ -420,7 +484,7 @@ rejected or sent back per run, and fewer fix rounds, per project and in total.
 ### Principles
 
 - **Agents hold no state.** State lives in git and GitHub: issues, labels, run folders and records.
-  A lead that stops loses nothing. "Running all the time" means a schedule plus event triggers, not
+  A foreman that stops loses nothing. "Running all the time" means a schedule plus event triggers, not
   a process that must stay up.
 - **One definition, many projects.** A role is defined once, so its scores pool across projects. A
   project's team is a roster of those roles, not copies that drift apart.
@@ -442,14 +506,7 @@ rejected or sent back per run, and fewer fix rounds, per project and in total.
 - The work laptop runs Python 3.9.6 and hq needs 3.10. Either hq runs on 3.9, or it installs its own
   Python with uv. This is item 5.2.
 
-### To settle
-
-1. **Who is the chief of staff?** Recommended: conductor in hq mode, in a T3 Code thread, because it
-   can start and resume sessions. Grok Bot stays the phone channel and the research agent.
-2. **Is a project one repo, or repos that ship together?** Recommended: repos that ship together, as
-   Warp advises. Most projects are one repo.
-3. **Are a person's preferences visible to the whole team instance?** Recommended: yes, kept in the
-   instance and reviewed by PR, because they shape what every agent drafts for that person.
+Decisions 13 to 15 settled the names, what a project is, and that preferences are shared.
 
 ## Roadmap
 
@@ -524,9 +581,11 @@ The whole jflow skill, scripts included, stays under about 50 KB.
 | 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 |
 | 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq |
 | 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 |
-| 2.9 | Roles defined once in hq `agents/`. Each project's roster picks roles, overrides a seat with a reason, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 |
+| 2.9 | Roles in hq `agents/` and harnesses in `harnesses/`, moved from `routing.yml` and `TEAM.md`. Each project's roster fills roles with seats, gives a reason for each change from the defaults, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 |
 | 2.10 | `hq feed [--project]` and `hq queue [--person]`, built from GitHub and `run.jsonl`. CLI only | hq CLI | `hq-feed` | jflow · hq, after 1.4 and 2.3 |
 | 2.11 | Every `/approve`, `/reject` and wait-point answer is recorded with its reason, as JSON lines in hq | hq | `queue-decisions` | jflow · hq, after 2.1 |
+| 2.12 | `hq run <role> --project <name> --slug <slug>` starts a step in the seat's harness, by session, mention or webhook. Session runners first: Claude Code, Codex and Copilot CLI | hq CLI | `hq-run` | jflow · hq, after 2.9 |
+| 2.13 | `hq wake <project>`, and a GitHub Actions cron that wakes each project's foreman | hq | `hq-wake` | jflow · hq, after 2.12 |
 
 ### Phase 3: scoreboard and learning
 
@@ -556,14 +615,14 @@ data as correct.
 | 4.3 | Jev picks lanes at triage without asking, above its threshold | `jev-triage` | jflow · hq, after 2.4 |
 | 4.4 | Grok Bot sends spec approvals and blocked runs to the human as chat cards | `grok-cards` | jflow · hq |
 | 4.5 | A local web UI over GitHub and `.hq/scores.db`: feed, queue, runs, projects, scores and benchmarks. The queue page shows each item's receipt, screenshots and video, and clears items in batches with keyboard shortcuts. It writes nothing except the same `/approve` and `/reject` comments a human would post | `web-ui` | jflow · the repo chosen at its spec, after 2.10 |
-| 4.6 | Project lead: conductor's project mode. On a schedule or a GitHub event it takes the project's next issue, picks the lane, drives the run, posts to the feed and sends wait points to the queue | `project-lead` | jflow · conductor, after 1.5 and 2.10 |
-| 4.7 | Chief of staff: conductor's hq mode, the one chat the human uses. It routes requests to the right lead, ranks the queue across projects and writes a daily brief | `chief-of-staff` | jflow · conductor, after 4.6 |
+| 4.6 | The `foreman` skill. Woken by a schedule or a GitHub event, it takes the project's next issue, picks the lane, drives the run with `hq run`, posts to the feed and sends wait points to the queue | `foreman` | jflow · conductor, after 1.5, 2.10 and 2.13 |
+| 4.7 | The `conductor` skill as the one chat the human uses, in any interface. It routes requests to the right foreman, ranks the queue across projects and writes a daily brief. It uses only the hq CLI and GitHub | `conductor-hq` | jflow · conductor, after 4.6 |
 
 The spec stays a live session with the human in every phase.
 
 ### Phase 5: a team instance at work
 
-Start when the chief of staff and two project leads have run personal projects for four weeks with
+Start when the conductor and two foremen have run personal projects for four weeks with
 no escaped defect that lost data or showed wrong data as correct.
 
 | # | Item | Slug | Run |
@@ -585,7 +644,7 @@ no escaped defect that lost data or showed wrong data as correct.
 
 ## Open questions
 
-The three under [Target state, To settle](#to-settle). conductor installs as today, with
+None at the moment. conductor installs as today, with
 `npx skills add johnviklund/conductor`, and the work laptop needs no hq.
 
 ## Risks
