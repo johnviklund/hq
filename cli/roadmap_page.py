@@ -309,7 +309,7 @@ def main(argv=None):
         OUT.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
-        print(f"built {OUT} from {SRC} at {sha}. Publish it to {PAGE_URL}, then run: python3 cli/roadmap_page.py published")
+        print(f"built {OUT} from {SRC} at {sha}. Publish it to {PAGE_URL}, then run this command again with published")
         return 0
     if a.cmd == "published":
         built = re.search(r"at <code>([0-9a-f]+)</code>", OUT.read_text(encoding="utf-8")) if OUT.exists() else None
