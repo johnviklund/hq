@@ -115,6 +115,28 @@ def test_scores_default_list_and_explicit_override(scores, tmp_path, capsys):
     assert tables(capsys.readouterr().out) == [[], []]
 
 
+@pytest.mark.parametrize("from_list", [False, True])
+def test_scores_counts_repo_aliases_once(scores, tmp_path, capsys, monkeypatch, from_list):
+    assert run_scores(scores) == 0
+    expected = capsys.readouterr().out
+    alias = tmp_path / "linked-project"
+    alias.symlink_to(scores, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repos = [str(scores), str(scores) + "/", "project", "~/project",
+             str(scores / ".." / "project"), str(alias)]
+    if from_list:
+        (tmp_path / "routing.yml").write_text("{}")
+        (tmp_path / "learnings").mkdir()
+        (tmp_path / ".hq").mkdir()
+        (tmp_path / ".hq" / "scores-repos.txt").write_text("\n".join(repos))
+        args = ["--root", str(tmp_path), "scores"]
+    else:
+        args = ["scores", *repos]
+    assert hq.main(args) == 0
+    assert capsys.readouterr().out == expected
+
+
 def test_scores_skips_runs_without_records(scores, capsys):
     for i in range(4):
         (scores / ".jflow" / f"legacy-{i}").mkdir()

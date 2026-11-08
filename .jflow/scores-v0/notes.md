@@ -19,3 +19,9 @@
   Fourteen targeted tests pass, including the filtered median, malformed input and existing CLI checks.
 - Test dependencies use the repo's existing pytest and PyYAML in an isolated `/tmp/hq-scores-uv-cache` environment.
   Full repo checks and pushing remain for `jflow done`.
+- Check-1 defect 1 reproduces for CLI arguments and the list file. Resolve repo paths before
+  deduplication so trailing slashes, relative paths, home expansion and symlinks count once.
+  Both regression cases fail before the fix and pass after it. Sixteen targeted tests pass.
+- Check-1 maybes retain existing choices. `--since` uses the recorded date; relative repo paths
+  use the current folder. Empty records contribute no metrics. Numeric precision and the shared
+  overall median stay as described above and in the spec's per-seat median columns.
