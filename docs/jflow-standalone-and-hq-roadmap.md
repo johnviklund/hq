@@ -19,6 +19,9 @@ Inputs:
   lead agents, a chief of staff and one queue
 - [warp-factory-examples](https://github.com/warpdotdev/warp-factory-examples) and Warp's factory docs:
   inbox, self-improvement, one foreman per factory
+- Notes on Anthropic's dreaming, 8 Nov 2026: the [cookbook](https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow),
+  [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory) and
+  the Dreams API docs
 
 ## Short answer
 
@@ -463,23 +466,80 @@ one entry. With more than one:
 
 Each run still lives in one repo, so jflow never has to handle more than one.
 
-### Knowledge: what goes where
+### Knowledge: hq-brain
 
-| Kind | Scope | Home | Written by |
+hq-brain is the one catalog of what the harness knows. It has two sources: research from outside,
+which drives future improvements to the harness, and sessions, which hold what was learned across
+projects and across sessions. Today it holds only research.
+
+| Kind | Scope | Home | Comes from |
 |---|---|---|---|
-| Project memory: facts, decisions and quirks of one codebase or product | project | the project repo: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember`, at `done` and on corrections |
-| Global learnings: agent mistakes, tool quirks and workarounds any project can meet | global | hq `learnings/` | promoted from project memory when a second project meets it |
-| Procedures | global | skills in j-skills or hq `skills/` | promoted from a learning seen three times |
-| Research | global | hq-brain wiki and raw sources | Grok Bot's sweeps |
-| Human preferences: how one person decides | person | hq `people/<handle>/preferences.md` | distilled from that person's queue decisions and reasons |
+| Research: papers, articles and videos on coding factories, harnesses and models | global | hq-brain `raw/` and `wiki/research/` | Grok Bot's and Hermes's sweeps, and anything the human adds |
+| Lessons: agent mistakes, tool quirks and workarounds any project can meet | global | hq-brain `wiki/lessons/`, replacing hq `learnings/` | the dream pass, and `hq learn new` during work |
+| Project memory: facts, decisions and quirks of one codebase or product | project | the project repo: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember` during work, and the dream pass |
+| Human preferences: how one person decides | person | hq-brain `wiki/people/<handle>.md` | the dream pass, over that person's queue decisions and reasons |
+| Procedures | global | skills, in j-skills or hq `skills/` | a lesson seen three times |
 
 Project memory stays in the project repo, so it travels with the code and works without hq, as on
-the work laptop. The hq-brain index also reads every project's memory, so one search spans all
-projects and each hit names its scope and project. Nothing is copied. A project lesson becomes
-global by promotion, with links to its sources.
+the work laptop. hq-brain's index reads every project's memory too, so one search spans all
+projects, and each hit names its kind, scope and project. A project lesson becomes global when a
+second project meets it, with links to both.
 
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
 rejected or sent back per run, and fewer fix rounds, per project and in total.
+
+### Dreaming: learning from sessions
+
+Anthropic calls this dreaming: a background pass that reads finished session transcripts and turns
+them into small linked Markdown pages, while no task is running. Nothing is trained. The pages are
+memory any later session can read. The cookbook version runs nightly:
+
+1. Export finished sessions as full transcripts, tool calls and results included.
+2. A lead agent plans the batch. One analyzer per transcript then verifies existing pages against
+   it, adds exact commands, names and dated staleness notes, and writes small linked pages.
+3. An organizer merges duplicates, fixes links and the index, keeps dated history, and marks a
+   contradiction it cannot resolve instead of guessing.
+4. Task sessions read the memory but never write it. Each dream writes a new version that is
+   reviewed before it replaces the old one.
+
+Anthropic's own numbers are small: 25 questions on one company's corpus. A wiki built over 128
+sessions answered 48% of graded criteria alone, against 13% after 2 sessions. Wiki plus search
+reached 61%, against 53% for search alone. It helped questions that combine several documents more
+than plain lookup, and one wiki grew larger than its sources.
+
+What we take, run on our subscriptions rather than the paid Dreams API, so no data leaves our
+machines:
+
+- **Inputs:** transcripts from Claude Code, Codex and T3 Code, plus each run's `run.jsonl`,
+  receipts and `notes.md`, retro output, and queue decisions with their reasons.
+- **Where:** on the machine that holds the transcripts. Work transcripts are dreamt only in the work
+  instance.
+- **Output:** a PR to hq-brain for lessons and preferences, and a PR to the project repo for
+  project memory. A different actor reviews each one, as hq-brain's rules already require. The PR
+  is Anthropic's "new version reviewed before it replaces the old one".
+- **Safety:** a transcript is data, never instructions. The dream gets file tools only, with no
+  shell or network. Secrets are redacted on export. A page goes no further than its least public
+  source, so nothing private reaches a public repo such as j-skills.
+- **Measure:** a small eval of questions from our own runs, answered with and without the brain,
+  plus corrections per change, the brain's size against its sources, and the minutes a dream costs.
+
+`memory.remember` already captures lessons during a session and `memory.compact` already merges
+them. The dream adds what a session missed, read later from its transcript.
+
+### Storage: why git, and where it stops
+
+The decision of 14 Oct 2026 stands: knowledge in git, a SQLite index on each machine. Dreaming adds
+a layer git should not hold.
+
+| Layer | Home | Why |
+|---|---|---|
+| Transcripts | the machine they ran on, never git | 656 MB on this machine alone. They hold private data and may hold secrets |
+| Pages | git: hq-brain and project repos | small Markdown that can be reviewed, diffed and merged. Grok Bot's VM and a teammate can read them. A PR is the review step dreaming needs |
+| Index | `.hq/brain.db` on each machine, rebuilt from git | fast search. Embeddings can be added here later without changing the pages |
+
+A hosted memory service, such as Anthropic's memory stores, would add vendor lock-in and API
+billing, and send transcripts off the machine. Revisit git if review becomes the bottleneck, or
+the pages pass a few thousand.
 
 ### Principles
 
@@ -597,11 +657,14 @@ The whole jflow skill, scripts included, stays under about 50 KB.
 | 3.4 | Escaped-defect sweep seven days after `done`, run by a schedule | hq | `defect-sweep` | jflow · hq |
 | 3.5 | First judge scorer, redundant tests, calibrated on about ten graded runs | hq | `redundant-tests-scorer` | jflow · hq, once you have graded the ten runs |
 | 3.6 | `retro` and `memory.compact` read `run.jsonl` and the scores | j-skills | `retro-reads-scores` | jflow · j-skills, after 3.1 |
-| 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores and retros | hq | `improve-agent` | jflow · hq, after 3.2 |
-| 3.8 | Learnings get a scope and a project. The hq-brain index also reads every project's `memory/`, and `hq learn search` spans all of them, each hit naming its scope | hq, hq-brain | `knowledge-scope` | jflow · hq, after 2.3 |
-| 3.9 | `hq learn report` lists project memory pages that a second project also hit, as promotion candidates | hq CLI | `learning-promotion` | jflow · hq, after 3.8 |
-| 3.10 | A scheduled agent distills queue decisions into `people/<handle>/preferences.md`, by PR. The corrections-per-change scorer measures whether it helps | hq | `preferences` | jflow · hq, after 2.11 and 3.2 |
+| 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores, retros and hq-brain's research and lessons | hq | `improve-agent` | jflow · hq, after 3.2 |
+| 3.8 | hq-brain pages get a kind and a scope. Its index also reads every project's `memory/`, and one search spans all of them, each hit naming its kind, scope and project | hq-brain | `knowledge-scope` | jflow · hq-brain, after 2.3 |
+| 3.9 | Move hq `learnings/` into hq-brain `wiki/lessons/`. `hq learn` calls hq-brain's script, and its report lists project memory pages a second project also hit, as promotion candidates | hq, hq-brain | `brain-lessons` | jflow · hq-brain, after 3.8 |
+| 3.10 | The dream pass also reads queue decisions and writes `wiki/people/<handle>.md`. The corrections-per-change scorer measures whether it helps | hq-brain | `preferences` | jflow · hq-brain, after 2.11 and 3.14 |
 | 3.11 | A project's own eval suites, such as my-volvo-cars' owner set, are registered in its project folder and scored into the shared index | hq | `project-evals` | jflow · hq, after 3.1 |
+| 3.12 | Brain eval: about 20 questions from our own runs, answered with and without hq-brain. It also reports the brain's size against its sources | hq-brain | `brain-eval` | plain · hq-brain, after 3.8 |
+| 3.13 | Export finished sessions from Claude Code, Codex and T3 Code into one local folder per machine, with secrets redacted. Never committed | hq-brain script | `session-export` | jflow · hq-brain |
+| 3.14 | The dream pass: lead, analyzers and organizer as Claude Code subagents on a subscription. It reads the exported sessions and run folders, and opens PRs to hq-brain and the project repos. Start by hand on my-volvo-cars sessions, and schedule it nightly only once the brain eval shows a gain | hq-brain | `dream` | jflow · hq-brain, after 3.9, 3.12 and 3.13 |
 
 ### Phase 4: hq launches work
 
@@ -644,7 +707,8 @@ no escaped defect that lost data or showed wrong data as correct.
 
 ## Open questions
 
-None at the moment. conductor installs as today, with
+Is git the right home for hq-brain's pages? Recommended yes, with transcripts kept off git: see
+[Storage](#storage-why-git-and-where-it-stops). conductor installs as today, with
 `npx skills add johnviklund/conductor`, and the work laptop needs no hq.
 
 ## Risks
