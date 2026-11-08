@@ -235,7 +235,8 @@ def build(text, sha, date):
     </svg>
     </figure>'''
 
-    open_now = [it for it in phases[0]["items"] if not it["done"]]
+    open_now = [it for it in phases[0]["items"] if not it["done"]] + [
+        it for p in phases[1:] for it in p["items"] if re.match(r"(now|in progress)\b", it["status"])]
     next_html = "".join(
         f'<li><a href="#item-{it["num"]}"><span class="item-num sm">{it["num"]}</span></a> '
         f'<span>{it["item"]}</span> <code class="slug">{html.escape(it["slug"])}</code></li>' for it in open_now)
@@ -245,7 +246,7 @@ def build(text, sha, date):
     {DIAGRAM}
     <div class="cards">
       <div class="card"><h3>Trial</h3><p>{trial["status"]}. Verdict on 14 Nov or later.</p></div>
-      <div class="card"><h3>Next in Phase 0</h3><ol class="next">{next_html}</ol></div>
+      <div class="card"><h3>Next</h3><ol class="next">{next_html}</ol></div>
     </div>'''
 
     # ---------- assemble ----------
