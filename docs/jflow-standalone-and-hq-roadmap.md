@@ -376,13 +376,17 @@ Status here to `done` with the commit, in an hq commit. Work data never goes int
 |---|---|---|---|---|---|
 | 0.1 | Run the three step-8 runs, one with a Sol builder and Opus at check | no code | v13-watch-status, v13-cleanup, danger-scope | jflow · product repos | done 2026-11-07: 3, 3 and 5 sessions, median 3 |
 | 0.2 | Run record: `jflow.py record` and `summary` | 150 lines | run-record | jflow · j-skills | done, `7a0d989`; counts from git since `01f9bba`, 177 lines |
-| 0.3 | Cap receipt evidence at two lines per row; raw output stays in the temp folder | text only | `receipt-evidence-cap` | jflow · j-skills | open |
+| 0.3 | Cap each Evidence cell and defect `Evidence:` part at 240 characters; raw output stays in the temp folder | text only | `receipt-evidence-cap` | jflow · j-skills | done 2026-11-08, j-skills [`c45e466`](https://github.com/johnviklund/j-skills/commit/c45e466), 6 of 6 Proof rows proved |
 | 0.4 | At `done`, delete `drive.py` or move its reusable part into the repo's `verify-*` control CLI | text only | `drive-py-at-done` | jflow · j-skills | open |
 | 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | one file | `replay-seed` | plain · j-skills-evals | open |
 | 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | open |
 
 Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the trial stays
 comparable. j-skills-evals is private, so the seed may name personal repos and commits.
+
+Item 0.3 closed with two follow-ups. The next three trial runs must keep every Evidence cell and
+defect `Evidence:` part at most 240 characters, and each receipt under 3 KB. Escaped-pipe counting
+stays unspecified. Both follow-ups are tracked in [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
 
 ### Phase 1: jflow's code core, after a trial win, in j-skills v4
 
