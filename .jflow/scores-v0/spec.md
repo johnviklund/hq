@@ -1,5 +1,5 @@
 # scores-v0
-Status: ready
+Status: done
 Base: dfeb793
 
 ## Problem

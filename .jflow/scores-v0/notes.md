@@ -25,3 +25,14 @@
 - Check-1 maybes retain existing choices. `--since` uses the recorded date; relative repo paths
   use the current folder. Empty records contribute no metrics. Numeric precision and the shared
   overall median stay as described above and in the spec's per-seat median columns.
+- The human confirms the seat table answers the trial question and says, "Yes, keep these choices and finish".
+  All ten Proof rows are proved, with no open defect. The checker driver has no reusable control verb.
+- Done checks pass: 76 tests, `hq check all`, Markdown lint, YAML lint and the secret scan.
+  Markdown lint required separating two existing quotations in the research document.
+  Link checking finds seven failures on existing Cursor and GitHub targets present at Base.
+  The human approves finishing with those failures. `TODO.md` tracks that follow-up.
+- Concurrent commits change roadmap documentation and its page build hint after check-2.
+  The scores implementation and tests match the checked commit; the full suite passes again.
+  The recorder includes those concurrent commits in its totals.
+- The roadmap's daily check will republish its page. This session has no Artifact publishing tool.
+- jflow: 6 sessions · 2 fix rounds · 10 rows · 0 accepted · check 1 defects · net code +126 · tests +186 · docs +30

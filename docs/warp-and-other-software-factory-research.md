@@ -36,6 +36,8 @@ Zach Lloyd is the founder and CEO of Warp. Since mid-2026 his theme has been "so
 >
 > — Zach Lloyd on X, 2 Nov 2026 (primary)
 
+<!-- Separate quotations. -->
+
 > Buy the tools to do the measurement, don't buy any one model or harness.
 >
 > — Zach Lloyd on X, 3 Nov 2026 (primary)
