@@ -1,6 +1,7 @@
 # jflow standalone and with hq: investigation and roadmap
 
-Updated 7 Nov 2026, after a discussion with the human that settled the decisions below. It checks
+Updated 7 Nov 2026, after a discussion with the human that settled the decisions below. The target
+state for many projects and one chief of staff was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
 
@@ -14,6 +15,10 @@ Inputs:
 - The "Streamline the Workflow Skill" review thread, 4 to 5 Nov
 - The run folders in my-volvo-cars: `software-update`, `updates-guidance`, `eval-harness`, `safety-floor`
 - hq at `4449512`: `routing.yml`, `WORKFLOW.md`, `TEAM.md`, `cli/hq.py`, overlays, open issues
+- Brian Armstrong's [post of 7 Nov 2026](https://x.com/brian_armstrong/status/2119112609223827547) on
+  lead agents, a chief of staff and one queue
+- [warp-factory-examples](https://github.com/warpdotdev/warp-factory-examples) and Warp's factory docs:
+  inbox, self-improvement, one foreman per factory
 
 ## Short answer
 
@@ -25,6 +30,9 @@ Three parts, each with one job:
   without someone watching each step. It stays in its own repo and runs with or without hq.
 - **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
   runs the scheduled agents and the scoreboard.
+
+Later, conductor has two modes: a project lead for each project, and one chief of staff over them
+that the human talks to. See [Target state](#target-state-many-projects-one-chief-of-staff).
 
 Code owns the flow and markdown owns the craft. A small script decides which step is next, checks
 each step's output and writes the run record. The skill text says how to grill, build and attack.
@@ -238,8 +246,8 @@ A project is a set of repos with its own settings, like Warp's separate factorie
 hq-wide defaults, then the project.
 
 - hq gets one file per project: its repos, the models it can use, its data rules, its lanes, and any
-  seat that differs from the defaults. The first is `projects/my-volvo-cars.yml`, because that is
-  where runs happen today. Business repos follow when they have code work.
+  seat that differs from the defaults. The first is `projects/my-volvo-cars/project.yml`, because
+  that is where runs happen today. Business repos follow when they have code work.
 - Every run record names its repo, and hq maps a repo to its project.
 - Projects mostly differ in the models they can use and their data rules. Each project has few runs,
   so scores are pooled across projects, and a project changes a seat only with a reason.
@@ -348,6 +356,101 @@ lane.
 | Rubric taste criteria | Human checks | `design check` on screenshots |
 | `needs-john` | `needs-human` | Rename the label, `hq gate` and the workflows |
 
+## Target state: many projects, one chief of staff
+
+Short term, this is one person's coding harness. Long term, a team of 5 to 10 people, each with
+their own repos, runs a copy of it at work.
+
+Brian Armstrong described the same shape on 7 Nov 2026:
+
+- one lead agent per area of focus, and a chief of staff agent over them;
+- one prioritized queue for everything he must decide or review, with screenshots and a video demo
+  for each product review, cleared in batches by voice and keyboard;
+- his judgment distilled into a "Brian brain", so drafts improve before they reach him, aiming at
+  fewer corrections per change;
+- every change still passing the same human review and security checks.
+
+Warp's factories split the same idea by product. Each factory has one foreman, a dashboard, scorers,
+and self-improvement PRs drawn from scorer failures. Each person has one inbox across all factories.
+
+```text
+human
+  |  one chat, one queue, one feed
+chief of staff (conductor, hq mode)
+  |-- project lead: my-volvo-cars     -- builder, checker, verify, design ...
+  |-- project lead: oma-space-launch  -- ...
+  `-- project lead: <next repo>       -- ...
+
+shared by all projects:  scoreboard, benchmarks, roles, skills, global learnings, hq-brain research
+kept per project:        config, roster and seats, tools, secret names, project memory, project evals
+```
+
+### The parts
+
+| Part | What it is | Lives in | Today |
+|---|---|---|---|
+| Instance | One hq: the factory definition for one person or one team | its own repo: hq now, a clone at work later | hq |
+| Project | One product: a repo, or repos that ship together | `projects/<name>/` in the instance | planned, 2.3 |
+| Chief of staff | The one agent the human talks to. It routes requests to leads, ranks the queue and writes a daily brief. It never builds | conductor in hq mode | Grok Bot's cards do part of it |
+| Project lead | One per project. It takes the project's issues, picks the lane, drives each run to done and sends decisions up | conductor in project mode | conductor drives one run |
+| Roles and seats | builder, checker, designer, reviewer, each with a seat | defined once in hq. A project's roster picks roles and overrides a seat with a reason | seats in `SKILL.md` |
+| Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
+| Feed | Everything that happened, per project and across all | a view built from GitHub events and `run.jsonl` | the hq pipeline board |
+| Queue | Only what needs a human, ranked, with the evidence to decide | the same view, filtered to `needs-human` items and wait points | the board's Needs John column |
+| Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
+
+### Knowledge: what goes where
+
+| Kind | Scope | Home | Written by |
+|---|---|---|---|
+| Project memory: facts, decisions and quirks of one codebase or product | project | the project repo: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember`, at `done` and on corrections |
+| Global learnings: agent mistakes, tool quirks and workarounds any project can meet | global | hq `learnings/` | promoted from project memory when a second project meets it |
+| Procedures | global | skills in j-skills or hq `skills/` | promoted from a learning seen three times |
+| Research | global | hq-brain wiki and raw sources | Grok Bot's sweeps |
+| Human preferences: how one person decides | person | hq `people/<handle>/preferences.md` | distilled from that person's queue decisions and reasons |
+
+Project memory stays in the project repo, so it travels with the code and works without hq, as on
+the work laptop. The hq-brain index also reads every project's memory, so one search spans all
+projects and each hit names its scope and project. Nothing is copied. A project lesson becomes
+global by promotion, with links to its sources.
+
+Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
+rejected or sent back per run, and fewer fix rounds, per project and in total.
+
+### Principles
+
+- **Agents hold no state.** State lives in git and GitHub: issues, labels, run folders and records.
+  A lead that stops loses nothing. "Running all the time" means a schedule plus event triggers, not
+  a process that must stay up.
+- **One definition, many projects.** A role is defined once, so its scores pool across projects. A
+  project's team is a roster of those roles, not copies that drift apart.
+- **Feed, queue and scoreboard are views.** Each one is rebuilt from git and GitHub, like
+  `scores.db`, so no new store has to be kept in sync.
+- **The project is the unit of data rules.** A private project never enters shared scores,
+  benchmarks or the global index. The work instance shares nothing with the personal one except
+  j-skills and the hq engine.
+- **Review stays.** Every change still passes review and the three safety rules. The goal is fewer
+  tasks for the human, not fewer human decisions about what ships.
+
+### For a team
+
+- The engine, meaning the hq CLI, jflow and conductor, installs as a versioned tool. An instance repo
+  holds only definition and data. A team starts from an instance template with `hq init`.
+- Each person has their own queue: items on work they started or own. The feed and the scoreboard
+  are shared within the instance.
+- A project names its human owners, and its config changes only through PRs they approve.
+- The work laptop runs Python 3.9.6 and hq needs 3.10. Either hq runs on 3.9, or it installs its own
+  Python with uv. This is item 5.2.
+
+### To settle
+
+1. **Who is the chief of staff?** Recommended: conductor in hq mode, in a T3 Code thread, because it
+   can start and resume sessions. Grok Bot stays the phone channel and the research agent.
+2. **Is a project one repo, or repos that ship together?** Recommended: repos that ship together, as
+   Warp advises. Most projects are one repo.
+3. **Are a person's preferences visible to the whole team instance?** Recommended: yes, kept in the
+   instance and reviewed by PR, because they shape what every agent drafts for that person.
+
 ## Roadmap
 
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
@@ -415,12 +518,15 @@ The whole jflow skill, scripts included, stays under about 50 KB.
 |---|---|---|---|---|
 | 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq | `needs-human-label` | jflow · hq; renaming the GitHub label waits for you |
 | 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` | `seat-rules` | jflow · hq |
-| 2.3 | `projects/<name>.yml` with repos, available models, data rules, lanes and seat overrides, starting with my-volvo-cars | hq | `project-files` | jflow · hq |
+| 2.3 | `projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat overrides. Start with my-volvo-cars and oma-space-launch, so two projects exist from day one | hq | `project-files` | jflow · hq |
 | 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI | `lanes` | jflow · hq, after 2.3 |
 | 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI | `jflow-config-install` | jflow · hq, after 1.1 and 2.3 |
 | 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 |
 | 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq |
 | 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 |
+| 2.9 | Roles defined once in hq `agents/`. Each project's roster picks roles, overrides a seat with a reason, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 |
+| 2.10 | `hq feed [--project]` and `hq queue [--person]`, built from GitHub and `run.jsonl`. CLI only | hq CLI | `hq-feed` | jflow · hq, after 1.4 and 2.3 |
+| 2.11 | Every `/approve`, `/reject` and wait-point answer is recorded with its reason, as JSON lines in hq | hq | `queue-decisions` | jflow · hq, after 2.1 |
 
 ### Phase 3: scoreboard and learning
 
@@ -433,6 +539,10 @@ The whole jflow skill, scripts included, stays under about 50 KB.
 | 3.5 | First judge scorer, redundant tests, calibrated on about ten graded runs | hq | `redundant-tests-scorer` | jflow · hq, once you have graded the ten runs |
 | 3.6 | `retro` and `memory.compact` read `run.jsonl` and the scores | j-skills | `retro-reads-scores` | jflow · j-skills, after 3.1 |
 | 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores and retros | hq | `improve-agent` | jflow · hq, after 3.2 |
+| 3.8 | Learnings get a scope and a project. The hq-brain index also reads every project's `memory/`, and `hq learn search` spans all of them, each hit naming its scope | hq, hq-brain | `knowledge-scope` | jflow · hq, after 2.3 |
+| 3.9 | `hq learn report` lists project memory pages that a second project also hit, as promotion candidates | hq CLI | `learning-promotion` | jflow · hq, after 3.8 |
+| 3.10 | A scheduled agent distills queue decisions into `people/<handle>/preferences.md`, by PR. The corrections-per-change scorer measures whether it helps | hq | `preferences` | jflow · hq, after 2.11 and 3.2 |
+| 3.11 | A project's own eval suites, such as my-volvo-cars' owner set, are registered in its project folder and scored into the shared index | hq | `project-evals` | jflow · hq, after 3.1 |
 
 ### Phase 4: hq launches work
 
@@ -445,23 +555,38 @@ data as correct.
 | 4.2 | Measure fixes in a fresh session against fixes in a resumed one. Ray Amjad's replay found same-session fixes better and 38% cheaper, on 10 PRs | `fix-session-replay` | plain · j-skills-evals |
 | 4.3 | Jev picks lanes at triage without asking, above its threshold | `jev-triage` | jflow · hq, after 2.4 |
 | 4.4 | Grok Bot sends spec approvals and blocked runs to the human as chat cards | `grok-cards` | jflow · hq |
-| 4.5 | A read-only web UI over GitHub and `.hq/scores.db`: runs, projects, scores and benchmarks. Every change still goes through a PR or an issue comment | `web-ui` | jflow · the repo chosen at its spec |
+| 4.5 | A local web UI over GitHub and `.hq/scores.db`: feed, queue, runs, projects, scores and benchmarks. The queue page shows each item's receipt, screenshots and video, and clears items in batches with keyboard shortcuts. It writes nothing except the same `/approve` and `/reject` comments a human would post | `web-ui` | jflow · the repo chosen at its spec, after 2.10 |
+| 4.6 | Project lead: conductor's project mode. On a schedule or a GitHub event it takes the project's next issue, picks the lane, drives the run, posts to the feed and sends wait points to the queue | `project-lead` | jflow · conductor, after 1.5 and 2.10 |
+| 4.7 | Chief of staff: conductor's hq mode, the one chat the human uses. It routes requests to the right lead, ranks the queue across projects and writes a daily brief | `chief-of-staff` | jflow · conductor, after 4.6 |
 
 The spec stays a live session with the human in every phase.
 
+### Phase 5: a team instance at work
+
+Start when the chief of staff and two project leads have run personal projects for four weeks with
+no escaped defect that lost data or showed wrong data as correct.
+
+| # | Item | Slug | Run |
+|---|---|---|---|
+| 5.1 | Split engine from instance: the hq CLI installs as a versioned tool, the instance repo keeps only definition and data, and `hq init` starts one from a template | `engine-split` | jflow · hq |
+| 5.2 | hq runs on Python 3.9, or installs its own Python with uv | `hq-py39` | jflow · hq |
+| 5.3 | A queue per person, owners per project, and CODEOWNERS on each project folder | `per-person-queues` | jflow · hq, after 5.1 |
+| 5.4 | A work instance with the human and one teammate on one work repo, inside work's data rules | `work-pilot` | plain · the work instance, after 5.3 |
+
 ## Not building
 
-- Cloud orchestration, sandboxes or a control plane. One developer on subscriptions does not need them.
+- Cloud orchestration, sandboxes or a control plane. One developer on subscriptions does not need
+  them. Revisit at 5.4, if a team does.
 - A general workflow engine, or a triage step inside jflow.
 - A second review pass on every run. It runs only in the "jflow plus review" lane.
 - Auto-fix or auto-release after shipping.
 - Dollars per PR. On subscriptions, sessions, checks and cycle time are what can be measured.
-- A writable web UI.
+- A web UI that writes anything except the GitHub comments a human would post.
 
 ## Open questions
 
-None at the moment. conductor installs as today, with `npx skills add johnviklund/conductor`, and
-the work laptop needs no hq.
+The three under [Target state, To settle](#to-settle). conductor installs as today, with
+`npx skills add johnviklund/conductor`, and the work laptop needs no hq.
 
 ## Risks
 
