@@ -599,7 +599,7 @@ Status here to `done` with the commit, in an hq commit. Work data never goes int
 | 0.3 | Cap each Evidence cell and defect `Evidence:` part at 240 characters; raw output stays in the temp folder | text only | `receipt-evidence-cap` | jflow · j-skills | done 2026-11-08, j-skills [`c45e466`](https://github.com/johnviklund/j-skills/commit/c45e466), 6 of 6 Proof rows proved |
 | 0.4 | At `done`, delete `drive.py` or move its reusable part into the repo's `verify-*` control CLI | text only | `drive-py-at-done` | jflow · j-skills | done 2026-11-08, j-skills [`bc5d3cb`](https://github.com/johnviklund/j-skills/commit/bc5d3cb), 8 of 8 Proof rows proved |
 | 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | one file | `replay-seed` | jflow · j-skills-evals | done 2026-11-08, j-skills-evals `63f490a`, 39 lines, 9 of 9 Proof rows proved |
-| 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | open |
+| 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | done 2026-11-08, j-skills-evals `d862229`: found 17/36 Sol high, 15/36 Sol medium, 14/36 Astra, 8/36 Fable; Sol high stays at check, Astra is the fallback |
 | 0.7 | List known defects from finished cx-intelligence runs the same way, as a separate seed that stays on the work laptop | one file | `replay-seed-work` | jflow · work laptop, after 0.5 | open |
 
 Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the trial stays
