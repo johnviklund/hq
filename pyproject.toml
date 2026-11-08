@@ -7,7 +7,7 @@ name = "hq-cli"
 version = "0.1.0"
 description = "Deterministic tools for the hq venture team"
 requires-python = ">=3.10"
-dependencies = ["pyyaml>=6"]
+dependencies = ["pyyaml>=6", "markdown>=3.5"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

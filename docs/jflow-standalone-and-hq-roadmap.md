@@ -5,6 +5,9 @@ state for many projects, one conductor and a foreman per project was added on 8 
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
 
+Read it as a page: [jflow and hq Roadmap](https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS), private,
+rebuilt from this file. This file stays the source: edit here, never the page.
+
 Inputs:
 
 - [Warp and other software factory research](warp-and-other-software-factory-research.md)
@@ -588,7 +591,12 @@ link this plan by its URL, never a local path, because j-skills is public.
 - **conductor**: `conductor <slug>` in the product repo, once 1.5 has shipped.
 
 `jflow done` keeps only its own repo's `TODO.md` and `ROADMAP.md` true. When an item ships, set its
-Status here to `done` with the commit, in an hq commit. Work data never goes into any of these runs.
+Status here to `done` with the commit, in an hq commit.
+
+After any commit to this file, update the page. A Claude session does it in hq: run
+`python3 cli/roadmap_page.py build`, publish `.hq/roadmap-page.html` to the page's URL with the
+Artifact tool, then run `python3 cli/roadmap_page.py published`. A session without the Artifact tool
+leaves it to the daily check, which runs `status` and republishes when the page is behind. Work data never goes into any of these runs.
 
 ### Phase 0: now, during the trial, until the verdict on 14 Nov or later
 
