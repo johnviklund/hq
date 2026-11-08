@@ -12,4 +12,8 @@
 - Done verification exposes a stale scores-v0 budget test. It counts all CLI additions since that older run's Base, including project-files. Remove this one-time assertion; scores-v0's receipt keeps its original proof, and its completed delta remains 126 net CLI lines against 150.
 - Check-1's row 7 contains literal tabs that fail Markdown lint. Replace them with spaces without changing the evidence.
 - Full verification now passes 110 tests, Markdown lint, YAML lint and the CLI checks. Link checking finds three existing GitHub 404s already covered by TODO.md; the Cursor links no longer fail.
-- Done remains pending a fresh check because removing the stale test changes code after check-1. The human's approval remains recorded and needs no repeat.
+- Check-2 proves all eight rows with no defect. No code changes after its checked commit, 2d4f0ef.
+- Check-2's same-vendor observation misidentifies the builder. The run record names gpt-6.1-sol for build and fix, and claude-opus-5-5 for both checks; the vendor separation is satisfied.
+- Final checks pass all 110 tests, Markdown lint, YAML lint, `hq check all` and `hq docs --check`. The three existing GitHub link failures remain tracked in TODO.md.
+- The approved observations remain as documented choices. No new follow-up item or reusable control verb remains; the temporary checker driver is removed at done.
+- jflow: 4 sessions · 1 fix rounds · 8 rows · 0 accepted · check clean · net code +82 · tests +120 · docs +1
