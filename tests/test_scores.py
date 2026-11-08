@@ -1,0 +1,164 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "cli"))
+import hq
+
+
+def write_run(repo, slug, records):
+    path = repo / ".jflow" / slug / "run.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+@pytest.fixture
+def scores(tmp_path):
+    repo = tmp_path / "project"
+    opus, sol = "claude-opus-5.5", "gpt-6.1-sol"
+    cases = [
+        ("alpha", "2026-10-01", "claude-opus-5-5", sol, [2, 1, 0, 0, True, 1.23456789, 1234567, 5]),
+        ("beta", "2026-11-01", opus, sol, [3, 2, 1, 2, False, 2, -4, 0]),
+        ("gamma", "2026-11-02", sol, opus, [4, 4, 2, 1, False, 3, 0, -1]),
+        ("delta", "2026-11-03", opus, sol, [6, 1, 0, 0, True, 4, 12, 2]),
+    ]
+    keys = ["sessions", "checks", "fix_rounds", "defects", "first_check_clean",
+            "hours_spec_to_end", "net_code", "tests"]
+    for slug, date, builder, checker, values in cases:
+        def event(step, model):
+            return dict(step=step, model=model, effort="high", at=date + "T12:00:00+00:00")
+        records = [event("spec", opus), event("build", builder), event("check", checker),
+                   dict(event("done", builder), summary=dict(zip(keys, values)))]
+        if slug == "delta":
+            records = [r for r in records if r["step"] not in ("spec", "build")]
+        write_run(repo, slug, records)
+    write_run(repo, "open", [dict(step="build", model=sol, effort="high", at="2026-11-03")])
+    return repo
+
+
+def run_scores(repo, *args):
+    return hq.main(["scores", *args, str(repo)])
+
+
+def tables(output):
+    sections = output.split("Seats\n")
+    return [[tuple(cell.strip() for cell in line.strip("|").split("|"))
+             for line in part.splitlines() if line.startswith("| ")][1:] for part in sections]
+
+
+def test_scores_run_summaries_and_open_seats(scores, capsys):
+    assert run_scores(scores) == 0
+    runs, _ = tables(capsys.readouterr().out)
+    assert runs == [
+        ("project", "alpha", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
+         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5"),
+        ("project", "beta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
+         "3", "2", "1", "2", "false", "2", "-4", "0"),
+        ("project", "delta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
+         "6", "1", "0", "0", "true", "4", "12", "2"),
+        ("project", "gamma", "done", "gpt-6.1-sol high", "claude-opus-5.5 high",
+         "4", "4", "2", "1", "false", "3", "0", "-1"),
+        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 8),
+    ]
+
+
+def test_scores_seat_metrics(scores, capsys):
+    assert run_scores(scores) == 0
+    _, seats = tables(capsys.readouterr().out)
+    assert seats == [
+        ("builder", "claude-opus-5.5", "high", "3", "3", "0", "", ""),
+        ("builder", "gpt-6.1-sol", "high", "1", "4", "2", "", ""),
+        ("checker", "claude-opus-5.5", "high", "1", "4", "2", "0.25", "0"),
+        ("checker", "gpt-6.1-sol", "high", "3", "3", "0", "0.5", "0.6666666666666666"),
+    ]
+
+
+def test_scores_model_spellings_merge_but_efforts_do_not(scores, capsys):
+    path = scores / ".jflow" / "beta" / "run.jsonl"
+    path.write_text(path.read_text().replace('"high"', '"medium"'))
+    assert run_scores(scores) == 0
+    _, seats = tables(capsys.readouterr().out)
+    builders = [row for row in seats if row[:2] == ("builder", "claude-opus-5.5")]
+    assert [row[2:4] for row in builders] == [("high", "2"), ("medium", "1")]
+
+
+@pytest.mark.parametrize("args, count, expected", [((), 4, "3.5"), (("--since", "2026-11-01"), 3, "4")])
+def test_scores_since_and_medians(scores, capsys, args, count, expected):
+    (scores / ".jflow" / "open" / "run.jsonl").unlink()
+    (scores / ".jflow" / "open").rmdir()
+    path = scores / ".jflow" / "beta" / "run.jsonl"
+    path.write_text('{"step":"check","at":"2026-10-01"}\n' + path.read_text())
+    assert run_scores(scores, *args) == 0
+    output = capsys.readouterr().out
+    runs, _ = tables(output)
+    assert len(runs) == count
+    assert output.count(f"Median sessions: {expected}\n") == 2
+
+
+def test_scores_default_list_and_explicit_override(scores, tmp_path, capsys):
+    (tmp_path / "routing.yml").write_text("{}")
+    (tmp_path / "learnings").mkdir()
+    (tmp_path / ".hq").mkdir()
+    (tmp_path / ".hq" / "scores-repos.txt").write_text(f"\n{scores}\n")
+    assert run_scores(scores) == 0
+    expected = capsys.readouterr().out
+    assert hq.main(["--root", str(tmp_path), "scores"]) == 0
+    assert capsys.readouterr().out == expected
+    other = tmp_path / "other"
+    other.mkdir()
+    assert hq.main(["--root", str(tmp_path), "scores", str(other)]) == 0
+    assert tables(capsys.readouterr().out) == [[], []]
+
+
+def test_scores_skips_runs_without_records(scores, capsys):
+    for i in range(4):
+        (scores / ".jflow" / f"legacy-{i}").mkdir()
+    assert run_scores(scores) == 0
+    assert "Skipped 4 runs with no run.jsonl" in capsys.readouterr().out
+
+
+def test_scores_bad_lines_warn_and_unknown_fields_are_ignored(scores, capsys):
+    assert run_scores(scores) == 0
+    expected = capsys.readouterr().out
+    path = scores / ".jflow" / "alpha" / "run.jsonl"
+    with path.open("ab") as f:
+        f.write(b'garbage\n[]\n\xff\n{"step":"done","summary":[]}\n')
+        f.write(b'{"step":"decision","unknown":{"anything":true}}\n')
+        f.write(b'{"step":"check","model":[],"effort":"high"}\n')
+    path.write_bytes(path.read_bytes().replace(b'"sessions": 2', b'"ignored": 99, "sessions": 2'))
+    missing = scores.parent / "missing"
+    assert run_scores(scores, str(missing)) == 0
+    output = capsys.readouterr()
+    assert output.out == expected
+    assert str(missing) in output.err
+    for n in (5, 6, 7, 8, 10):
+        assert f"{path}:{n}:" in output.err
+
+
+def test_scores_reads_without_writing(scores, tmp_path, capsys):
+    (tmp_path / "routing.yml").write_text("{}")
+    (tmp_path / "learnings").mkdir()
+    (tmp_path / ".hq").mkdir()
+    (tmp_path / ".hq" / "scores-repos.txt").write_text(str(scores))
+    before = {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert run_scores(scores) == 0
+    assert hq.main(["--root", str(tmp_path), "scores"]) == 0
+    assert {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+def test_scores_code_budget():
+    delta = subprocess.run(["git", "diff", "--numstat", "dfeb793", "--", "cli/"],
+                           cwd=REPO, check=True, capture_output=True, text=True).stdout
+    assert sum(int(a) - int(d) for a, d, _ in (line.split("\t") for line in delta.splitlines())) <= 150
+
+
+def test_scores_keeps_route_and_scorecard_help(capsys):
+    assert hq.main(["route", "ui"]) == 0
+    with pytest.raises(SystemExit) as result:
+        hq.main(["scorecard", "--help"])
+    assert result.value.code == 0
