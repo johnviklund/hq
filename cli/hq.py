@@ -1183,9 +1183,14 @@ def cmd_scores(a):
         except (OSError, UnicodeError) as e:
             warn(path, e)
     rows, finished, groups, skipped = [], [], defaultdict(list), 0
-    for name in dict.fromkeys(repos):
+    seen = set()
+    for name in repos:
         repo = Path(name).expanduser()
         try:
+            repo = repo.resolve()
+            if repo in seen:
+                continue
+            seen.add(repo)
             if not repo.is_dir():
                 raise OSError("repo is missing or is not a directory")
             runs = sorted((repo / ".jflow").iterdir()) if (repo / ".jflow").exists() else []
