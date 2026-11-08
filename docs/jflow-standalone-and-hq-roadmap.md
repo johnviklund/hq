@@ -1,6 +1,6 @@
 # jflow standalone and with hq: investigation and roadmap
 
-Updated 7 Nov 2026, after a discussion with the human that settled the decisions below. The target
+Updated 8 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
 state for many projects, one conductor and a foreman per project was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
@@ -128,6 +128,9 @@ Two costs stand out:
 
 ### hq
 
+- Project files for my-volvo-cars and oma-space-launch shipped on 8 Nov in `ab581f9`.
+  `hq check projects` validates them, `hq projects` lists them, and `hq projects --repo OWNER/NAME`
+  finds a repo's project. Item 2.3 is done, with all eight Proof rows proved.
 - hq pins j-skills 2.3.0, from before jflow. `workflow` is on trial for `backend` and `payments`.
 - hq changes j-skills behaviour only through overlays: markdown that `hq skills install` appends to a
   `SKILL.md`.
@@ -255,9 +258,10 @@ work goes to the direct lane. jflow keeps its check, because check found the wro
 A project is a set of repos with its own settings, like Warp's separate factories. Two layers only:
 hq-wide defaults, then the project.
 
-- hq gets one file per project: its repos, the models it can use, its data rules, its lanes, and any
-  seat that differs from the defaults. The first is `projects/my-volvo-cars/project.yml`, because
-  that is where runs happen today. Business repos follow when they have code work.
+- hq has one file per project: its repos, owners, the models it can use, its data rules, its lanes,
+  and any seat that differs from the defaults. The first two are
+  [my-volvo-cars](../projects/my-volvo-cars/project.yml) and
+  [oma-space-launch](../projects/oma-space-launch/project.yml). Business repos follow when they have code work.
 - Every run record names its repo, and hq maps a repo to its project.
 - Projects mostly differ in the models they can use and their data rules. Each project has few runs,
   so scores are pooled across projects, and a project changes a seat only with a reason.
@@ -601,7 +605,7 @@ Six items end that, in this order:
 3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
    and stops only at wait points. You still write the spec with the agent. Runs it drives do not
    count toward the trial, which is why it waits.
-4. 2.3 `project-files`, at any time: hq knows my-volvo-cars and oma-space-launch as projects.
+4. 2.3 `project-files`: done 8 Nov in `ab581f9`. hq knows my-volvo-cars and oma-space-launch as projects.
 5. 2.8: the first run conductor starts from an hq issue, the first full hq run.
 
 The rest of Phases 1 to 3 can follow 2.8. The foreman that takes issues without you starting them,
@@ -690,21 +694,21 @@ The whole jflow skill, scripts included, stays under about 50 KB.
 
 ### Phase 2: hq as the factory definition
 
-| # | Item | Where | Slug | Run |
-|---|---|---|---|---|
-| 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq | `needs-human-label` | jflow · hq; renaming the GitHub label waits for you |
-| 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` | `seat-rules` | jflow · hq |
-| 2.3 | `projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat overrides. Start with my-volvo-cars and oma-space-launch, so two projects exist from day one | hq | `project-files` | jflow · hq |
-| 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI | `lanes` | jflow · hq, after 2.3 |
-| 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI | `jflow-config-install` | jflow · hq, after 1.1 and 2.3 |
-| 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 |
-| 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq |
-| 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 |
-| 2.9 | Roles in hq `agents/` and harnesses in `harnesses/`, moved from `routing.yml` and `TEAM.md`. Each project's roster fills roles with seats, gives a reason for each change from the defaults, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 |
-| 2.10 | `hq feed [--project]` and `hq queue [--person]`, built from GitHub and `run.jsonl`. CLI only | hq CLI | `hq-feed` | jflow · hq, after 1.4 and 2.3 |
-| 2.11 | Every `/approve`, `/reject` and wait-point answer is recorded with its reason, as JSON lines in hq | hq | `queue-decisions` | jflow · hq, after 2.1 |
-| 2.12 | `hq run <role> --project <name> --slug <slug>` starts a step in the seat's harness, by session, mention or webhook. Session runners first: Claude Code, Codex and Copilot CLI | hq CLI | `hq-run` | jflow · hq, after 2.9 |
-| 2.13 | `hq wake <project>`, and a GitHub Actions cron that wakes each project's foreman | hq | `hq-wake` | jflow · hq, after 2.12 |
+| # | Item | Where | Slug | Run | Status |
+|---|---|---|---|---|---|
+| 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq | `needs-human-label` | jflow · hq; renaming the GitHub label waits for you | open |
+| 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` | `seat-rules` | jflow · hq | open |
+| 2.3 | `projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat overrides. Start with my-volvo-cars and oma-space-launch, so two projects exist from day one | hq | `project-files` | jflow · hq | done 2026-11-08, hq [`ab581f9`](https://github.com/johnviklund/hq/commit/ab581f9), 8 of 8 Proof rows proved |
+| 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI | `lanes` | jflow · hq, after 2.3 | open |
+| 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI | `jflow-config-install` | jflow · hq, after 1.1 and 2.3 | open |
+| 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 | open |
+| 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq | open |
+| 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 | open |
+| 2.9 | Roles in hq `agents/` and harnesses in `harnesses/`, moved from `routing.yml` and `TEAM.md`. Each project's roster fills roles with seats, gives a reason for each change from the defaults, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 | open |
+| 2.10 | `hq feed [--project]` and `hq queue [--person]`, built from GitHub and `run.jsonl`. CLI only | hq CLI | `hq-feed` | jflow · hq, after 1.4 and 2.3 | open |
+| 2.11 | Every `/approve`, `/reject` and wait-point answer is recorded with its reason, as JSON lines in hq | hq | `queue-decisions` | jflow · hq, after 2.1 | open |
+| 2.12 | `hq run <role> --project <name> --slug <slug>` starts a step in the seat's harness, by session, mention or webhook. Session runners first: Claude Code, Codex and Copilot CLI | hq CLI | `hq-run` | jflow · hq, after 2.9 | open |
+| 2.13 | `hq wake <project>`, and a GitHub Actions cron that wakes each project's foreman | hq | `hq-wake` | jflow · hq, after 2.12 | open |
 
 ### Phase 3: scoreboard and learning
 
