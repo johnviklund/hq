@@ -1,5 +1,4 @@
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -171,12 +170,6 @@ def test_scores_reads_without_writing(scores, tmp_path, capsys):
     assert run_scores(scores) == 0
     assert hq.main(["--root", str(tmp_path), "scores"]) == 0
     assert {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
-
-
-def test_scores_code_budget():
-    delta = subprocess.run(["git", "diff", "--numstat", "dfeb793", "--", "cli/"],
-                           cwd=REPO, check=True, capture_output=True, text=True).stdout
-    assert sum(int(a) - int(d) for a, d, _ in (line.split("\t") for line in delta.splitlines())) <= 150
 
 
 def test_scores_keeps_route_and_scorecard_help(capsys):

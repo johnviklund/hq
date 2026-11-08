@@ -8,3 +8,8 @@
 - Pre-existing untracked `artifacts/` and `temp.md` belong to the user and stay outside this commit.
 - Validation passes all 95 cases in `tests/test_projects.py` and `tests/test_hq.py`, run with cached pytest and PyYAML through `uv run --offline --no-project`.
 - Builder checks cover Proof rows 1–6 and 8 through the CLI tests. Row 7 measures 82 net CLI lines against the 120-line bar.
+- The human approves both projects' data rules and all three check-1 observations with "option A". No reusable control verb remains in the checker driver.
+- Done verification exposes a stale scores-v0 budget test. It counts all CLI additions since that older run's Base, including project-files. Remove this one-time assertion; scores-v0's receipt keeps its original proof, and its completed delta remains 126 net CLI lines against 150.
+- Check-1's row 7 contains literal tabs that fail Markdown lint. Replace them with spaces without changing the evidence.
+- Full verification now passes 110 tests, Markdown lint, YAML lint and the CLI checks. Link checking finds three existing GitHub 404s already covered by TODO.md; the Cursor links no longer fail.
+- Done remains pending a fresh check because removing the stale test changes code after check-1. The human's approval remains recorded and needs no repeat.
