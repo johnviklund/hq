@@ -34,6 +34,7 @@ Three parts, each with one job:
   CLI, including Copilot on the work laptop.
 - **conductor** is the foreman, the daily driver that starts work and moves it from step to step
   without someone watching each step. It stays in its own repo and runs with or without hq.
+  Item 1.5 makes it drive jflow. The Roadmap opens with the shortest path there.
 - **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
   runs the scheduled agents and the scoreboard.
 
@@ -591,6 +592,21 @@ Decisions 13 to 15 settled the names, what a project is, and that preferences ar
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed.
 
+**Shortest path to a conductor.** Today each jflow step waits for you to type the next command.
+Six items end that, in this order:
+
+1. 1.1 `jflow-config`: each step's seat comes from a script. In progress.
+2. 1.2 `jflow-next`, then 1.4 `wait-points`: jflow says as JSON what runs next and what waits for a
+   person. They add commands and change no step, so they run during the trial.
+3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
+   and stops only at wait points. You still write the spec with the agent. Runs it drives do not
+   count toward the trial, which is why it waits.
+4. 2.3 `project-files`, at any time: hq knows my-volvo-cars and oma-space-launch as projects.
+5. 2.8: the first run conductor starts from an hq issue, the first full hq run.
+
+The rest of Phases 1 to 3 can follow 2.8. The foreman that takes issues without you starting them,
+4.6, still waits for the Phase 4 gate.
+
 ### How to run an item
 
 Each item has a slug and a way to run it. Start the session in the repo the Run column names, and
@@ -632,7 +648,10 @@ leaves it to the daily check, which runs `status` and republishes when the page 
 Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the trial stays
 comparable. Items 0.8 to 0.11 start measuring now, because data that is not captured is lost:
 transcripts are deleted, and a bug window closes seven days after `done`. The database, judge
-scorers and the scoreboard page wait for Phase 3, because a dozen runs cannot carry them. j-skills-evals is private, so the seed may name personal repos and commits.
+scorers and the scoreboard page wait for Phase 3, because a dozen runs cannot carry them.
+Items 1.1, 1.2 and 1.4 also run during the trial, as the shortest path to a conductor. 1.1 sets
+spec and build to Opus 5.5 · medium, down from high, so at the verdict, runs built after it are not
+directly comparable with the first three. j-skills-evals is private, so the seed may name personal repos and commits.
 
 Item 0.8 on the work laptop: Opus and Sonnet run through Copilot CLI, whose local transcripts
 stay in `~/.copilot/session-state/`; no age-based expiry or retention setting is documented, so
@@ -654,16 +673,17 @@ the receipt, because the receipt's header sha names the tested code and can pred
 follow-up, confirming this on the next run that reaches `done` with a `drive.py`, is tracked in
 [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
 
-### Phase 1: jflow's code core, after a trial win, in j-skills v4
+### Phase 1: jflow's code core, in j-skills v4
 
-| # | Item | Budget | Slug | Run |
-|---|---|---|---|---|
-| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills |
-| 1.2 | `jflow.py next <slug> --json`, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 |
-| 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills |
-| 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 |
-| 1.5 | conductor drives jflow from `next --json`. It reads seats from the repo's `.jflow/config.json` or hq's project config, calls Jev through its own client at wait points when a key is set and config allows it, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4 |
-| 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass |
+| # | Item | Budget | Slug | Run | Status |
+|---|---|---|---|---|---|
+| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | in progress 2026-11-08: built and checked, j-skills `901f3b1`, not done |
+| 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | now, during the trial |
+| 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills; off the shortest path, after 1.5 | open |
+| 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | now, during the trial |
+| 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4; after the trial verdict | open |
+| 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass | open |
+| 1.7 | conductor calls Jev through its own client at wait points, when a key is set and config allows it | about 60 lines | `conductor-jev` | jflow · conductor, after 1.5 | open |
 
 The whole jflow skill, scripts included, stays under about 50 KB.
 
