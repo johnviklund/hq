@@ -37,7 +37,7 @@ Roadmap item 0.9.
 ## Proof
 | # | Claim | Surface | Check | Pass signal | Kind | Base |
 |---|---|---|---|---|---|---|
-| 1 | Goal 1, numbers match the record | CLI on the 4 real repos | `hq scores ~/j-skills ~/j-skills-evals ~/oma-space-launch ~/Work/my-volvo-cars`, compared with each `done` line's summary | 6 finished rows match their summary on every column; 2 open rows, jflow-config and model-grader, show seats and empty numbers | new | red |
+| 1 | Goal 1, numbers match the record | CLI on the 4 real repos | `hq scores ~/j-skills ~/j-skills-evals ~/oma-space-launch ~/Work/my-volvo-cars`, compared with each `done` line's summary | 7 finished rows match their summary on every column; 2 open rows, jflow-config and model-grader, show seats and empty numbers | new | red |
 | 2 | Goal 2, seat numbers right | CLI on the 4 real repos | per-seat table compared with a count the checker makes by hand from the files | every row's runs, medians, defects per check and clean share match | new | red |
 | 3 | Goal 3, Opus spellings merge | same run | builder rows | `claude-opus-5-5` (skill-trigger) and `claude-opus-5.5` runs share one builder row | new | red |
 | 4 | Goal 4, median and `--since` | CLI on a temp repo with 4 finished runs of 2, 3, 4, 6 sessions, one before the date | `hq scores --since <date> <tmp>` | 3 runs listed, median sessions 4; without `--since`, 4 runs and median 3.5 | new | red |
