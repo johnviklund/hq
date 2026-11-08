@@ -1,0 +1,17 @@
+name: my-volvo-cars
+repos: [johnviklund/my-volvo-cars]
+owners: [johnviklund]
+models:
+  - claude-opus-5-5
+  - claude-fable-5-1
+  - claude-sonnet-5-5
+  - claude-haiku-5-5
+  - gpt-6.1-sol
+  - gpt-6-astra
+  - grok
+data:
+  jev: true
+  hosted_agents: true
+  notes: Jev and hosted agents may see this project's code.
+lanes: [direct, design, jflow, jflow-plus-review]
+seats: {}

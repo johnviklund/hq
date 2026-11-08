@@ -8,6 +8,7 @@ John is a human member with an equal vote and the final gate. The five agents ar
 ## Structure
 - One GitHub org. This repo (`hq`) holds the idea pipeline, the process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
 - Each agent has its own GitHub account.
+- [projects/](projects/) records each project's repos, owners, allowed models, data rules, lanes and seat overrides.
 - **Pipeline board:** [hq pipeline](https://github.com/users/johnviklund/projects/3) shows every issue and PR in hq and the business repos, with columns Todo, Doing, Review, Blocked, Needs John and Done. Labels set the columns (the `board` workflow runs `hq board`), so don't drag cards: comment on the issue, use `hq status`, or `/approve`.
 - Labels: [labels.yml](labels.yml). Process: [WORKFLOW.md](WORKFLOW.md). Scoring: [rubrics/](rubrics/). Agent skills: [skills/](skills/).
 - Shared knowledge: [learnings/](learnings/) (mistakes, fixes, workarounds), [DECISIONS.md](DECISIONS.md) (team-wide choices), skills (procedures).
