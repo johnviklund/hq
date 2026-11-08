@@ -624,7 +624,7 @@ leaves it to the daily check, which runs `status` and republishes when the page 
 | 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | one file | `replay-seed` | jflow · j-skills-evals | done 2026-11-08, j-skills-evals `63f490a`, 39 lines, 9 of 9 Proof rows proved |
 | 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | done 2026-11-08, j-skills-evals `d862229`: found 17/36 Sol high, 15/36 Sol medium, 14/36 Astra, 8/36 Fable; Sol high stays at check, Astra is the fallback |
 | 0.7 | List known defects from finished cx-intelligence runs the same way, as a separate seed that stays on the work laptop | one file | `replay-seed-work` | jflow · work laptop, after 0.5 | open |
-| 0.8 | Keep session transcripts: Claude Code deletes them after 30 days unless `cleanupPeriodDays` is set. Set it to 365 on every machine, and check how long Codex keeps its sessions | settings only | `keep-transcripts` | plain · each machine | this machine done 2026-11-08; the other machines open |
+| 0.8 | Keep session transcripts: Claude Code deletes them after 30 days unless `cleanupPeriodDays` is set. Set it to 365 on every machine, and check how long Codex keeps its sessions | settings only | `keep-transcripts` | plain · each machine | personal machine done 2026-11-08; work laptop done 2026-11-08 (Copilot and Codex, no Claude Code); other machines open |
 | 0.9 | `hq scores`: reads `run.jsonl` from a plain list of repos and prints a table per run and per seat. No database. It gives the trial verdict on 14 Nov its numbers. The small core of 3.1 and 3.2 | about 100 lines | `scores-v0` | jflow · hq | open |
 | 0.10 | Escaped-defect log: one command records a bug found after `done` against the run that shipped it. Today's runs close their seven-day window on 15 Nov | about 40 lines | `escaped-defects` | jflow · hq | open |
 | 0.11 | Make the 0.6 replay one command that runs on demand and records tokens and minutes per arm next to defects found. It also takes a small subset for a cheap first pass. Pulls 3.3 forward | about 80 lines | `replay-command` | jflow · j-skills-evals, after 0.6 | open |
@@ -633,6 +633,15 @@ Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the
 comparable. Items 0.8 to 0.11 start measuring now, because data that is not captured is lost:
 transcripts are deleted, and a bug window closes seven days after `done`. The database, judge
 scorers and the scoreboard page wait for Phase 3, because a dozen runs cannot carry them. j-skills-evals is private, so the seed may name personal repos and commits.
+
+Item 0.8 on the work laptop: Opus and Sonnet run through Copilot CLI, whose local transcripts
+stay in `~/.copilot/session-state/`; no age-based expiry or retention setting is documented, so
+leave sessions unpruned. Codex CLI now explicitly sets `[history] persistence = "save-all"`, with
+`history.max_bytes` unset. Its local transcripts include compressed `.jsonl.zst` files. Neither
+CLI documents a 365-day transcript expiry control. This is a persistence check, not a new deletion
+schedule. Sources: [Copilot session storage and deletion](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/chronicle)
+and [Codex history settings](https://learn.chatgpt.com/docs/config-file/config-advanced#history-persistence).
+No work transcripts or run data were copied to hq.
 
 Item 0.3 closed with two follow-ups. The next three trial runs must keep every Evidence cell and
 defect `Evidence:` part at most 240 characters, and each receipt under 3 KB. Escaped-pipe counting
