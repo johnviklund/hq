@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from statistics import median
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -1150,6 +1152,119 @@ def cmd_scorecard(a):
         print(f"| {r['maker']} | {r['rubric']} | {r['reviews']} | {pct} | {r['avg_rounds']} | {r['repeats']} |")
 
 
+def cmd_scores(a):
+    fields = ("sessions", "checks", "fix_rounds", "defects", "first_check_clean",
+              "hours_spec_to_end", "net_code", "tests")
+
+    def warn(path, error):
+        print(f"warning: {path}: {error}", file=sys.stderr)
+
+    def seat(record):
+        model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
+        return model, record.get("effort", "")
+
+    def mid(summaries, key):
+        values = [s[key] for s in summaries if s.get(key) is not None]
+        return median(values) if values else None
+
+    def table(headers, rows):
+        print("| " + " | ".join(headers) + " |")
+        print("|" + "---|" * len(headers))
+        for row in rows:
+            cells = ["" if v is None else str(v).lower() if isinstance(v, bool)
+                     else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in row]
+            print("| " + " | ".join(cells) + " |")
+
+    repos = a.repos
+    if not repos:
+        path = find_root(a.root) / ".hq" / "scores-repos.txt"
+        try:
+            repos = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, UnicodeError) as e:
+            warn(path, e)
+    rows, finished, groups, skipped = [], [], defaultdict(list), 0
+    for name in dict.fromkeys(repos):
+        repo = Path(name).expanduser()
+        try:
+            if not repo.is_dir():
+                raise OSError("repo is missing or is not a directory")
+            runs = sorted((repo / ".jflow").iterdir()) if (repo / ".jflow").exists() else []
+        except OSError as e:
+            warn(repo, e)
+            continue
+        for run in runs:
+            if not run.is_dir():
+                continue
+            path = run / "run.jsonl"
+            if not path.exists():
+                skipped += 1
+                continue
+            try:
+                lines = path.read_bytes().splitlines()
+            except OSError as e:
+                warn(path, e)
+                continue
+            records = []
+            for n, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                    if not isinstance(r, dict):
+                        raise ValueError("expected a JSON object")
+                    if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done"):
+                        continue
+                    if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at")):
+                        raise ValueError("model, effort and at must be strings")
+                    if r["step"] == "done":
+                        s = r.get("summary", {})
+                        if not isinstance(s, dict) or any(s.get(k) is not None and
+                                (not isinstance(s[k], (int, float)) or
+                                 isinstance(s[k], float) and not math.isfinite(s[k])) for k in fields):
+                            raise ValueError("summary must contain numeric metrics or null")
+                    if a.since:
+                        dt.date.fromisoformat(r.get("at", "")[:10])
+                    records.append(r)
+                except (ValueError, UnicodeError) as e:
+                    warn(f"{path}:{n}", e)
+            if not records:
+                continue
+            start = next((r for r in records if r["step"] == "spec"), records[0])
+            if a.since and dt.date.fromisoformat(start["at"][:10]) < a.since:
+                continue
+            builder = next((r for r in records if r["step"] == "build"),
+                           next((r for r in records if r["step"] in ("fix", "live", "done")), {}))
+            checker = next((r for r in records if r["step"] == "check"), {})
+            done = next((r for r in reversed(records) if r["step"] == "done"), None)
+            s = done.get("summary", {}) if done else {}
+            rows.append([repo.name, run.name, "done" if done else "open",
+                         " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(), *[s.get(k) for k in fields]])
+            if done:
+                finished.append(s)
+                for role, record in (("builder", builder), ("checker", checker)):
+                    if record.get("model"):
+                        groups[(role, *seat(record))].append(s)
+    print("Runs")
+    table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
+           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests"], rows)
+    overall = mid(finished, "sessions")
+    footer = f"Median sessions: {overall if overall is not None else ''}"
+    print(footer + "\n")
+    seats = []
+    for (role, model, effort), summaries in sorted(groups.items()):
+        checks = sum(s.get("checks") or 0 for s in summaries)
+        clean = [s["first_check_clean"] for s in summaries if s.get("first_check_clean") is not None]
+        seats.append([role, model, effort, len(summaries), mid(summaries, "sessions"),
+                      mid(summaries, "fix_rounds"),
+                      sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
+                      sum(clean) / len(clean) if role == "checker" and clean else None])
+    print("Seats")
+    table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
+           "Defects per check", "First check clean share"], seats)
+    print(footer)
+    print(f"Skipped {skipped} runs with no run.jsonl")
+
+
 def cmd_learn(a):
     root = find_root(a.root)
     if a.learn_cmd == "search":
@@ -1382,6 +1497,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--file", help="parse REVIEW comments from a file instead of GitHub")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_scorecard)
+
+    sp = sub.add_parser("scores", help="summarize jflow run records by run and seat")
+    sp.add_argument("repos", nargs="*", metavar="REPO", help="default: paths in .hq/scores-repos.txt")
+    sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
+    sp.set_defaults(fn=cmd_scores)
 
     sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check learnings")
     lsub = sp.add_subparsers(dest="learn_cmd", required=True)
