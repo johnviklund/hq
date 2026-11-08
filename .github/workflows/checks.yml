@@ -30,8 +30,8 @@ jobs:
       - name: Link check
         uses: lycheeverse/lychee-action@v2
         with:
-          # Private team repos and the private pipeline project return 404 to an anonymous checker.
-          args: --no-progress --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/users/johnviklund/projects/" "**/*.md"
+          # Private team repos, the private pipeline project and private claude.ai pages refuse an anonymous checker.
+          args: --no-progress --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" "**/*.md"
           fail: true
   tests:
     runs-on: ubuntu-latest
