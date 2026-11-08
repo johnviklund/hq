@@ -42,7 +42,7 @@ Roadmap item 0.9.
 | 3 | Goal 3, Opus spellings merge | same run | builder rows | `claude-opus-5-5` (skill-trigger) and `claude-opus-5.5` runs share one builder row | new | red |
 | 4 | Goal 4, median and `--since` | CLI on a temp repo with 4 finished runs of 2, 3, 4, 6 sessions, one before the date | `hq scores --since <date> <tmp>` | 3 runs listed, median sessions 4; without `--since`, 4 runs and median 3.5 | new | red |
 | 5 | Goal 5, list file | CLI, no arguments | write the 4 paths to `.hq/scores-repos.txt`, run `hq scores`; then pass one repo as an argument | same tables as row 1; with the argument, only that repo's runs | new | red |
-| 6 | Goal 6, skipped runs | CLI on my-volvo-cars | `hq scores ~/Work/my-volvo-cars` | a line saying 5 runs were skipped for having no `run.jsonl` | new | red |
+| 6 | Goal 6, skipped runs | CLI on my-volvo-cars | `hq scores ~/Work/my-volvo-cars` | a line saying 4 runs were skipped for having no `run.jsonl` | new | red |
 | 7 | Goal 7, bad input does not stop it | CLI on a temp repo | one missing repo path, one run with a garbage line, one run with a `decision` step and an unknown key | warnings name the path and the file with its line number; the good runs print with the same numbers as without the bad parts; exit 0 | new | red |
 | 8 | Read-only | the 4 repos and hq | `git status --porcelain` and a file listing of `.hq/` before and after rows 1 and 5 | no change in any repo, no new file | new | red |
 | 9 | Within budget | git | `git diff --numstat dfeb793 -- cli/` | at most 150 net lines added | new | red |
