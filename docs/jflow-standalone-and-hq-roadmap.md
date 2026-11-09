@@ -1,6 +1,6 @@
 # jflow standalone and with hq: investigation and roadmap
 
-Updated 8 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
+Updated 9 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
 state for many projects, one conductor and a foreman per project was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
@@ -92,10 +92,16 @@ scorers and benchmarks.
 
 ### jflow
 
-- The skill is about 27 KB: a 6.3 KB hub, four references and the new `scripts/jflow.py`. `workflow`
-  is 836 KB, including 93 KB of scripts.
-- Models sit in a table inside `SKILL.md`: Opus 5.5 for spec and build, Sol at high for check.
-- The next step is a prose table that the model reads. No script decides it.
+- `jflow-config` shipped on 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7),
+  with all 10 Proof rows proved. The skill is 49,905 bytes without `__pycache__`; the script grew by 83 net lines.
+- `flow.json` lists steps, roles, sessions and skills. `jflow.py seat <step>` resolves the model,
+  vendor, effort and named fallback from defaults, the repo's `.jflow/config.json`, then
+  `--config FILE` or `$JFLOW_CONFIG`. The seat table has left `SKILL.md`.
+- Different builder/checker vendors are a configurable default. The three safety rules stay locked.
+  Secret checks cover config values and record's `--model` and `--effort`; run slugs and repo paths
+  are exempt. Existing parser-error echoes for unsupported flags or invalid `--session` values
+  were kept by the human and recorded in [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
+- The next step is still a prose table. Item 1.2 adds the script that decides it.
 - Since `7a0d989`, every step runs `jflow.py record`, which appends one line to
   `.jflow/<slug>/run.jsonl`. `jflow.py summary` prints the run's numbers from that record, the
   receipts and git.
@@ -599,7 +605,8 @@ more than its budget, stop and ask whether it is needed.
 **Shortest path to a conductor.** Today each jflow step waits for you to type the next command.
 Six items end that, in this order:
 
-1. 1.1 `jflow-config`: each step's seat comes from a script. In progress.
+1. 1.1 `jflow-config`: done 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7).
+   Each step's seat comes from a script; all 10 Proof rows are proved.
 2. 1.2 `jflow-next`, then 1.4 `wait-points`: jflow says as JSON what runs next and what waits for a
    person. They add commands and change no step, so they run during the trial.
 3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
@@ -675,14 +682,15 @@ Item 0.4 shipped as a deletion with no code moved. At `done`, the builder delete
 `git rm`. A part that a later run would use to drive the same user path becomes one `TODO.md` line
 for `verify.maintain` to add as a `control` verb. A receipt's driver reruns from the commit that holds
 the receipt, because the receipt's header sha names the tested code and can predate the driver. The
-follow-up, confirming this on the next run that reaches `done` with a `drive.py`, is tracked in
-[j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
+follow-up was confirmed by `jflow-config` at [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7):
+its done commit deletes the driver, no reusable verb remained, and the confirmation moved to
+[j-skills TODO_ARCHIVE.md](https://github.com/johnviklund/j-skills/blob/main/TODO_ARCHIVE.md).
 
 ### Phase 1: jflow's code core, in j-skills v4
 
 | # | Item | Budget | Slug | Run | Status |
 |---|---|---|---|---|---|
-| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | in progress 2026-11-08: built and checked, j-skills `901f3b1`, not done |
+| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | done 2026-11-08, j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7), 10 of 10 Proof rows proved; 83 net script lines, 49,905 bytes |
 | 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | now, during the trial |
 | 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills; off the shortest path, after 1.5 | open |
 | 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | now, during the trial |
