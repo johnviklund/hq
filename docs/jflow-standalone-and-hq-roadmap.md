@@ -259,7 +259,8 @@ lines, such as a Jev decision with the question, answer, confidence and who deci
 | Done: human checks, maybes and open items | Chat | Listed in the PR body. The merge is the yes |
 
 Since 1.2, `next --json` returns the BLOCKED or UNREACHABLE stop and the check cap as blockers.
-Item 1.4 adds the rest: the live gate, a missing credential, the Ask-first note and done's open items.
+Item 1.4 added the rest: the live gate, the Ask-first approach and done's Human checks and Maybes, each
+cleared by a `Yes:` line in `notes.md`. A missing credential stays a BLOCKED row, which `next` already stops on.
 
 ## Lanes
 
@@ -626,8 +627,9 @@ Six items end that, in this order:
 1. 1.1 `jflow-config`: done 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7).
    Each step's seat comes from a script; all 10 Proof rows are proved.
 2. 1.2 `jflow-next`: done 9 Nov in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6). jflow says as JSON what runs next; all 11
-   Proof rows are proved. Next, 1.4 `wait-points` says what else waits for a person. Both add
-   commands and change no step, so they run during the trial.
+   Proof rows are proved.
+   1.4 `wait-points`: done 9 Nov in j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8). `next` stops at every wait
+   point, so 1.5 can drive from the JSON alone. Both add commands and change no step, so they ran during the trial.
 3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
    and stops only at wait points. You still write the spec with the agent. Runs it drives do not
    count toward the trial, which is why it waits.
