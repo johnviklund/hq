@@ -93,7 +93,7 @@ scorers and benchmarks.
 ### jflow
 
 - `jflow-config` shipped on 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7),
-  with all 10 Proof rows proved. The skill is 49,905 bytes without `__pycache__`; the script grew by 83 net lines.
+  with all 10 Proof rows proved. The skill was then 49,905 bytes without `__pycache__`; the script grew by 83 net lines.
 - `flow.json` lists steps, roles, sessions and skills. `jflow.py seat <step>` resolves the model,
   vendor, effort and named fallback from defaults, the repo's `.jflow/config.json`, then
   `--config FILE` or `$JFLOW_CONFIG`. The seat table has left `SKILL.md`.
@@ -101,7 +101,18 @@ scorers and benchmarks.
   Secret checks cover config values and record's `--model` and `--effort`; run slugs and repo paths
   are exempt. Existing parser-error echoes for unsupported flags or invalid `--session` values
   were kept by the human and recorded in [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
-- The next step is still a prose table. Item 1.2 adds the script that decides it.
+- `jflow-next` shipped on 9 Nov in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), with all 11 Proof rows proved. `jflow.py next
+  <slug>` reads the run folder and git and prints the closing card; with `--json` it prints the
+  step, seat, role, session, `blocker` and `why`. The prose table has left `SKILL.md`, and every
+  step ends by running `next`. The script grew by 111 net lines and the tests by 95. The skill is
+  62,244 bytes with tests; the files an agent reads are 43,078 bytes.
+- `next` stops for the human, with `role: "human"` and a blocker, on BLOCKED or UNREACHABLE rows
+  and at the check cap. A `Checks allowed: N` line in the run's `notes.md` raises the cap.
+- An `## Accepted` line now closes a row or defect only when it names the sha of the check the
+  verdict came from and was committed after that check's receipt. A carried verdict comes from
+  the check it cites.
+- The same run fixed `summary`: a spec that quoted `Status: done` made it end the run at Base and
+  report +0 code. Earlier runs' numbers are unchanged.
 - Since `7a0d989`, every step runs `jflow.py record`, which appends one line to
   `.jflow/<slug>/run.jsonl`. `jflow.py summary` prints the run's numbers from that record, the
   receipts and git.
@@ -210,19 +221,23 @@ adapt to these interfaces and can change as much as needed.
   defaults. hq writes one per project from its YAML. On the work laptop, the repo's file holds the
   Copilot model list.
 
-### 2. Next step out
+### 2. Next step out: built
 
-`jflow.py next <slug> --json`, in the shape of `workflow`'s `next-step.py`, so conductor changes
-little:
+`jflow.py next <slug> --json`, shipped in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), in the shape of `workflow`'s
+`next-step.py`, so conductor changes little:
 
 ```json
 {"schema_version": 1, "slug": "safety-floor", "step": "check", "n": 2, "role": "checker",
  "model": {"model": "gpt-6.1-sol", "vendor": "openai", "effort": "high"},
- "command": "jflow check safety-floor", "session": "fresh", "blocker": null}
+ "command": "jflow check safety-floor", "session": "fresh", "blocker": null,
+ "why": "code changed since the newest receipt"}
 ```
 
-`role` is `builder`, `checker` or `human`. hq maps a role to an agent. conductor maps `model` to a
-T3 provider. The closing card prints this output.
+`role` is `builder`, `checker` or `human`. A stop for the human has `step: "human"`, a `blocker`,
+and null `model`, `command` and `session`. A finished run has `step: null`. `n` is the check number
+for a check and the receipt number for a fix. `--builder-vendor V` works as it does for `seat`.
+hq maps a role to an agent. conductor maps `model` to a T3 provider. Without `--json`, `next`
+prints the closing card.
 
 ### 3. Run record out: built
 
@@ -242,6 +257,9 @@ lines, such as a Jev decision with the question, answer, confidence and who deci
 | Check cap reached | Stop | Blocker |
 | Live gate, the first step that cannot be undone | Builder asks | Blocker, plus `needs-human` when public or paid |
 | Done: human checks, maybes and open items | Chat | Listed in the PR body. The merge is the yes |
+
+Since 1.2, `next --json` returns the BLOCKED or UNREACHABLE stop and the check cap as blockers.
+Item 1.4 adds the rest: the live gate, a missing credential, the Ask-first note and done's open items.
 
 ## Lanes
 
@@ -607,8 +625,9 @@ Six items end that, in this order:
 
 1. 1.1 `jflow-config`: done 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7).
    Each step's seat comes from a script; all 10 Proof rows are proved.
-2. 1.2 `jflow-next`, then 1.4 `wait-points`: jflow says as JSON what runs next and what waits for a
-   person. They add commands and change no step, so they run during the trial.
+2. 1.2 `jflow-next`: done 9 Nov in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6). jflow says as JSON what runs next; all 11
+   Proof rows are proved. Next, 1.4 `wait-points` says what else waits for a person. Both add
+   commands and change no step, so they run during the trial.
 3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
    and stops only at wait points. You still write the spec with the agent. Runs it drives do not
    count toward the trial, which is why it waits.
@@ -691,7 +710,7 @@ its done commit deletes the driver, no reusable verb remained, and the confirmat
 | # | Item | Budget | Slug | Run | Status |
 |---|---|---|---|---|---|
 | 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | done 2026-11-08, j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7), 10 of 10 Proof rows proved; 83 net script lines, 49,905 bytes |
-| 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | now, during the trial |
+| 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | done 2026-11-09, j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), 11 of 11 Proof rows proved; 111 net script lines, tests +95, 7 sessions, 5 checks with the human allowing two past the cap |
 | 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills; off the shortest path, after 1.5 | open |
 | 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | now, during the trial |
 | 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4; after the trial verdict | open |
