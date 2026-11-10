@@ -34,7 +34,8 @@ Three parts, each with one job:
   CLI, including Copilot on the work laptop.
 - **conductor** is the foreman, the daily driver that starts work and moves it from step to step
   without someone watching each step. It stays in its own repo and runs with or without hq.
-  Item 1.5 makes it drive jflow. The Roadmap opens with the shortest path there.
+  Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude Code, Codex or
+  Copilot CLI.
 - **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
   runs the scheduled agents and the scoreboard.
 
@@ -236,7 +237,7 @@ adapt to these interfaces and can change as much as needed.
 `role` is `builder`, `checker` or `human`. A stop for the human has `step: "human"`, a `blocker`,
 and null `model`, `command` and `session`. A finished run has `step: null`. `n` is the check number
 for a check and the receipt number for a fix. `--builder-vendor V` works as it does for `seat`.
-hq maps a role to an agent. conductor maps `model` to a T3 provider. Without `--json`, `next`
+hq maps a role to an agent. conductor maps the seat's vendor to a CLI: `claude`, `codex` or `copilot`. Without `--json`, `next`
 prints the closing card.
 
 ### 3. Run record out: built
@@ -630,9 +631,10 @@ Six items end that, in this order:
    Proof rows are proved.
    1.4 `wait-points`: done 9 Nov in j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8). `next` stops at every wait
    point, so 1.5 can drive from the JSON alone. Both add commands and change no step, so they ran during the trial.
-3. 1.5 `conductor-drives-jflow`, after the verdict: conductor runs build, check, fixes and done,
-   and stops only at wait points. You still write the spec with the agent. Runs it drives do not
-   count toward the trial, which is why it waits.
+3. 1.5 `conductor-drives-jflow`: done 10 Nov in conductor [`cb37fc5`](https://github.com/johnviklund/conductor/commit/cb37fc5). `conductor <slug>` runs build,
+   check, fixes and done headless, and stops at wait points, the check cap and errors. You still
+   write the spec with the agent. It shipped before the verdict; its `"step": "conductor"` lines in
+   `run.jsonl` mark the runs it drove, so the trial can leave them out.
 4. 2.3 `project-files`: done 8 Nov in `ab581f9`. hq knows my-volvo-cars and oma-space-launch as projects.
 5. 2.8: the first run conductor starts from an hq issue, the first full hq run.
 
@@ -651,7 +653,8 @@ link this plan by its URL, never a local path, because j-skills is public.
   with nothing to prove on a running app: a data file, an eval run or a deletion.
 - **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
   upgrade.
-- **conductor**: `conductor <slug>` in the product repo, once 1.5 has shipped.
+- **conductor**: `conductor <slug>` in the product repo. It runs every step after the spec and
+  stops when you must decide.
 
 `jflow done` keeps only its own repo's `TODO.md` and `ROADMAP.md` true. When an item ships, set its
 Status here to `done` with the commit, in an hq commit.
@@ -715,7 +718,7 @@ its done commit deletes the driver, no reusable verb remained, and the confirmat
 | 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | done 2026-11-09, j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), 11 of 11 Proof rows proved; 111 net script lines, tests +95, 7 sessions, 5 checks with the human allowing two past the cap |
 | 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills; off the shortest path, after 1.5 | open |
 | 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | done 2026-11-09, j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8), 9 of 9 Proof rows proved at [`ec7b101`](https://github.com/johnviklund/j-skills/commit/ec7b101); missing credentials use BLOCKED rows |
-| 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4; after the trial verdict | open |
+| 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4 | done 2026-11-10, conductor [`cb37fc5`](https://github.com/johnviklund/conductor/commit/cb37fc5), 11 of 11 Proof rows proved; net code +234, tests +362, 8 sessions, 6 checks with the human allowing three past the cap. Claude steps need j-skills branch `jflow-claude-model-id` until it ships: Claude Code rejects jflow's default `claude-opus-5.5` |
 | 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass | open |
 | 1.7 | conductor calls Jev through its own client at wait points, when a key is set and config allows it | about 60 lines | `conductor-jev` | jflow · conductor, after 1.5 | open |
 
