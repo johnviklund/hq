@@ -1,6 +1,6 @@
 # jflow standalone and with hq: investigation and roadmap
 
-Updated 9 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
+Updated 10 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
 state for many projects, one conductor and a foreman per project was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
@@ -114,6 +114,16 @@ scorers and benchmarks.
   the check it cites.
 - The same run fixed `summary`: a spec that quoted `Status: done` made it end the run at Base and
   report +0 code. Earlier runs' numbers are unchanged.
+- `jflow-validate` completed on 10 Nov at j-skills [`d55d0e1`](https://github.com/johnviklund/j-skills/commit/d55d0e1),
+  with all 10 Proof rows proved. It is pushed on [`jflow-claude-model-id`](https://github.com/johnviklund/j-skills/tree/jflow-claude-model-id),
+  not merged into `main` yet.
+- `jflow.py validate <slug> <step>` checks `spec.md` for `spec`, the newest receipt for `check`,
+  and Accepted lines for `accept`. Clean output is silent with exit 0; problems name the file
+  and line and exit 1. `record` runs the same checks and leaves `run.jsonl` unchanged on failure.
+- The run took 5 sessions, 3 checks and 2 fix rounds. Net code grew by 106 lines and tests by 236.
+  All 21 historical validation cases pass unchanged, and all 28 jflow tests pass on Python 3.9.
+  The skill's files excluding tests total 49,996 bytes. Non-template citation forms and leading-zero
+  defect IDs remain follow-ups in [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/d55d0e1/TODO.md).
 - Since `7a0d989`, every step runs `jflow.py record`, which appends one line to
   `.jflow/<slug>/run.jsonl`. `jflow.py summary` prints the run's numbers from that record, the
   receipts and git.
@@ -699,8 +709,10 @@ and [Codex history settings](https://learn.chatgpt.com/docs/config-file/config-a
 No work transcripts or run data were copied to hq.
 
 Item 0.3 closed with two follow-ups. The next three trial runs must keep every Evidence cell and
-defect `Evidence:` part at most 240 characters, and each receipt under 3 KB. Escaped-pipe counting
-stays unspecified. Both follow-ups are tracked in [j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md).
+defect `Evidence:` part at most 240 characters, and each receipt under 3 KB. That trial remains in
+[j-skills TODO.md](https://github.com/johnviklund/j-skills/blob/main/TODO.md). Item 1.3 now counts raw
+Markdown characters, so an escaped pipe `\|` counts as two characters. The decision moved to
+[j-skills TODO_ARCHIVE.md](https://github.com/johnviklund/j-skills/blob/d55d0e1/TODO_ARCHIVE.md).
 
 Item 0.4 shipped as a deletion with no code moved. At `done`, the builder deletes `drive.py` with
 `git rm`. A part that a later run would use to drive the same user path becomes one `TODO.md` line
@@ -716,7 +728,7 @@ its done commit deletes the driver, no reusable verb remained, and the confirmat
 |---|---|---|---|---|---|
 | 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | done 2026-11-08, j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7), 10 of 10 Proof rows proved; 83 net script lines, 49,905 bytes |
 | 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | done 2026-11-09, j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), 11 of 11 Proof rows proved; 111 net script lines, tests +95, 7 sessions, 5 checks with the human allowing two past the cap |
-| 1.3 | `jflow.py validate`: each step's output has the right shape before its commit | about 80 lines | `jflow-validate` | jflow · j-skills; off the shortest path, after 1.5 | open |
+| 1.3 | `jflow.py validate`: spec, newest receipt and Accepted lines have the right shape; `record` refuses invalid output before writing | about 80 lines | `jflow-validate` | jflow · j-skills; after 1.5 | done 2026-11-10, j-skills [`d55d0e1`](https://github.com/johnviklund/j-skills/commit/d55d0e1), 10 of 10 Proof rows proved; 5 sessions, 3 checks, 2 fix rounds; net code +106, tests +236, 49,996 bytes. Pushed on `jflow-claude-model-id`, not merged into `main` yet |
 | 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | done 2026-11-09, j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8), 9 of 9 Proof rows proved at [`ec7b101`](https://github.com/johnviklund/j-skills/commit/ec7b101); missing credentials use BLOCKED rows |
 | 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4 | done 2026-11-10, conductor [`cb37fc5`](https://github.com/johnviklund/conductor/commit/cb37fc5), 11 of 11 Proof rows proved; net code +234, tests +362, 8 sessions, 6 checks with the human allowing three past the cap. Claude steps need j-skills branch `jflow-claude-model-id` until it ships: Claude Code rejects jflow's default `claude-opus-5.5` |
 | 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass | open |
