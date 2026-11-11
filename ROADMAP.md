@@ -110,7 +110,7 @@ Run: jflow · conductor
 After: foreman
 
 ### per-person-queues · a queue per person and owners per project · 5.3
-Status: blocked: Phase 5 gate, conductor and two foremen run personal projects for four weeks with no escaped defect that lost data or showed wrong data as correct
+Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
 Problem: hq has one queue and one owner, which does not work for a team.
 Solved when: each person has a queue, each project has owners, and CODEOWNERS covers each project
   folder.
@@ -119,7 +119,7 @@ Run: jflow · hq
 After: engine-split
 
 ### work-pilot · a work instance with one teammate · 5.4
-Status: blocked: Phase 5 gate, conductor and two foremen run personal projects for four weeks with no escaped defect that lost data or showed wrong data as correct
+Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
 Problem: hq has only run personal projects, so it is unknown whether it works for a team inside
   work's data rules.
 Solved when: the human and one teammate run a work repo through a work instance, inside work's
@@ -199,7 +199,7 @@ Run: jflow · hq-brain
 After: project-files
 
 ### engine-split · the hq CLI installs as a versioned tool · 5.1
-Status: blocked: Phase 5 gate, conductor and two foremen run personal projects for four weeks with no escaped defect that lost data or showed wrong data as correct
+Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
 Problem: hq's engine and its data share one repo, so a second instance means a fork.
 Solved when: the hq CLI installs as a versioned tool, an instance repo keeps only definition and
   data, and `hq init` starts one from a template.
@@ -207,7 +207,7 @@ Budget: not set
 Run: jflow · hq
 
 ### hq-py39 · hq runs on the work laptop's Python · 5.2
-Status: blocked: Phase 5 gate, conductor and two foremen run personal projects for four weeks with no escaped defect that lost data or showed wrong data as correct
+Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
 Problem: `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
 Solved when: hq runs on Python 3.9, or installs its own Python with uv.
 Budget: not set
@@ -434,7 +434,7 @@ Run: plain · hq-brain
 After: knowledge-scope
 
 ### fix-session-replay · fixes in a fresh session or a resumed one · 4.2
-Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
+Status: open
 Problem: jflow sends fixes back to the builder's session, and that choice rests on someone else's
   numbers: Ray Amjad's replay found same-session fixes better and 38% cheaper, on 10 PRs.
 Solved when: a replay compares fixes in a fresh session against fixes in a resumed one on our runs.
