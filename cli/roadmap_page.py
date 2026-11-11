@@ -1,10 +1,11 @@
-"""Render the jflow and hq plan as a navigable HTML page.
+"""Render the jflow and hq plan and its roadmap as a navigable HTML page.
 
-The Markdown in docs/ stays the source that agents read and edit. This page is a view rebuilt from it
+The Markdown stays the source that agents read and edit: the plan in docs/ and the items in ROADMAP.md,
+in the format of the j-skills `roadmap` skill. This page is a view rebuilt from it
 and published as a private claude.ai artifact (PAGE_URL), which only a Claude session can publish.
 
   python3 cli/roadmap_page.py build      write .hq/roadmap-page.html from the committed plan
-  python3 cli/roadmap_page.py status     say whether the published page is behind the plan (exit 1)
+  python3 cli/roadmap_page.py status     say whether the published page is behind the plan or ROADMAP.md (exit 1)
   python3 cli/roadmap_page.py published  record that the last build was published
 
 After `build`, publish .hq/roadmap-page.html to PAGE_URL with the Artifact tool, then run `published`.
@@ -20,6 +21,8 @@ import markdown
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = "docs/jflow-standalone-and-hq-roadmap.md"
+ROADMAP = "ROADMAP.md"
+ROADMAP_URL = "https://github.com/johnviklund/hq/blob/main/ROADMAP.md"
 PAGE_URL = "https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS"
 BLOB = "https://github.com/johnviklund/hq/blob/main/docs/"
 MD_URL = BLOB + "jflow-standalone-and-hq-roadmap.md"
@@ -61,8 +64,43 @@ def slugify(title):
 
 
 
-def build(text, sha, date):
-    """Return (page, warnings) for the plan's Markdown text at commit sha."""
+def parse_roadmap(text):
+    """Return (preamble, next_up, groups) from ROADMAP.md.
+
+    next_up is a list of (slug, why); groups is a list of (name, items), each item a dict with slug, outcome,
+    num and its fields. A field runs on over lines indented by two spaces.
+    """
+    parts = re.split(r"^## ", text, flags=re.M)
+    preamble = parts[0].split("\n", 1)[1] if "\n" in parts[0] else ""
+    preamble = re.sub(r"^Updated: .*\n", "", preamble.lstrip("\n"))
+    next_up, groups = [], []
+    for chunk in parts[1:]:
+        title, _, body = chunk.partition("\n")
+        title = title.strip()
+        if title == "Next up":
+            next_up = re.findall(r"^\d+\. (\S+) · (.+)$", body, flags=re.M)
+            continue
+        items = []
+        for ichunk in re.split(r"^### ", body, flags=re.M)[1:]:
+            head, _, ibody = ichunk.partition("\n")
+            slug, _, rest = head.partition(" · ")
+            bits = rest.split(" · ")
+            num = bits.pop() if len(bits) > 1 else ""
+            fields, last = {}, None
+            for line in ibody.splitlines():
+                m = re.match(r"^([A-Z][a-z]*(?: [a-z]+)*): (.*)$", line)
+                if m:
+                    last = m.group(1)
+                    fields[last] = m.group(2).strip()
+                elif line.startswith("  ") and last:
+                    fields[last] += " " + line.strip()
+            items.append({"slug": slug.strip(), "outcome": " · ".join(bits), "num": num, "fields": fields})
+        groups.append((title, items))
+    return preamble, next_up, groups
+
+
+def build(text, sha, date, roadmap_text):
+    """Return (page, warnings) for the plan's Markdown text and ROADMAP.md's text at commit sha."""
     warnings = []
     # Split into the preamble and ## sections.
     parts = re.split(r"^## ", text, flags=re.M)
@@ -104,82 +142,71 @@ def build(text, sha, date):
     road = sections["Roadmap"]
     road_parts = re.split(r"^### ", road, flags=re.M)
     road_intro = road_parts[0]
-    howto_md, phases = "", []
+    howto_md, notes = "", []
     for chunk in road_parts[1:]:
         ptitle, _, body = chunk.partition("\n")
         if ptitle.startswith("How to run"):
             howto_md = body
-            continue
-        lines = body.strip().splitlines()
-        rows = [l for l in lines if l.startswith("|")]
-        notes = "\n".join(l for l in lines if not l.startswith("|")).strip()
-        header = [c.strip() for c in rows[0].strip("|").split("|")]
-        items = []
-        for r in rows[2:]:
-            cells = [c.strip() for c in r.strip().strip("|").split("|")]
-            assert len(cells) == len(header), (ptitle, r)
-            row = dict(zip(header, cells))
-            run = row.get("Run", "")
-            kind, _, rest = run.partition(" · ")
-            where = re.split(r",|;", rest)[0].strip() if rest else row.get("Where", "")
-            deps = re.findall(r"\d+\.\d+", rest.split(" after ", 1)[1]) if " after " in rest else []
-            extra = rest.split(";", 1)[1].strip() if ";" in rest else ""
-            slug = row.get("Slug", "").strip("`")
-            status = row.get("Status", "open")
-            items.append({
-                "num": row["#"], "item": inline(row["Item"]), "budget": inline(row["Budget"]) if row.get("Budget") else "",
-                "where_note": inline(row["Where"]) if row.get("Where") else "", "slug": slug,
-                "copyable": bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug)), "kind": kind.strip(),
-                "repo": where, "deps": deps, "extra": extra, "status": inline(status),
-                "done": status.lower().startswith("done"),
-            })
-        m = re.match(r"Phase (\d+): (.*)", ptitle)
-        phases.append({"n": m.group(1), "title": m.group(2), "notes": render(notes) if notes else "", "items": items})
-
+        else:
+            notes.append((ptitle.strip(), body))
+    preamble, next_up, groups = parse_roadmap(roadmap_text)
+    slugs = {it["slug"] for _, items in groups for it in items}
 
     def message(it):
-        if it["kind"] == "jflow":
-            return f"jflow spec {it['slug']}: roadmap item {it['num']} in {MD_URL}"
-        return f"Roadmap item {it['num']} in {MD_URL}. Slug: {it['slug']}."
-
+        kind = it["fields"].get("Run", "").partition(" · ")[0].strip()
+        if kind == "jflow":
+            return f"jflow spec {it['slug']}: roadmap item {it['slug']} in {ROADMAP_URL}"
+        return f"Roadmap item {it['slug']} in {ROADMAP_URL}."
 
     def item_html(it):
-        deps = "".join(f'<a class="dep" href="#item-{d}">{d}</a>' for d in it["deps"])
+        f = it["fields"]
+        kind, _, repo = f.get("Run", "").partition(" · ")
+        after = [] if f.get("After", "none") == "none" else [d.strip() for d in f["After"].split(",")]
+        deps = "".join(f'<a class="dep" href="#item-{d}">{d}</a>' if d in slugs else f'<code class="dep">{d}</code>'
+                       for d in after)
+        status = f.get("Status", "open")
+        state = status.split(":")[0].split(" ")[0]
         copy = (f'<button class="copy" type="button" data-msg="{html.escape(message(it))}" '
-                f'aria-label="Copy the message that starts item {it["num"]}">Copy message</button>') if it["copyable"] and not it["done"] else ""
+                f'aria-label="Copy the message that starts {it["slug"]}">Copy message</button>') \
+            if state != "blocked" and re.fullmatch(r"[a-z0-9][a-z0-9-]*", it["slug"]) else ""
         meta = []
-        if it["budget"]:
-            meta.append(f'<span class="meta-k">Budget</span> {it["budget"]}')
-        if it["where_note"]:
-            meta.append(f'<span class="meta-k">Touches</span> {it["where_note"]}')
-        if it["extra"]:
-            meta.append(f'<span class="meta-k">Note</span> {html.escape(it["extra"])}')
-        status = f'<span class="pill {"done" if it["done"] else "open"}">{"done" if it["done"] else "open"}</span>'
-        status_note = f'<div class="status-note">{it["status"]}</div>' if it["done"] or it["status"] != "open" else ""
-        return f'''<li class="item" id="item-{it["num"]}" data-repo="{html.escape(it["repo"])}" data-status="{"done" if it["done"] else "open"}">
-      <div class="item-num">{it["num"]}</div>
+        for key, label in (("Solved when", "Solved when"), ("Why now", "Why now"), ("Budget", "Budget"),
+                           ("Out of scope", "Out of scope"), ("Open for spec", "Open for spec")):
+            if f.get(key):
+                meta.append(f'<span class="meta-k">{label}</span> {inline(f[key])}')
+        status_note = f'<div class="status-note">{inline(status)}</div>' if state != "open" else ""
+        return f'''<li class="item" id="item-{it["slug"]}" data-repo="{html.escape(repo.strip())}" data-status="{state}">
+      <div class="item-num">{html.escape(it["num"])}</div>
       <div class="item-body">
-        <div class="item-text">{it["item"]}</div>
+        <div class="item-text"><strong>{inline(it["outcome"])}</strong></div>
         {status_note}
+        <div class="item-problem">{inline(f.get("Problem", ""))}</div>
         <div class="item-meta">{"".join(f"<span>{m}</span>" for m in meta)}</div>
       </div>
       <div class="item-side">
-        {status}
-        <div class="run"><span class="kind kind-{slugify(it["kind"])}">{html.escape(it["kind"])}</span><span class="repo">{html.escape(it["repo"])}</span></div>
-        {f'<code class="slug">{html.escape(it["slug"])}</code>' if it["slug"] else ""}
+        <span class="pill {state}">{state}</span>
+        <div class="run"><span class="kind kind-{slugify(kind)}">{html.escape(kind.strip())}</span><span class="repo">{html.escape(repo.strip())}</span></div>
+        <code class="slug">{html.escape(it["slug"])}</code>
         {f'<div class="deps"><span class="meta-k">After</span> {deps}</div>' if deps else ""}
         {copy}
       </div>
     </li>'''
 
+    repos, states = [], []
+    for _, items in groups:
+        for it in items:
+            repo = it["fields"].get("Run", "").partition(" · ")[2].strip()
+            state = it["fields"].get("Status", "open").split(":")[0].split(" ")[0]
+            if repo and repo not in repos:
+                repos.append(repo)
+            if state not in states:
+                states.append(state)
 
-    repos = []
-    for p in phases:
-        for it in p["items"]:
-            if it["repo"] and it["repo"] not in repos:
-                repos.append(it["repo"])
-
+    next_list = "".join(f'<li><a href="#item-{s}"><code class="slug">{html.escape(s)}</code></a> {inline(why)}</li>'
+                        for s, why in next_up)
     roadmap_html = f'''<div class="lead">{render(road_intro)}</div>
+    <h3 id="next-up">Next up</h3>
+    <ol class="next">{next_list}</ol>
     <div class="howto">
       <h3 id="how-to-run-an-item">How to run an item</h3>
       {render(howto_md)}
@@ -191,16 +218,15 @@ def build(text, sha, date):
       </div>
       <div class="filter-row"><span class="meta-k">Status</span>
         <button type="button" class="chip on" data-filter="status" data-value="">All</button>
-        <button type="button" class="chip" data-filter="status" data-value="open">Open</button>
-        <button type="button" class="chip" data-filter="status" data-value="done">Done</button>
+        {"".join(f'<button type="button" class="chip" data-filter="status" data-value="{s}">{s.capitalize()}</button>' for s in states)}
       </div>
     </div>
-    ''' + "".join(f'''<section class="phase" aria-labelledby="phase-{p["n"]}">
-      <h3 id="phase-{p["n"]}"><span class="phase-n">Phase {p["n"]}</span> {html.escape(p["title"])}</h3>
-      {f'<div class="phase-notes">{p["notes"]}</div>' if p["notes"] else ""}
-      <ol class="items">{"".join(item_html(it) for it in p["items"])}</ol>
-      <p class="empty" hidden>No items in this phase match the filter.</p>
-    </section>''' for p in phases)
+    ''' + "".join(f'''<section class="phase" aria-labelledby="group-{slugify(g)}">
+      <h3 id="group-{slugify(g)}">{html.escape(g)}</h3>
+      <ol class="items">{"".join(item_html(it) for it in items)}</ol>
+      <p class="empty" hidden>No items in this group match the filter.</p>
+    </section>''' for g, items in groups) + "".join(
+        f'<h3 id="{slugify(nt)}">{html.escape(nt)}</h3>{render(nb)}' for nt, nb in notes)
 
     # ---------- overview extras ----------
     DIAGRAM = '''<figure class="diagram" aria-label="The conductor talks to one foreman per project; some things are shared by all projects, others kept per project">
@@ -235,18 +261,15 @@ def build(text, sha, date):
     </svg>
     </figure>'''
 
-    open_now = [it for it in phases[0]["items"] if not it["done"]] + [
-        it for p in phases[1:] for it in p["items"] if re.match(r"(now|in progress)\b", it["status"])]
-    next_html = "".join(
-        f'<li><a href="#item-{it["num"]}"><span class="item-num sm">{it["num"]}</span></a> '
-        f'<span>{it["item"]}</span> <code class="slug">{html.escape(it["slug"])}</code></li>' for it in open_now)
-    trial = next(it for it in phases[0]["items"] if it["num"] == "0.1")
+    next_html = "".join(f'<li><a href="#item-{s}"><code class="slug">{html.escape(s)}</code></a> <span>{inline(why)}</span></li>'
+                        for s, why in next_up)
+    trial = next((l[len("Trial: "):] for l in preamble.split("\n\n") if l.startswith("Trial: ")), "")
 
     overview_html = f'''<div class="lead">{render(sections["Short answer"])}</div>
     {DIAGRAM}
     <div class="cards">
-      <div class="card"><h3>Trial</h3><p>{trial["status"]}. Verdict on 14 Nov or later.</p></div>
-      <div class="card"><h3>Next</h3><ol class="next">{next_html}</ol></div>
+      <div class="card"><h3>Trial</h3><p>{inline(trial)}</p></div>
+      <div class="card"><h3>Next up</h3><ol class="next">{next_html}</ol></div>
     </div>'''
 
     # ---------- assemble ----------
@@ -262,8 +285,9 @@ def build(text, sha, date):
                 for sub in re.findall(r"^### (.+)$", sections[t], flags=re.M):
                     nav_links.append(f'<a href="#{slugify(sub)}">{html.escape(sub.split(":")[0])}</a>')
             elif t == "Roadmap":
+                nav_links.append('<a href="#next-up">Next up</a>')
                 nav_links.append('<a href="#how-to-run-an-item">How to run an item</a>')
-                nav_links += [f'<a href="#phase-{p["n"]}">Phase {p["n"]}: {html.escape(p["title"].split(",")[0])}</a>' for p in phases]
+                nav_links += [f'<a href="#group-{slugify(g)}">{html.escape(g)}</a>' for g, _ in groups]
             else:
                 nav_links.append(f'<a href="#{sid}">{html.escape(label)}</a>')
             if t == "Short answer":
@@ -291,7 +315,7 @@ def build(text, sha, date):
 
 
 def plan_commit():
-    out = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs", "--", SRC],
+    out = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs", "--", SRC, ROADMAP],
                          capture_output=True, text=True, check=True).stdout.split()
     return out[0], out[1]
 
@@ -304,12 +328,14 @@ def main(argv=None):
     if a.cmd == "build":
         text = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{SRC}"], capture_output=True, text=True,
                               check=True).stdout
-        page, warnings = build(text, sha, date)
+        road = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{ROADMAP}"], capture_output=True, text=True,
+                              check=True).stdout
+        page, warnings = build(text, sha, date, road)
         OUT.parent.mkdir(exist_ok=True)
         OUT.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
-        print(f"built {OUT} from {SRC} at {sha}. Publish it to {PAGE_URL}, then run this command again with published")
+        print(f"built {OUT} from {SRC} and {ROADMAP} at {sha}. Publish it to {PAGE_URL}, then run this command again with published")
         return 0
     if a.cmd == "published":
         built = re.search(r"at <code>([0-9a-f]+)</code>", OUT.read_text(encoding="utf-8")) if OUT.exists() else None
