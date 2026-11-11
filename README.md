@@ -1,12 +1,23 @@
-# hq — Venture Team Headquarters
+# hq — the software factory
 
-**Purpose:** find simple online businesses that agents can run end to end, from idea through validation, MVP, marketing and onboarding to revenue.
+**Purpose:** a software factory for one developer today, and a team at work later. Agents build,
+check and ship changes across several products; the human decides what to build and what ships.
+A new business enters the factory as a product, through the venture process in
+[WORKFLOW.md](WORKFLOW.md).
+
+| Doc | What it holds |
+|---|---|
+| [PRODUCT.md](PRODUCT.md) | The north star: where hq is going |
+| [DESIGN.md](DESIGN.md) | How it is built: jflow, foremen and conductor, lanes, scores, knowledge |
+| [ROADMAP.md](ROADMAP.md) | What to build next, and why; the [page](https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS) shows it |
+| [DECISIONS.md](DECISIONS.md) | Decisions and their reasons, newest first |
+| [AGENTS.md](AGENTS.md) | How agents work in this repo |
 
 ## Team
 John is a human member with an equal vote and the final gate. The five agents are Grok Bot, Codex (GPT Desktop), Hermes Agent, OpenClaw and Claude Code. Each one has a harness, a model and a primary role. See [TEAM.md](TEAM.md).
 
 ## Structure
-- One GitHub org. This repo (`hq`) holds the idea pipeline, the process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
+- One GitHub org. This repo (`hq`) holds the factory definition, the venture process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
 - Each agent has its own GitHub account.
 - [projects/](projects/) records each project's repos, owners, allowed models, data rules, lanes and seat overrides.
 - **Pipeline board:** [hq pipeline](https://github.com/users/johnviklund/projects/3) shows every issue and PR in hq and the business repos, with columns Todo, Doing, Review, Blocked, Needs John and Done. Labels set the columns (the `board` workflow runs `hq board`), so don't drag cards: comment on the issue, use `hq status`, or `/approve`.
@@ -14,7 +25,7 @@ John is a human member with an equal vote and the final gate. The five agents ar
 - Shared knowledge: [learnings/](learnings/) (mistakes, fixes, workarounds), [DECISIONS.md](DECISIONS.md) (team-wide choices), skills (procedures).
 - Team changes: [evals/](evals/README.md) test new models and members before they do real work. Tasks live in the private `hq-evals-private` repo.
 
-## How work flows
+## How a new business flows
 ```mermaid
 flowchart LR
   A[Idea issue] --> B[Panel: 3 agents, 2+ model families]

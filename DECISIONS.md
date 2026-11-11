@@ -2,6 +2,94 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-11 — Escaped defects are recorded by jflow, in the run's folder
+- **By:** John
+- **What:** a bug found after `done` is logged by a jflow command into the folder of the run that shipped it. hq reads it from there, as it reads `run.jsonl`.
+- **Why:** jflow also runs in repos hq never sees; a log kept in hq would miss those runs.
+
+## 2026-11-11 — Use before building: hq's Phase 2 waits for the first hq run
+- **By:** John
+- **What:** hq's Phase 2 items wait until first-hq-run is done. jflow items never wait for hq, because jflow also runs on its own without hq or the conductor.
+- **Why:** building the factory cost 5 to 8 sessions per item, against a trial bar of 4, and the plan names machinery creep as its main risk. A real run shows which machinery is needed.
+
+## 2026-11-11 — hq is the software factory; a new business is a product it drives
+- **By:** John
+- **What:** hq's north star is the software factory in [PRODUCT.md](PRODUCT.md). A new business enters it as a product, through the venture process in WORKFLOW.md.
+- **Why:** every decision since 7 Nov builds the factory, while README.md still described a venture HQ. One north star keeps work from drifting.
+
+## 2026-11-11 — The conductor works as a project's foreman first; it ranks across projects once several run
+- **By:** John
+- **What:** "foreman" is the title the `conductor` skill takes for one project, not a separate skill. With one project, the human talks to the conductor as that project's foreman. Once two or more projects run on their own, the same skill also ranks one queue across them and writes a daily brief.
+- **Why:** with one project there is no work across projects to do, so that part waits until it is needed.
+- **See:** changes [Plan decision 13](#2026-11-08--plan-decision-13-names-conductor-is-the-one-agent-the-human-talks-to-in-whatever-interface-they-use).
+
+## 2026-11-11 — Steering docs: PRODUCT.md, DESIGN.md, ROADMAP.md, with decisions here
+- **By:** John
+- **What:** the jflow and hq plan is split into PRODUCT.md (the north star), DESIGN.md (how it is built), ROADMAP.md (the order of work) and this log. Its history moves to docs/archive/.
+- **Why:** an 830-line plan mixed vision, design, decisions and status, so neither people nor agents could see the goal.
+
+## 2026-11-08 — Plan decision 15: A person's preferences are visible to the whole instance
+- **By:** John, in the jflow and hq plan
+- **What:** A person's preferences file is visible to the whole instance and changes by PR, so people learn from each other. Settled 8 Nov.
+
+## 2026-11-08 — Plan decision 14: A project is a list of repos that ship together
+- **By:** John, in the jflow and hq plan
+- **What:** A project is a list of repos that ship together. Most lists hold one repo. Settled 8 Nov.
+
+## 2026-11-08 — Plan decision 13: Names: conductor is the one agent the human talks to, in whatever interface they use
+- **By:** John, in the jflow and hq plan
+- **What:** Names: **conductor** is the one agent the human talks to, in whatever interface they use. A **foreman** runs each project, as Warp has one foreman per factory. Both ship from the conductor repo. Settled 8 Nov.
+
+## 2026-11-07 — Plan decision 12: The daily projects are my-volvo-cars and cx-intelligence
+- **By:** John, in the jflow and hq plan
+- **What:** The daily projects are my-volvo-cars and cx-intelligence. my-volvo-cars is hq's first project. cx-intelligence is a work project: its settings live only on the work laptop, and hq never sees its data.
+
+## 2026-11-07 — Plan decision 11: conductor stays in its own repo and runs jflow without hq, for example on the work laptop
+- **By:** John, in the jflow and hq plan
+- **What:** conductor stays in its own repo and runs jflow without hq, for example on the work laptop. When hq is present, conductor uses hq's project config. conductor has its own small Jev client, used only when a key is set and switched off by config at work. This reverses an earlier choice to merge conductor into hq, which would have made the work laptop depend on the private hq repo and on Python 3.10.
+
+## 2026-11-07 — Plan decision 10: The flow file and default seats ship with jflow in j-skills
+- **By:** John, in the jflow and hq plan
+- **What:** The flow file and default seats ship with jflow in j-skills. hq and conductor supply their own seats.
+
+## 2026-11-07 — Plan decision 9: Jev is called only from conductor and hq, never from inside jflow
+- **By:** John, in the jflow and hq plan
+- **What:** Jev is called only from conductor and hq, never from inside jflow. Without an API key, the caller skips Jev and uses its default.
+
+## 2026-11-07 — Plan decision 8: jflow files and all machine output are JSON
+- **By:** John, in the jflow and hq plan
+- **What:** jflow files and all machine output are JSON. hq keeps YAML for files people edit and writes jflow's JSON from them. TOML needs Python 3.11, and the work laptop runs 3.9.6. `jflow.py` passes its tests on 3.9.
+
+## 2026-11-07 — Plan decision 7: One fixed flow, defined in a small data file and run by one script
+- **By:** John, in the jflow and hq plan
+- **What:** One fixed flow, defined in a small data file and run by one script. No general workflow engine.
+
+## 2026-11-07 — Plan decision 6: Triage belongs to hq
+- **By:** John, in the jflow and hq plan
+- **What:** Triage belongs to hq.
+
+## 2026-11-07 — Plan decision 5: No personal names in commands or labels
+- **By:** John, in the jflow and hq plan
+- **What:** No personal names in commands or labels. `needs-john` becomes `needs-human`.
+- **See:** Changes the `needs-john` label named in [2026-10-14 — Grok Bot](#2026-10-14--grok-bot-chat-interface-signals-and-copy-gate-and-upkeep-move-into-code).
+
+## 2026-11-07 — Plan decision 4: On low-risk changes the human reads the spec and receipt, not the diff
+- **By:** John, in the jflow and hq plan
+- **What:** On low-risk changes the human reads the spec, the newest receipt and the open items, not the diff. Review this after one week. A run shipped in the last seven days counts as unsettled, because its bug window is still open.
+
+## 2026-11-07 — Plan decision 3: The spec for an hq task is a live session with the human, started from the issue
+- **By:** John, in the jflow and hq plan
+- **What:** The spec for an hq task is a live session with the human, started from the issue.
+
+## 2026-11-07 — Plan decision 2: Build the run record now
+- **By:** John, in the jflow and hq plan
+- **What:** Build the run record now. Done: j-skills `7a0d989`.
+
+## 2026-11-07 — Plan decision 1: No fixed model rules
+- **By:** John, in the jflow and hq plan
+- **What:** No fixed model rules. Three rules stay in code because they are about safety: anything public or paid waits for `needs-human`; the checker never edits product code; secrets never go into config or records. Builder and checker on different vendors becomes a default that has to win on scores. A seat changes only through a scored comparison.
+- **See:** Supersedes the model rules in [2026-10-14 — Seats](#2026-10-14--seats-a-build-model-and-a-planreview-model-per-member-subscriptions-only).
+
 ## 2026-10-29 — hq uses j-skills as a pinned user, with overlays, and feeds fixes back upstream
 - **By:** John
 - **What:** hq installs six j-skills skills (verify, design, workflow, plain, retro, understand) at the release pinned in [skills/j-skills.yml](skills/j-skills.yml), with `hq skills install`. hq changes how a skill behaves only through overlays in [overlays/j-skills/](overlays/j-skills/README.md), which take effect when their hq PR merges. A fix that would help any j-skills user is also opened as an ordinary PR on j-skills, worded without hq's names; hq never waits for it. Moving the pin is a harness upgrade and goes through evals. New task type `improve` carries these changes.
