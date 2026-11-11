@@ -1,18 +1,37 @@
 # Roadmap
 Updated: 2026-11-11
 
-What to build next for jflow, conductor and hq, and why. The reasoning, decisions and target state
-live in the [plan](docs/jflow-standalone-and-hq-roadmap.md). Done items are in
-[ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md). Each heading ends with the item's number in the plan.
+What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
+hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
+Each heading ends with the item's old number from the plan, which DESIGN.md and DECISIONS.md use.
 
 Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. The verdict is due on
 14 Nov or later.
 
-To start an item, open a fresh session in the repo its `Run` line names. For a jflow item, send
-`jflow spec <slug>: roadmap item <slug> in https://github.com/johnviklund/hq/blob/main/ROADMAP.md`.
-For a plain item, send `Roadmap item <slug> in <that URL>`. Link this file by its URL, never a local
-path, because j-skills is public. Each roadmap change rebuilds the page: see the plan's Roadmap
-section.
+Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
+more than its budget, stop and ask whether it is needed. Two gates block items: Phase 4 work, hq
+launching runs itself, waits for five hq runs with no escaped defect that lost data or showed wrong
+data as correct; Phase 5 work, a team instance at work, waits until two foremen have finished 10
+runs between them with no such defect. Phase 2 work, hq's own machinery, waits for first-hq-run, so
+real use shows which machinery is worth building. jflow items never wait for hq: jflow also runs on
+its own, in repos hq never sees.
+
+Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
+a local path, because j-skills is public.
+
+- **jflow** (most items): a fresh session in that repo, sent
+  `jflow spec <slug>: roadmap item <slug> in https://github.com/johnviklund/hq/blob/main/ROADMAP.md`.
+  The spec session reads the item and its budget and asks you the rest. Every later step takes only
+  the slug, as its card says.
+- **plain**: one session in that repo, sent `Roadmap item <slug> in <that URL>`, for work with
+  nothing to prove on a running app: a data file, an eval run or a deletion.
+- **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
+  upgrade.
+- **conductor**: `conductor <slug>` in the product repo. It runs every step after the spec and
+  stops when you must decide.
+
+When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` moves it to the
+archive.
 
 ## Next up
 1. escaped-defects · the first bug windows close on 15 Nov, and a bug not logged by then is lost
@@ -36,7 +55,7 @@ After: conductor-drives-jflow, project-files
 Open for spec: which my-volvo-cars task; the slug is the task's own
 
 ### hq-jflow-pr · the PR body and review come from the run · 2.7
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: hq's PR and `REVIEW` comment are written by hand, while the spec and the newest receipt
   already hold what a reviewer needs.
 Solved when: `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt, and
@@ -46,7 +65,7 @@ Run: jflow · hq
 Serves: Every change proved
 
 ### hq-feed · one feed and one queue across projects · 2.10
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: what needs the human is spread over GitHub issues, PRs and each repo's run folders, so the
   human checks each place by hand.
 Solved when: `hq feed [--project]` and `hq queue [--person]` print the feed and the queue, built
@@ -99,7 +118,7 @@ After: hq-feed
 ### foreman · a foreman takes the project's next issue by itself · 4.6
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
 Problem: work starts only when the human starts it, one project at a time.
-Solved when: the `foreman` skill, woken by a schedule or a GitHub event, takes the project's next
+Solved when: the conductor, as the project's foreman and woken by a schedule or a GitHub event, takes the project's next
   issue, picks the lane, drives the run with `hq run`, posts to the feed and sends wait points to
   the queue.
 Budget: not set
@@ -153,7 +172,7 @@ Open for spec: whether the recording is a required Proof row for UI changes, and
 ## Architecture
 
 ### seat-rules · three safety rules replace model_policy · 2.2
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: `model_policy` in `routing.yml` and `cli/hq.py` fixes model rules, while decision 1 says
   only three safety rules stay fixed and seats change only through a scored comparison.
 Solved when: `model_policy` is gone, the three safety rules are in place, `hq check routing` warns
@@ -163,7 +182,7 @@ Run: jflow · hq
 Serves: Any harness, any model
 
 ### lanes · hq suggests a lane for each task · 2.4
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: every task goes through jflow, though typos, config and docs need only one session and CI.
   The plan's Lanes section defines five lanes, and nothing in hq knows them yet.
 Solved when: lanes live in hq config, and `hq route --suggest` returns a lane for a task.
@@ -173,7 +192,7 @@ Serves: A foreman per project
 After: project-files
 
 ### project-seats · a project's roster sets its seats, and hq writes jflow's config from it · 2.5 and 2.9
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: seats would come from four places: jflow's `config.json`, the seat overrides in
   `project.yml`, a per-project install step and a roster. Roles and harnesses also sit in
   `routing.yml` and `TEAM.md`.
@@ -187,7 +206,7 @@ Serves: Any harness, any model
 After: jflow-config, project-files, seat-rules
 
 ### queue-decisions · every queue answer is recorded with its reason · 2.11
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: `/approve`, `/reject` and wait-point answers leave no record of why, so nothing can learn
   from them.
 Solved when: every `/approve`, `/reject` and wait-point answer is stored with its reason as JSON
@@ -198,7 +217,7 @@ Serves: One queue for what needs you
 After: needs-human-label
 
 ### hq-run · hq starts a step in the seat's harness · 2.12
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: each step starts only when a person opens a session in the right CLI.
 Solved when: `hq run <role> --project <name> --slug <slug>` starts a step in the seat's harness by
   session, mention or webhook, with session runners for Claude Code, Codex and Copilot CLI first.
@@ -208,7 +227,7 @@ Serves: A foreman per project
 After: project-seats
 
 ### hq-wake · a schedule wakes each project's foreman · 2.13
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: nothing starts a project's work unless a person does.
 Solved when: `hq wake <project>` exists, and a GitHub Actions cron wakes each project's foreman.
 Budget: not set
@@ -290,7 +309,7 @@ Serves: One queue for what needs you
 After: conductor-drives-jflow
 
 ### needs-human-label · rename needs-john to needs-human · 2.1
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: decision 5 says no personal names in commands or labels, and 10 files in hq still say
   `needs-john`, among them `labels.yml`, `routing.yml`, `WORKFLOW.md` and `DECISIONS.md`.
 Solved when: labels, `hq gate`, workflows and docs say `needs-human`, and no file outside history
@@ -301,7 +320,7 @@ Serves: One queue for what needs you
 Open for spec: renaming the GitHub label waits for the human
 
 ### j-skills-v4-pin · hq moves to j-skills v4 · 2.6
-Status: open
+Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
 Problem: hq pins a j-skills version that uses workflow, so it keeps the old skill after v4 ships.
 Solved when: an `eval` issue moves the j-skills pin to v4 and swaps workflow for jflow.
 Budget: not set
@@ -379,11 +398,12 @@ Open for spec: start by hand on my-volvo-cars sessions
 ### escaped-defects · log a bug found after done against the run that shipped it · 0.10
 Status: open
 Problem: a bug found after `done` is not recorded against the run that shipped it, so the trial
-  cannot count escaped defects.
+  cannot count escaped defects, and a jflow run outside hq never learns it let a bug through.
 Why now: the seven-day bug windows of the first runs close on 15 Nov.
-Solved when: one command records a bug against the run that shipped it.
+Solved when: one jflow command records a bug in the folder of the run that shipped it, in any repo,
+  with or without hq, and `hq scores` counts it from there.
 Budget: about 40 lines
-Run: jflow · hq
+Run: jflow · j-skills
 Serves: Every change proved
 
 ### corrections-scorer · count corrections per change · new

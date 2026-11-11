@@ -3,9 +3,9 @@
 A software factory for one developer today, and for a team of 5 to 10 at work later. Agents build,
 check and ship changes across several products. The human decides what to build and what ships,
 and spends no time moving work from step to step. Three parts make it: jflow takes one change from
-spec to shipped and proved, a foreman runs each project, and hq defines the factory and keeps its
-scores. How they are built is in the [plan](docs/jflow-standalone-and-hq-roadmap.md) until it is split
-into `DESIGN.md`; what comes next is in [ROADMAP.md](ROADMAP.md).
+spec to shipped and proved, the conductor runs each project as its foreman, and hq defines the factory and keeps its
+scores. A new business enters the factory as a product. How it is built is in
+[DESIGN.md](DESIGN.md); what comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## The desired state
 
@@ -13,8 +13,8 @@ into `DESIGN.md`; what comes next is in [ROADMAP.md](ROADMAP.md).
 You work with a project's foreman, in whatever tool you use that day. Everything that needs you
 arrives in one ranked queue, each item with the evidence to decide: the spec, the proof,
 screenshots and a short video. You clear it in batches, and nothing else asks for your attention.
-Once several projects run on their own, a conductor ranks one queue across all of them and writes
-a daily brief.
+Once several projects run on their own, the same conductor also ranks one queue across all of them
+and writes a daily brief.
 
 ### Every change proved
 A change is done when a fresh agent, which did not build it, has proved it on the real app against
@@ -57,7 +57,7 @@ the feed and the scores are shared. An instance holds only its own definition an
 - **The project is the unit of data rules.** A private project never enters shared scores,
   benchmarks or knowledge, and work data never leaves the work machine.
 - **Small and replaceable.** Every part has a size budget and works without the others where it
-  can: jflow runs in any CLI, and a foreman runs without hq.
+  can: jflow runs in any CLI, and the conductor runs without hq.
 
 ## Not building
 
@@ -72,5 +72,3 @@ the feed and the scores are shared. An instance holds only its own definition an
 
 - Whether git stays the home for the knowledge base as it grows. Today it does, with transcripts
   kept off git.
-- Whether today's conductor repo is renamed foreman, keeping "conductor" for the layer across
-  projects.

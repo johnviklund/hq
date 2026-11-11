@@ -1,11 +1,11 @@
-"""Render the jflow and hq plan and its roadmap as a navigable HTML page.
+"""Render hq's steering docs as one navigable HTML page.
 
-The Markdown stays the source that agents read and edit: the plan in docs/ and the items in ROADMAP.md,
-in the format of the j-skills `roadmap` skill. This page is a view rebuilt from it
+The Markdown stays the source that agents read and edit: PRODUCT.md, DESIGN.md and ROADMAP.md, the
+roadmap in the format of the j-skills `roadmap` skill. This page is a view rebuilt from it
 and published as a private claude.ai artifact (PAGE_URL), which only a Claude session can publish.
 
-  python3 cli/roadmap_page.py build      write .hq/roadmap-page.html from the committed plan
-  python3 cli/roadmap_page.py status     say whether the published page is behind the plan or ROADMAP.md (exit 1)
+  python3 cli/roadmap_page.py build      write .hq/roadmap-page.html from the committed steering docs
+  python3 cli/roadmap_page.py status     say whether the published page is behind the docs (exit 1)
   python3 cli/roadmap_page.py published  record that the last build was published
 
 After `build`, publish .hq/roadmap-page.html to PAGE_URL with the Artifact tool, then run `published`.
@@ -20,12 +20,14 @@ from pathlib import Path
 import markdown
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = "docs/jflow-standalone-and-hq-roadmap.md"
+PRODUCT = "PRODUCT.md"
+DESIGN = "DESIGN.md"
 ROADMAP = "ROADMAP.md"
-ROADMAP_URL = "https://github.com/johnviklund/hq/blob/main/ROADMAP.md"
+SOURCES = (PRODUCT, DESIGN, ROADMAP)
 PAGE_URL = "https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS"
-BLOB = "https://github.com/johnviklund/hq/blob/main/docs/"
-MD_URL = BLOB + "jflow-standalone-and-hq-roadmap.md"
+BLOB = "https://github.com/johnviklund/hq/blob/main/"
+TREE_URL = "https://github.com/johnviklund/hq/tree/main"
+ROADMAP_URL = BLOB + ROADMAP
 OUT = ROOT / ".hq" / "roadmap-page.html"
 MARK = ROOT / ".hq" / "roadmap-page.published"
 TEMPLATE = Path(__file__).resolve().parent / "roadmap_page.html"
@@ -99,56 +101,26 @@ def parse_roadmap(text):
     return preamble, next_up, groups
 
 
-def build(text, sha, date, roadmap_text):
-    """Return (page, warnings) for the plan's Markdown text and ROADMAP.md's text at commit sha."""
-    warnings = []
-    # Split into the preamble and ## sections.
-    parts = re.split(r"^## ", text, flags=re.M)
-    preamble, sections = parts[0], {}
+def split_sections(md):
+    """Return (title, intro, {section title: body}) for a Markdown doc split at its ## headings."""
+    parts = re.split(r"^## ", md, flags=re.M)
+    head = parts[0].strip().split("\n", 1)
+    sections = {}
     for chunk in parts[1:]:
         title, _, body = chunk.partition("\n")
         sections[title.strip()] = body
+    return head[0].lstrip("# ").strip(), head[1] if len(head) > 1 else "", sections
 
-    title_line = preamble.splitlines()[0].lstrip("# ").strip()
-    intro_md, _, inputs_md = preamble.split("\n", 1)[1].partition("Inputs:")
 
-    GROUPS = [
-        ("overview", "Overview", ["Short answer"]),
-        ("target", "Target state", ["Target state: many projects, one conductor"]),
-        ("roadmap", "Roadmap", ["Roadmap"]),
-        ("design", "How it works", ["Code owns the flow, markdown owns the craft",
-                                    "The interfaces between jflow, conductor and hq", "Lanes", "Projects",
-                                    "Scoreboard", "Skills as parts with a lifecycle", "Jev",
-                                    "How a jflow run maps onto hq"]),
-        ("decisions", "Decisions and limits", ["Decisions taken", "Open questions", "Not building", "Risks"]),
-        ("background", "Background", ["What Warp's factory shows", "Where things stand",
-                                      "Corrections to the Grok draft", "What to take from the old jflow repo"]),
-    ]
-    # Match a group's titles by prefix, so a renamed heading keeps its place. A new section lands in
-    # Background with a warning, so the page never drops text.
-    def find(prefix):
-        return next((t for t in sections if t == prefix or t.startswith(prefix.split(":")[0])), None)
-    GROUPS = [(gid, gname, [find(p) for p in ts if find(p)]) for gid, gname, ts in GROUPS]
-    placed = {t for _, _, ts in GROUPS for t in ts}
-    for title in sections:
-        if title not in placed:
-            warnings.append(f"section '{title}' is not in a group; shown under Background")
-            GROUPS[-1][2].append(title)
-    for need in ("Short answer", "Roadmap"):
-        if need not in placed:
-            raise ValueError(f"the plan has no '## {need}' section")
+def build(product_text, design_text, roadmap_text, sha, date):
+    """Return (page, warnings) for the three steering docs' Markdown at commit sha."""
+    warnings = []
+    title, intro_md, product = split_sections(product_text)
+    _, design_intro, design = split_sections(design_text)
+    if "The desired state" not in product:
+        raise ValueError("PRODUCT.md has no '## The desired state' section")
 
     # ---------- roadmap items ----------
-    road = sections["Roadmap"]
-    road_parts = re.split(r"^### ", road, flags=re.M)
-    road_intro = road_parts[0]
-    howto_md, notes = "", []
-    for chunk in road_parts[1:]:
-        ptitle, _, body = chunk.partition("\n")
-        if ptitle.startswith("How to run"):
-            howto_md = body
-        else:
-            notes.append((ptitle.strip(), body))
     preamble, next_up, groups = parse_roadmap(roadmap_text)
     slugs = {it["slug"] for _, items in groups for it in items}
 
@@ -204,12 +176,11 @@ def build(text, sha, date, roadmap_text):
 
     next_list = "".join(f'<li><a href="#item-{s}"><code class="slug">{html.escape(s)}</code></a> {inline(why)}</li>'
                         for s, why in next_up)
-    roadmap_html = f'''<div class="lead">{render(road_intro)}</div>
-    <h3 id="next-up">Next up</h3>
+    roadmap_html = f'''<h3 id="next-up">Next up</h3>
     <ol class="next">{next_list}</ol>
     <div class="howto">
       <h3 id="how-to-run-an-item">How to run an item</h3>
-      {render(howto_md)}
+      {render(preamble)}
     </div>
     <div class="filters" role="group" aria-label="Filter roadmap items">
       <div class="filter-row"><span class="meta-k">Repo</span>
@@ -225,8 +196,7 @@ def build(text, sha, date, roadmap_text):
       <h3 id="group-{slugify(g)}">{html.escape(g)}</h3>
       <ol class="items">{"".join(item_html(it) for it in items)}</ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
-    </section>''' for g, items in groups) + "".join(
-        f'<h3 id="{slugify(nt)}">{html.escape(nt)}</h3>{render(nb)}' for nt, nb in notes)
+    </section>''' for g, items in groups)
 
     # ---------- overview extras ----------
     DIAGRAM = '''<figure class="diagram" aria-label="The conductor talks to one foreman per project; some things are shared by all projects, others kept per project">
@@ -265,77 +235,59 @@ def build(text, sha, date, roadmap_text):
                         for s, why in next_up)
     trial = next((l[len("Trial: "):] for l in preamble.split("\n\n") if l.startswith("Trial: ")), "")
 
-    overview_html = f'''<div class="lead">{render(sections["Short answer"])}</div>
-    {DIAGRAM}
+    product_rest = "".join(f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>{render(sb)}'
+                           for st, sb in product.items())
+    overview_html = f'''{DIAGRAM}
     <div class="cards">
       <div class="card"><h3>Trial</h3><p>{inline(trial)}</p></div>
       <div class="card"><h3>Next up</h3><ol class="next">{next_html}</ol></div>
-    </div>'''
+    </div>{product_rest}'''
 
     # ---------- assemble ----------
+    design_html = f'<div class="lead">{render(design_intro)}</div>' + "".join(
+        f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>'
+        + re.sub(r"<pre><code[^>]*>human\n.*?</code></pre>", "", render(sb), count=1, flags=re.S)
+        for st, sb in design.items())
+    groups_out = [
+        ("product", "Product", overview_html, [(slugify(st), st) for st in product]),
+        ("roadmap", "Roadmap", f'<h2 id="roadmap-h2">Roadmap</h2>{roadmap_html}',
+         [("next-up", "Next up"), ("how-to-run-an-item", "How to run an item")]
+         + [(f"group-{slugify(g)}", g) for g, _ in groups]),
+        ("design", "Design", design_html, [(slugify(st), st.split(":")[0]) for st in design]),
+    ]
     body, nav = [], []
-    for gid, gname, titles in GROUPS:
-        nav_links = []
-        out = [f'<section class="group" id="{gid}" aria-labelledby="{gid}-h"><p class="eyebrow" id="{gid}-h">{gname}</p>']
-        for t in titles:
-            sid = slugify(t)
-            label = t.split(":")[0] if t.startswith("Target state") else t
-            if t.startswith("Target state"):
-                nav_links.append(f'<a href="#{sid}">Overview of the target</a>')
-                for sub in re.findall(r"^### (.+)$", sections[t], flags=re.M):
-                    nav_links.append(f'<a href="#{slugify(sub)}">{html.escape(sub.split(":")[0])}</a>')
-            elif t == "Roadmap":
-                nav_links.append('<a href="#next-up">Next up</a>')
-                nav_links.append('<a href="#how-to-run-an-item">How to run an item</a>')
-                nav_links += [f'<a href="#group-{slugify(g)}">{html.escape(g)}</a>' for g, _ in groups]
-            else:
-                nav_links.append(f'<a href="#{sid}">{html.escape(label)}</a>')
-            if t == "Short answer":
-                out.append(f'<h2 id="{sid}">Short answer</h2>{overview_html}')
-            elif t == "Roadmap":
-                out.append(f'<h2 id="{sid}">Roadmap</h2>{roadmap_html}')
-            elif t.startswith("Target state"):
-                rendered = render(sections[t])
-                # The overview just above already draws this as a diagram.
-                rendered = re.sub(r"<pre><code[^>]*>human\n.*?</code></pre>", "", rendered, count=1, flags=re.S)
-                out.append(f'<h2 id="{sid}">{html.escape(t)}</h2>{rendered}')
-            else:
-                out.append(f'<h2 id="{sid}">{html.escape(t)}</h2>{render(sections[t])}')
-        if gid == "background":
-            out.append(f'<h2 id="inputs">Inputs</h2>{render(inputs_md)}')
-            nav_links.append('<a href="#inputs">Inputs</a>')
-        out.append("</section>")
-        body.append("".join(out))
-        nav.append(f'<div class="nav-group"><a class="nav-head" href="#{gid}">{gname}</a>{"".join(nav_links)}</div>')
+    for gid, gname, inner, links in groups_out:
+        body.append(f'<section class="group" id="{gid}" aria-labelledby="{gid}-h">'
+                    f'<p class="eyebrow" id="{gid}-h">{gname}</p>{inner}</section>')
+        nav.append(f'<div class="nav-group"><a class="nav-head" href="#{gid}">{gname}</a>'
+                   + "".join(f'<a href="#{i}">{html.escape(l)}</a>' for i, l in links) + "</div>")
 
     page = (TEMPLATE.read_text(encoding="utf-8").replace("{{NAV}}", "".join(nav)).replace("{{BODY}}", "".join(body))
-            .replace("{{INTRO}}", render(intro_md)).replace("{{SHA}}", sha).replace("{{DATE}}", date)
-            .replace("{{SRC_URL}}", MD_URL))
+            .replace("{{TITLE}}", html.escape(title)).replace("{{INTRO}}", render(intro_md))
+            .replace("{{SHA}}", sha).replace("{{DATE}}", date).replace("{{SRC_URL}}", TREE_URL))
     return page, warnings
 
 
 def plan_commit():
-    out = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs", "--", SRC, ROADMAP],
+    out = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs", "--", *SOURCES],
                          capture_output=True, text=True, check=True).stdout.split()
     return out[0], out[1]
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build the plan page from the Markdown plan.")
+    parser = argparse.ArgumentParser(description="Build the roadmap page from the steering docs.")
     parser.add_argument("cmd", choices=("build", "status", "published"))
     a = parser.parse_args(argv)
     sha, date = plan_commit()
     if a.cmd == "build":
-        text = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{SRC}"], capture_output=True, text=True,
-                              check=True).stdout
-        road = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{ROADMAP}"], capture_output=True, text=True,
-                              check=True).stdout
-        page, warnings = build(text, sha, date, road)
+        docs = [subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{f}"], capture_output=True, text=True,
+                               check=True).stdout for f in SOURCES]
+        page, warnings = build(*docs, sha, date)
         OUT.parent.mkdir(exist_ok=True)
         OUT.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
-        print(f"built {OUT} from {SRC} and {ROADMAP} at {sha}. Publish it to {PAGE_URL}, then run this command again with published")
+        print(f"built {OUT} from {', '.join(SOURCES)} at {sha}. Publish it to {PAGE_URL}, then run this command again with published")
         return 0
     if a.cmd == "published":
         built = re.search(r"at <code>([0-9a-f]+)</code>", OUT.read_text(encoding="utf-8")) if OUT.exists() else None
@@ -346,9 +298,9 @@ def main(argv=None):
         return 0
     published = MARK.read_text(encoding="utf-8").strip() if MARK.exists() else "none"
     if published == sha:
-        print(f"current: the page shows the plan at {sha}")
+        print(f"current: the page shows the steering docs at {sha}")
         return 0
-    print(f"stale: the plan is at {sha}, the page was last published from {published}")
+    print(f"stale: the steering docs are at {sha}, the page was last published from {published}")
     return 1
 
 
