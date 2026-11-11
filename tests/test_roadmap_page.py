@@ -55,9 +55,8 @@ def test_next_up_and_messages_come_from_the_roadmap():
 
 
 def test_a_blocked_item_has_no_copy_button():
-    road = ROAD.replace("### spec-why · ", "### spec-why · ", 1).replace(
-        "### spec-why · jflow spec starts from the why · new\nStatus: open",
-        "### spec-why · jflow spec starts from the why · new\nStatus: blocked: waits for a test", 1)
+    road, n = re.subn(r"(^### spec-why · .*\n)Status: open", r"\1Status: blocked: waits for a test", ROAD, flags=re.M)
+    assert n == 1
     page, _ = roadmap_page.build(PLAN, "abc1234", "d", road)
     assert "roadmap item spec-why in" not in page
     assert 'data-status="blocked"' in page
