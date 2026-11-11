@@ -170,7 +170,7 @@ def build(text, sha, date, roadmap_text):
                 f'aria-label="Copy the message that starts {it["slug"]}">Copy message</button>') \
             if state != "blocked" and re.fullmatch(r"[a-z0-9][a-z0-9-]*", it["slug"]) else ""
         meta = []
-        for key, label in (("Solved when", "Solved when"), ("Why now", "Why now"), ("Budget", "Budget"),
+        for key, label in (("Serves", "Serves"), ("Solved when", "Solved when"), ("Why now", "Why now"), ("Budget", "Budget"),
                            ("Out of scope", "Out of scope"), ("Open for spec", "Open for spec")):
             if f.get(key):
                 meta.append(f'<span class="meta-k">{label}</span> {inline(f[key])}')

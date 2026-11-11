@@ -31,6 +31,7 @@ Solved when: a my-volvo-cars task goes from an hq issue through spec, build, che
   the human at the spec and conductor running the rest.
 Budget: one run
 Run: conductor · my-volvo-cars
+Serves: A foreman per project
 After: conductor-drives-jflow, project-files
 Open for spec: which my-volvo-cars task; the slug is the task's own
 
@@ -42,6 +43,7 @@ Solved when: `hq jflow pr <slug>` builds the PR body from the spec and the newes
   `hq jflow review <slug>` posts the receipt as a `REVIEW` line.
 Budget: about 150 lines
 Run: jflow · hq
+Serves: Every change proved
 
 ### hq-feed · one feed and one queue across projects · 2.10
 Status: open
@@ -52,6 +54,7 @@ Solved when: `hq feed [--project]` and `hq queue [--person]` print the feed and 
 Out of scope: any UI; CLI only.
 Budget: not set
 Run: jflow · hq
+Serves: One queue for what needs you
 After: wait-points, project-files
 
 ### hq-runs-build-check · scheduled hq agents run build and check · 4.1
@@ -61,6 +64,7 @@ Solved when: after spec approval, scheduled hq agents run build and check throug
   and fixes go back to the builder with `notes.md` as its memory.
 Budget: not set
 Run: jflow · hq
+Serves: A foreman per project
 
 ### jev-triage · Jev picks the lane without asking · 4.3
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -69,6 +73,7 @@ Solved when: Jev picks lanes at triage without asking whenever its confidence is
   threshold, and below it the task takes the heavier lane or goes to the human.
 Budget: not set
 Run: jflow · hq
+Serves: A foreman per project
 After: lanes
 
 ### grok-cards · spec approvals and blocked runs reach the human as chat cards · 4.4
@@ -77,6 +82,7 @@ Problem: the human learns about a spec waiting for approval or a blocked run onl
 Solved when: Grok Bot sends spec approvals and blocked runs to the human as chat cards.
 Budget: not set
 Run: jflow · hq
+Serves: One queue for what needs you
 
 ### web-ui · a local web UI over GitHub and the scores · 4.5
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -87,6 +93,7 @@ Solved when: a local web UI shows feed, queue, runs, projects, scores and benchm
 Out of scope: writing anything except the `/approve` and `/reject` comments a human would post.
 Budget: not set
 Run: jflow · the repo chosen at its spec
+Serves: One queue for what needs you
 After: hq-feed
 
 ### foreman · a foreman takes the project's next issue by itself · 4.6
@@ -97,6 +104,7 @@ Solved when: the `foreman` skill, woken by a schedule or a GitHub event, takes t
   the queue.
 Budget: not set
 Run: jflow · conductor
+Serves: A foreman per project
 After: conductor-drives-jflow, hq-feed, hq-wake
 
 ### conductor-hq · conductor is the one chat the human uses · 4.7
@@ -107,6 +115,7 @@ Solved when: conductor routes requests to the right foreman, ranks the queue acr
   writes a daily brief, using only the hq CLI and GitHub, in any interface.
 Budget: not set
 Run: jflow · conductor
+Serves: One queue for what needs you
 After: foreman
 
 ### per-person-queues · a queue per person and owners per project · 5.3
@@ -116,6 +125,7 @@ Solved when: each person has a queue, each project has owners, and CODEOWNERS co
   folder.
 Budget: not set
 Run: jflow · hq
+Serves: A team instance at work
 After: engine-split
 
 ### work-pilot · a work instance with one teammate · 5.4
@@ -126,7 +136,19 @@ Solved when: the human and one teammate run a work repo through a work instance,
   data rules.
 Budget: not set
 Run: plain · the work instance
+Serves: A team instance at work
 After: per-person-queues
+
+### change-recording · a short video of each user-facing change · new
+Status: open
+Problem: PRODUCT.md says each queue item carries a short video, and nothing records one; only
+  web-ui would show it, and that waits for the Phase 4 gate.
+Solved when: a change to a screen comes with a recording of it working, made during check and
+  linked from the receipt.
+Budget: not set
+Run: jflow · j-skills
+Serves: One queue for what needs you
+Open for spec: whether the recording is a required Proof row for UI changes, and when that starts
 
 ## Architecture
 
@@ -138,6 +160,7 @@ Solved when: `model_policy` is gone, the three safety rules are in place, `hq ch
   on a same-vendor builder and checker, and a seat change must cite a benchmark result.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 
 ### lanes · hq suggests a lane for each task · 2.4
 Status: open
@@ -146,6 +169,7 @@ Problem: every task goes through jflow, though typos, config and docs need only 
 Solved when: lanes live in hq config, and `hq route --suggest` returns a lane for a task.
 Budget: not set
 Run: jflow · hq
+Serves: A foreman per project
 After: project-files
 
 ### project-seats · a project's roster sets its seats, and hq writes jflow's config from it · 2.5 and 2.9
@@ -159,6 +183,7 @@ Solved when: roles live in hq `agents/` and harnesses in `harnesses/`; each proj
   secret value.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 After: jflow-config, project-files, seat-rules
 
 ### queue-decisions · every queue answer is recorded with its reason · 2.11
@@ -169,6 +194,7 @@ Solved when: every `/approve`, `/reject` and wait-point answer is stored with it
   lines in hq.
 Budget: not set
 Run: jflow · hq
+Serves: One queue for what needs you
 After: needs-human-label
 
 ### hq-run · hq starts a step in the seat's harness · 2.12
@@ -178,6 +204,7 @@ Solved when: `hq run <role> --project <name> --slug <slug>` starts a step in the
   session, mention or webhook, with session runners for Claude Code, Codex and Copilot CLI first.
 Budget: not set
 Run: jflow · hq
+Serves: A foreman per project
 After: project-seats
 
 ### hq-wake · a schedule wakes each project's foreman · 2.13
@@ -186,6 +213,7 @@ Problem: nothing starts a project's work unless a person does.
 Solved when: `hq wake <project>` exists, and a GitHub Actions cron wakes each project's foreman.
 Budget: not set
 Run: jflow · hq
+Serves: A foreman per project
 After: hq-run
 
 ### knowledge-scope · one search across hq-brain and every project's memory · 3.8
@@ -196,6 +224,7 @@ Solved when: hq-brain pages have a kind and a scope, its index also reads every 
   `memory/`, and one search spans all of them, each hit naming its kind, scope and project.
 Budget: not set
 Run: jflow · hq-brain
+Serves: Learning that compounds
 After: project-files
 
 ### engine-split · the hq CLI installs as a versioned tool · 5.1
@@ -205,6 +234,7 @@ Solved when: the hq CLI installs as a versioned tool, an instance repo keeps onl
   data, and `hq init` starts one from a template.
 Budget: not set
 Run: jflow · hq
+Serves: A team instance at work
 
 ### hq-py39 · hq runs on the work laptop's Python · 5.2
 Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
@@ -212,23 +242,29 @@ Problem: `pyproject.toml` requires Python 3.10 or later, and the work laptop run
 Solved when: hq runs on Python 3.9, or installs its own Python with uv.
 Budget: not set
 Run: jflow · hq
+Serves: A team instance at work
 
 ## Tooling
 
-### spec-why · jflow spec starts from the why · new
+### spec-why · jflow stays inside PRODUCT.md and DESIGN.md, and starts from the why · new
 Status: open
 Problem: jflow spec starts from a one-line roadmap item that names a solution, so its grill asks
   how. Of the 7 specs in j-skills, jflow-next, jflow-validate and wait-points give only a roadmap
   pointer as their why, and the Goals of jflow-config and drive-py-at-done name commands to write.
-  Check then proves the solution was built, not that the problem went away.
-Why now: deleting workflow also deletes brainstorm, the only step that asks why.
-Options: ➡️ a) spec reads the item, asks the why only where the item lacks it, makes Solved when
-  Proof row 1, and done reports on it · b) rely on the roadmap skill alone · c) do nothing. a) keeps
-  the why when a spec starts without a roadmap item.
-Solved when: a spec started from a roadmap item asks no why question the item already answers, and
-  its first Proof row proves the item's Solved when.
+  Nothing makes a spec read the repo's PRODUCT.md or DESIGN.md, so a run can drift from the desired
+  state without anyone noticing. Check then proves the solution was built, not that the problem
+  went away.
+Why now: deleting workflow also deletes brainstorm and realign, the only steps that asked why and
+  checked the north star.
+Options: ➡️ a) spec reads PRODUCT.md, DESIGN.md and the item, asks the why only where the item
+  lacks it, makes Solved when Proof row 1, and done reports on it and shows any change to
+  PRODUCT.md or DESIGN.md before making it · b) rely on the roadmap skill alone · c) do nothing.
+  a) keeps the frame when a spec starts without a roadmap item.
+Solved when: a spec started from a roadmap item asks no why question the item already answers,
+  names the PRODUCT.md outcome it serves, and its first Proof row proves the item's Solved when.
 Budget: text only, plus one validate rule
 Run: jflow · j-skills
+Serves: Every change proved
 
 ### delete-workflow · delete workflow and the scripts only it uses · 1.6
 Status: open
@@ -239,6 +275,7 @@ Why now: the trial verdict on 14 Nov decides between them.
 Solved when: workflow and the scripts only it uses are gone, and the other suites still pass.
 Budget: deletion
 Run: plain · j-skills
+Serves: Every change proved
 After: conductor-drives-jflow, spec-why
 Open for spec: only if the verdict keeps jflow
 
@@ -249,6 +286,7 @@ Solved when: at a wait point, conductor asks Jev through its own client when a k
   config allows it, and below Jev's threshold or without a key it asks the human.
 Budget: about 60 lines
 Run: jflow · conductor
+Serves: One queue for what needs you
 After: conductor-drives-jflow
 
 ### needs-human-label · rename needs-john to needs-human · 2.1
@@ -259,6 +297,7 @@ Solved when: labels, `hq gate`, workflows and docs say `needs-human`, and no fil
   says `needs-john`.
 Budget: not set
 Run: jflow · hq
+Serves: One queue for what needs you
 Open for spec: renaming the GitHub label waits for the human
 
 ### j-skills-v4-pin · hq moves to j-skills v4 · 2.6
@@ -267,6 +306,7 @@ Problem: hq pins a j-skills version that uses workflow, so it keeps the old skil
 Solved when: an `eval` issue moves the j-skills pin to v4 and swaps workflow for jflow.
 Budget: not set
 Run: eval issue · hq
+Serves: Any harness, any model
 After: delete-workflow
 
 ### retro-reads-scores · retro and memory.compact read the run record · 3.6
@@ -276,6 +316,7 @@ Problem: retro and memory.compact judge a run from transcripts, while `run.jsonl
 Solved when: retro and memory.compact read `run.jsonl` and the scores.
 Budget: not set
 Run: jflow · j-skills
+Serves: Learning that compounds
 After: scores-index
 
 ### improve-agent · a scheduled agent proposes skill and seat changes · 3.7
@@ -285,6 +326,7 @@ Solved when: a scheduled agent opens PRs for skill and seat changes from scores,
   hq-brain's research and lessons, and a person merges.
 Budget: not set
 Run: jflow · hq
+Serves: Learning that compounds
 After: code-scorers
 
 ### brain-lessons · lessons move into hq-brain · 3.9
@@ -296,6 +338,7 @@ Solved when: hq `learnings/` is in hq-brain `wiki/lessons/`, `hq learn` calls hq
   promotion.
 Budget: not set
 Run: jflow · hq-brain
+Serves: Learning that compounds
 After: knowledge-scope
 
 ### preferences · the dream pass writes each person's preferences · 3.10
@@ -305,6 +348,7 @@ Solved when: the dream pass also reads queue decisions and writes `wiki/people/<
   corrections-per-change scorer measures whether it helps.
 Budget: not set
 Run: jflow · hq-brain
+Serves: Learning that compounds
 After: queue-decisions, dream
 
 ### session-export · finished sessions in one local folder per machine · 3.13
@@ -316,6 +360,7 @@ Solved when: finished sessions from Claude Code, Codex and T3 Code are exported 
 Out of scope: committing them anywhere.
 Budget: not set
 Run: jflow · hq-brain
+Serves: Learning that compounds
 
 ### dream · a pass that learns from sessions and opens PRs · 3.14
 Status: open
@@ -325,6 +370,7 @@ Solved when: lead, analyzers and organizer run as Claude Code subagents on a sub
 Out of scope: a nightly schedule until the brain eval shows a gain.
 Budget: not set
 Run: jflow · hq-brain
+Serves: Learning that compounds
 After: brain-lessons, brain-eval, session-export
 Open for spec: start by hand on my-volvo-cars sessions
 
@@ -338,6 +384,17 @@ Why now: the seven-day bug windows of the first runs close on 15 Nov.
 Solved when: one command records a bug against the run that shipped it.
 Budget: about 40 lines
 Run: jflow · hq
+Serves: Every change proved
+
+### corrections-scorer · count corrections per change · new
+Status: open
+Problem: PRODUCT.md measures compounding learning by corrections per change, the queue items
+  rejected or sent back, and preferences relies on that number, but nothing computes it.
+Solved when: the scoreboard shows corrections per change for each run, per project and in total.
+Budget: not set
+Run: jflow · hq
+Serves: Learning that compounds
+After: queue-decisions, scores-index
 
 ### replay-command · the replay runs on demand and records its cost · 0.11
 Status: open
@@ -347,6 +404,7 @@ Solved when: one command runs the replay on demand, records tokens and minutes p
   defects found, and takes a small subset for a cheap first pass.
 Budget: about 80 lines
 Run: jflow · j-skills-evals
+Serves: Every change proved
 After: replay-check
 
 ### replay-seed-work · known defects from finished work runs · 0.7
@@ -358,6 +416,7 @@ Solved when: a separate seed lists known defects from finished work runs, with t
 Out of scope: copying work data off the work laptop.
 Budget: one file
 Run: jflow · work laptop
+Serves: Every change proved
 After: replay-seed
 
 ### keep-transcripts · keep session transcripts on every machine · 0.8
@@ -368,6 +427,7 @@ Solved when: every machine keeps its transcripts for 365 days or has no expiry. 
   and the work laptop are done; `old-mac-book` and other machines are open.
 Budget: settings only
 Run: plain · each machine
+Serves: Learning that compounds
 
 ### scores-index · hq scores builds a local index · 3.1
 Status: open
@@ -377,6 +437,7 @@ Solved when: `hq scores index` reads `run.jsonl` from project repos and judge sc
   and builds `.hq/scores.db`.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 After: scores-v0
 
 ### code-scorers · code scorers and a generated scorecard · 3.2
@@ -386,6 +447,7 @@ Problem: the scores the plan lists, such as sessions, checks, fix rounds and esc
 Solved when: code scorers live in `scorers/`, and the scorecard page is generated from the index.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 After: scores-index
 
 ### replay-benchmark · a replay benchmark gates every seat change · 3.3
@@ -395,6 +457,7 @@ Solved when: a replay benchmark in `benchmarks/`, grown from replay-command, is 
   change.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 After: replay-command
 
 ### defect-sweep · a scheduled sweep for escaped defects · 3.4
@@ -404,6 +467,7 @@ Solved when: a schedule sweeps each run seven days after `done` for fix commits 
   files, and fills the escaped-defect log.
 Budget: not set
 Run: jflow · hq
+Serves: Every change proved
 After: escaped-defects
 
 ### redundant-tests-scorer · a judge scorer for redundant tests · 3.5
@@ -413,6 +477,7 @@ Solved when: a judge scorer for redundant tests is calibrated on about ten grade
   bugs as the ground truth.
 Budget: not set
 Run: jflow · hq
+Serves: Every change proved
 
 ### project-evals · a project's own evals count in the shared index · 3.11
 Status: open
@@ -422,6 +487,7 @@ Solved when: a project's eval suites are registered in its project folder and sc
   index.
 Budget: not set
 Run: jflow · hq
+Serves: Any harness, any model
 After: scores-index
 
 ### brain-eval · measure whether hq-brain helps · 3.12
@@ -431,6 +497,7 @@ Solved when: about 20 questions from our own runs are answered with and without 
   report also gives the brain's size against its sources.
 Budget: not set
 Run: plain · hq-brain
+Serves: Learning that compounds
 After: knowledge-scope
 
 ### fix-session-replay · fixes in a fresh session or a resumed one · 4.2
@@ -440,3 +507,4 @@ Problem: jflow sends fixes back to the builder's session, and that choice rests 
 Solved when: a replay compares fixes in a fresh session against fixes in a resumed one on our runs.
 Budget: not set
 Run: plain · j-skills-evals
+Serves: Every change proved
