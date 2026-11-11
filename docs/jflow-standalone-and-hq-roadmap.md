@@ -644,8 +644,8 @@ two gates block items as `blocked:`. Phase 0 runs during the trial, until the ve
 later. Phase 1 is jflow's code core in j-skills v4, and Phase 2 makes hq the factory definition.
 Phase 3 adds the scoreboard and learning. Phase 4, hq launching work, starts when Phase 3 shows at
 least five hq runs with no escaped defect that lost data or showed wrong data as correct. Phase 5, a
-team instance at work, starts when the conductor and two foremen have run personal projects for four
-weeks with no such defect. The spec stays a live session with the human in every phase. The whole
+team instance at work, starts when two foremen have finished 10 runs between them with no such
+defect. It counted four weeks until 11 Nov; runs measure the evidence, weeks only the calendar. The spec stays a live session with the human in every phase. The whole
 jflow skill, scripts included, stays under about 50 KB.
 
 ### How to run an item
