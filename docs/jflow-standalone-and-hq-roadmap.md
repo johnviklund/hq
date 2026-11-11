@@ -1,6 +1,6 @@
 # jflow standalone and with hq: investigation and roadmap
 
-Updated 10 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
+Updated 11 Nov 2026. The 7 Nov discussion with the human settled the decisions below. The target
 state for many projects, one conductor and a foreman per project was added on 8 Nov. It checks
 the Grok Bot drafts against the repos and the jflow trial data, and sets one roadmap for jflow,
 conductor and hq.
@@ -629,67 +629,52 @@ Decisions 13 to 15 settled the names, what a project is, and that preferences ar
 
 ## Roadmap
 
+The items live in [ROADMAP.md](../ROADMAP.md): a Next up list of at most five, then every open item
+grouped as Features, Architecture, Tooling or Measurement, each with its problem, how to tell it is
+solved, its budget and where it runs. Done items are in [ROADMAP_ARCHIVE.md](../ROADMAP_ARCHIVE.md).
+Each item keeps its number from this plan at the end of its heading, so references here still
+resolve. The `roadmap` skill in j-skills keeps the file fresh: `roadmap item` adds one, and
+`roadmap tidy` finds stale, overlapping and conflicting items.
+
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed.
 
-**Shortest path to a conductor.** Today each jflow step waits for you to type the next command.
-Six items end that, in this order:
-
-1. 1.1 `jflow-config`: done 8 Nov in j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7).
-   Each step's seat comes from a script; all 10 Proof rows are proved.
-2. 1.2 `jflow-next`: done 9 Nov in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6). jflow says as JSON what runs next; all 11
-   Proof rows are proved.
-   1.4 `wait-points`: done 9 Nov in j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8). `next` stops at every wait
-   point, so 1.5 can drive from the JSON alone. Both add commands and change no step, so they ran during the trial.
-3. 1.5 `conductor-drives-jflow`: done 10 Nov in conductor [`cb37fc5`](https://github.com/johnviklund/conductor/commit/cb37fc5). `conductor <slug>` runs build,
-   check, fixes and done headless, and stops at wait points, the check cap and errors. You still
-   write the spec with the agent. It shipped before the verdict; its `"step": "conductor"` lines in
-   `run.jsonl` mark the runs it drove, so the trial can leave them out.
-4. 2.3 `project-files`: done 8 Nov in `ab581f9`. hq knows my-volvo-cars and oma-space-launch as projects.
-5. 2.8: the first run conductor starts from an hq issue, the first full hq run.
-
-The rest of Phases 1 to 3 can follow 2.8. The foreman that takes issues without you starting them,
-4.6, still waits for the Phase 4 gate.
+**The phases.** Items used to sit in phases; the order now lives in each item's `After` line, and
+two gates block items as `blocked:`. Phase 0 runs during the trial, until the verdict on 14 Nov or
+later. Phase 1 is jflow's code core in j-skills v4, and Phase 2 makes hq the factory definition.
+Phase 3 adds the scoreboard and learning. Phase 4, hq launching work, starts when Phase 3 shows at
+least five hq runs with no escaped defect that lost data or showed wrong data as correct. Phase 5, a
+team instance at work, starts when the conductor and two foremen have run personal projects for four
+weeks with no such defect. The spec stays a live session with the human in every phase. The whole
+jflow skill, scripts included, stays under about 50 KB.
 
 ### How to run an item
 
-Each item has a slug and a way to run it. Start the session in the repo the Run column names, and
-link this plan by its URL, never a local path, because j-skills is public.
+Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
+a local path, because j-skills is public.
 
 - **jflow** (most items): a fresh session in that repo, sent
-  `jflow spec <slug>: roadmap item <#> in https://github.com/johnviklund/hq/blob/main/docs/jflow-standalone-and-hq-roadmap.md`. The spec session reads the item and its budget
-  and asks you the rest. Every later step takes only the slug, as its card says.
-- **plain**: one session in that repo, sent `Roadmap item <#> in <this URL>. Slug: <slug>.`, for work
-  with nothing to prove on a running app: a data file, an eval run or a deletion.
+  `jflow spec <slug>: roadmap item <slug> in https://github.com/johnviklund/hq/blob/main/ROADMAP.md`.
+  The spec session reads the item and its budget and asks you the rest. Every later step takes only
+  the slug, as its card says.
+- **plain**: one session in that repo, sent `Roadmap item <slug> in <that URL>`, for work with
+  nothing to prove on a running app: a data file, an eval run or a deletion.
 - **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
   upgrade.
 - **conductor**: `conductor <slug>` in the product repo. It runs every step after the spec and
   stops when you must decide.
 
 `jflow done` keeps only its own repo's `TODO.md` and `ROADMAP.md` true. When an item ships, set its
-Status here to `done` with the commit, in an hq commit.
+Status in hq's `ROADMAP.md` to `done <date> <sha>`, and `roadmap tidy` moves it to the archive, in
+an hq commit.
 
-After any commit to this file, update the page. A Claude session does it in hq: run
+After any commit to `ROADMAP.md` or this file, update the page. A Claude session does it in hq: run
 `uv run -q --no-project --with markdown==3.7 python cli/roadmap_page.py build`, publish
 `.hq/roadmap-page.html` to the page's URL with the Artifact tool, then run the same command with
 `published`. Plain `python3` fails where the `markdown` module is not installed. A session without the Artifact tool
 leaves it to the daily check, which runs `status` and republishes when the page is behind. Work data never goes into any of these runs.
 
-### Phase 0: now, during the trial, until the verdict on 14 Nov or later
-
-| # | Item | Budget | Slug | Run | Status |
-|---|---|---|---|---|---|
-| 0.1 | Run the three step-8 runs, one with a Sol builder and Opus at check | no code | v13-watch-status, v13-cleanup, danger-scope | jflow · product repos | done 2026-11-07: 3, 3 and 5 sessions, median 3 |
-| 0.2 | Run record: `jflow.py record` and `summary` | 150 lines | run-record | jflow · j-skills | done, `7a0d989`; counts from git since `01f9bba`, 177 lines |
-| 0.3 | Cap each Evidence cell and defect `Evidence:` part at 240 characters; raw output stays in the temp folder | text only | `receipt-evidence-cap` | jflow · j-skills | done 2026-11-08, j-skills [`c45e466`](https://github.com/johnviklund/j-skills/commit/c45e466), 6 of 6 Proof rows proved |
-| 0.4 | At `done`, delete `drive.py` or move its reusable part into the repo's `verify-*` control CLI | text only | `drive-py-at-done` | jflow · j-skills | done 2026-11-08, j-skills [`bc5d3cb`](https://github.com/johnviklund/j-skills/commit/bc5d3cb), 8 of 8 Proof rows proved |
-| 0.5 | List known defects from finished personal runs, with the commit each was found at, as the replay seed | one file | `replay-seed` | jflow · j-skills-evals | done 2026-11-08, j-skills-evals `63f490a`, 39 lines, 9 of 9 Proof rows proved |
-| 0.6 | Replay check at medium and high effort, and with Astra and Fable 5.1 as checkers, on that seed | one script run | `replay-check` | plain · j-skills-evals, after 0.5 | done 2026-11-08, j-skills-evals `d862229`: found 17/36 Sol high, 15/36 Sol medium, 14/36 Astra, 8/36 Fable; Sol high stays at check, Astra is the fallback |
-| 0.7 | List known defects from finished cx-intelligence runs the same way, as a separate seed that stays on the work laptop | one file | `replay-seed-work` | jflow · work laptop, after 0.5 | open |
-| 0.8 | Keep session transcripts: Claude Code deletes them after 30 days unless `cleanupPeriodDays` is set. Set it to 365 on every machine, and check how long Codex keeps its sessions | settings only | `keep-transcripts` | plain · each machine | personal machine done 2026-11-08; work laptop done 2026-11-08 (Copilot and Codex, no Claude Code); `old-mac-book` not done yet; other machines open |
-| 0.9 | `hq scores`: reads `run.jsonl` from a plain list of repos and prints a table per run and per seat. No database. It gives the trial verdict on 14 Nov its numbers. The small core of 3.1 and 3.2 | about 100 lines | `scores-v0` | jflow · hq | done 2026-11-08, hq `3810e3d`, 10 of 10 Proof rows proved |
-| 0.10 | Escaped-defect log: one command records a bug found after `done` against the run that shipped it. Today's runs close their seven-day window on 15 Nov | about 40 lines | `escaped-defects` | jflow · hq | open |
-| 0.11 | Make the 0.6 replay one command that runs on demand and records tokens and minutes per arm next to defects found. It also takes a small subset for a cheap first pass. Pulls 3.3 forward | about 80 lines | `replay-command` | jflow · j-skills-evals, after 0.6 | open |
+### Notes from Phase 0
 
 Items 0.3 and 0.4 change what a run costs to read, not how a run decides, so the trial stays
 comparable. Items 0.8 to 0.11 start measuring now, because data that is not captured is lost:
@@ -721,86 +706,6 @@ the receipt, because the receipt's header sha names the tested code and can pred
 follow-up was confirmed by `jflow-config` at [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7):
 its done commit deletes the driver, no reusable verb remained, and the confirmation moved to
 [j-skills TODO_ARCHIVE.md](https://github.com/johnviklund/j-skills/blob/main/TODO_ARCHIVE.md).
-
-### Phase 1: jflow's code core, in j-skills v4
-
-| # | Item | Budget | Slug | Run | Status |
-|---|---|---|---|---|---|
-| 1.1 | `flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The seat table leaves `SKILL.md` | two small files, about 60 lines of script | `jflow-config` | jflow · j-skills | done 2026-11-08, j-skills [`ecdfea7`](https://github.com/johnviklund/j-skills/commit/ecdfea7), 10 of 10 Proof rows proved; 83 net script lines, 49,905 bytes |
-| 1.2 | `jflow.py next <slug> --json`: the next step with its seat and session, read from the run folder, replacing the prose table | about 150 lines, tests no larger than the script | `jflow-next` | jflow · j-skills, after 1.1 | done 2026-11-09, j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), 11 of 11 Proof rows proved; 111 net script lines, tests +95, 7 sessions, 5 checks with the human allowing two past the cap |
-| 1.3 | `jflow.py validate`: spec, newest receipt and Accepted lines have the right shape; `record` refuses invalid output before writing | about 80 lines | `jflow-validate` | jflow · j-skills; after 1.5 | done 2026-11-10, j-skills [`d55d0e1`](https://github.com/johnviklund/j-skills/commit/d55d0e1), 10 of 10 Proof rows proved; 5 sessions, 3 checks, 2 fix rounds; net code +106, tests +236, 49,996 bytes. Pushed on `jflow-claude-model-id`, not merged into `main` yet |
-| 1.4 | Wait points as blockers in `next --json` | about 30 lines | `wait-points` | jflow · j-skills, after 1.2 | done 2026-11-09, j-skills [`2f8aaa8`](https://github.com/johnviklund/j-skills/commit/2f8aaa8), 9 of 9 Proof rows proved at [`ec7b101`](https://github.com/johnviklund/j-skills/commit/ec7b101); missing credentials use BLOCKED rows |
-| 1.5 | conductor drives jflow from `next --json`. It runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns wait points to the human, and logs each decision in `run.jsonl`. Standard library only, Python 3.9 | conductor repo | `conductor-drives-jflow` | jflow · conductor, after 1.4 | done 2026-11-10, conductor [`cb37fc5`](https://github.com/johnviklund/conductor/commit/cb37fc5), 11 of 11 Proof rows proved; net code +234, tests +362, 8 sessions, 6 checks with the human allowing three past the cap. Claude steps need j-skills branch `jflow-claude-model-id` until it ships: Claude Code rejects jflow's default `claude-opus-5.5` |
-| 1.6 | Delete `workflow` and the scripts only it uses | deletion | `delete-workflow` | plain · j-skills, after 1.5; the other suites still pass | open |
-| 1.7 | conductor calls Jev through its own client at wait points, when a key is set and config allows it | about 60 lines | `conductor-jev` | jflow · conductor, after 1.5 | open |
-
-The whole jflow skill, scripts included, stays under about 50 KB.
-
-### Phase 2: hq as the factory definition
-
-| # | Item | Where | Slug | Run | Status |
-|---|---|---|---|---|---|
-| 2.1 | Rename `needs-john` to `needs-human` in labels, `hq gate`, workflows and docs | hq | `needs-human-label` | jflow · hq; renaming the GitHub label waits for you | open |
-| 2.2 | Replace `model_policy` with the three safety rules. `hq check routing` warns on a same-vendor pair. A seat change must cite a benchmark result | hq CLI, `DECISIONS.md` | `seat-rules` | jflow · hq | open |
-| 2.3 | `projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat overrides. Start with my-volvo-cars and oma-space-launch, so two projects exist from day one | hq | `project-files` | jflow · hq | done 2026-11-08, hq [`ab581f9`](https://github.com/johnviklund/hq/commit/ab581f9), 8 of 8 Proof rows proved |
-| 2.4 | Lanes in hq config, with `hq route --suggest` returning a lane | hq CLI | `lanes` | jflow · hq, after 2.3 | open |
-| 2.5 | `hq skills install` writes jflow's `config.json` per project. This replaces the `hq-models` overlay | hq CLI | `jflow-config-install` | jflow · hq, after 1.1 and 2.3 | open |
-| 2.6 | Move the j-skills pin to v4 through an `eval` issue, and swap `workflow` for `jflow` | hq | `j-skills-v4-pin` | eval issue · hq, after 1.6 | open |
-| 2.7 | `hq jflow pr <slug>` builds the PR body from the spec and the newest receipt. `hq jflow review <slug>` posts the receipt as a `REVIEW` line | hq CLI, about 150 lines | `hq-jflow-pr` | jflow · hq | open |
-| 2.8 | The first jflow run started by conductor from hq, on a my-volvo-cars task, with the human at the spec | my-volvo-cars | the task's own slug | conductor · my-volvo-cars, after 1.5 and 2.3 | open |
-| 2.9 | Roles in hq `agents/` and harnesses in `harnesses/`, moved from `routing.yml` and `TEAM.md`. Each project's roster fills roles with seats, gives a reason for each change from the defaults, and lists its tools and secret names. `hq check` rejects a secret value | hq | `project-roster` | jflow · hq, after 2.2 and 2.3 | open |
-| 2.10 | `hq feed [--project]` and `hq queue [--person]`, built from GitHub and `run.jsonl`. CLI only | hq CLI | `hq-feed` | jflow · hq, after 1.4 and 2.3 | open |
-| 2.11 | Every `/approve`, `/reject` and wait-point answer is recorded with its reason, as JSON lines in hq | hq | `queue-decisions` | jflow · hq, after 2.1 | open |
-| 2.12 | `hq run <role> --project <name> --slug <slug>` starts a step in the seat's harness, by session, mention or webhook. Session runners first: Claude Code, Codex and Copilot CLI | hq CLI | `hq-run` | jflow · hq, after 2.9 | open |
-| 2.13 | `hq wake <project>`, and a GitHub Actions cron that wakes each project's foreman | hq | `hq-wake` | jflow · hq, after 2.12 | open |
-
-### Phase 3: scoreboard and learning
-
-| # | Item | Where | Slug | Run |
-|---|---|---|---|---|
-| 3.1 | `hq scores index` grows 0.9: it reads `run.jsonl` from project repos and judge scores from `scores/`, and builds `.hq/scores.db` | hq CLI | `scores-index` | jflow · hq |
-| 3.2 | Code scorers in `scorers/`, and the scorecard page generated from the index | hq | `code-scorers` | jflow · hq, after 3.1 |
-| 3.3 | Replay benchmark in `benchmarks/`, grown from 0.11, required for any seat change | hq, j-skills evals | `replay-benchmark` | jflow · hq, after 0.11 |
-| 3.4 | Escaped-defect sweep seven days after `done`, run by a schedule, filling the 0.10 log | hq | `defect-sweep` | jflow · hq, after 0.10 |
-| 3.5 | First judge scorer, redundant tests, calibrated on about ten graded runs | hq | `redundant-tests-scorer` | jflow · hq, once you have graded the ten runs |
-| 3.6 | `retro` and `memory.compact` read `run.jsonl` and the scores | j-skills | `retro-reads-scores` | jflow · j-skills, after 3.1 |
-| 3.7 | A scheduled agent proposes skill and seat changes as PRs from scores, retros and hq-brain's research and lessons | hq | `improve-agent` | jflow · hq, after 3.2 |
-| 3.8 | hq-brain pages get a kind and a scope. Its index also reads every project's `memory/`, and one search spans all of them, each hit naming its kind, scope and project | hq-brain | `knowledge-scope` | jflow · hq-brain, after 2.3 |
-| 3.9 | Move hq `learnings/` into hq-brain `wiki/lessons/`. `hq learn` calls hq-brain's script, and its report lists project memory pages a second project also hit, as promotion candidates | hq, hq-brain | `brain-lessons` | jflow · hq-brain, after 3.8 |
-| 3.10 | The dream pass also reads queue decisions and writes `wiki/people/<handle>.md`. The corrections-per-change scorer measures whether it helps | hq-brain | `preferences` | jflow · hq-brain, after 2.11 and 3.14 |
-| 3.11 | A project's own eval suites, such as my-volvo-cars' owner set, are registered in its project folder and scored into the shared index | hq | `project-evals` | jflow · hq, after 3.1 |
-| 3.12 | Brain eval: about 20 questions from our own runs, answered with and without hq-brain. It also reports the brain's size against its sources | hq-brain | `brain-eval` | plain · hq-brain, after 3.8 |
-| 3.13 | Export finished sessions from Claude Code, Codex and T3 Code into one local folder per machine, with secrets redacted. Never committed | hq-brain script | `session-export` | jflow · hq-brain |
-| 3.14 | The dream pass: lead, analyzers and organizer as Claude Code subagents on a subscription. It reads the exported sessions and run folders, and opens PRs to hq-brain and the project repos. Start by hand on my-volvo-cars sessions, and schedule it nightly only once the brain eval shows a gain | hq-brain | `dream` | jflow · hq-brain, after 3.9, 3.12 and 3.13 |
-
-### Phase 4: hq launches work
-
-Start when Phase 3 shows at least five hq runs with no escaped defect that lost data or showed wrong
-data as correct.
-
-| # | Item | Slug | Run |
-|---|---|---|---|
-| 4.1 | After the human approves a spec, scheduled hq agents run build and check through HANDOFF comments. Fixes go back to the builder with `notes.md` as its memory | `hq-runs-build-check` | jflow · hq |
-| 4.2 | Measure fixes in a fresh session against fixes in a resumed one. Ray Amjad's replay found same-session fixes better and 38% cheaper, on 10 PRs | `fix-session-replay` | plain · j-skills-evals |
-| 4.3 | Jev picks lanes at triage without asking, above its threshold | `jev-triage` | jflow · hq, after 2.4 |
-| 4.4 | Grok Bot sends spec approvals and blocked runs to the human as chat cards | `grok-cards` | jflow · hq |
-| 4.5 | A local web UI over GitHub and `.hq/scores.db`: feed, queue, runs, projects, scores and benchmarks. The queue page shows each item's receipt, screenshots and video, and clears items in batches with keyboard shortcuts. It writes nothing except the same `/approve` and `/reject` comments a human would post | `web-ui` | jflow · the repo chosen at its spec, after 2.10 |
-| 4.6 | The `foreman` skill. Woken by a schedule or a GitHub event, it takes the project's next issue, picks the lane, drives the run with `hq run`, posts to the feed and sends wait points to the queue | `foreman` | jflow · conductor, after 1.5, 2.10 and 2.13 |
-| 4.7 | The `conductor` skill as the one chat the human uses, in any interface. It routes requests to the right foreman, ranks the queue across projects and writes a daily brief. It uses only the hq CLI and GitHub | `conductor-hq` | jflow · conductor, after 4.6 |
-
-The spec stays a live session with the human in every phase.
-
-### Phase 5: a team instance at work
-
-Start when the conductor and two foremen have run personal projects for four weeks with
-no escaped defect that lost data or showed wrong data as correct.
-
-| # | Item | Slug | Run |
-|---|---|---|---|
-| 5.1 | Split engine from instance: the hq CLI installs as a versioned tool, the instance repo keeps only definition and data, and `hq init` starts one from a template | `engine-split` | jflow · hq |
-| 5.2 | hq runs on Python 3.9, or installs its own Python with uv | `hq-py39` | jflow · hq |
-| 5.3 | A queue per person, owners per project, and CODEOWNERS on each project folder | `per-person-queues` | jflow · hq, after 5.1 |
-| 5.4 | A work instance with the human and one teammate on one work repo, inside work's data rules | `work-pilot` | plain · the work instance, after 5.3 |
 
 ## Not building
 

@@ -1,0 +1,72 @@
+# Roadmap archive
+
+Done items, newest first. Each heading ends with the item's number in the plan. The open items are
+in [ROADMAP.md](ROADMAP.md).
+
+### conductor-drives-jflow · conductor drives jflow from next --json · 1.5
+Status: done 2026-11-10 cb37fc5
+conductor runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns
+wait points to the human, and logs each decision in `run.jsonl`. Done in conductor: 11 of 11 Proof
+rows proved; net code +234, tests +362, 8 sessions, 6 checks with the human allowing three past the
+cap.
+
+### jflow-validate · jflow.py validate checks what each step wrote · 1.3
+Status: done 2026-11-10 d55d0e1
+Spec, newest receipt and Accepted lines have the right shape, and `record` refuses invalid output
+before writing. Done in j-skills: 10 of 10 Proof rows proved; 5 sessions, 3 checks, 2 fix rounds;
+net code +106, tests +236, 49,996 bytes.
+
+### jflow-next · jflow.py next says what runs next · 1.2
+Status: done 2026-11-09 43121e6
+`jflow.py next <slug> --json` gives the next step with its seat and session, read from the run
+folder, and replaces the prose table. Done in j-skills: 11 of 11 Proof rows proved; 111 net script
+lines, tests +95, 7 sessions, 5 checks with the human allowing two past the cap.
+
+### wait-points · wait points as blockers in next --json · 1.4
+Status: done 2026-11-09 2f8aaa8
+Done in j-skills: 9 of 9 Proof rows proved at ec7b101; missing credentials use BLOCKED rows.
+
+### jflow-config · seats come from config files · 1.1
+Status: done 2026-11-08 ecdfea7
+`flow.json` and `config.json`, with lookup order, the three locked rules and the secret check. The
+seat table left `SKILL.md`. Done in j-skills: 10 of 10 Proof rows proved; 83 net script lines,
+49,905 bytes.
+
+### project-files · hq knows its projects · 2.3
+Status: done 2026-11-08 ab581f9
+`projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat
+overrides, for my-volvo-cars and oma-space-launch. Done in hq: 8 of 8 Proof rows proved.
+
+### scores-v0 · hq scores prints a table per run and per seat · 0.9
+Status: done 2026-11-08 3810e3d
+Reads `run.jsonl` from a plain list of repos, with no database. Done in hq: 10 of 10 Proof rows
+proved.
+
+### replay-check · replay check across effort levels and checkers · 0.6
+Status: done 2026-11-08 d862229
+Done in j-skills-evals: found 17 of 36 with Sol at high effort, 15 with Sol at medium, 14 with
+Astra and 8 with Fable. Sol at high effort stays at check, and Astra is the fallback.
+
+### replay-seed · known defects from finished personal runs · 0.5
+Status: done 2026-11-08 63f490a
+Done in j-skills-evals: 39 lines, 9 of 9 Proof rows proved.
+
+### drive-py-at-done · done deletes drive.py · 0.4
+Status: done 2026-11-08 bc5d3cb
+Done in j-skills: 8 of 8 Proof rows proved. It shipped as a deletion with no code moved. A part a
+later run would reuse becomes one `TODO.md` line for `verify.maintain`; the follow-up was confirmed
+by jflow-config at ecdfea7.
+
+### receipt-evidence-cap · Evidence cells at most 240 characters · 0.3
+Status: done 2026-11-08 c45e466
+Done in j-skills: 6 of 6 Proof rows proved. The three-run trial of the cap stays in j-skills
+`TODO.md`.
+
+### run-record · jflow.py record and summary · 0.2
+Status: done 2026-11-07 7a0d989
+Counts from git since 01f9bba, 177 lines.
+
+### step-8-runs · the three step-8 trial runs · 0.1
+Status: done 2026-11-07, in the product repos
+v13-watch-status, v13-cleanup and danger-scope, one with a Sol builder and Opus at check: 3, 3 and
+5 sessions, median 3.
