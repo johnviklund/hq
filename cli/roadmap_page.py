@@ -234,6 +234,7 @@ def build(product_text, design_text, roadmap_text, sha, date):
     next_html = "".join(f'<li><a href="#item-{s}"><code class="slug">{html.escape(s)}</code></a> <span>{inline(why)}</span></li>'
                         for s, why in next_up)
     trial = next((l[len("Trial: "):] for l in preamble.split("\n\n") if l.startswith("Trial: ")), "")
+    trial = trial[:1].upper() + trial[1:]
 
     product_rest = "".join(f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>{render(sb)}'
                            for st, sb in product.items())

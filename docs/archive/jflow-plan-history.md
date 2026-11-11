@@ -82,7 +82,7 @@ scorers and benchmarks.
 - The same run fixed `summary`: a spec that quoted `Status: done` made it end the run at Base and
   report +0 code. Earlier runs' numbers are unchanged.
 - `jflow-validate` completed on 10 Nov at j-skills [`d55d0e1`](https://github.com/johnviklund/j-skills/commit/d55d0e1),
-  with all 10 Proof rows proved. It is pushed on [`jflow-claude-model-id`](https://github.com/johnviklund/j-skills/tree/jflow-claude-model-id),
+  with all 10 Proof rows proved. It is pushed on [`jflow-claude-model-id`](https://github.com/johnviklund/j-skills/pull/1),
   not merged into `main` yet.
 - `jflow.py validate <slug> <step>` checks `spec.md` for `spec`, the newest receipt for `check`,
   and Accepted lines for `accept`. Clean output is silent with exit 0; problems name the file
