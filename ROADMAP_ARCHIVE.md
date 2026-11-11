@@ -3,6 +3,8 @@
 Done items, newest first. Each heading ends with the item's number in the plan. The open items are
 in [ROADMAP.md](ROADMAP.md).
 
+## Done
+
 ### conductor-drives-jflow · conductor drives jflow from next --json · 1.5
 Status: done 2026-11-10 cb37fc5
 conductor runs each step on the seat and session that `jflow.py seat` and `flow.json` name, returns

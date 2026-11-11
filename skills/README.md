@@ -25,7 +25,7 @@ hq skills list                                     # the pin, and each overlay's
 Install into the agent's own skills folder, never John's personal `~/.agents/skills`: `hq skills install` refuses to replace a folder it didn't install.
 
 ## Installing
-Keep this directory as the single source of truth and symlink or sync it into each harness. Install paths change between versions, so **verify each one against the harness's current docs** ([first-tickets.md](../docs/first-tickets.md) #2):
+Keep this directory as the single source of truth and symlink or sync it into each harness. Install paths change between versions, so **verify each one against the harness's current docs** ([first-tickets.md](../docs/archive/first-tickets.md) #2):
 
 - **Claude Code:** `~/.claude/skills/<skill>/` (user-wide) or `.claude/skills/<skill>/` in a repo.
 - **Codex:** its skills directory (TODO: confirm path), or reference the skill files from `AGENTS.md`.
