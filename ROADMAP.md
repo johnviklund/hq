@@ -35,10 +35,9 @@ archive.
 
 ## Next up
 1. escaped-defects · the first bug windows close on 15 Nov, and a bug not logged by then is lost
-2. spec-why · jflow spec must read an item's why before workflow and its brainstorm are deleted
-3. delete-workflow · the trial verdict on 14 Nov decides it, and spec-why goes first
-4. first-hq-run · the first full hq run, which every later hq item builds on
-5. replay-command · every seat change needs a replay that records what it cost
+2. delete-workflow · the trial verdict on 14 Nov decides it
+3. first-hq-run · the first full hq run, which every later hq item builds on
+4. replay-command · every seat change needs a replay that records what it cost
 
 ## Features
 
@@ -264,26 +263,6 @@ Run: jflow · hq
 Serves: A team instance at work
 
 ## Tooling
-
-### spec-why · jflow stays inside PRODUCT.md and DESIGN.md, and starts from the why · new
-Status: open
-Problem: jflow spec starts from a one-line roadmap item that names a solution, so its grill asks
-  how. Of the 7 specs in j-skills, jflow-next, jflow-validate and wait-points give only a roadmap
-  pointer as their why, and the Goals of jflow-config and drive-py-at-done name commands to write.
-  Nothing makes a spec read the repo's PRODUCT.md or DESIGN.md, so a run can drift from the desired
-  state without anyone noticing. Check then proves the solution was built, not that the problem
-  went away.
-Why now: deleting workflow also deletes brainstorm and realign, the only steps that asked why and
-  checked the north star.
-Options: ➡️ a) spec reads PRODUCT.md, DESIGN.md and the item, asks the why only where the item
-  lacks it, makes Solved when Proof row 1, and done reports on it and shows any change to
-  PRODUCT.md or DESIGN.md before making it · b) rely on the roadmap skill alone · c) do nothing.
-  a) keeps the frame when a spec starts without a roadmap item.
-Solved when: a spec started from a roadmap item asks no why question the item already answers,
-  names the PRODUCT.md outcome it serves, and its first Proof row proves the item's Solved when.
-Budget: text only, plus one validate rule
-Run: jflow · j-skills
-Serves: Every change proved
 
 ### delete-workflow · delete workflow and the scripts only it uses · 1.6
 Status: open

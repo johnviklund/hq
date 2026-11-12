@@ -13,6 +13,9 @@ import roadmap_page  # noqa: E402
 PRODUCT = (REPO / roadmap_page.PRODUCT).read_text(encoding="utf-8")
 DESIGN = (REPO / roadmap_page.DESIGN).read_text(encoding="utf-8")
 ROAD = (REPO / roadmap_page.ROADMAP).read_text(encoding="utf-8")
+# An open jflow item gets a copy button; the first one stands in for all.
+SLUG = next(m[1] for m in re.finditer(r"^### (\S+) · [^\n]*\n(.*?)(?=^### |\Z)", ROAD, re.M | re.S)
+            if "Status: open\n" in m[2] and "\nRun: jflow" in m[2])
 
 
 def text_of(page):
@@ -46,14 +49,14 @@ def test_next_up_and_messages_come_from_the_roadmap():
     assert next_up
     for slug in next_up:
         assert page.count(f'href="#item-{slug}"') >= 2, slug  # the overview card and the roadmap list
-    assert html.escape(f"jflow spec spec-why: roadmap item spec-why in {roadmap_page.ROADMAP_URL}") in page
+    assert html.escape(f"jflow spec {SLUG}: roadmap item {SLUG} in {roadmap_page.ROADMAP_URL}") in page
 
 
 def test_a_blocked_item_has_no_copy_button():
-    road, n = re.subn(r"(^### spec-why · .*\n)Status: open", r"\1Status: blocked: waits for a test", ROAD, flags=re.M)
+    road, n = re.subn(rf"(^### {SLUG} · .*\n)Status: open", r"\1Status: blocked: waits for a test", ROAD, flags=re.M)
     assert n == 1
     page, _ = build(road=road)
-    assert "roadmap item spec-why in" not in page
+    assert f"roadmap item {SLUG} in" not in page
     assert 'data-status="blocked"' in page
 
 
