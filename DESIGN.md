@@ -39,7 +39,7 @@ at every check, and checkers read `notes.md` too early.
 | The check cap and which reruns count | How to build and cut the diff |
 | Seat lookup, with effort | How to attack what the rows never asked |
 | The run record | How to write a receipt a person can read |
-| Output shape: every row has a verdict, the receipt matches its template | |
+| Output shape: every row has a verdict, the receipt matches its template, the spec's `Serves` names a `PRODUCT.md` outcome | |
 | Push only at `done`; the secret scan | |
 | The named wait points | |
 
