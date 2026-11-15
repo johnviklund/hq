@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-11
+Updated: 2026-11-15
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -270,7 +270,9 @@ Problem: two skills do one job. workflow grew to 836 KB, and its runs took 3 to 
   to 7 review cycles; j-skills took 232 agent sessions in two weeks, mostly building rules for the
   workflow itself.
 Why now: the trial verdict on 14 Nov decides between them.
-Solved when: workflow and the scripts only it uses are gone, and the other suites still pass.
+Solved when: workflow and the scripts only it uses are gone, the other suites still pass, and no
+  surviving skill points at a workflow command: `memory.remember` files its guardrail tickets as
+  `workflow todo Guardrail: …`, which stops working when workflow goes.
 Budget: deletion
 Run: plain · j-skills
 Serves: Every change proved
@@ -286,6 +288,24 @@ Budget: about 60 lines
 Run: jflow · conductor
 Serves: One queue for what needs you
 After: conductor-drives-jflow
+
+### jflow-next-properties · jflow's next-step rules are tested on generated run folders · new
+Status: open
+Problem: conductor trusts `jflow.py next` to pick every step and every stop for the human, and that
+  logic keeps breaking in small ways. On 9 Nov alone the jflow-next and wait-points runs needed five
+  fixes to it (38b1e04, f6fb039, 046bb7e, 7acdd9b, 2f8aaa8), each found by a full check session,
+  not by the 14 hand-written tests.
+Impact: ~1 to 2 fewer fix rounds on each future change to `next`, based on those five fixes; a
+  wrong `next` in a conductor run skips a stop or loops, and nobody is watching it.
+Solved when: one command generates random run folders and fails if `next` skips a wait point,
+  counts a rerun of only BLOCKED or WAITING rows toward the cap, or lets an Accepted or `Yes:` line
+  clear anything other than what it names; and it fails on at least one of the five past bugs.
+Out of scope: TLA+, Lean or any model of the flow outside the test file; diagrams.
+Budget: about 120 lines of tests, no change to jflow.py unless a test finds a bug
+Run: jflow · j-skills
+Serves: Every change proved
+After: delete-workflow
+Open for spec: is Hypothesis worth a test dependency, or does a seeded random generator do?
 
 ### needs-human-label · rename needs-john to needs-human · 2.1
 Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
