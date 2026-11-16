@@ -1,12 +1,12 @@
 # Roadmap
-Updated: 2026-11-15
+Updated: 2026-11-16
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
 Each heading ends with the item's old number from the plan, which DESIGN.md and DECISIONS.md use.
 
-Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. The verdict is due on
-14 Nov or later.
+Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. Verdict, 16 Nov: jflow
+stays, and workflow goes once what other skills still need from it has moved.
 
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed. Two gates block items: Phase 4 work, hq
@@ -34,10 +34,10 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. escaped-defects · the first bug windows close on 15 Nov, and a bug not logged by then is lost
-2. delete-workflow · the trial verdict on 14 Nov decides it
-3. first-hq-run · the first full hq run, which every later hq item builds on
-4. replay-command · every seat change needs a replay that records what it cost
+1. first-hq-run · the first full hq run, which every later hq item builds on
+2. delete-workflow · the verdict keeps jflow, and two skills doing one job costs every session that reads them
+3. replay-command · every seat change needs a replay that records what it cost
+4. escaped-defects · the first-hq-run's bug window opens at its done, and its bugs should land in its folder
 
 ## Features
 
@@ -269,15 +269,29 @@ Status: open
 Problem: two skills do one job. workflow grew to 836 KB, and its runs took 3 to 10 sessions and up
   to 7 review cycles; j-skills took 232 agent sessions in two weeks, mostly building rules for the
   workflow itself.
-Why now: the trial verdict on 14 Nov decides between them.
-Solved when: workflow and the scripts only it uses are gone, the other suites still pass, and no
-  surviving skill points at a workflow command: `memory.remember` files its guardrail tickets as
-  `workflow todo Guardrail: …`, which stops working when workflow goes.
-Budget: deletion
+Why now: the verdict on 16 Nov keeps jflow.
+Solved when: workflow and the scripts only it uses are gone, the other suites still pass, `git push`
+  still works and still scans for secrets in every repo with the hooks installed, and no surviving
+  skill points at workflow. Checked on 16 Nov, these still depend on it:
+  - the git hooks: my-volvo-cars and j-skills run `workflow/scripts/hooks.py` before each commit and
+    push, and the pre-push hook exits 1 when that file is missing, so every push would fail;
+  - `SKILL-IMPACT.md`, the 92-row log of skill trials, read by agent-docs, checkup, retro and
+    memory.remember;
+  - `ROUTING.md`, read by design, agent-docs and checkup, while jflow's seats live in its
+    `config.json`;
+  - the evals reviewer exam, which tests workflow's `phase-4-review.md`, not jflow's `check.md`;
+  - `workflow todo`, where memory.remember files guardrail tickets and retro files simplifications;
+  - understand, which reads only `.workflow/` runs.
+Out of scope: carrying over multi-ticket plans, mutation testing, worktree isolation, unattended mode
+  or the brainstorm, improve, park and realign commands; jflow, conductor and `bootstrap update`
+  replace them, and they are what made workflow grow.
+Budget: deletion, plus moving the hooks and SKILL-IMPACT.md; about 100 changed lines outside the
+  deletion
 Run: plain · j-skills
 Serves: Every change proved
 After: conductor-drives-jflow, spec-why
-Open for spec: only if the verdict keeps jflow
+Open for spec: where the hooks and SKILL-IMPACT.md live next, in jflow, checkup or j-skills' root;
+  whether ROUTING.md readers switch to jflow's `config.json` or ROUTING.md is deleted
 
 ### conductor-jev · conductor asks Jev at wait points · 1.7
 Status: open
@@ -398,7 +412,8 @@ Open for spec: start by hand on my-volvo-cars sessions
 Status: open
 Problem: a bug found after `done` is not recorded against the run that shipped it, so the trial
   cannot count escaped defects, and a jflow run outside hq never learns it let a bug through.
-Why now: the seven-day bug windows of the first runs close on 15 Nov.
+Why now: the windows of the trial runs closed on 15 Nov with no bug reported; the next window
+  opens when first-hq-run is done.
 Solved when: one jflow command records a bug in the folder of the run that shipped it, in any repo,
   with or without hq, and `hq scores` counts it from there.
 Budget: about 40 lines
