@@ -272,16 +272,14 @@ Problem: two skills do one job. workflow grew to 836 KB, and its runs took 3 to 
 Why now: the verdict on 16 Nov keeps jflow.
 Solved when: workflow and the scripts only it uses are gone, the other suites still pass, `git push`
   still works and still scans for secrets in every repo with the hooks installed, and no surviving
-  skill points at workflow. Checked on 16 Nov, these still depend on it:
-  - the git hooks: my-volvo-cars and j-skills run `workflow/scripts/hooks.py` before each commit and
-    push, and the pre-push hook exits 1 when that file is missing, so every push would fail;
-  - `SKILL-IMPACT.md`, the 92-row log of skill trials, read by agent-docs, checkup, retro and
-    memory.remember;
-  - `ROUTING.md`, read by design, agent-docs and checkup, while jflow's seats live in its
-    `config.json`;
-  - the evals reviewer exam, which tests workflow's `phase-4-review.md`, not jflow's `check.md`;
-  - `workflow todo`, where memory.remember files guardrail tickets and retro files simplifications;
-  - understand, which reads only `.workflow/` runs.
+  skill points at workflow. Checked on 16 Nov, these still depend on it: (1) the git hooks, since
+  my-volvo-cars and j-skills run `workflow/scripts/hooks.py` before each commit and push, and the
+  pre-push hook exits 1 when that file is missing, so every push would fail; (2) `SKILL-IMPACT.md`,
+  the 92-row log of skill trials, read by agent-docs, checkup, retro and memory.remember;
+  (3) `ROUTING.md`, read by design, agent-docs and checkup, while jflow's seats live in its
+  `config.json`; (4) the evals reviewer exam, which tests workflow's `phase-4-review.md`, not
+  jflow's `check.md`; (5) `workflow todo`, where memory.remember files guardrail tickets and retro
+  files simplifications; (6) understand, which reads only `.workflow/` runs.
 Out of scope: carrying over multi-ticket plans, mutation testing, worktree isolation, unattended mode
   or the brainstorm, improve, park and realign commands; jflow, conductor and `bootstrap update`
   replace them, and they are what made workflow grow.
