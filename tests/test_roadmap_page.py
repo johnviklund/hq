@@ -71,3 +71,19 @@ def test_a_plain_item_starts_with_jflow_spec():
     page, _ = build(road=road)
     assert html.escape(f"jflow spec {SLUG}: roadmap item {SLUG} in {roadmap_page.ROADMAP_URL}") in page
     assert f"Roadmap item {SLUG} in" not in page
+
+
+def test_a_conductor_item_copies_the_conductor_command():
+    road, n = re.subn(rf"(^### {SLUG} · .*?\nRun: )\w+", r"\1conductor", ROAD, count=1, flags=re.M | re.S)
+    assert n == 1
+    page, _ = build(road=road)
+    assert f'data-msg="conductor {SLUG}"' in page
+    assert f"Roadmap item {SLUG} in" not in page
+
+
+def test_an_eval_issue_item_has_no_copy_button():
+    road, n = re.subn(rf"(^### {SLUG} · .*?\nRun: )\w+", r"\1eval issue", ROAD, count=1, flags=re.M | re.S)
+    assert n == 1
+    page, _ = build(road=road)
+    assert f'aria-label="Copy the message that starts {SLUG}"' not in page
+    assert "Roadmap item " not in page

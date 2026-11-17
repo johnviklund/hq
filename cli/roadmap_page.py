@@ -128,7 +128,9 @@ def build(product_text, design_text, roadmap_text, sha, date):
         kind = it["fields"].get("Run", "").partition(" · ")[0].strip()
         if kind in ("jflow", "plain"):
             return f"jflow spec {it['slug']}: roadmap item {it['slug']} in {ROADMAP_URL}"
-        return f"Roadmap item {it['slug']} in {ROADMAP_URL}."
+        if kind == "conductor":
+            return f"conductor {it['slug']}"
+        return ""  # an eval issue starts as an hq issue, not a message
 
     def item_html(it):
         f = it["fields"]
@@ -140,7 +142,7 @@ def build(product_text, design_text, roadmap_text, sha, date):
         state = status.split(":")[0].split(" ")[0]
         copy = (f'<button class="copy" type="button" data-msg="{html.escape(message(it))}" '
                 f'aria-label="Copy the message that starts {it["slug"]}">Copy message</button>') \
-            if state != "blocked" and re.fullmatch(r"[a-z0-9][a-z0-9-]*", it["slug"]) else ""
+            if state != "blocked" and message(it) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", it["slug"]) else ""
         meta = []
         for key, label in (("Serves", "Serves"), ("Solved when", "Solved when"), ("Why now", "Why now"), ("Budget", "Budget"),
                            ("Out of scope", "Out of scope"), ("Open for spec", "Open for spec")):
