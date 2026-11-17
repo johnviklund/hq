@@ -61,7 +61,8 @@ the feed and the scores are shared. An instance holds only its own definition an
 
 ## Not building
 
-- Cloud orchestration, sandboxes or a control plane, until a team needs them.
+- Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
+  runs use the sandbox each CLI ships.
 - A general workflow engine.
 - A second review on every change, only where the risk calls for it.
 - Automatic fixes or releases after shipping.
