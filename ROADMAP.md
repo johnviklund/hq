@@ -127,6 +127,9 @@ Budget: not set
 Run: jflow · conductor
 Serves: A foreman per project
 After: conductor-drives-jflow, hq-feed, hq-wake, sandboxed-runs
+Open for spec: would a Claude Code project, whose threads run jflow steps, do this for Claude
+  seats? Try one real item through a project and compare sessions and corrections with a
+  conductor run before building.
 
 ### conductor-hq · conductor is the one chat the human uses · 4.7
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -138,6 +141,9 @@ Budget: not set
 Run: jflow · conductor
 Serves: One queue for what needs you
 After: foreman
+Open for spec: would a Claude Code project, whose threads run jflow steps, do this for Claude
+  seats? Try one real item through a project and compare sessions and corrections with a
+  conductor run before building.
 
 ### per-person-queues · a queue per person and owners per project · 5.3
 Status: blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
