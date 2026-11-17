@@ -63,3 +63,11 @@ def test_a_blocked_item_has_no_copy_button():
 def test_a_product_without_the_desired_state_fails():
     with pytest.raises(ValueError, match="The desired state"):
         build(product=PRODUCT.replace("## The desired state", "## Goals"))
+
+
+def test_a_plain_item_starts_with_jflow_spec():
+    road, n = re.subn(rf"(^### {SLUG} · .*?\nRun: )\w+", r"\1plain", ROAD, count=1, flags=re.M | re.S)
+    assert n == 1
+    page, _ = build(road=road)
+    assert html.escape(f"jflow spec {SLUG}: roadmap item {SLUG} in {roadmap_page.ROADMAP_URL}") in page
+    assert f"Roadmap item {SLUG} in" not in page
