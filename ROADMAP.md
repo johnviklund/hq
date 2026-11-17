@@ -11,7 +11,7 @@ stays, and workflow goes once what other skills still need from it has moved.
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed. Two gates block items: Phase 4 work, hq
 launching runs itself, waits for five hq runs with no escaped defect that lost data or showed wrong
-data as correct; Phase 5 work, a team instance at work, waits until two foremen have finished 10
+data as correct, and the items that start runs with nobody watching also wait for sandboxed-runs; Phase 5 work, a team instance at work, waits until two foremen have finished 10
 runs between them with no such defect. Phase 2 work, hq's own machinery, waits for first-hq-run, so
 real use shows which machinery is worth building. jflow items never wait for hq: jflow also runs on
 its own, in repos hq never sees.
@@ -37,8 +37,9 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. first-hq-run · the first full hq run, which every later hq item builds on
-2. replay-command · every seat change needs a replay that records what it cost
+1. codex-seat-commits · first-hq-run's check seat is Codex, which could not commit in the 17 Nov probe
+2. first-hq-run · the first full hq run, which every later hq item builds on
+3. replay-command · every seat change needs a replay that records what it cost
 
 ## Features
 
@@ -84,6 +85,7 @@ Solved when: after spec approval, scheduled hq agents run build and check throug
 Budget: not set
 Run: jflow · hq
 Serves: A foreman per project
+After: sandboxed-runs
 
 ### jev-triage · Jev picks the lane without asking · 4.3
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -124,7 +126,7 @@ Solved when: the conductor, as the project's foreman and woken by a schedule or 
 Budget: not set
 Run: jflow · conductor
 Serves: A foreman per project
-After: conductor-drives-jflow, hq-feed, hq-wake
+After: conductor-drives-jflow, hq-feed, hq-wake, sandboxed-runs
 
 ### conductor-hq · conductor is the one chat the human uses · 4.7
 Status: blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -159,6 +161,31 @@ Serves: A team instance at work
 After: per-person-queues
 
 ## Architecture
+
+### sandboxed-runs · an unattended step is confined to its repo and named hosts · new
+Status: blocked: waits for five hq runs, which show what each project's steps need to reach
+Problem: once hq starts runs with nobody watching, each step runs code nobody here wrote, such as
+  dependencies and scripts an agent wrote, with the whole machine in reach. In a probe on 17 Nov a
+  Codex step under conductor's flags read `~/.ssh` and the `gh` login and reached any host, and
+  Claude steps run with no sandbox at all.
+Impact: the worst case of an unattended step shrinks from the machine and its keys to one repo.
+Why now: waiting costs nothing while the human starts every run; it blocks the items that start
+  runs without one.
+Solved when: in a conductor run, a step on each seat's CLI cannot write outside the repo, read
+  `~/.ssh` or the GitHub login, or reach a host the project did not list, and check still proves
+  the change on the real app.
+Out of scope: cloud sessions, containers and any sandbox hq builds itself; this uses what each CLI
+  ships.
+Budget: about 80 lines and one trial run
+Run: jflow · conductor
+Serves: A foreman per project
+After: codex-seat-commits
+Open for spec: the 17 Nov probe found six things to settle. Claude needs `strictAllowlist`, or the
+  model adds hosts to its own command. Inside Claude's sandbox 11 placeholder files show as
+  untracked and `git add -A` fails. Each command gets a private localhost, so the app must start
+  and be driven in one command. No GitHub login is in reach, so who pushes at done? Chromium needed
+  `--no-sandbox` and all Unix sockets allowed; is a narrower list enough? Does Copilot have any
+  equivalent? Where does a project list its hosts, writable caches and local ports?
 
 ### seat-rules · three safety rules replace model_policy · 2.2
 Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
@@ -253,6 +280,24 @@ Run: jflow · hq
 Serves: A team instance at work
 
 ## Tooling
+
+### codex-seat-commits · a Codex step can commit and cannot read keys · new
+Status: open
+Problem: conductor starts Codex in the `workspace-write` sandbox, where `.git` is read-only. In a
+  scratch repo on 17 Nov, with Codex 0.169 and conductor's flags, `git commit` failed with
+  "Read-only file system", though jflow has every step commit and the check seat is Codex. The
+  same step could read `~/.ssh` and the `gh` login.
+Impact: a Codex check step commits its receipt without help; no count of failed steps exists yet.
+Why now: first-hq-run's check seat is Codex.
+Solved when: in a conductor run, a Codex step commits its receipt, and from inside that step
+  `ls ~/.ssh` and `gh auth status` both fail.
+Out of scope: a host allowlist and the Claude sandbox, which are sandboxed-runs.
+Budget: about 20 lines
+Run: jflow · conductor
+Serves: Any harness, any model
+Open for spec: does a real conductor run fail as the scratch repo did, and how did earlier runs
+  commit? Is a permission profile passed with `-c` enough? In the probe it made `.git` writable
+  and denied both folders.
 
 ### conductor-jev · conductor asks Jev at wait points · 1.7
 Status: open
