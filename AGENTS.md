@@ -10,7 +10,8 @@ and `TODO.md` holds undecided ideas. Specs and roadmap items stay inside them; a
 `PRODUCT.md` or `DESIGN.md` waits for the human's yes.
 
 Decisions and their reasons are logged in [DECISIONS.md](DECISIONS.md), newest first; a changed
-decision is a new entry that links the old one. `main` takes changes only through pull requests.
+decision is a new entry that links the old one. Commit and push straight to `main`; this repo uses
+no pull requests.
 
 ## Verifying your work
 
