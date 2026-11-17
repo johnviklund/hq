@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-17 — Runs are sandboxed before hq starts them itself, not sooner
+- **By:** John
+- **What:** conductor steps run in each CLI's own sandbox, confined to the repo, with keys unreadable and only listed hosts reachable, before any item that starts runs with nobody watching. Until then runs stay as they are, except that the Codex seat is fixed now so it can commit and cannot read `~/.ssh` or the `gh` login. hq builds no sandbox of its own.
+- **Why:** while the human starts every run, the sandbox costs more than it protects: a probe on 17 Nov showed it works on Claude and Codex but needs six things designed around, most of them in the check step that drives the real app. Once runs start unattended, it bounds the worst case to one repo. Waiting for five real runs first shows what each project's steps need to reach.
+- **See:** ROADMAP.md, sandboxed-runs and codex-seat-commits. Prompted by Anthropic's talk "Rethinking Claude Code Best Practices", 12 Nov 2026.
+
 ## 2026-11-16 — Trial verdict: jflow stays, workflow is deleted after a migration
 - **By:** John
 - **What:** jflow is the flow for a change. workflow is deleted once what other skills still need from it has moved: the git hooks with the pre-push secret scan, `SKILL-IMPACT.md`, the `ROUTING.md` readers, the reviewer exam, `workflow todo` and understand's run reader. Its multi-ticket plans, mutation testing, worktrees, unattended mode and brainstorm, improve, park and realign commands are not carried over.
