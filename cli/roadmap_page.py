@@ -126,7 +126,7 @@ def build(product_text, design_text, roadmap_text, sha, date):
 
     def message(it):
         kind = it["fields"].get("Run", "").partition(" · ")[0].strip()
-        if kind == "jflow":
+        if kind in ("jflow", "plain"):
             return f"jflow spec {it['slug']}: roadmap item {it['slug']} in {ROADMAP_URL}"
         return f"Roadmap item {it['slug']} in {ROADMAP_URL}."
 

@@ -6,7 +6,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 - **By:** John
 - **What:** jflow is the flow for a change. workflow is deleted once what other skills still need from it has moved: the git hooks with the pre-push secret scan, `SKILL-IMPACT.md`, the `ROUTING.md` readers, the reviewer exam, `workflow todo` and understand's run reader. Its multi-ticket plans, mutation testing, worktrees, unattended mode and brainstorm, improve, park and realign commands are not carried over.
 - **Why:** the three trial runs took 3, 3 and 5 sessions, and no bug was reported in their seven-day windows. The human saw no reason not to switch, on the condition that nothing good is lost; a check on 16 Nov found the hooks would otherwise break every push in my-volvo-cars and j-skills.
-- **See:** [ROADMAP.md](ROADMAP.md) delete-workflow.
+- **See:** [j-skills' ROADMAP.md](https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md) delete-workflow, moved there on 2026-11-17.
 
 ## 2026-11-11 — Escaped defects are recorded by jflow, in the run's folder
 - **By:** John

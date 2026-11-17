@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-16
+Updated: 2026-11-17
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -17,14 +17,17 @@ real use shows which machinery is worth building. jflow items never wait for hq:
 its own, in repos hq never sees.
 
 Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
-a local path, because j-skills is public.
+a local path, because j-skills is public. Items that run in j-skills, such as delete-workflow and
+escaped-defects, live in [j-skills' ROADMAP.md](https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md)
+and start there with `jflow spec <slug>`; an `After:` here may name one of them.
 
 - **jflow** (most items): a fresh session in that repo, sent
   `jflow spec <slug>: roadmap item <slug> in https://github.com/johnviklund/hq/blob/main/ROADMAP.md`.
   The spec session reads the item and its budget and asks you the rest. Every later step takes only
   the slug, as its card says.
-- **plain**: one session in that repo, sent `Roadmap item <slug> in <that URL>`, for work with
-  nothing to prove on a running app: a data file, an eval run or a deletion.
+- **plain**: one session in that repo, sent
+  `jflow spec <slug>: roadmap item <slug> in <that URL>`, for work with nothing to prove on a
+  running app: a data file, an eval run or a deletion. Spec, build and check may share that session.
 - **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
   upgrade.
 - **conductor**: `conductor <slug>` in the product repo. It runs every step after the spec and
@@ -35,9 +38,7 @@ archive.
 
 ## Next up
 1. first-hq-run · the first full hq run, which every later hq item builds on
-2. delete-workflow · the verdict keeps jflow, and two skills doing one job costs every session that reads them
-3. replay-command · every seat change needs a replay that records what it cost
-4. escaped-defects · the first-hq-run's bug window opens at its done, and its bugs should land in its folder
+2. replay-command · every seat change needs a replay that records what it cost
 
 ## Features
 
@@ -157,17 +158,6 @@ Run: plain · the work instance
 Serves: A team instance at work
 After: per-person-queues
 
-### change-recording · a short video of each user-facing change · new
-Status: open
-Problem: PRODUCT.md says each queue item carries a short video, and nothing records one; only
-  web-ui would show it, and that waits for the Phase 4 gate.
-Solved when: a change to a screen comes with a recording of it working, made during check and
-  linked from the receipt.
-Budget: not set
-Run: jflow · j-skills
-Serves: One queue for what needs you
-Open for spec: whether the recording is a required Proof row for UI changes, and when that starts
-
 ## Architecture
 
 ### seat-rules · three safety rules replace model_policy · 2.2
@@ -264,33 +254,6 @@ Serves: A team instance at work
 
 ## Tooling
 
-### delete-workflow · delete workflow and the scripts only it uses · 1.6
-Status: open
-Problem: two skills do one job. workflow grew to 836 KB, and its runs took 3 to 10 sessions and up
-  to 7 review cycles; j-skills took 232 agent sessions in two weeks, mostly building rules for the
-  workflow itself.
-Why now: the verdict on 16 Nov keeps jflow.
-Solved when: workflow and the scripts only it uses are gone, the other suites still pass, `git push`
-  still works and still scans for secrets in every repo with the hooks installed, and no surviving
-  skill points at workflow. Checked on 16 Nov, these still depend on it: (1) the git hooks, since
-  my-volvo-cars and j-skills run `workflow/scripts/hooks.py` before each commit and push, and the
-  pre-push hook exits 1 when that file is missing, so every push would fail; (2) `SKILL-IMPACT.md`,
-  the 92-row log of skill trials, read by agent-docs, checkup, retro and memory.remember;
-  (3) `ROUTING.md`, read by design, agent-docs and checkup, while jflow's seats live in its
-  `config.json`; (4) the evals reviewer exam, which tests workflow's `phase-4-review.md`, not
-  jflow's `check.md`; (5) `workflow todo`, where memory.remember files guardrail tickets and retro
-  files simplifications; (6) understand, which reads only `.workflow/` runs.
-Out of scope: carrying over multi-ticket plans, mutation testing, worktree isolation, unattended mode
-  or the brainstorm, improve, park and realign commands; jflow, conductor and `bootstrap update`
-  replace them, and they are what made workflow grow.
-Budget: deletion, plus moving the hooks and SKILL-IMPACT.md; about 100 changed lines outside the
-  deletion
-Run: plain · j-skills
-Serves: Every change proved
-After: conductor-drives-jflow, spec-why
-Open for spec: where the hooks and SKILL-IMPACT.md live next, in jflow, checkup or j-skills' root;
-  whether ROUTING.md readers switch to jflow's `config.json` or ROUTING.md is deleted
-
 ### conductor-jev · conductor asks Jev at wait points · 1.7
 Status: open
 Problem: conductor stops for the human at every wait point, though many have a safe default.
@@ -300,24 +263,6 @@ Budget: about 60 lines
 Run: jflow · conductor
 Serves: One queue for what needs you
 After: conductor-drives-jflow
-
-### jflow-next-properties · jflow's next-step rules are tested on generated run folders · new
-Status: open
-Problem: conductor trusts `jflow.py next` to pick every step and every stop for the human, and that
-  logic keeps breaking in small ways. On 9 Nov alone the jflow-next and wait-points runs needed five
-  fixes to it (38b1e04, f6fb039, 046bb7e, 7acdd9b, 2f8aaa8), each found by a full check session,
-  not by the 14 hand-written tests.
-Impact: ~1 to 2 fewer fix rounds on each future change to `next`, based on those five fixes; a
-  wrong `next` in a conductor run skips a stop or loops, and nobody is watching it.
-Solved when: one command generates random run folders and fails if `next` skips a wait point,
-  counts a rerun of only BLOCKED or WAITING rows toward the cap, or lets an Accepted or `Yes:` line
-  clear anything other than what it names; and it fails on at least one of the five past bugs.
-Out of scope: TLA+, Lean or any model of the flow outside the test file; diagrams.
-Budget: about 120 lines of tests, no change to jflow.py unless a test finds a bug
-Run: jflow · j-skills
-Serves: Every change proved
-After: delete-workflow
-Open for spec: is Hypothesis worth a test dependency, or does a seeded random generator do?
 
 ### needs-human-label · rename needs-john to needs-human · 2.1
 Status: blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
@@ -338,16 +283,6 @@ Budget: not set
 Run: eval issue · hq
 Serves: Any harness, any model
 After: delete-workflow
-
-### retro-reads-scores · retro and memory.compact read the run record · 3.6
-Status: open
-Problem: retro and memory.compact judge a run from transcripts, while `run.jsonl` and the scores
-  already hold its numbers.
-Solved when: retro and memory.compact read `run.jsonl` and the scores.
-Budget: not set
-Run: jflow · j-skills
-Serves: Learning that compounds
-After: scores-index
 
 ### improve-agent · a scheduled agent proposes skill and seat changes · 3.7
 Status: open
@@ -405,18 +340,6 @@ After: brain-lessons, brain-eval, session-export
 Open for spec: start by hand on my-volvo-cars sessions
 
 ## Measurement
-
-### escaped-defects · log a bug found after done against the run that shipped it · 0.10
-Status: open
-Problem: a bug found after `done` is not recorded against the run that shipped it, so the trial
-  cannot count escaped defects, and a jflow run outside hq never learns it let a bug through.
-Why now: the windows of the trial runs closed on 15 Nov with no bug reported; the next window
-  opens when first-hq-run is done.
-Solved when: one jflow command records a bug in the folder of the run that shipped it, in any repo,
-  with or without hq, and `hq scores` counts it from there.
-Budget: about 40 lines
-Run: jflow · j-skills
-Serves: Every change proved
 
 ### corrections-scorer · count corrections per change · new
 Status: open
