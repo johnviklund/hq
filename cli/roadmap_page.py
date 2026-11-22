@@ -90,10 +90,10 @@ def parse_roadmap(text):
             num = bits.pop() if len(bits) > 1 else ""
             fields, last = {}, None
             for line in ibody.splitlines():
-                m = re.match(r"^([A-Z][a-z]*(?: [a-z]+)*): (.*)$", line)
+                m = re.match(r"^(?:- \*\*([A-Z][a-z]*(?: [a-z]+)*):\*\*|([A-Z][a-z]*(?: [a-z]+)*):) (.*)$", line)
                 if m:
-                    last = m.group(1)
-                    fields[last] = m.group(2).strip()
+                    last = m.group(1) or m.group(2)
+                    fields[last] = m.group(3).strip()
                 elif line.startswith("  ") and last:
                     fields[last] += " " + line.strip()
             items.append({"slug": slug.strip(), "outcome": " · ".join(bits), "num": num, "fields": fields})
@@ -144,8 +144,9 @@ def build(product_text, design_text, roadmap_text, sha, date):
                 f'aria-label="Copy the message that starts {it["slug"]}">Copy message</button>') \
             if state != "blocked" and message(it) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", it["slug"]) else ""
         meta = []
-        for key, label in (("Serves", "Serves"), ("Solved when", "Solved when"), ("Why now", "Why now"), ("Budget", "Budget"),
-                           ("Out of scope", "Out of scope"), ("Open for spec", "Open for spec")):
+        for key, label in (("Serves", "Serves"), ("Impact", "Impact"), ("Solved when", "Solved when"),
+                           ("Why now", "Why now"), ("Budget", "Budget"), ("Out of scope", "Out of scope"),
+                           ("Open for spec", "Open for spec")):
             if f.get(key):
                 meta.append(f'<span class="meta-k">{label}</span> {inline(f[key])}')
         status_note = f'<div class="status-note">{inline(status)}</div>' if state != "open" else ""
