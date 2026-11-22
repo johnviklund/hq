@@ -5,6 +5,24 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### codex-seat-commits · a Codex step can commit and cannot read keys · new
+
+- **Status:** done 2026-11-18 2813dcd
+- **Problem:** conductor starts Codex in the `workspace-write` sandbox, where `.git` is read-only. In a
+  scratch repo on 17 Nov, with Codex 0.169 and conductor's flags, `git commit` failed with
+  "Read-only file system", though jflow has every step commit and the check seat is Codex. The
+  same step could read `~/.ssh` and the `gh` login.
+- **Impact:** a Codex check step commits its receipt without help; no count of failed steps exists yet.
+- **Why now:** first-hq-run's check seat is Codex.
+- **Solved when:** in a conductor run, a Codex step commits its receipt, and from inside that step
+  `ls ~/.ssh` and `gh auth status` both fail.
+- **Out of scope:** a host allowlist and the Claude sandbox, which are sandboxed-runs.
+- **Budget:** about 20 lines
+- **Run:** jflow · conductor
+- **Serves:** Any harness, any model
+- **Done in conductor:** 6 of 6 Proof rows proved; net code +28, tests +50, docs +2, 5 sessions,
+  3 checks, 2 fix rounds.
+
 ### spec-why · jflow stays inside PRODUCT.md and DESIGN.md, and starts from the why · new
 Status: done 2026-11-12 d388cb0
 Problem: jflow spec starts from a one-line roadmap item that names a solution, so its grill asks
