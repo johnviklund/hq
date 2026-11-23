@@ -11,6 +11,14 @@ agents:
     plan_review: claude-opus
     runs_on: Copilot CLI
     billing: GitHub Copilot
+  copilot-openai:
+    name: Copilot CLI (OpenAI model)
+    family: openai
+    wip: 1
+    build: gpt
+    plan_review: gpt
+    runs_on: Copilot CLI
+    billing: GitHub Copilot
   copilot-google:
     name: Copilot CLI (Gemini model)
     family: google
@@ -21,6 +29,6 @@ agents:
     billing: GitHub Copilot
 
 task_types:
-  code: {label: "Code change", maker: copilot-anthropic, reviewer: copilot-google, rubrics: [], evidence: [test]}
+  code: {label: "Code change", maker: copilot-anthropic, reviewer: copilot-openai, rubrics: [], evidence: [test]}
   ui:   {label: "UI change", maker: copilot-anthropic, reviewer: copilot-google, rubrics: [], evidence: [screenshot]}
   docs: {label: "Docs", maker: copilot-google, reviewer: copilot-anthropic, rubrics: [], evidence: [doc]}
