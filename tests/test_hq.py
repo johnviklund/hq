@@ -481,3 +481,20 @@ def test_board_columns_follow_labels():
     assert hq.board_fields([], False) == {"Status": "Todo", "Stage": None, "Agent": None}
     assert hq.board_fields([], False, is_pr=True)["Status"] == "Review"
     assert hq.board_fields([], False, is_pr=True, draft=True)["Status"] == "Doing"
+
+
+def test_package_declares_python_39():
+    """The work laptop runs Python 3.9; tomllib is 3.11+, so read the line directly."""
+    pyproject = (REPO / "pyproject.toml").read_text()
+    assert 'requires-python = ">=3.9"' in pyproject
+
+
+def test_ci_runs_tests_on_python_39():
+    import yaml
+
+    steps = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())["jobs"]["tests"]["steps"]
+    setups = [s for s in steps if s.get("uses", "").startswith("actions/setup-python")]
+    assert [s["with"]["python-version"] for s in setups] == ["3.9"]
+    after = steps[steps.index(setups[0]) + 1:]
+    assert any("pytest" in s.get("run", "") for s in after)
+    assert any("pytest" in s.get("run", "") for s in steps[: steps.index(setups[0])])

@@ -63,3 +63,14 @@ jobs:
             fi
             echo "No tests found (allowed because REQUIRE_TESTS is not true)"
           fi
+      # The work laptop runs Python 3.9, so the hq CLI's tests also run there.
+      - name: Set up Python 3.9
+        if: hashFiles('cli/hq.py') != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: Run tests on Python 3.9
+        if: hashFiles('cli/hq.py') != ''
+        run: |
+          python -m pip install ".[test]"
+          python -m pytest -q
