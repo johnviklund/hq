@@ -578,8 +578,9 @@ def load_routing(root: Path) -> dict:
         routing = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeError) as e:
         raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}")
-    if not isinstance(routing, dict):
-        raise HqError("routing.yml: must be a map with agents and task_types")
+    if not isinstance(routing, dict) or not all(isinstance(routing.get(k), dict) and routing[k]
+                                                for k in ("agents", "task_types")):
+        raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
     return routing
 
 
@@ -804,19 +805,31 @@ TEXT_EXT = {".md", ".txt", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", 
             ".html", ".json", ".yml", ".yaml", ".toml", ".sql", ".sh", ".go", ".rs", ".rb", ".java"}
 
 
+def shares_env(root: Path | None) -> bool:
+    """Only a personal instance (or a legacy checkout, or none) may use $HQ_BRAIN, ../hq-brain and
+    $HQ_CODE_DIRS. A work instance, or one whose hq.yml kind is wrong, takes only explicit flags."""
+    return not root or not (root / "hq.yml").is_file() or load_instance(root).get("kind") == "personal"
+
+
 def find_brain(explicit: str | None, root: Path | None = None) -> Path:
-    work = bool(root) and load_instance(root).get("kind") == "work"
+    shared = shares_env(root)
     candidates = [explicit]
-    if not work:  # a work instance takes only --brain, never a shell's $HQ_BRAIN or a sibling brain
+    if shared:
         candidates.append(os.environ.get("HQ_BRAIN"))
         if root:
             candidates.append(str(root.parent / "hq-brain"))
     for c in candidates:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
-    if work:
+    if not shared:
         raise HqError("a work instance needs --brain; it ignores $HQ_BRAIN and ../hq-brain")
     raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
+
+
+def code_dirs(given: list[str] | None, root: Path | None) -> list[str]:
+    if given or not shares_env(root):
+        return given or []
+    return [d for d in os.environ.get("HQ_CODE_DIRS", "").split(":") if d]
 
 
 def brain_pages(brain: Path, sub: str) -> list[Path]:
@@ -1618,13 +1631,11 @@ def cmd_brain(a):
             raise SystemExit(1)
         print("brain check passed")
     elif a.brain_cmd == "index":
-        code = a.code or [d for d in os.environ.get("HQ_CODE_DIRS", "").split(":") if d]
-        n = build_index(db, index_sources(brain, root, code))
+        n = build_index(db, index_sources(brain, root, code_dirs(a.code, root)))
         print(f"indexed {n} files into {db}")
     elif a.brain_cmd == "search":
         if a.reindex or not db.exists():
-            code = [d for d in os.environ.get("HQ_CODE_DIRS", "").split(":") if d]
-            build_index(db, index_sources(brain, root, code))
+            build_index(db, index_sources(brain, root, code_dirs(None, root)))
         hits = search_index(db, " ".join(a.query), a.kind, a.limit, a.any)
         if a.json:
             print(json.dumps(hits, indent=2))
@@ -1807,7 +1818,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp = bsub.add_parser("check", help="validate raw front matter, wiki index, secrets, raw immutability")
     bp.add_argument("--diff-status", help="file with `git diff --name-status base...HEAD` output")
     bp = bsub.add_parser("index", help="rebuild the local search index (.hq/brain.db in the brain checkout)")
-    bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS)")
+    bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS outside work instances)")
     bp = bsub.add_parser("search", help="full-text search over raw, wiki, learnings, decisions, skills and code")
     bp.add_argument("query", nargs="+")
     bp.add_argument("--kind", action="append", choices=["raw", "wiki", "learning", "hq", "skill", "code"])
