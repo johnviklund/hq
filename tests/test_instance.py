@@ -11,7 +11,8 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
-HQ = REPO / "cli" / "hq.py"
+SOURCE = REPO / "cli" / "hq.py"
+HQ = Path(hq.__file__)  # the copy the suite imported: the installed one when there is one
 PERSONAL_TERMS = re.compile(r"john|my-volvo-cars|oma-space-launch|cx-intelligence|business-inspector|"
                             r"roadmap_page|business-repo|volvo", re.IGNORECASE)
 
@@ -101,7 +102,7 @@ def test_check_all_validates_hq_yml(tmp_path):
 
 
 def test_packaged_files_are_clean():
-    files = [HQ, *[f for f in (REPO / "cli" / "hq_templates").rglob("*") if f.is_file()]]
+    files = [SOURCE, *[f for f in (REPO / "cli" / "hq_templates").rglob("*") if f.is_file()]]
     hits = [f"{f}: {m}" for f in files for m in PERSONAL_TERMS.findall(f.name + f.read_text())]
     hits += [f"{f}: secret" for f in files if hq.SECRET_RE.search(f.read_text())]
     assert not hits
@@ -165,5 +166,5 @@ def test_gate_workflows_pass_this_repos_gate(workflow):
 def test_tests_import_the_installed_hq_when_there_is_one(tmp_path):
     where = subprocess.run([sys.executable, "-c", "import hq; print(hq.__file__)"], cwd=tmp_path,
                            text=True, capture_output=True)
-    want = where.stdout.strip() if where.returncode == 0 else HQ
-    assert Path(hq.__file__).resolve() == Path(want).resolve()
+    want = Path(where.stdout.strip() if where.returncode == 0 else SOURCE).resolve()
+    assert Path(hq.__file__).resolve() == HQ.resolve() == want

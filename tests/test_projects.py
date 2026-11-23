@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import hq
 import pytest
 import yaml
 
@@ -13,7 +14,7 @@ MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-ha
 
 
 def run(root, *args):
-    return subprocess.run([sys.executable, str(REPO / "cli/hq.py"), "--root", str(root), *args],
+    return subprocess.run([sys.executable, hq.__file__, "--root", str(root), *args],
                           capture_output=True, text=True)
 
 

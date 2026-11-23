@@ -20,6 +20,13 @@
   package metadata, because a pip build leaves `cli/hq_cli.egg-info` behind, and that points back
   at the checkout once `cli/` is on the path. On Python 3.9 with `.[test]` installed: 141 passed.
   With the old import order: the new test fails.
+- Fix 2 (check-2 defect 1): the tests that launch `hq` as a separate process now run the
+  `hq.py` the suite imported, so the installed copy when there is one (`HQ` in
+  `test_instance.py`, `run` in `test_projects.py`). `test_packaged_files_are_clean` still reads
+  the checkout's `cli/hq.py`, because it checks the files that go into the package. The test from
+  fix 1 now also checks `HQ`. On Python 3.9 with `.[test]` installed: 141 passed, and the
+  checker's audit-hook command shows only site-packages `hq.py`. With `HQ` pointed back at the
+  checkout: that test fails.
 - `test_scores_keeps_route_and_scorecard_help` fails when pytest runs from outside the repo
   (it finds no hq instance from the working directory). True on 3.14 too and not from this
   change; run pytest from the repo root.
