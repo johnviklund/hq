@@ -28,3 +28,5 @@
 - Defect 2: Jev is off unless `hq.yml` says `jev: true`. A legacy checkout with no `hq.yml` keeps working as before.
 - Defect 3: `routing.yml` that is empty, not a map, or not valid YAML is a check error, not a traceback.
 - Defect 4: the instance name is stripped whether it comes from `--name` or the directory, and a blank one is refused before anything is written.
+
+Checks allowed: 4 · "option A" · 2026-11-23
