@@ -1,5 +1,8 @@
 # hq-py39 notes
 
+- Takeover 2026-11-23: the builder session could not be resumed, so a fresh session on the
+  builder's model (claude-opus-5-5) took over the branch, spec.md, notes.md and check-1. It
+  records its steps with `--session fresh`.
 - The code already ran on Python 3.9: `cli/hq.py` uses `from __future__ import annotations`, and
   `cli/roadmap_page.py` imports cleanly on 3.9. The only blocker was `requires-python = ">=3.10"`.
   pyyaml, markdown and pytest 8 all resolve on 3.9, so no dependency changed and no Ask first
@@ -9,9 +12,14 @@
   them from running a second, pointless test pass. It uses `actions/setup-python@v5` with
   `"3.9"`; Python 3.9 is past end of life, so if GitHub drops its 3.9 build for `ubuntu-latest`,
   this step fails loudly rather than silently skipping.
-- The tests put `cli/` first on `sys.path`, so under an installed package they import the repo's
-  source, not the copy in site-packages. Both are the same file, and Row 1 exercises the installed
-  `hq` entry point directly. Left as is.
+- Fix 1 (check-1 defect 1): the tests now import the installed `hq` when there is one.
+  `tests/conftest.py` tries `import hq` first and puts `cli/` on `sys.path` only when that fails,
+  so a plain checkout with no install still works. `roadmap_page` is not in the package, so
+  `test_roadmap_page.py` keeps its own `cli/` path line. The new test asks a clean Python, run from
+  a temp folder, where `hq` installs, and compares that with the `hq` the suite loaded. It reads no
+  package metadata, because a pip build leaves `cli/hq_cli.egg-info` behind, and that points back
+  at the checkout once `cli/` is on the path. On Python 3.9 with `.[test]` installed: 141 passed.
+  With the old import order: the new test fails.
 - `test_scores_keeps_route_and_scorecard_help` fails when pytest runs from outside the repo
   (it finds no hq instance from the working directory). True on 3.14 too and not from this
   change; run pytest from the repo root.
