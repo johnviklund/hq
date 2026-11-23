@@ -7,16 +7,20 @@ with its number.
 
 ## The three parts
 
-Three parts, each with one job:
+Three parts, each with one job, configured as versioned, deterministic code:
 
-- **jflow** is the flow for a behaviour change: spec, build, check, done. It works on its own in any
-  CLI, including Copilot on the work laptop.
+- **jflow** is the flow for a behaviour change: spec, build, check, done. It works in two modes:
+  standalone **file mode** for solo repos, and **GitHub issue and PR mode** with worktrees for
+  multiplayer repos. It runs in any CLI, including Copilot CLI across multiple model vendors on the
+  work laptop.
 - **conductor** is the foreman, the daily driver that starts work and moves it from step to step
   without someone watching each step. It stays in its own repo and runs with or without hq.
-  Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude Code, Codex or
-  Copilot CLI.
-- **hq** is the factory definition. It holds projects, lanes, seats, scorers and benchmarks, and
-  runs the scheduled agents and the scoreboard.
+  Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude Code, Codex,
+  Copilot CLI or Antigravity (once added), and handles linked git worktrees.
+- **hq** is the factory engine and definition. As a versioned engine it provides deterministic CLI
+  rules for routing, lanes, Kanban board sync, PR proof receipts, scores and replays. Each
+  **instance repo** (personal or work) holds only its own projects, harnesses, seats, scorers and
+  data rules.
 
 With one project, you talk to the conductor as that project's foreman. Once several projects run,
 the same skill also works across them: one ranked queue and a daily brief. "Foreman" is a title the
@@ -26,6 +30,41 @@ Any harness can fill any seat. See [Target state](#target-state-many-projects-on
 Code owns the flow and markdown owns the craft. A small script decides which step is next, checks
 each step's output and writes the run record. The skill text says how to grill, build and attack.
 Models are never fixed by rule. Seats change when a scored comparison on our own runs says so.
+
+## Factory as code: Engine and Instance
+
+Like Warp Factories, the factory is defined as declarative, versioned code in git so runs behave
+deterministically and agents can propose PRs to improve the factory itself. To support both solo
+personal use and multiplayer work without mixing data or workflows, the **engine** is separated from
+each **instance**:
+
+- **The engine** (`hq` CLI, `jflow`, `conductor`) is installable, Python 3.9+ compatible, and holds
+  zero personal projects, personal names or venture-specific stages.
+- **Personal instance** holds personal projects (`my-volvo-cars`, `oma-space-launch`), personal
+  harnesses (Claude Code, Codex, Antigravity, Grok Bot, and Hermes Agent when installed), and the
+  private **venture pipeline** as one configured use case running on the factory's `non-code` and
+  `jflow` lanes.
+- **Work instance** holds work projects and repos, routes multiple model vendors through Copilot
+  CLI, syncs to a shared work GitHub Project Kanban, and enforces work's data rules with zero
+  personal data.
+
+## Two jflow modes: file mode and GitHub issue/PR mode
+
+`jflow` keeps one core loop (`spec -> build -> check -> done`) and runs in two modes configured per
+repo or project:
+
+| Aspect | File mode (solo standalone) | GitHub issue and PR mode (multiplayer) |
+|---|---|---|
+| Queue and priority | `ROADMAP.md` or ad hoc slug | GitHub Issues and a shared GitHub Project Kanban across repos |
+| Spec home | `.jflow/<slug>/spec.md` in git | GitHub Issue body, labelled `ready-for-agent` (inspired by `to-spec`) |
+| Durable knowledge | Repo docs as needed | Grilling updates `DECISIONS.md` / ADRs and `GLOSSARY.md` in git (inspired by `grill-with-docs`) |
+| Isolation | Current checkout | Dedicated branch and git worktree per issue |
+| Proof and approval | Receipt committed, push at `done` | Pull Request (`Closes #N`) with clean code/tests/docs; spec link, newest receipt and human checks in PR body/comment |
+| Ephemeral run state | `.jflow/<slug>/` tracked in git | Kept outside the PR diff (gitignored worktree state or local state dir); `run.jsonl` saved to local/instance scores |
+
+Solo repos keep file mode by default so small projects stay fast with zero PR ceremony. Shared and
+work repos use GitHub issue and PR mode so multiple humans and agents work in parallel worktrees on
+the same repo, review clean diffs without `.jflow/` clutter, and share one Kanban across repos.
 
 ## Code owns the flow, markdown owns the craft
 
@@ -292,26 +331,31 @@ kept per project:        config, roster and seats, tools, secret names, project 
 | Conductor | The one agent the human talks to. Across several projects it routes requests to each project's foreman, ranks the queue and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | Grok Bot's cards do part of it |
 | Foreman | One per project. It takes the project's issues, picks the lane, drives each run to done and sends decisions up | the `conductor` skill, in its foreman role for one project | conductor drives one run |
 | Roles | builder, checker, designer, researcher, foreman, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
-| Harnesses | Claude Code, Codex, Copilot CLI, Grok Bot, Hermes Agent, OpenClaw: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
+| Harnesses | Claude Code, Codex, Antigravity, Copilot CLI (multi-vendor at work), Grok Bot, Hermes Agent: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
 | Seats | A role filled by a harness, a model and an effort | the instance defaults, and a project's roster with a reason for each change | `routing.yml`, `SKILL.md` |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
-| Feed | Everything that happened, per project and across all | a view built from GitHub events and `run.jsonl` | the hq pipeline board |
-| Queue | Only what needs a human, ranked, with the evidence to decide | the same view, filtered to `needs-human` items and wait points | the board's Needs John column |
+| Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) replacing `ROADMAP.md` for live queues | `.github/workflows/board.yml` |
+| Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Needs John column |
 | Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
 
 ### Agents in any harness
 
 hq already describes each agent as harness, model and role (`TEAM.md`). The target state keeps that
 and makes every part replaceable. A role says what the job is. A harness is the program that runs it:
-Claude Code, Codex, Copilot CLI, Grok Bot, Hermes Agent or OpenClaw. A seat puts a harness and a
-model at an effort level into a role, and the scoreboard scores seats, so a harness wins a seat the
-same way a model does.
+Claude Code, Codex, Antigravity, Copilot CLI, Grok Bot or Hermes Agent. At work, Copilot CLI routes
+multiple model vendors (such as Anthropic, OpenAI and Google) through one CLI using `conductor`'s
+vendor-to-CLI map; at home, each vendor can use its own CLI. A seat puts a harness and a model at an
+effort level into a role, and the scoreboard scores seats, so a harness wins a seat the same way a
+model does.
 
 What makes harnesses swappable is one contract, the same for all of them:
 
-- **In:** the issue, the repo's `AGENTS.md`, the skill for the role, and the run folder.
-- **Out:** commits on a branch, `run.jsonl` lines, receipts, and `HANDOFF` or `REVIEW` comments.
-- **Asking a human:** the `needs-human` label, which puts the item in the queue.
+- **In:** the GitHub issue (or local spec in file mode), the repo's `AGENTS.md`, `DECISIONS.md` and
+  `GLOSSARY.md`, the skill for the role, and the run state.
+- **Out:** clean commits on a branch/worktree, a PR with the proof receipt, `run.jsonl` lines, and
+  label/Kanban updates.
+- **Asking a human:** the `needs-human` label or PR review request, which puts the item in the
+  assignee's queue.
 
 Any harness that can read an issue and push a branch can take a seat. The conductor talks to foremen
 the same way, through GitHub and the hq CLI, never through one interface's own tools. T3 Code's
@@ -320,11 +364,11 @@ plain terminal.
 
 Harnesses wake in one of four ways, and `harnesses/<name>.yml` says which:
 
-| Wake | How | Harnesses today |
+| Wake | How | Harnesses |
 |---|---|---|
-| Session | A runner starts it headless in a checkout: `claude -p`, `codex exec`, `copilot -p`, or a T3 Code thread | Claude Code, Codex, Copilot CLI |
+| Session | A runner starts it headless in a worktree: `claude -p`, `codex exec`, `copilot -p`, Antigravity, or a T3 Code thread | Claude Code, Codex, Antigravity, Copilot CLI (multi-vendor) |
 | Mention | An `@claude` or `@codex` comment on an issue or PR starts the vendor's GitHub app | Claude Code, Codex |
-| Webhook | A GitHub event reaches an agent on a machine, which acts through `gh` | Hermes Agent, OpenClaw |
+| Webhook | A GitHub event reaches an agent on a machine, which acts through `gh` | Hermes Agent (when installed) |
 | Resident | The agent runs on its own host, on its own schedule and on GitHub events | Grok Bot |
 
 Who wakes whom:
@@ -447,22 +491,28 @@ the pages pass a few thousand.
 - **Review stays.** Every change still passes review and the three safety rules. The goal is fewer
   tasks for the human, not fewer human decisions about what ships.
 
-### For a team
+### For a team (first-stage target)
 
-- The engine, meaning the hq CLI, jflow and conductor, installs as a versioned tool. An instance repo
-  holds only definition and data. A team starts from an instance template with `hq init`.
-- Each person has their own queue: items on work they started or own. The feed and the scoreboard
-  are shared within the instance.
+Work multiplayer is a first-stage requirement alongside solo personal use:
+
+- The engine, meaning the hq CLI, jflow and conductor, installs as a versioned tool. An instance
+  repo holds only definition and data. A team starts from an instance template with `hq init`.
+- Multiple humans work on the same repo and across multiple repos through GitHub Issues, PRs,
+  isolated worktrees and a shared GitHub Project Kanban.
+- Each person sees their own queue via Kanban assignee filters and PR review requests; the board
+  and scoreboard are shared within the instance.
 - A project names its human owners, and its config changes only through PRs they approve.
-- The work laptop runs Python 3.9.6 and hq needs 3.10. Either hq runs on 3.9, or it installs its own
-  Python with uv. This is item 5.2.
+- The work laptop runs Python 3.9.6 and hq needs 3.10 today. Either hq runs on 3.9, or it installs
+  its own Python with uv. This is `hq-py39`.
 
-Decisions 13 to 15 settled the names, what a project is, and that preferences are shared.
+Decisions 13 to 15 and the 2026-11-23 decision settled the names, projects, preferences, dual-mode
+`jflow` and the Engine/Instance split.
 
 ## UI
 
-hq has no product UI. The roadmap page is a view rebuilt from `PRODUCT.md`, `ROADMAP.md` and this
-file, and the pipeline board is a view of GitHub issues and labels.
+hq builds no custom web portal. In multiplayer and factory projects, GitHub Issues, pull requests
+and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
+from `PRODUCT.md`, `ROADMAP.md` and this file.
 
 ## Risks
 

@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-22
+Updated: 2026-11-23
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -9,13 +9,13 @@ Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. Verdict
 stays, and workflow goes once what other skills still need from it has moved.
 
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
-more than its budget, stop and ask whether it is needed. Two gates block items: Phase 4 work, hq
-launching runs itself, waits for five hq runs with no escaped defect that lost data or showed wrong
-data as correct, and the items that start runs with nobody watching also wait for sandboxed-runs;
-Phase 5 work, a team instance at work, waits until two foremen have finished 10 runs between them
-with no such defect. Phase 2 work, hq's own machinery, waits for first-hq-run, so real use shows
-which machinery is worth building. jflow items never wait for hq: jflow also runs on its own, in
-repos hq never sees.
+more than its budget, stop and ask whether it is needed. Work multiplayer (Engine/Instance split,
+Python 3.9 support, GitHub Issue/PR/worktree mode, Copilot CLI verification and GitHub Project
+Kanban) is now first-stage work alongside solo personal use, not gated behind Phase 5. Two gates
+remain: Phase 2 machinery items wait for first-hq-run so real use shows which machinery is worth
+building, and Phase 4 unattended launch items wait for five hq runs with no escaped defect that lost
+data or showed wrong data as correct, plus sandboxed-runs. jflow items never wait for hq: jflow also
+runs standalone in file mode on small solo repos.
 
 Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
 a local path, because j-skills is public. Items that run in j-skills, such as delete-workflow and
@@ -39,18 +39,40 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. first-hq-run · the first full hq run, which unblocks all 11 Phase 2 items
-2. replay-command · every seat change needs a repeatable replay that records what it cost
-3. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
+1. engine-split · separates the deterministic code-defined engine from personal data so a work instance can install cleanly
+2. hq-py39 · unblocks running the hq CLI on the work laptop's Python 3.9.6
+3. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
+4. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
+5. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
 
 ## Features
+
+### kanban-queue · GitHub Project Kanban replaces ROADMAP.md for live multiplayer queues · new
+
+- **Status:** open
+- **Problem:** `ROADMAP.md` holds `Next up` and sections in one file per repo, which causes merge
+  conflicts with multiple humans and cannot span multiple repos, while `hq board` still maps only
+  the old venture columns and `needs-john`.
+- **Impact:** replaces `ROADMAP.md` queues with one multi-repo GitHub Project Kanban filterable by
+  human assignee, removing custom web-portal scope.
+- **Why now:** needed for multiplayer work across multiple repos alongside `jflow-issue-pr-mode`.
+- **Solved when:** `hq board` and its workflow sync issues and PRs across repos into deterministic
+  Kanban columns (`Backlog`, `Ready`, `In Progress`, `Needs Human`, `Done`) driven by labels such as
+  `ready-for-agent` and `needs-human`, with assignee views per human.
+- **Out of scope:** building a custom web UI; GitHub Projects is the UI.
+- **Budget:** about 80 lines
+- **Run:** jflow · hq
+- **Serves:** One queue for what needs you
+- **After:** none
+- **Open for spec:** which exact Kanban columns and label mappings work best for both personal and
+  work GitHub orgs?
 
 ### first-hq-run · conductor starts a jflow run from an hq issue · 2.8
 
 - **Status:** open
 - **Problem:** conductor drives jflow, and hq knows its projects, but no run has started from an hq
   issue yet. Until one does, nothing in Phases 2 to 4 has been tried end to end.
-- **Impact:** proves one full `conductor` run from an `hq` issue and unblocks all 11 Phase 2 items.
+- **Impact:** proves one full `conductor` run from an `hq` issue and unblocks all Phase 2 items.
 - **Solved when:** a my-volvo-cars task goes from an hq issue through spec, build, check and done,
   with the human at the spec and conductor running the rest.
 - **Budget:** one run
@@ -58,6 +80,39 @@ archive.
 - **Serves:** A foreman per project
 - **After:** conductor-drives-jflow, project-files
 - **Open for spec:** which my-volvo-cars task; the slug is the task's own
+
+### per-person-queues · a queue per person and owners per project · 5.3
+
+- **Status:** open
+- **Problem:** hq assumes one owner and one queue, which does not work when multiple humans share
+  the same repo and multiple repos at work.
+- **Impact:** separates queues and ownership per teammate so a team shares one instance and Kanban
+  without collisions.
+- **Why now:** multiplayer work is now first-stage work and waits only on `engine-split` and
+  `kanban-queue`.
+- **Solved when:** each person sees their own queue by assignee, each project names its owners, and
+  CODEOWNERS covers each project folder.
+- **Budget:** not set
+- **Run:** jflow · hq
+- **Serves:** A team instance at work
+- **After:** engine-split, kanban-queue
+
+### work-pilot · a work instance with one teammate · 5.4
+
+- **Status:** open
+- **Problem:** hq has only run personal projects, so it is unknown whether the engine works for
+  multiple humans across work repos through Copilot CLI and GitHub Issues/PRs inside work's data
+  rules.
+- **Impact:** proves the multiplayer work factory with a second person inside work data rules before
+  wider team rollout.
+- **Why now:** unblocked from Phase 5 so work validation starts as soon as the work prerequisites
+  land.
+- **Solved when:** the human and one teammate run work repos through a work instance using Copilot
+  CLI, GitHub Issues, worktrees, PRs and a shared Kanban, inside work's data rules.
+- **Budget:** not set
+- **Run:** plain · the work instance
+- **Serves:** A team instance at work
+- **After:** engine-split, hq-py39, jflow-issue-pr-mode, copilot-work-probe, per-person-queues
 
 ### hq-jflow-pr · the PR body and review come from the run · 2.7
 
@@ -72,16 +127,16 @@ archive.
 - **Run:** jflow · hq
 - **Serves:** Every change proved
 
-### hq-feed · one feed and one queue across projects · 2.10
+### hq-feed · optional CLI feed and queue summary across projects · 2.10
 
 - **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
-- **Problem:** what needs the human is spread over GitHub issues, PRs and each repo's run folders,
-  so the human checks each place by hand.
-- **Impact:** puts GitHub issues, PRs and run folders into one CLI view across projects instead of
-  checking three places by hand.
+- **Problem:** checking what needs attention from the terminal still means opening GitHub, while
+  `run.jsonl` and GitHub issues hold the state.
+- **Impact:** gives terminal users a one-command summary across projects alongside the GitHub
+  Project Kanban.
 - **Solved when:** `hq feed [--project]` and `hq queue [--person]` print the feed and the queue,
   built from GitHub and `run.jsonl`.
-- **Out of scope:** any UI; CLI only.
+- **Out of scope:** any UI; GitHub Project Kanban is the visual board.
 - **Budget:** not set
 - **Run:** jflow · hq
 - **Serves:** One queue for what needs you
@@ -111,22 +166,6 @@ archive.
 - **Run:** jflow · hq
 - **Serves:** One queue for what needs you
 
-### web-ui · a local web UI over GitHub and the scores · 4.5
-
-- **Status:** blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** the feed, queue, runs and scores are only readable as CLI output, and clearing the
-  queue means opening each item's receipt, screenshots and video one by one.
-- **Impact:** clears queue items in batches with keyboard shortcuts instead of opening receipts,
-  screenshots and videos one by one.
-- **Solved when:** a local web UI shows feed, queue, runs, projects, scores and benchmarks, and
-  clears queue items in batches with keyboard shortcuts.
-- **Out of scope:** writing anything except the `/approve` and `/reject` comments a human would
-  post.
-- **Budget:** not set
-- **Run:** jflow · the repo chosen at its spec
-- **Serves:** One queue for what needs you
-- **After:** hq-feed
-
 ### foreman · a foreman takes the project's next issue and drives it unattended · 4.6
 
 - **Status:** blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
@@ -135,12 +174,13 @@ archive.
 - **Impact:** starts and drives each project's next run without a person launching build, check or
   the next issue by hand.
 - **Solved when:** the conductor, as the project's foreman and woken by a schedule or a GitHub
-  event, takes the project's next issue, picks the lane, drives build, check and fix unattended
-  after spec approval with `hq run`, posts to the feed and sends wait points to the queue.
+  event, takes the project's next ready issue, picks the lane, drives build, check and fix
+  unattended in an isolated worktree after spec approval with `hq run`, opens a PR and updates the
+  Kanban queue.
 - **Budget:** not set
 - **Run:** jflow · conductor
 - **Serves:** A foreman per project
-- **After:** conductor-drives-jflow, hq-feed, hq-wake, sandboxed-runs
+- **After:** conductor-drives-jflow, hq-wake, sandboxed-runs
 - **Open for spec:** would a Claude Code project, whose threads run jflow steps, do this for Claude
   seats? Try one real item through a project and compare sessions and corrections with a
   conductor run before building.
@@ -162,34 +202,61 @@ archive.
   seats? Try one real item through a project and compare sessions and corrections with a
   conductor run before building.
 
-### per-person-queues · a queue per person and owners per project · 5.3
+## Architecture
 
-- **Status:** blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** hq has one queue and one owner, which does not work for a team.
-- **Impact:** separates queues and ownership per teammate so a team of 5 to 10 shares one instance
-  without queue collisions.
-- **Solved when:** each person has a queue, each project has owners, and CODEOWNERS covers each
-  project folder.
+### engine-split · the hq CLI installs as a versioned, code-configured engine · 5.1
+
+- **Status:** open
+- **Problem:** hq's engine and personal instance data (including venture workflows and personal
+  projects) share one repo, so a work instance means a fork.
+- **Impact:** lets both personal and work instances install one versioned, deterministic engine from
+  a template without forking `hq`, unblocking `per-person-queues` and `work-pilot`.
+- **Why now:** needed immediately to run a clean work instance without personal data or venture
+  coupling.
+- **Solved when:** the hq CLI installs as a versioned tool, an instance repo keeps only declarative
+  code config and data, and `hq init` starts a personal or work instance from a template.
 - **Budget:** not set
 - **Run:** jflow · hq
 - **Serves:** A team instance at work
-- **After:** engine-split
+- **After:** none
 
-### work-pilot · a work instance with one teammate · 5.4
+### hq-py39 · hq runs on the work laptop's Python · 5.2
 
-- **Status:** blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** hq has only run personal projects, so it is unknown whether it works for a team
-  inside work's data rules.
-- **Impact:** tests whether `hq` works for a second person inside work data rules before wider team
-  rollout.
-- **Solved when:** the human and one teammate run a work repo through a work instance, inside
-  work's data rules.
+- **Status:** open
+- **Problem:** `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
+- **Impact:** lets `hq` run on the work laptop's Python 3.9.6 instead of failing on the 3.10
+  requirement.
+- **Why now:** blocks installing and running `hq` on the work laptop today.
+- **Solved when:** hq runs on Python 3.9, or installs its own Python with uv.
 - **Budget:** not set
-- **Run:** plain · the work instance
+- **Run:** jflow · hq
 - **Serves:** A team instance at work
-- **After:** per-person-queues
+- **After:** none
 
-## Architecture
+### jflow-issue-pr-mode · jflow supports both solo file mode and GitHub issue/PR mode · new
+
+- **Status:** open
+- **Problem:** `jflow` today commits `.jflow/<slug>/` files into the repo checkout and pushes
+  straight to a branch, which works for solo repos but causes collisions and review noise in
+  multiplayer work repos that require GitHub Issues, branches/worktrees and clean PRs.
+- **Impact:** lets small solo repos stay in lightweight file mode while shared and work repos run
+  from GitHub Issues into isolated worktrees and clean PRs with zero `.jflow/` files in teammates'
+  diffs.
+- **Why now:** blocks multiplayer work adoption where Issues, PRs and clean diffs are mandatory.
+- **Solved when:** a repo config selects `file` mode (current default) or `github` mode; in `github`
+  mode `jflow spec` publishes the spec and Proof table to a GitHub Issue (`ready-for-agent`) and
+  updates durable repo docs (`DECISIONS.md`, `GLOSSARY.md`) when needed, `build`/`check` run in a
+  dedicated branch and git worktree with ephemeral `.jflow/` state kept out of the PR diff, and
+  `done` opens or updates a PR (`Closes #N`) with the proof receipt and open human checks in the PR
+  body or comment.
+- **Out of scope:** removing solo file mode; small personal projects keep it as the default.
+- **Budget:** about 150 lines plus skill text
+- **Run:** jflow · j-skills
+- **Serves:** Every change proved
+- **After:** none
+- **Open for spec:** should ephemeral `.jflow/` state live gitignored inside the worktree or under
+  `~/.local/state/jflow/<repo>/<issue>/`, and should `jflow.py` store the issue spec hash locally to
+  detect edits after `Base`?
 
 ### knowledge-scope · one search across hq-brain and every project's memory · 3.8
 
@@ -270,7 +337,7 @@ archive.
   instead of opening each CLI by hand.
 - **Solved when:** `hq run <role> --project <name> --slug <slug>` starts a step in the seat's
   harness by session or mention, with session runners for Claude Code, Codex, Antigravity and
-  Copilot CLI first.
+  Copilot CLI (supporting multiple model vendors through one CLI at work) first.
 - **Out of scope:** webhook runners for Hermes Agent until Hermes Agent is installed.
 - **Budget:** not set
 - **Run:** jflow · hq
@@ -317,38 +384,37 @@ archive.
   `--no-sandbox` and all Unix sockets allowed; is a narrower list enough? How do Antigravity and
   Copilot sandbox steps? Where does a project list its hosts, writable caches and local ports?
 
-### engine-split · the hq CLI installs as a versioned tool · 5.1
-
-- **Status:** blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** hq's engine and its data share one repo, so a second instance means a fork.
-- **Impact:** lets a second instance start from a template without forking `hq`, unblocking
-  `per-person-queues` and `work-pilot`.
-- **Solved when:** the hq CLI installs as a versioned tool, an instance repo keeps only definition
-  and data, and `hq init` starts one from a template.
-- **Budget:** not set
-- **Run:** jflow · hq
-- **Serves:** A team instance at work
-
-### hq-py39 · hq runs on the work laptop's Python · 5.2
-
-- **Status:** blocked: Phase 5 gate, two foremen finish 10 runs between them with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
-- **Impact:** lets `hq` run on the work laptop's Python 3.9.6 instead of failing on the 3.10
-  requirement.
-- **Solved when:** hq runs on Python 3.9, or installs its own Python with uv.
-- **Budget:** not set
-- **Run:** jflow · hq
-- **Serves:** A team instance at work
-
 ## Tooling
+
+### copilot-work-probe · verify conductor's Copilot CLI runner across model vendors · new
+
+- **Status:** open
+- **Problem:** `conductor.py` includes `copilot -p` flags, but they have never been live-probed
+  across multiple model vendors on the work laptop; the 17 Nov Codex probe caught a blocking `.git`
+  read-only bug that unit tests missed.
+- **Impact:** catches any Copilot CLI flag, model-ID, session-resume or worktree-commit failure
+  before `work-pilot` starts.
+- **Why now:** work uses Copilot CLI for all model vendors, so `work-pilot` depends on it working
+  reliably.
+- **Solved when:** on the work laptop, a throwaway worktree run drives build on one vendor and check
+  on another vendor through Copilot CLI with `conductor.py`, commits cleanly, resumes the builder
+  session on fix, and fixes any broken flag in `conductor.py`.
+- **Out of scope:** copying any work repo data off the work laptop; host allowlists belong to
+  `sandboxed-runs`.
+- **Budget:** one probe plus about 20 lines if flags need adjustment
+- **Run:** plain · conductor
+- **Serves:** Any harness, any model
+- **After:** none
+- **Open for spec:** which exact model IDs and `--reasoning-effort` values work in the work Copilot
+  CLI, and does Copilot CLI offer any filesystem/host sandbox flag?
 
 ### antigravity-harness · conductor drives jflow steps on Antigravity seats · new
 
 - **Status:** open
-- **Problem:** Antigravity is one of the three harnesses available today alongside Codex and
+- **Problem:** Antigravity is one of the three harnesses available at home today alongside Codex and
   Claude, while `conductor.py` supports only `claude`, `codex` and `copilot`.
 - **Impact:** lets `conductor` drive `jflow` steps on Antigravity seats alongside Claude and Codex,
-  covering all three installed harnesses.
+  covering all three installed personal harnesses.
 - **Why now:** Antigravity is installed now, while Hermes Agent is not yet installed.
 - **Solved when:** `conductor` runs a `jflow` step headless on an Antigravity seat from config and
   logs its session in `run.jsonl`.
