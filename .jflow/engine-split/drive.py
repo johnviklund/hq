@@ -363,6 +363,52 @@ with patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture"}), patch.object(hq, "
             config.write_bytes(original)
         print(f"{check.stdout.strip()}. route --list: {route.stderr.strip().splitlines()[-1]}")
 
+    def previous_hq(self):
+        script = self.directory / "previous-hq.py"
+        script.write_text(run("git", "show", "3fe2113:cli/hq.py", cwd=ROOT).stdout)
+        return self.python, script
+
+    def brain_cached_code(self):
+        work = self.init("work")
+        brain = self.directory / "work-brain"
+        (brain / "raw").mkdir(parents=True)
+        source = self.directory / "personal-code"
+        source.mkdir()
+        run("git", "init", "-q", cwd=source)
+        (source / "fixture.py").write_text("# CachedPersonalFixture\n")
+        run("git", "add", "fixture.py", cwd=source)
+        env = {**ENV, "HQ_CODE_DIRS": str(source)}
+        flags = ("--root", work, "brain", "--brain", brain)
+        run(*self.previous_hq(), *flags, "index", cwd=self.outside, env=env)
+        search = (*flags, "search", "CachedPersonalFixture", "--json")
+        cached = json.loads(self.hq(*search, env=env).stdout)
+        rebuilt = json.loads(self.hq(*search, "--reindex", env=env).stdout)
+        print(f"Personal code hits after upgrade: {len(cached)} on search, {len(rebuilt)} after --reindex.")
+
+    def brain_bad_root(self):
+        work = self.init("work")
+        brain = self.directory / "personal-brain"
+        (brain / "raw").mkdir(parents=True)
+        env = {**ENV, "HQ_BRAIN": str(brain)}
+        result = subprocess.run(
+            (self.bin / "hq", "--root", work / "typo", "brain", "add", "--title", "Synthetic work note",
+             "--type", "note", "--url", "https://example.invalid/fixture", "--by", "fixture"),
+            cwd=work, env=env, input="Synthetic work body\n", text=True, capture_output=True,
+        )
+        written = sum("Synthetic work body" in path.read_text() for path in (brain / "raw").rglob("*.md"))
+        print(f"Invalid --root exits {result.returncode}. Work notes written into $HQ_BRAIN: {written}.")
+
+    def routing_no_types(self):
+        work = self.init("work")
+        routing = work / "routing.yml"
+        routing.write_text(routing.read_text().split("\ntask_types:\n")[0] + "\ntask_types: {}\n")
+        (work / "hq.yml").unlink()
+        for args in (("check", "all"), ("route", "--list")):
+            command = ("--root", work, *args)
+            old = run(*self.previous_hq(), *command, cwd=self.outside)
+            new = self.hq(*command, expected=1)
+            print(f"{' '.join(args)}: previous exit {old.returncode}, current exit {new.returncode}.")
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["installed-files"]:
@@ -377,7 +423,8 @@ if __name__ == "__main__":
                         print(f"{check}: {getattr(proof, f'row_{check}')()}", flush=True)
                     elif check in {"business", "business_flags", "jev", "jev_default", "review_parse", "name",
                                    "blank_dir", "schema", "routing", "empty_routing", "brain", "brain_env",
-                                   "brain_bad_kind", "brain_code_dirs", "routing_empty_map"}:
+                                   "brain_bad_kind", "brain_code_dirs", "routing_empty_map", "brain_cached_code",
+                                   "brain_bad_root", "routing_no_types"}:
                         getattr(proof, check)()
                     else:
                         raise SystemExit(f"Unknown check: {check}")
