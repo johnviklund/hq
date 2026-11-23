@@ -30,3 +30,7 @@
 - Defect 4: the instance name is stripped whether it comes from `--name` or the directory, and a blank one is refused before anything is written.
 
 Checks allowed: 4 · "option A" · 2026-11-23
+
+## Fix after check-3
+- Defects 1 and 2 share one cause: brain defaults were shared unless `kind` was exactly `work`. Now it is the other way round. `shares_env` lets only a personal instance, a legacy checkout with no `hq.yml`, or no instance at all use `$HQ_BRAIN`, `../hq-brain` and `$HQ_CODE_DIRS`. Any other `hq.yml`, a mistyped `kind` included, takes only `--brain` and `--code`.
+- Defect 3: `routing.yml` must have non-empty `agents` and `task_types` maps; `{}` is now a check error, and `route` reports it instead of crashing.

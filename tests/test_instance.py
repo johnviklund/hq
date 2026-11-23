@@ -113,6 +113,7 @@ def test_packaged_files_are_clean():
      "hq.yml: schema_version must be 1"),
     (lambda d: (d / "routing.yml").unlink(), "routing.yml: missing"),
     (lambda d: (d / "routing.yml").write_text(""), "routing.yml: must be a map"),
+    (lambda d: (d / "routing.yml").write_text("{}"), "routing.yml: must be a map"),
 ])
 def test_check_all_reports_broken_instance(tmp_path, change, message):
     dest = init(tmp_path, "work")
@@ -137,11 +138,16 @@ def test_work_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
     assert hq.main(["--root", str(dest), "route", "--suggest", "--title", "t"]) == 1
 
 
-def test_work_instance_needs_its_own_brain(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind_line", ["kind: work", "kind: works"])
+def test_work_instance_needs_its_own_brain(tmp_path, monkeypatch, kind_line):
     (tmp_path / "hq-brain" / "raw").mkdir(parents=True)
     monkeypatch.setenv("HQ_BRAIN", str(tmp_path / "hq-brain"))
+    monkeypatch.setenv("HQ_CODE_DIRS", str(tmp_path))
+    work = init(tmp_path, "work")
+    (work / "hq.yml").write_text((work / "hq.yml").read_text().replace("kind: work", kind_line))
     with pytest.raises(hq.HqError, match="work instance needs --brain"):
-        hq.find_brain(None, init(tmp_path, "work"))
+        hq.find_brain(None, work)
+    assert hq.code_dirs(None, work) == []
     assert hq.find_brain(None, init(tmp_path, "personal")) == (tmp_path / "hq-brain").resolve()
 
 
