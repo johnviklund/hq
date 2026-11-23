@@ -39,10 +39,9 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. hq-py39 · unblocks running the hq CLI on the work laptop's Python 3.9.6
-2. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
-3. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
-4. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
+1. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
+2. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
+3. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
 
 ## Features
 
@@ -203,19 +202,6 @@ archive.
   conductor run before building.
 
 ## Architecture
-
-### hq-py39 · hq runs on the work laptop's Python · 5.2
-
-- **Status:** open
-- **Problem:** `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
-- **Impact:** lets `hq` run on the work laptop's Python 3.9.6 instead of failing on the 3.10
-  requirement.
-- **Why now:** blocks installing and running `hq` on the work laptop today.
-- **Solved when:** hq runs on Python 3.9, or installs its own Python with uv.
-- **Budget:** not set
-- **Run:** jflow · hq
-- **Serves:** A team instance at work
-- **After:** none
 
 ### jflow-issue-pr-mode · jflow supports both solo file mode and GitHub issue/PR mode · new
 

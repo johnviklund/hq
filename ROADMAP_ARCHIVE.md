@@ -5,6 +5,19 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### hq-py39 · hq runs on the work laptop's Python · 5.2
+
+- **Status:** done 2026-11-23 d46761e
+- **Problem:** `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
+- **Impact:** lets `hq` run on the work laptop's Python 3.9.6 instead of failing on the 3.10
+  requirement.
+- **Why now:** blocks installing and running `hq` on the work laptop today.
+- **Solved when:** hq runs on Python 3.9, or installs its own Python with uv.
+- **Budget:** not set
+- **Run:** jflow · hq
+- **Serves:** A team instance at work
+- **After:** none
+
 ### engine-split · the hq CLI installs as a versioned, code-configured engine · 5.1
 
 - **Status:** done 2026-11-23 e8af062
