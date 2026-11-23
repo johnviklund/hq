@@ -5,6 +5,22 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### engine-split · the hq CLI installs as a versioned, code-configured engine · 5.1
+
+- **Status:** done 2026-11-23 e8af062
+- **Problem:** hq's engine and personal instance data (including venture workflows and personal
+  projects) share one repo, so a work instance means a fork.
+- **Impact:** lets both personal and work instances install one versioned, deterministic engine from
+  a template without forking `hq`, unblocking `per-person-queues` and `work-pilot`.
+- **Why now:** needed immediately to run a clean work instance without personal data or venture
+  coupling.
+- **Solved when:** the hq CLI installs as a versioned tool, an instance repo keeps only declarative
+  code config and data, and `hq init` starts a personal or work instance from a template.
+- **Budget:** not set
+- **Run:** jflow · hq
+- **Serves:** A team instance at work
+- **After:** none
+
 ### codex-seat-commits · a Codex step can commit and cannot read keys · new
 
 - **Status:** done 2026-11-18 2813dcd

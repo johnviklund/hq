@@ -40,3 +40,5 @@ Checks allowed: 4 · "option A" · 2026-11-23
 - Correction: keep the OpenAI agent too. The work starter now has `copilot-anthropic`, `copilot-openai` and `copilot-google`. "no dont remove gpt, I use all three at work" · 2026-11-23
 
 Yes: done · "option A" · 2026-11-23
+
+jflow: 6 sessions · 5 fix rounds · 9 rows · 3 accepted · check 17 defects · net code +167 · tests +163 · docs +103
