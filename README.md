@@ -1,20 +1,24 @@
 # hq — the software factory
 
-**Purpose:** a software factory for one developer today, and a team at work later. Agents build,
-check and ship changes across several products; the human decides what to build and what ships.
-A new business enters the factory as a product, through the venture process in
-[WORKFLOW.md](WORKFLOW.md).
+**Purpose:** a code-defined, deterministic software factory for both solo personal projects and
+multiplayer work teams across multiple repositories. Agents build, check and ship changes across
+products; humans decide what to build and what ships. `jflow` runs standalone in local file mode for
+solo repos, or in GitHub issue, worktree and PR mode for shared repos, with a GitHub Project Kanban
+as the shared queue. A personal venture pipeline is one private instance use case on top of the same
+factory, using [WORKFLOW.md](WORKFLOW.md).
 
 | Doc | What it holds |
 |---|---|
 | [PRODUCT.md](PRODUCT.md) | The north star: where hq is going |
-| [DESIGN.md](DESIGN.md) | How it is built: jflow, foremen and conductor, lanes, scores, knowledge |
+| [DESIGN.md](DESIGN.md) | How it is built: engine and instance split, dual-mode jflow, foremen, harnesses, Kanban, scores |
 | [ROADMAP.md](ROADMAP.md) | What to build next, and why; the [page](https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS) shows it |
 | [DECISIONS.md](DECISIONS.md) | Decisions and their reasons, newest first |
 | [AGENTS.md](AGENTS.md) | How agents work in this repo |
 
 ## Team
-John is a human member with an equal vote and the final gate. The five agents are Grok Bot, Codex (GPT Desktop), Hermes Agent, OpenClaw and Claude Code. Each one has a harness, a model and a primary role. See [TEAM.md](TEAM.md).
+Humans own final gates and PR approvals. Harnesses plug into the same Issue/PR/Kanban contract:
+Claude Code, Codex and Antigravity at home; Copilot CLI across multiple model vendors at work; and
+Grok Bot or Hermes Agent as resident or webhook agents in a personal instance. See [TEAM.md](TEAM.md).
 
 ## Structure
 - One GitHub org. This repo (`hq`) holds the factory definition, the venture process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
