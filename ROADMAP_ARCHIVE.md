@@ -5,6 +5,50 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### copilot-work-probe · verify conductor's Copilot CLI runner across model vendors · new
+
+- **Status:** done 2026-11-23 cfd1bbd
+- **Problem:** `conductor.py` includes `copilot -p` flags, but they have never been live-probed
+  across multiple model vendors on the work laptop; the 17 Nov Codex probe caught a blocking `.git`
+  read-only bug that unit tests missed.
+- **Impact:** catches any Copilot CLI flag, model-ID, session-resume or worktree-commit failure
+  before `work-pilot` starts.
+- **Why now:** work uses Copilot CLI for all model vendors, so `work-pilot` depends on it working
+  reliably.
+- **Solved when:** on the work laptop, a throwaway worktree run drives build on one vendor and check
+  on another vendor through Copilot CLI with `conductor.py`, commits cleanly, resumes the builder
+  session on fix, and fixes any broken flag in `conductor.py`.
+- **Out of scope:** copying any work repo data off the work laptop; host allowlists belong to
+  `sandboxed-runs`.
+- **Budget:** one probe plus about 20 lines if flags need adjustment
+- **Run:** plain · conductor
+- **Serves:** Any harness, any model
+- **Done in conductor:** 6 of 6 Proof rows proved, first check clean; net code +15, tests +27,
+  3 sessions, 1 check, 0 fix rounds.
+
+### jflow-issue-pr-mode · jflow supports both solo file mode and GitHub issue/PR mode · new
+
+- **Status:** done 2026-11-23 8270a23
+- **Problem:** `jflow` today commits `.jflow/<slug>/` files into the repo checkout and pushes
+  straight to a branch, which works for solo repos but causes collisions and review noise in
+  multiplayer work repos that require GitHub Issues, branches/worktrees and clean PRs.
+- **Impact:** lets small solo repos stay in lightweight file mode while shared and work repos run
+  from GitHub Issues into isolated worktrees and clean PRs with zero `.jflow/` files in teammates'
+  diffs.
+- **Why now:** blocks multiplayer work adoption where Issues, PRs and clean diffs are mandatory.
+- **Solved when:** a repo config selects `file` mode (current default) or `github` mode; in `github`
+  mode `jflow spec` publishes the spec and Proof table to a GitHub Issue (`ready-for-agent`) and
+  updates durable repo docs (`DECISIONS.md`, `GLOSSARY.md`) when needed, `build`/`check` run in a
+  dedicated branch and git worktree with ephemeral `.jflow/` state kept out of the PR diff, and
+  `done` opens or updates a PR (`Closes #N`) with the proof receipt and open human checks in the PR
+  body or comment.
+- **Out of scope:** removing solo file mode; small personal projects keep it as the default.
+- **Budget:** about 150 lines plus skill text
+- **Run:** jflow · j-skills
+- **Serves:** Every change proved
+- **Done in j-skills:** 9 of 9 Proof rows proved; net code +294, tests +458, docs +115, 6 sessions,
+  4 checks, 3 fix rounds.
+
 ### hq-py39 · hq runs on the work laptop's Python · 5.2
 
 - **Status:** done 2026-11-23 d46761e
