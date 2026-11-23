@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hq-cli"
 version = "0.1.0"
-description = "Deterministic tools for the hq venture team"
+description = "Deterministic tools for an hq software factory instance"
 requires-python = ">=3.10"
 dependencies = ["pyyaml>=6", "markdown>=3.5"]
 
@@ -18,3 +18,7 @@ hq = "hq:main"
 [tool.setuptools]
 package-dir = {"" = "cli"}
 py-modules = ["hq"]
+packages = ["hq_templates"]
+
+[tool.setuptools.package-data]
+hq_templates = ["**/*"]

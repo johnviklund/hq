@@ -1,0 +1,26 @@
+# Who makes and who reviews each task type. `hq check routing` validates it; `hq route <type>`
+# looks a type up. Every agent runs in Copilot CLI; a reviewer comes from another model family
+# than the maker. Set the model names to the ones your Copilot CLI offers.
+
+agents:
+  copilot-anthropic:
+    name: Copilot CLI (Anthropic model)
+    family: anthropic
+    wip: 1
+    build: claude-sonnet
+    plan_review: claude-opus
+    runs_on: Copilot CLI
+    billing: GitHub Copilot
+  copilot-openai:
+    name: Copilot CLI (OpenAI model)
+    family: openai
+    wip: 1
+    build: gpt
+    plan_review: gpt
+    runs_on: Copilot CLI
+    billing: GitHub Copilot
+
+task_types:
+  code: {label: "Code change", maker: copilot-anthropic, reviewer: copilot-openai, rubrics: [], evidence: [test]}
+  ui:   {label: "UI change", maker: copilot-anthropic, reviewer: copilot-openai, rubrics: [], evidence: [screenshot]}
+  docs: {label: "Docs", maker: copilot-openai, reviewer: copilot-anthropic, rubrics: [], evidence: [doc]}

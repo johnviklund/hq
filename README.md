@@ -72,6 +72,6 @@ hq check pr --body-file pr.md        # before asking for review
 hq review --rubric ui --round 1 ...  # verdict computed from the rubric
 ```
 
-Commands that read data (`learn`, `route`, `review`, `docs`, `check knowledge`) find the hq repo from the current directory or `$HQ_ROOT`. Tests: `pip install -e '.[test]' && pytest`.
+The package is the engine; the data lives in an instance repo marked by `hq.yml`. `hq init <dir> --kind work|personal` starts one. Commands that read data find the instance from `--root`, `$HQ_ROOT`, or the current directory and its parents, and fail when there is none. This repo is itself a personal instance: its `hq.yml` sets the gate label `needs-john` and column `Needs John`; the engine default is `needs-human` and `Needs Human`. Tests: `pip install -e '.[test]' && pytest`.
 
 `hq route --suggest` needs `TYPESAFE_API_KEY` in the environment (a repo secret in CI). `hq brain` needs a checkout of [hq-brain](https://github.com/johnviklund/hq-brain) next to this repo, or `$HQ_BRAIN`.

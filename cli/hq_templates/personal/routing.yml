@@ -1,0 +1,34 @@
+# Who makes and who reviews each task type. `hq check routing` validates it; `hq route <type>`
+# looks a type up. A reviewer comes from another model family than the maker. Set the model names
+# to the ones you use.
+
+agents:
+  claude:
+    name: Claude Code
+    family: anthropic
+    wip: 1
+    build: claude-opus
+    plan_review: claude-opus
+    runs_on: Your machines
+    billing: Subscription
+  codex:
+    name: Codex
+    family: openai
+    wip: 1
+    build: gpt
+    plan_review: gpt
+    runs_on: Your machines
+    billing: Subscription
+  antigravity:
+    name: Antigravity
+    family: google
+    wip: 1
+    build: gemini
+    plan_review: gemini
+    runs_on: Your machines
+    billing: Subscription
+
+task_types:
+  code:     {label: "Code change", maker: codex, reviewer: claude, rubrics: [code], evidence: [test]}
+  ui:       {label: "UI change", maker: claude, reviewer: antigravity, rubrics: [ui, code], evidence: [screenshot]}
+  research: {label: "Research", maker: antigravity, reviewer: claude, rubrics: [research], evidence: [doc]}

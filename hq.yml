@@ -1,0 +1,8 @@
+# This repo is a personal hq instance as well as the engine's source. `hq` reads this file.
+schema_version: 1
+name: hq
+kind: personal
+gate_label: needs-john
+gate_column: Needs John
+jev: true
+hosted_agents: true
