@@ -38,3 +38,5 @@ Checks allowed: 4 · "option A" · 2026-11-23
 ## Human check
 - The work starter routed review to an OpenAI agent; at work Copilot gives Anthropic and Gemini models, so its second agent is now `copilot-google` (Gemini). "sorry, I ment Antigravity (Gemini models) via Copilot at work" · 2026-11-23
 - Correction: keep the OpenAI agent too. The work starter now has `copilot-anthropic`, `copilot-openai` and `copilot-google`. "no dont remove gpt, I use all three at work" · 2026-11-23
+
+Yes: done · "option A" · 2026-11-23
