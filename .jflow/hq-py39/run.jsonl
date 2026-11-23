@@ -2,3 +2,7 @@
 {"v": 1, "step": "build", "at": "2026-11-23T12:37:23+00:00", "sha": "f68c6fe20d5a19f71ac7ea6a56ef4693a2281398", "model": "claude-opus-5-5", "effort": "medium", "session": "fresh", "skill": "jflow@8f0faa98ce3f"}
 {"v": 1, "step": "conductor", "event": "start", "at": "2026-11-23T12:51:21+00:00", "session": "fresh", "for": "check", "n": 1, "role": "checker", "cli": "codex", "model": "gpt-6.2-sol", "vendor": "openai", "effort": "high"}
 {"v": 1, "step": "check", "at": "2026-11-23T12:56:14+00:00", "sha": "8053d23", "model": "gpt-6.2-sol", "effort": "high", "session": "fresh", "skill": "jflow@8f0faa98ce3f", "n": 1, "rows": {"PROVED": 4, "BROKEN": 1}, "defects": 1, "maybes": 0}
+{"v": 1, "step": "conductor", "event": "end", "at": "2026-11-23T12:56:25+00:00", "exit": 0, "session_id": "01a20876-06c7-7e32-8e4e-f9c6e5074569", "for": "check", "n": 1, "role": "checker", "cli": "codex", "model": "gpt-6.2-sol", "vendor": "openai", "effort": "high"}
+{"v": 1, "step": "conductor", "event": "resume-failed", "at": "2026-11-23T12:56:26+00:00", "reason": "run.jsonl names no builder session", "for": "fix"}
+{"v": 1, "step": "conductor", "event": "start", "at": "2026-11-23T12:56:26+00:00", "session": "fresh", "for": "fix", "n": 1, "role": "builder", "cli": "claude", "model": "claude-opus-5-5", "vendor": "anthropic", "effort": "medium"}
+{"v": 1, "step": "fix", "at": "2026-11-23T13:00:16+00:00", "sha": "4f485cbebcb64e1971f251b7bc2dbfd83aa9ca0b", "model": "claude-opus-5-5", "effort": "medium", "session": "fresh", "skill": "jflow@8f0faa98ce3f", "n": 1}

@@ -1,12 +1,10 @@
 import json
-import sys
 from pathlib import Path
 
+import hq
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "cli"))
-import hq
 
 
 def write_run(repo, slug, records):

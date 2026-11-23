@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import hq
 import pytest
 import yaml
 
@@ -13,8 +14,6 @@ REPO = Path(__file__).resolve().parent.parent
 HQ = REPO / "cli" / "hq.py"
 PERSONAL_TERMS = re.compile(r"john|my-volvo-cars|oma-space-launch|cx-intelligence|business-inspector|"
                             r"roadmap_page|business-repo|volvo", re.IGNORECASE)
-sys.path.insert(0, str(REPO / "cli"))
-import hq  # noqa: E402
 
 
 def run(*args, cwd=None):
@@ -161,3 +160,10 @@ def test_review_parse_needs_no_instance(tmp_path):
 def test_gate_workflows_pass_this_repos_gate(workflow):
     for name in ("needs-john.yml", "board.yml"):
         assert '--gate-label needs-john --gate-column "Needs John"' in (REPO / workflow / name).read_text()
+
+
+def test_tests_import_the_installed_hq_when_there_is_one(tmp_path):
+    where = subprocess.run([sys.executable, "-c", "import hq; print(hq.__file__)"], cwd=tmp_path,
+                           text=True, capture_output=True)
+    want = where.stdout.strip() if where.returncode == 0 else HQ
+    assert Path(hq.__file__).resolve() == Path(want).resolve()
