@@ -507,8 +507,8 @@ Work multiplayer is a first-stage requirement alongside solo personal use:
 - Each person sees their own queue via Kanban assignee filters and PR review requests; the board
   and scoreboard are shared within the instance.
 - A project names its human owners, and its config changes only through PRs they approve.
-- The work laptop runs Python 3.9.6 and hq needs 3.10 today. Either hq runs on 3.9, or it installs
-  its own Python with uv. This is `hq-py39`.
+- The work laptop runs Python 3.9.6, and hq runs on Python 3.9 and later; CI runs the tests on 3.9
+  too (`hq-py39`).
 
 Decisions 13 to 15 and the 2026-11-23 decision settled the names, projects, preferences, dual-mode
 `jflow` and the Engine/Instance split.
