@@ -15,7 +15,7 @@ def root(tmp_path):
     """A throwaway copy of the hq repo's data files."""
     for d in ("rubrics", "skills", "learnings", "overlays"):
         shutil.copytree(REPO / d, tmp_path / d)
-    for f in ("routing.yml", "TEAM.md", "DECISIONS.md"):
+    for f in ("hq.yml", "routing.yml", "TEAM.md", "DECISIONS.md"):
         shutil.copy(REPO / f, tmp_path / f)
     return tmp_path
 
@@ -385,45 +385,45 @@ def test_review_must_cross_families(root):
     assert any("both openai; review must cross model families" in e for e in errors)
 
 
-# ---- needs-john gate
+# ---- the human gate (engine default label)
 
 OWNER = "johnviklund"
 
 
 def test_gate_owner_approves():
-    r = hq.gate_action("comment", "JohnViklund", OWNER, ["needs-john", "ui"], "/approve ship it")
-    assert r["action"] == "approve" and r["remove"] == ["needs-john"] and "ship it" in r["reply"]
+    r = hq.gate_action("comment", "JohnViklund", OWNER, ["needs-human", "ui"], "/approve ship it")
+    assert r["action"] == "approve" and r["remove"] == ["needs-human"] and "ship it" in r["reply"]
 
 
 def test_gate_reject_keeps_label_and_blocks():
-    r = hq.gate_action("comment", OWNER, OWNER, ["needs-john"], "/reject too expensive")
+    r = hq.gate_action("comment", OWNER, OWNER, ["needs-human"], "/reject too expensive")
     assert r["action"] == "reject" and r["remove"] == [] and r["add"] == ["status:blocked"]
 
 
 @pytest.mark.parametrize("body", ["/approve", "/APPROVE now", "/reject no"])
 def test_gate_refuses_anyone_else(body):
-    r = hq.gate_action("comment", "hq-grok", OWNER, ["needs-john"], body)
+    r = hq.gate_action("comment", "hq-grok", OWNER, ["needs-human"], body)
     assert r["action"] == "refuse" and not r["add"] and not r["remove"]
 
 
 @pytest.mark.parametrize("body", ["looks good", "please /approve this", "/approved"])
 def test_gate_ignores_other_comments(body):
-    assert hq.gate_action("comment", OWNER, OWNER, ["needs-john"], body)["action"] == "none"
+    assert hq.gate_action("comment", OWNER, OWNER, ["needs-human"], body)["action"] == "none"
 
 
 def test_gate_restores_label_removed_by_others():
-    r = hq.gate_action("unlabeled", "hq-codex", OWNER, [], label="needs-john")
-    assert r["action"] == "restore" and r["add"] == ["needs-john"]
-    assert hq.gate_action("unlabeled", OWNER, OWNER, [], label="needs-john")["action"] == "none"
-    assert hq.gate_action("unlabeled", "github-actions[bot]", OWNER, [], label="needs-john")["action"] == "none"
+    r = hq.gate_action("unlabeled", "hq-codex", OWNER, [], label="needs-human")
+    assert r["action"] == "restore" and r["add"] == ["needs-human"]
+    assert hq.gate_action("unlabeled", OWNER, OWNER, [], label="needs-human")["action"] == "none"
+    assert hq.gate_action("unlabeled", "github-actions[bot]", OWNER, [], label="needs-human")["action"] == "none"
     assert hq.gate_action("unlabeled", "hq-codex", OWNER, [], label="ui")["action"] == "none"
 
 
 def test_gate_apply_calls_gh(monkeypatch):
     calls = []
     monkeypatch.setattr(hq, "gh", lambda *args, **kw: calls.append(args))
-    hq.apply_gate("o/r", 7, hq.gate_action("unlabeled", "x", OWNER, [], label="needs-john"))
-    assert calls[0] == ("api", "repos/o/r/issues/7/labels", "-f", "labels[]=needs-john")
+    hq.apply_gate("o/r", 7, hq.gate_action("unlabeled", "x", OWNER, [], label="needs-human"))
+    assert calls[0] == ("api", "repos/o/r/issues/7/labels", "-f", "labels[]=needs-human")
     assert calls[1][:2] == ("api", "repos/o/r/issues/7/comments")
 
 
@@ -475,9 +475,9 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
 def test_board_columns_follow_labels():
     f = hq.board_fields(["status:doing", "stage:mvp", "agent:codex"], closed=False)
     assert f == {"Status": "Doing", "Stage": "mvp", "Agent": "codex"}
-    assert hq.board_fields(["status:review", "needs-john"], False)["Status"] == "Needs John"
-    assert hq.board_fields(["needs-john", "status:blocked"], False)["Status"] == "Blocked"  # rejected
-    assert hq.board_fields(["needs-john"], closed=True)["Status"] == "Done"
+    assert hq.board_fields(["status:review", "needs-human"], False)["Status"] == "Needs Human"
+    assert hq.board_fields(["needs-human", "status:blocked"], False)["Status"] == "Blocked"  # rejected
+    assert hq.board_fields(["needs-human"], closed=True)["Status"] == "Done"
     assert hq.board_fields([], False) == {"Status": "Todo", "Stage": None, "Agent": None}
     assert hq.board_fields([], False, is_pr=True)["Status"] == "Review"
     assert hq.board_fields([], False, is_pr=True, draft=True)["Status"] == "Doing"

@@ -39,4 +39,5 @@ jobs:
           if [ -z "$GH_TOKEN" ]; then echo "PROJECT_TOKEN isn't set; skipping"; exit 0; fi
           pip install --quiet pyyaml
           HQ=cli/hq.py; [ -f "$HQ" ] || HQ=.hq/cli/hq.py
-          python3 "$HQ" board --project "$BOARD" --repo "$GITHUB_REPOSITORY" --number "$NUMBER"
+          python3 "$HQ" board --project "$BOARD" --repo "$GITHUB_REPOSITORY" --number "$NUMBER" \
+            --gate-label needs-john --gate-column "Needs John"

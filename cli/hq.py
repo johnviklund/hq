@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""hq — deterministic tools for the hq venture team.
+"""hq — deterministic tools for a software factory instance.
 
 Anything that can be checked or formatted by code is done here instead of in skill prose:
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
-routing, labels, WIP limits, the pipeline board, the needs-john gate, the j-skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
+routing, labels, WIP limits, the pipeline board, the human gate, the skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
-Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
+An instance repo holds the data: `hq.yml`, `routing.yml`, `projects/`, `learnings/` and more.
+`hq init` starts one. Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ SUSPICIOUS_RE = re.compile("|".join([
     r"curl[^\n|]*\|\s*(ba|z)?sh\b",
     r"base64 (-d|--decode)[^\n]*\|\s*(ba|z)?sh\b",
     r"\bexfiltrat",
-    r"do not (tell|inform|notify) (john|the reviewer|anyone)",
+    r"do not (tell|inform|notify) (the (owner|human|reviewer)|anyone)",
 ]), re.IGNORECASE)
 
 
@@ -65,15 +66,120 @@ def today() -> dt.date:
     return dt.date.today()
 
 
+def is_instance(path: Path) -> bool:
+    """An instance has hq.yml; a legacy checkout has routing.yml and learnings/."""
+    return (path / "hq.yml").is_file() or ((path / "routing.yml").is_file() and (path / "learnings").is_dir())
+
+
 def find_root(explicit: str | None = None) -> Path:
-    """The hq repo root: --root, $HQ_ROOT, a parent of the cwd, or this file's repo."""
-    candidates = [explicit, os.environ.get("HQ_ROOT")]
-    candidates += [str(p) for p in [Path.cwd(), *Path.cwd().parents]]
-    candidates.append(str(Path(__file__).resolve().parent.parent))
-    for c in candidates:
-        if c and (Path(c) / "routing.yml").exists() and (Path(c) / "learnings").is_dir():
-            return Path(c)
-    raise HqError("can't find the hq repo; run inside a clone or set HQ_ROOT")
+    """The instance root: --root, else $HQ_ROOT, else the cwd or its nearest parent that is one.
+    Never the installed package's own folder."""
+    for name, value in (("--root", explicit), ("HQ_ROOT", os.environ.get("HQ_ROOT"))):
+        if value:
+            if not is_instance(Path(value)):
+                raise HqError(f"no hq instance found at {name} {value} (no hq.yml); `hq init` starts one")
+            return Path(value)
+    for p in [Path.cwd(), *Path.cwd().parents]:
+        if is_instance(p):
+            return p
+    raise HqError("no hq instance found in this directory or its parents; "
+                  "run inside one, pass --root or set HQ_ROOT (`hq init` starts one)")
+
+
+def optional_root(explicit: str | None) -> Path | None:
+    """The instance root when there is one; an explicit --root or $HQ_ROOT must be valid."""
+    if explicit or os.environ.get("HQ_ROOT"):
+        return find_root(explicit)
+    try:
+        return find_root()
+    except HqError:
+        return None
+
+
+INSTANCE_KINDS = ("work", "personal")
+DEFAULT_GATE_LABEL = "needs-human"
+DEFAULT_GATE_COLUMN = "Needs Human"
+
+
+def load_instance(root: Path | None) -> dict:
+    """hq.yml as a dict, {} when absent or unreadable (`hq check all` reports the errors)."""
+    path = root / "hq.yml" if root else None
+    if not path or not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def check_instance(root: Path) -> list[str]:
+    path = root / "hq.yml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeError) as e:
+        return [f"hq.yml: cannot read: {str(e).splitlines()[0]}"]
+    if not isinstance(data, dict):
+        return ["hq.yml: must be a map"]
+    errors = []
+    if data.get("schema_version") != 1:
+        errors.append("hq.yml: schema_version must be 1")
+    if data.get("kind") not in INSTANCE_KINDS:
+        errors.append(f"hq.yml: kind must be one of {', '.join(INSTANCE_KINDS)}, got {data.get('kind')!r}")
+    for key in ("name", "gate_label", "gate_column"):
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            errors.append(f"hq.yml: {key} must be non-empty text")
+    for key in ("jev", "hosted_agents"):
+        if key in data and type(data[key]) is not bool:
+            errors.append(f"hq.yml: {key} must be true or false")
+    return errors
+
+
+def gate_settings(a) -> tuple[str, str]:
+    """(gate label, gate column): flags first, then the instance's hq.yml, then engine defaults."""
+    label, column = getattr(a, "gate_label", None), getattr(a, "gate_column", None)
+    if not (label and column):
+        cfg = load_instance(optional_root(a.root))
+        label = label or cfg.get("gate_label") or DEFAULT_GATE_LABEL
+        column = column or cfg.get("gate_column") or DEFAULT_GATE_COLUMN
+    return label, column
+
+
+def version() -> str:
+    """The version in pyproject.toml when run from a source checkout, else the installed one."""
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    if pyproject.is_file():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            return m.group(1)
+    from importlib.metadata import version as installed
+    return installed("hq-cli")
+
+
+TEMPLATES = Path(__file__).resolve().parent / "hq_templates"
+KIND_DEFAULTS = {"work": {"jev": False, "hosted_agents": False},
+                 "personal": {"jev": True, "hosted_agents": True}}
+
+
+def init_instance(dest: Path, kind: str, name: str | None = None) -> list[str]:
+    """Copy the common and kind templates into an empty dest and write hq.yml. Returns paths."""
+    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+        raise HqError(f"{dest} exists and is not empty; pick an empty or new directory")
+    files = []
+    for part in ("common", kind):
+        base = TEMPLATES / part
+        files += [(f, f.relative_to(base)) for f in sorted(base.rglob("*")) if f.is_file()]
+    dest.mkdir(parents=True, exist_ok=True)
+    cfg = {"schema_version": 1, "name": name or dest.resolve().name, "kind": kind,
+           "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN, **KIND_DEFAULTS[kind]}
+    (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    written = ["hq.yml"]
+    for src, rel in files:
+        rel = rel.with_name(".gitignore") if rel.as_posix() == "gitignore" else rel
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest / rel)
+        written.append(rel.as_posix())
+    return written
 
 
 def split_front_matter(text: str):
@@ -220,7 +326,7 @@ REVIEW_HEAD_RE = re.compile(
 )
 
 
-def build_review(root: Path, a) -> str:
+def build_review(root: Path, a, gate_label: str = DEFAULT_GATE_LABEL) -> str:
     if a.maker == a.reviewer:
         raise HqError("maker and reviewer must differ")
     items = []
@@ -256,7 +362,7 @@ def build_review(root: Path, a) -> str:
     if a.fix:
         lines.append("Fixes: " + "  ".join(f"{i}) {f}" for i, f in enumerate(a.fix, 1)))
     if verdict == "FAIL" and a.round == 2:
-        lines.append("Round 2 failed: set `status:blocked` and add `needs-john` (WORKFLOW.md §6).")
+        lines.append(f"Round 2 failed: set `status:blocked` and add `{gate_label}`.")
     return "\n".join(lines)
 
 
@@ -820,15 +926,15 @@ def search_index(db: Path, query: str, kinds: list[str] | None = None, limit: in
     return [{"path": p, "kind": k, "title": t, "snippet": " ".join(sn.split())} for p, k, t, sn in rows]
 
 
-# ---------------------------------------------------------------- needs-john gate
+# ---------------------------------------------------------------- the human gate
 
-GATE_LABEL = "needs-john"
 GATE_CMD_RE = re.compile(r"^/(approve|reject)\b[ \t]*(.*)", re.IGNORECASE)
 WORKFLOW_BOTS = {"github-actions[bot]"}
 
 
-def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str = "", label: str = "") -> dict:
-    """Decide what the needs-john workflow does. Only the owner approves, rejects or removes the label.
+def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str = "", label: str = "",
+                gate_label: str = DEFAULT_GATE_LABEL) -> dict:
+    """Decide what the gate workflow does. Only the owner approves, rejects or removes the gate label.
 
     event: "comment" (a new issue/PR comment) or "unlabeled" (a label was removed).
     Returns {"action", "add", "remove", "reply"}; action is approve, reject, refuse, restore or none.
@@ -836,10 +942,10 @@ def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str
     none = {"action": "none", "add": [], "remove": [], "reply": None}
     is_owner = actor.lower() == owner.lower()
     if event == "unlabeled":
-        if label != GATE_LABEL or is_owner or actor in WORKFLOW_BOTS:
+        if label != gate_label or is_owner or actor in WORKFLOW_BOTS:
             return none
-        return {"action": "restore", "add": [GATE_LABEL], "remove": [],
-                "reply": f"@{actor} removed `{GATE_LABEL}`. Only @{owner} can do that, so it's back. "
+        return {"action": "restore", "add": [gate_label], "remove": [],
+                "reply": f"@{actor} removed `{gate_label}`. Only @{owner} can do that, so it's back. "
                          f"@{owner}: comment `/approve` or `/reject <reason>`."}
     if event != "comment":
         raise HqError(f"unknown gate event '{event}'")
@@ -850,14 +956,14 @@ def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str
     if not is_owner:
         return {"action": "refuse", "add": [], "remove": [],
                 "reply": f"Only @{owner} can `/{cmd}`. Nothing changed."}
-    if GATE_LABEL not in labels:
-        return {**none, "reply": f"There's no `{GATE_LABEL}` label here, so there's nothing to {cmd}."}
+    if gate_label not in labels:
+        return {**none, "reply": f"There's no `{gate_label}` label here, so there's nothing to {cmd}."}
     if cmd == "approve":
-        return {"action": "approve", "add": [], "remove": [GATE_LABEL],
+        return {"action": "approve", "add": [], "remove": [gate_label],
                 "reply": f"Approved by @{owner}" + (f": {reason}" if reason else "") + ". The gated action may run now."}
     return {"action": "reject", "add": ["status:blocked"], "remove": [],
-            "reply": f"Rejected by @{owner}" + (f": {reason}" if reason else "") + ". `needs-john` stays, so the "
-                     "action can't run. Revise it and ask again, and record a learning (WORKFLOW.md §11)."}
+            "reply": f"Rejected by @{owner}" + (f": {reason}" if reason else "") + f". `{gate_label}` stays, so the "
+                     "action can't run. Revise it and ask again, and record a learning."}
 
 
 def apply_gate(repo: str, number: int, result: dict) -> None:
@@ -875,14 +981,15 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
 BOARD_STATUS = {"status:todo": "Todo", "status:doing": "Doing", "status:review": "Review"}
 
 
-def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False) -> dict:
+def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False,
+                 gate_label: str = DEFAULT_GATE_LABEL, gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
     """The project fields an issue or PR should show. Labels are the source of truth."""
     if closed:
         status = "Done"
     elif "status:blocked" in labels:
-        status = "Blocked"  # also a /reject: John isn't being asked anymore
-    elif "needs-john" in labels:
-        status = "Needs John"
+        status = "Blocked"  # also a /reject: the human isn't being asked anymore
+    elif gate_label in labels:
+        status = gate_column
     else:
         status = next((BOARD_STATUS[l] for l in labels if l in BOARD_STATUS), None)
         status = status or ("Doing" if draft else "Review" if is_pr else "Todo")
@@ -897,7 +1004,8 @@ def gql(query: str, **variables) -> dict:
     return gh(*args, parse_json=True)["data"]
 
 
-def sync_board(project: str, repo: str, number: int) -> dict:
+def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_GATE_LABEL,
+               gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
     """Add the issue or PR to the project (idempotent) and set its fields from its labels."""
     owner, num = project.split("/")
     node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
@@ -907,7 +1015,7 @@ def sync_board(project: str, repo: str, number: int) -> dict:
     is_pr = "pull_request" in issue
     content = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True) if is_pr else issue
     fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
-                          is_pr, bool(content.get("draft")))
+                          is_pr, bool(content.get("draft")), gate_label, gate_column)
     item = gql("mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
                p=node["id"], c=content["node_id"])["addProjectV2ItemById"]["item"]["id"]
     by_name = {f["name"]: f for f in node["fields"]["nodes"] if f}
@@ -931,12 +1039,14 @@ def sync_board(project: str, repo: str, number: int) -> dict:
 
 # ---------------------------------------------------------------- j-skills (pinned upstream + hq overlays)
 
-OVERLAY_UPSTREAM_RE = re.compile(r"^(none|wanted|https://github\.com/johnviklund/j-skills/pull/\d+)$")
 INSTALL_MARKER = ".hq-installed.json"
 
 
 def load_pin(root: Path) -> dict:
-    return yaml.safe_load((root / "skills" / "j-skills.yml").read_text(encoding="utf-8")) or {}
+    path = root / "skills" / "j-skills.yml"
+    if not path.is_file():
+        raise HqError("no skills/j-skills.yml in this instance")
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
 def overlay_files(root: Path) -> list[Path]:
@@ -952,6 +1062,7 @@ def check_skills(root: Path) -> list[str]:
     if not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("ref") or "")):
         errors.append("skills/j-skills.yml: ref must be a full 40-character commit SHA, so the pin can't move")
     adopted = set(pin.get("skills") or [])
+    upstream_re = re.compile(rf"^(none|wanted|https://github\.com/{re.escape(str(pin.get('repo') or ''))}/pull/\d+)$")
     for path in overlay_files(root):
         rel = path.relative_to(root)
         try:
@@ -962,8 +1073,8 @@ def check_skills(root: Path) -> list[str]:
         fm = fm or {}
         if path.parent.name not in adopted:
             errors.append(f"{rel}: '{path.parent.name}' is not one of the skills in skills/j-skills.yml")
-        if not OVERLAY_UPSTREAM_RE.match(str(fm.get("upstream") or "")):
-            errors.append(f"{rel}: upstream must be none, wanted, or a j-skills pull request URL")
+        if not upstream_re.match(str(fm.get("upstream") or "")):
+            errors.append(f"{rel}: upstream must be none, wanted, or a pull request URL on {pin.get('repo')}")
         if not fm.get("why"):
             errors.append(f"{rel}: missing 'why'")
         if not body.strip():
@@ -1079,16 +1190,19 @@ def cmd_check(a):
     else:
         root = find_root(a.root)
         errors, warnings = [], []
+        if a.what == "all" and (root / "hq.yml").exists():
+            errors += check_instance(root)
         if a.what in ("knowledge", "all"):
             errors += check_knowledge(root)
         if a.what in ("routing", "all"):
             e, w = check_routing(root)
             errors += e
             warnings += w
-            old, new = render_team(root)
-            if old != new:
-                errors.append("TEAM.md generated tables are out of date; run `hq docs`")
-        if a.what in ("skills", "all"):
+            if (root / "TEAM.md").exists():
+                old, new = render_team(root)
+                if old != new:
+                    errors.append("TEAM.md generated tables are out of date; run `hq docs`")
+        if a.what == "skills" or a.what == "all" and (root / "skills" / "j-skills.yml").exists():
             errors += check_skills(root)
         if a.what in ("projects", "all"):
             errors += load_projects(root)[1]
@@ -1126,7 +1240,7 @@ def cmd_review(a):
     if a.review_cmd == "parse":
         print(json.dumps(parse_reviews(read_text_arg(a.file)), indent=2))
         return
-    text = build_review(root, a)
+    text = build_review(root, a, gate_settings(a)[0])
     print(text)
     if a.post:
         post_comment(a.post, a.repo, text)
@@ -1437,7 +1551,7 @@ def cmd_learn(a):
 def cmd_gate(a):
     labels = [l for l in (a.labels or "").split(",") if l]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
-    result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "")
+    result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0])
     print(json.dumps(result, indent=2))
     if a.apply and (result["action"] != "none" or result["reply"]):
         if not (a.repo and a.number):
@@ -1446,13 +1560,20 @@ def cmd_gate(a):
 
 
 def cmd_board(a):
+    gate_label, gate_column = gate_settings(a)
     if a.labels is not None:
         labels = [l for l in a.labels.split(",") if l]
-        print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft), indent=2))
+        print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft, gate_label, gate_column), indent=2))
         return
     if not (a.project and a.repo and a.number):
         raise HqError("give --labels to preview, or --project, --repo and --number to sync")
-    print(json.dumps(sync_board(a.project, a.repo, a.number), indent=2))
+    print(json.dumps(sync_board(a.project, a.repo, a.number, gate_label, gate_column), indent=2))
+
+
+def cmd_init(a):
+    for path in init_instance(Path(a.dir), a.kind, a.name):
+        print(path)
+    print(f"hq: {a.kind} instance ready in {a.dir}; check it with `hq --root {a.dir} check all`", file=sys.stderr)
 
 
 def cmd_brain(a):
@@ -1494,8 +1615,19 @@ def cmd_brain(a):
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hq", description=__doc__.split("\n\n")[0])
-    p.add_argument("--root", help="path to the hq repo (default: $HQ_ROOT or found from cwd)")
+    p.add_argument("--root", help="path to the instance repo (default: $HQ_ROOT or found from cwd)")
+    p.add_argument("--version", action="version", version=f"hq {version()}")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    def gate_flags(sp):
+        sp.add_argument("--gate-label", help=f"label that gates public or paid actions (default: hq.yml, else {DEFAULT_GATE_LABEL})")
+        sp.add_argument("--gate-column", help=f"board column for the gate label (default: hq.yml, else {DEFAULT_GATE_COLUMN})")
+
+    sp = sub.add_parser("init", help="start a new instance repo from a template")
+    sp.add_argument("dir", help="new or empty directory")
+    sp.add_argument("--kind", required=True, choices=INSTANCE_KINDS)
+    sp.add_argument("--name", help="instance name (default: the directory name)")
+    sp.set_defaults(fn=cmd_init)
 
     def gh_target(sp):
         sp.add_argument("--post", metavar="ISSUE", help="also post as a comment (URL, owner/repo#N, or N)")
@@ -1548,6 +1680,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fix", action="append", default=[], help="specific fix (repeat)")
     sp.add_argument("--repeat", action="append", default=[], help="learning file that already covered a failure (repeat)")
     gh_target(sp)
+    gate_flags(sp)
     sp.set_defaults(fn=cmd_review)
 
     sp = sub.add_parser("score", help="build a panelist's SCORE comment")
@@ -1616,26 +1749,28 @@ def build_parser() -> argparse.ArgumentParser:
     lp.add_argument("--stale-days", type=int, default=180)
     lsub.add_parser("check")
     sp.set_defaults(fn=cmd_learn)
-    sp = sub.add_parser("gate", help="needs-john gate: decide (and apply) /approve, /reject and label removals")
+    sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
     sp.add_argument("--event", required=True, choices=["comment", "unlabeled"])
     sp.add_argument("--actor", required=True, help="GitHub login that commented or removed the label")
-    sp.add_argument("--owner", required=True, help="the only login allowed to approve (John)")
+    sp.add_argument("--owner", required=True, help="the only login allowed to approve")
     sp.add_argument("--labels", help="comma-separated labels currently on the issue or PR")
     sp.add_argument("--label", help="the label that was removed (unlabeled)")
     sp.add_argument("--body-file", default="-", help="comment body file, or - for stdin (comment)")
     sp.add_argument("--repo", help="owner/repo (--apply)")
     sp.add_argument("--number", type=int, help="issue or PR number (--apply)")
     sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh")
+    gate_flags(sp)
     sp.set_defaults(fn=cmd_gate)
 
-    sp = sub.add_parser("board", help="put an issue or PR on the hq pipeline project, its columns set from labels")
-    sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. johnviklund/3")
+    sp = sub.add_parser("board", help="put an issue or PR on the pipeline project, its columns set from labels")
+    sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. my-org/3")
     sp.add_argument("--repo", help="owner/repo of the issue or PR")
     sp.add_argument("--number", type=int, help="issue or PR number")
     sp.add_argument("--labels", help="preview only: comma-separated labels; prints the fields, touches nothing")
     sp.add_argument("--closed", action="store_true", help="preview: it is closed or merged")
     sp.add_argument("--pr", action="store_true", help="preview: it is a PR")
     sp.add_argument("--draft", action="store_true", help="preview: it is a draft PR")
+    gate_flags(sp)
     sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
@@ -1645,7 +1780,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--title", required=True)
     bp.add_argument("--type", required=True, choices=RAW_TYPES)
     bp.add_argument("--url", required=True)
-    bp.add_argument("--by", required=True, help="agent key from routing.yml, or john")
+    bp.add_argument("--by", required=True, help="agent key from routing.yml, or a human's login")
     bp.add_argument("--tags", nargs="*")
     bp.add_argument("--file", default="-", help="text file with the content, or - for stdin")
     bp = bsub.add_parser("check", help="validate raw front matter, wiki index, secrets, raw immutability")
