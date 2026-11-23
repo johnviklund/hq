@@ -36,7 +36,7 @@ def test_version_matches_pyproject():
 
 
 @pytest.mark.parametrize("kind, cfg, agents, rubrics", [
-    ("work", {"kind": "work", "jev": False, "hosted_agents": False}, {"copilot-anthropic", "copilot-google"}, False),
+    ("work", {"kind": "work", "jev": False, "hosted_agents": False}, {"copilot-anthropic", "copilot-openai", "copilot-google"}, False),
     ("personal", {"kind": "personal", "jev": True, "hosted_agents": True}, {"claude", "codex", "antigravity"}, True),
 ])
 def test_init_kinds(tmp_path, kind, cfg, agents, rubrics):
