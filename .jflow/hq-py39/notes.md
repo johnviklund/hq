@@ -34,3 +34,5 @@
   3.9 interpreter; the new CI steps are their standing test.
 
 Yes: done · "yes" · 2026-11-23
+
+jflow: 7 sessions · 2 fix rounds · 5 rows · 0 accepted · check 2 defects · net code +0 · tests +29 · docs +0
