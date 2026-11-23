@@ -45,3 +45,8 @@ Serves: A team instance at work
 
 ## Human checks
 - Review the `work` and `personal` starter files produced by `hq init` and confirm they are clean for open-source release with zero personal or employer details.
+
+## Accepted
+- Defect 1 · a work brain index built before the upgrade with inherited `HQ_CODE_DIRS` keeps returning personal code on search until `--reindex` · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
+- Defect 2 · `brain` commands swallow an invalid explicit `--root`, so `brain add` writes into `$HQ_BRAIN` · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
+- Defect 3 · `routing.yml` with `task_types: {}` now fails `check all` and `route --list` where it passed before · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
