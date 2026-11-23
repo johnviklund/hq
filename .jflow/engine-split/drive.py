@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -195,18 +196,28 @@ class Proof:
         assert json.loads(results[2])["type"] == "ui", results[2]
         return "All four commands exit 0. Both personal projects appear and route ui returns ui JSON."
 
-    def business(self):
+    def business(self, use_workflow_flags=False):
         fetched = self.outside / ".hq"
-        (fetched / "cli").mkdir(parents=True)
+        (fetched / "cli").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(self.source / "cli/hq.py", fetched / "cli/hq.py")
         shutil.copyfile(self.source / "pyproject.toml", fetched / "pyproject.toml")
         call = (self.python, ".hq/cli/hq.py")
+        flags = {"needs-john": [], "board": []}
+        if use_workflow_flags:
+            workflows = self.source / "templates/business-repo/.github/workflows"
+            for name in flags:
+                line = next(line for line in (workflows / f"{name}.yml").read_text().splitlines()
+                            if line.lstrip().startswith("--gate-label"))
+                flags[name] = shlex.split(line)
         gate = run(*call, "gate", "--event", "unlabeled", "--actor", "member", "--owner", "owner",
-                   "--label", "needs-john", cwd=self.outside)
-        board = run(*call, "board", "--labels", "needs-john", cwd=self.outside)
+                   "--label", "needs-john", *flags["needs-john"], cwd=self.outside)
+        board = run(*call, "board", "--labels", "needs-john", *flags["board"], cwd=self.outside)
         print(f"gate action {json.loads(gate.stdout)['action']}, board status {json.loads(board.stdout)['Status']}")
 
-    def jev(self):
+    def business_flags(self):
+        self.business(use_workflow_flags=True)
+
+    def jev(self, omit_setting=False):
         script = '''
 import json
 import os
@@ -221,17 +232,35 @@ def stop_before_network(request, **kwargs):
 with patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture"}), patch.object(hq, "urlopen", stop_before_network):
     raise SystemExit(hq.main(["--root", sys.argv[1], "route", "--suggest", "--title", "Demo work item"]))
 '''
-        result = run(self.python, "-c", script, self.init("work"), input="Fixture body\n", cwd=self.outside, expected=None)
-        print(result.stderr.strip())
+        work = self.init("work")
+        config = work / "hq.yml"
+        original = config.read_text()
+        if omit_setting:
+            config.write_text(original.replace("jev: false\n", ""))
+        try:
+            check = self.hq("--root", work, "check", "all")
+            result = run(self.python, "-c", script, work, input="Fixture body\n", cwd=self.outside, expected=None)
+            print(f"{check.stdout.strip()}. {result.stderr.strip()}")
+        finally:
+            config.write_text(original)
+
+    def jev_default(self):
+        self.jev(omit_setting=True)
 
     def review_parse(self):
         comment = "REVIEW round:1 rubric:none maker:a reviewer:b verdict:PASS\n"
-        result = self.hq("review", "parse", input=comment, expected=None)
-        print(f"exit {result.returncode}. {result.stderr.strip().split(';')[0]}")
+        result = self.hq("review", "parse", input=comment)
+        print(f"exit {result.returncode}. Review verdict: {json.loads(result.stdout)[0]['verdict']}")
 
     def name(self):
         instance = self.directory / "blank-name"
-        self.hq("init", instance, "--kind", "work", "--name", " ")
+        result = self.hq("init", instance, "--kind", "work", "--name", " ", expected=1)
+        assert not instance.exists()
+        print(f"init exit {result.returncode}. {result.stderr.strip()}. Directory untouched.")
+
+    def blank_dir(self):
+        instance = self.directory / " "
+        self.hq("init", instance, "--kind", "work")
         result = self.hq("--root", instance, "check", "all", expected=1)
         print(f"init exits 0, check exits 1. {result.stdout.strip()}")
 
@@ -241,28 +270,53 @@ with patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture"}), patch.object(hq, "
         original = config.read_text()
         config.write_text(original.replace("schema_version: 1", "schema_version: true", 1))
         try:
-            result = self.hq("--root", instance, "check", "all")
+            result = self.hq("--root", instance, "check", "all", expected=1)
         finally:
             config.write_text(original)
-        print(f"schema_version: true exits 0. {result.stdout.strip()}")
+        print(f"schema_version: true exits {result.returncode}. {result.stdout.strip()}")
 
     def routing(self):
         instance = self.init("work")
-        (instance / "routing.yml").unlink()
-        result = self.hq("--root", instance, "check", "all", expected=1)
-        print(result.stderr.splitlines()[0], result.stderr.splitlines()[-1].split(":")[0], "reading routing.yml")
+        routing = instance / "routing.yml"
+        original = routing.read_bytes()
+        routing.unlink()
+        try:
+            result = self.hq("--root", instance, "check", "all", expected=1)
+        finally:
+            routing.write_bytes(original)
+        print(result.stdout.strip() or result.stderr.splitlines()[-1])
 
-    def brain(self):
+    def empty_routing(self):
+        instance = self.init("work")
+        routing = instance / "routing.yml"
+        original = routing.read_bytes()
+        routing.write_text("")
+        try:
+            result = self.hq("--root", instance, "check", "all", expected=1)
+        finally:
+            routing.write_bytes(original)
+        print(result.stdout.strip() or result.stderr.strip().splitlines()[-1])
+
+    def brain(self, inherit_brain=False):
         work = self.init("work")
         (work / "DECISIONS.md").write_text("# Synthetic work decision\n")
         personal_brain = self.directory / "hq-brain"
-        (personal_brain / "raw").mkdir(parents=True)
+        (personal_brain / "raw").mkdir(parents=True, exist_ok=True)
         env = {**ENV, "HQ_BRAIN": "", "HQ_CODE_DIRS": ""}
+        if not inherit_brain:
+            result = self.hq("--root", work, "brain", "index", env=env, expected=1)
+            assert not (personal_brain / ".hq/brain.db").exists()
+            print(result.stderr.strip())
+            return
+        env["HQ_BRAIN"] = str(personal_brain)
         self.hq("--root", work, "brain", "index", env=env)
         with sqlite3.connect(personal_brain / ".hq/brain.db") as index:
             entry = index.execute("SELECT body FROM docs WHERE path = 'work/DECISIONS.md'").fetchone()
         assert entry == ("# Synthetic work decision\n",), entry
         print("Work DECISIONS.md indexed in the sibling hq-brain database.")
+
+    def brain_env(self):
+        self.brain(inherit_brain=True)
 
 
 if __name__ == "__main__":
@@ -276,7 +330,8 @@ if __name__ == "__main__":
                 try:
                     if check.isdecimal():
                         print(f"{check}: {getattr(proof, f'row_{check}')()}", flush=True)
-                    elif check in {"business", "jev", "review_parse", "name", "schema", "routing", "brain"}:
+                    elif check in {"business", "business_flags", "jev", "jev_default", "review_parse", "name",
+                                   "blank_dir", "schema", "routing", "empty_routing", "brain", "brain_env"}:
                         getattr(proof, check)()
                     else:
                         raise SystemExit(f"Unknown check: {check}")
