@@ -15,3 +15,10 @@
 
 ## Open
 - Installing the wheel from a path that contains a personal name writes that path into pip's `direct_url.json` in the venv. That is the installer's record, not package content; install from a neutral path when scanning for row 2.
+
+## Fix after check-1
+- Defect 1: the fix is in the workflows, not the engine. Business repos get `needs-john.yml` and `board.yml` from `templates/business-repo`, which now pass `--gate-label needs-john --gate-column "Needs John"` like this repo's own. An engine fallback to `needs-john` would undo goal 4. No business repo on GitHub carries these workflows yet (checked `gh api` on the four project repos: none have `.github/workflows`), so there are no deployed copies to update. The driver's `business` check calls `hq` with no flags, which is the old workflow's call; with the flags the new workflows pass, it maps to Needs John.
+- Defect 2: `route --suggest` refuses when `hq.yml` has `jev: false`, before any request.
+- Defect 3: a work instance never falls back to `../hq-brain`; it needs `--brain` or `$HQ_BRAIN`.
+- Defects 4, 6, 7: `schema_version` must be the integer 1; `--name` is stripped and a blank one is refused before anything is written; a missing `routing.yml` is a check error, not a traceback.
+- Defect 5: `review parse` no longer looks for an instance.

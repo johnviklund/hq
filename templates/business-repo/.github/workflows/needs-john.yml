@@ -53,4 +53,5 @@ jobs:
           printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
           python3 "$HQ" gate --event "$EVENT" --actor "$ACTOR" --owner "$OWNER" \
             --labels "$ISSUE_LABELS,$PR_LABELS" --label "$LABEL" --body-file "$RUNNER_TEMP/body.md" \
-            --repo "$GITHUB_REPOSITORY" --number "$NUMBER" --apply
+            --repo "$GITHUB_REPOSITORY" --number "$NUMBER" --apply \
+            --gate-label needs-john --gate-column "Needs John"
