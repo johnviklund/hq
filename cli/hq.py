@@ -165,9 +165,9 @@ def init_instance(dest: Path, kind: str, name: str | None = None) -> list[str]:
     """Copy the common and kind templates into an empty dest and write hq.yml. Returns paths."""
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise HqError(f"{dest} exists and is not empty; pick an empty or new directory")
-    name = dest.resolve().name if name is None else name.strip()
+    name = (dest.resolve().name if name is None else name).strip()
     if not name:
-        raise HqError("--name can't be blank")
+        raise HqError("the instance name can't be blank; pass --name")
     files = []
     for part in ("common", kind):
         base = TEMPLATES / part
@@ -574,7 +574,13 @@ def load_routing(root: Path) -> dict:
     path = root / "routing.yml"
     if not path.is_file():
         raise HqError("routing.yml: missing; every instance needs one")
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        routing = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeError) as e:
+        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}")
+    if not isinstance(routing, dict):
+        raise HqError("routing.yml: must be a map with agents and task_types")
+    return routing
 
 
 def check_routing(root: Path) -> tuple[list[str], list[str]]:
@@ -800,14 +806,16 @@ TEXT_EXT = {".md", ".txt", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", 
 
 def find_brain(explicit: str | None, root: Path | None = None) -> Path:
     work = bool(root) and load_instance(root).get("kind") == "work"
-    candidates = [explicit, os.environ.get("HQ_BRAIN")]
-    if root and not work:  # a work instance never borrows a sibling brain
-        candidates.append(str(root.parent / "hq-brain"))
+    candidates = [explicit]
+    if not work:  # a work instance takes only --brain, never a shell's $HQ_BRAIN or a sibling brain
+        candidates.append(os.environ.get("HQ_BRAIN"))
+        if root:
+            candidates.append(str(root.parent / "hq-brain"))
     for c in candidates:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
     raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN"
-                  + (" (a work instance needs its own brain, never ../hq-brain)" if work else ""))
+                  + (" (a work instance needs --brain; it ignores $HQ_BRAIN and ../hq-brain)" if work else ""))
 
 
 def brain_pages(brain: Path, sub: str) -> list[Path]:
@@ -1157,8 +1165,8 @@ def cmd_projects(a):
 def cmd_route(a):
     root = find_root(a.root)
     if a.suggest:
-        if load_instance(root).get("jev") is False:
-            raise HqError("Jev is off for this instance (hq.yml jev: false); pick the type yourself (`hq route --list`)")
+        if (root / "hq.yml").is_file() and load_instance(root).get("jev") is not True:
+            raise HqError("Jev is off for this instance (hq.yml has no jev: true); pick the type yourself (`hq route --list`)")
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
         print(json.dumps(result, indent=2))
@@ -1786,7 +1794,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
-    sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN, or ../hq-brain outside work instances)")
+    sp.add_argument("--brain", help="path to the hq-brain checkout (default outside work instances: $HQ_BRAIN or ../hq-brain; a work instance needs it)")
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
     bp = bsub.add_parser("add", help="save a raw source (transcript, paper, post) with front matter")
     bp.add_argument("--title", required=True)
