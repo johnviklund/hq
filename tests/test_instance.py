@@ -106,3 +106,46 @@ def test_packaged_files_are_clean():
     hits = [f"{f}: {m}" for f in files for m in PERSONAL_TERMS.findall(f.name + f.read_text())]
     hits += [f"{f}: secret" for f in files if hq.SECRET_RE.search(f.read_text())]
     assert not hits
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda d: (d / "hq.yml").write_text((d / "hq.yml").read_text().replace("schema_version: 1", "schema_version: true")),
+     "hq.yml: schema_version must be 1"),
+    (lambda d: (d / "routing.yml").unlink(), "routing.yml: missing"),
+])
+def test_check_all_reports_broken_instance(tmp_path, change, message):
+    dest = init(tmp_path, "work")
+    change(dest)
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 1 and message in result.stdout and "Traceback" not in result.stderr
+
+
+def test_init_rejects_blank_name(tmp_path):
+    result = run("init", str(tmp_path / "x"), "--kind", "work", "--name", " ")
+    assert result.returncode == 1 and "blank" in result.stderr and not (tmp_path / "x").exists()
+
+
+def test_work_instance_keeps_jev_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture")
+    monkeypatch.setattr(hq, "urlopen", lambda *a, **k: pytest.fail("work data sent to Jev"))
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("body"))
+    assert hq.main(["--root", str(init(tmp_path, "work")), "route", "--suggest", "--title", "t"]) == 1
+
+
+def test_work_instance_never_uses_sibling_brain(tmp_path):
+    (tmp_path / "hq-brain" / "raw").mkdir(parents=True)
+    with pytest.raises(hq.HqError, match="work instance needs its own brain"):
+        hq.find_brain(None, init(tmp_path, "work"))
+    assert hq.find_brain(None, init(tmp_path, "personal")) == (tmp_path / "hq-brain").resolve()
+
+
+def test_review_parse_needs_no_instance(tmp_path):
+    result = subprocess.run([sys.executable, str(HQ), "review", "parse"], cwd=tmp_path, capture_output=True, text=True,
+                            input="REVIEW round:1 rubric:none maker:a reviewer:b verdict:PASS\n")
+    assert result.returncode == 0 and json.loads(result.stdout)[0]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("workflow", [".github/workflows", "templates/business-repo/.github/workflows"])
+def test_gate_workflows_pass_this_repos_gate(workflow):
+    for name in ("needs-john.yml", "board.yml"):
+        assert '--gate-label needs-john --gate-column "Needs John"' in (REPO / workflow / name).read_text()

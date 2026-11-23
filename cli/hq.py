@@ -122,7 +122,7 @@ def check_instance(root: Path) -> list[str]:
     if not isinstance(data, dict):
         return ["hq.yml: must be a map"]
     errors = []
-    if data.get("schema_version") != 1:
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         errors.append("hq.yml: schema_version must be 1")
     if data.get("kind") not in INSTANCE_KINDS:
         errors.append(f"hq.yml: kind must be one of {', '.join(INSTANCE_KINDS)}, got {data.get('kind')!r}")
@@ -165,12 +165,15 @@ def init_instance(dest: Path, kind: str, name: str | None = None) -> list[str]:
     """Copy the common and kind templates into an empty dest and write hq.yml. Returns paths."""
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise HqError(f"{dest} exists and is not empty; pick an empty or new directory")
+    name = dest.resolve().name if name is None else name.strip()
+    if not name:
+        raise HqError("--name can't be blank")
     files = []
     for part in ("common", kind):
         base = TEMPLATES / part
         files += [(f, f.relative_to(base)) for f in sorted(base.rglob("*")) if f.is_file()]
     dest.mkdir(parents=True, exist_ok=True)
-    cfg = {"schema_version": 1, "name": name or dest.resolve().name, "kind": kind,
+    cfg = {"schema_version": 1, "name": name, "kind": kind,
            "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN, **KIND_DEFAULTS[kind]}
     (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     written = ["hq.yml"]
@@ -568,13 +571,19 @@ def load_projects(root: Path) -> tuple[list[dict], list[str]]:
 
 
 def load_routing(root: Path) -> dict:
-    return yaml.safe_load((root / "routing.yml").read_text(encoding="utf-8"))
+    path = root / "routing.yml"
+    if not path.is_file():
+        raise HqError("routing.yml: missing; every instance needs one")
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def check_routing(root: Path) -> tuple[list[str], list[str]]:
     """Returns (errors, warnings)."""
     errors, warnings = [], []
-    routing = load_routing(root)
+    try:
+        routing = load_routing(root)
+    except HqError as e:
+        return [str(e)], []
     agents = routing.get("agents") or {}
     policy = routing.get("model_policy") or {}
     deny = [d.lower() for d in policy.get("deny") or []]
@@ -790,13 +799,15 @@ TEXT_EXT = {".md", ".txt", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", 
 
 
 def find_brain(explicit: str | None, root: Path | None = None) -> Path:
+    work = bool(root) and load_instance(root).get("kind") == "work"
     candidates = [explicit, os.environ.get("HQ_BRAIN")]
-    if root:
+    if root and not work:  # a work instance never borrows a sibling brain
         candidates.append(str(root.parent / "hq-brain"))
     for c in candidates:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
-    raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
+    raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN"
+                  + (" (a work instance needs its own brain, never ../hq-brain)" if work else ""))
 
 
 def brain_pages(brain: Path, sub: str) -> list[Path]:
@@ -1146,6 +1157,8 @@ def cmd_projects(a):
 def cmd_route(a):
     root = find_root(a.root)
     if a.suggest:
+        if load_instance(root).get("jev") is False:
+            raise HqError("Jev is off for this instance (hq.yml jev: false); pick the type yourself (`hq route --list`)")
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
         print(json.dumps(result, indent=2))
@@ -1198,7 +1211,7 @@ def cmd_check(a):
             e, w = check_routing(root)
             errors += e
             warnings += w
-            if (root / "TEAM.md").exists():
+            if (root / "TEAM.md").exists() and (root / "routing.yml").is_file():
                 old, new = render_team(root)
                 if old != new:
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
@@ -1236,11 +1249,10 @@ def cmd_skills(a):
 
 
 def cmd_review(a):
-    root = find_root(a.root)
     if a.review_cmd == "parse":
         print(json.dumps(parse_reviews(read_text_arg(a.file)), indent=2))
         return
-    text = build_review(root, a, gate_settings(a)[0])
+    text = build_review(find_root(a.root), a, gate_settings(a)[0])
     print(text)
     if a.post:
         post_comment(a.post, a.repo, text)
@@ -1774,7 +1786,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
-    sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN or ../hq-brain)")
+    sp.add_argument("--brain", help="path to the hq-brain checkout (default: $HQ_BRAIN, or ../hq-brain outside work instances)")
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
     bp = bsub.add_parser("add", help="save a raw source (transcript, paper, post) with front matter")
     bp.add_argument("--title", required=True)
