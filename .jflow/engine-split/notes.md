@@ -22,3 +22,9 @@
 - Defect 3: a work instance never falls back to `../hq-brain`; it needs `--brain` or `$HQ_BRAIN`.
 - Defects 4, 6, 7: `schema_version` must be the integer 1; `--name` is stripped and a blank one is refused before anything is written; a missing `routing.yml` is a check error, not a traceback.
 - Defect 5: `review parse` no longer looks for an instance.
+
+## Fix after check-2
+- Defect 1: a work instance takes a brain only from `--brain`; it ignores `$HQ_BRAIN` as well as `../hq-brain`, since a shell's variable is as likely to point at a personal brain as a sibling folder is. Personal and legacy instances keep both defaults.
+- Defect 2: Jev is off unless `hq.yml` says `jev: true`. A legacy checkout with no `hq.yml` keeps working as before.
+- Defect 3: `routing.yml` that is empty, not a map, or not valid YAML is a check error, not a traceback.
+- Defect 4: the instance name is stripped whether it comes from `--name` or the directory, and a blank one is refused before anything is written.

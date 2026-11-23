@@ -112,6 +112,7 @@ def test_packaged_files_are_clean():
     (lambda d: (d / "hq.yml").write_text((d / "hq.yml").read_text().replace("schema_version: 1", "schema_version: true")),
      "hq.yml: schema_version must be 1"),
     (lambda d: (d / "routing.yml").unlink(), "routing.yml: missing"),
+    (lambda d: (d / "routing.yml").write_text(""), "routing.yml: must be a map"),
 ])
 def test_check_all_reports_broken_instance(tmp_path, change, message):
     dest = init(tmp_path, "work")
@@ -120,21 +121,26 @@ def test_check_all_reports_broken_instance(tmp_path, change, message):
     assert result.returncode == 1 and message in result.stdout and "Traceback" not in result.stderr
 
 
-def test_init_rejects_blank_name(tmp_path):
-    result = run("init", str(tmp_path / "x"), "--kind", "work", "--name", " ")
-    assert result.returncode == 1 and "blank" in result.stderr and not (tmp_path / "x").exists()
+@pytest.mark.parametrize("dirname, flags", [("x", ["--name", " "]), (" ", [])])
+def test_init_rejects_blank_name(tmp_path, dirname, flags):
+    result = run("init", dirname, "--kind", "work", *flags, cwd=tmp_path)
+    assert result.returncode == 1 and "blank" in result.stderr and not list(tmp_path.iterdir())
 
 
-def test_work_instance_keeps_jev_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize("jev_line", ["jev: false\n", ""])
+def test_work_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
+    dest = init(tmp_path, "work")
+    (dest / "hq.yml").write_text((dest / "hq.yml").read_text().replace("jev: false\n", jev_line))
     monkeypatch.setenv("TYPESAFE_API_KEY", "fixture")
     monkeypatch.setattr(hq, "urlopen", lambda *a, **k: pytest.fail("work data sent to Jev"))
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("body"))
-    assert hq.main(["--root", str(init(tmp_path, "work")), "route", "--suggest", "--title", "t"]) == 1
+    assert hq.main(["--root", str(dest), "route", "--suggest", "--title", "t"]) == 1
 
 
-def test_work_instance_never_uses_sibling_brain(tmp_path):
+def test_work_instance_needs_its_own_brain(tmp_path, monkeypatch):
     (tmp_path / "hq-brain" / "raw").mkdir(parents=True)
-    with pytest.raises(hq.HqError, match="work instance needs its own brain"):
+    monkeypatch.setenv("HQ_BRAIN", str(tmp_path / "hq-brain"))
+    with pytest.raises(hq.HqError, match="work instance needs --brain"):
         hq.find_brain(None, init(tmp_path, "work"))
     assert hq.find_brain(None, init(tmp_path, "personal")) == (tmp_path / "hq-brain").resolve()
 
