@@ -39,11 +39,10 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. engine-split · separates the deterministic code-defined engine from personal data so a work instance can install cleanly
-2. hq-py39 · unblocks running the hq CLI on the work laptop's Python 3.9.6
-3. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
-4. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
-5. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
+1. hq-py39 · unblocks running the hq CLI on the work laptop's Python 3.9.6
+2. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
+3. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
+4. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
 
 ## Features
 
@@ -88,8 +87,8 @@ archive.
   the same repo and multiple repos at work.
 - **Impact:** separates queues and ownership per teammate so a team shares one instance and Kanban
   without collisions.
-- **Why now:** multiplayer work is now first-stage work and waits only on `engine-split` and
-  `kanban-queue`.
+- **Why now:** multiplayer work is now first-stage work and waits only on `kanban-queue`, now
+  that `engine-split` is done.
 - **Solved when:** each person sees their own queue by assignee, each project names its owners, and
   CODEOWNERS covers each project folder.
 - **Budget:** not set
@@ -204,22 +203,6 @@ archive.
   conductor run before building.
 
 ## Architecture
-
-### engine-split · the hq CLI installs as a versioned, code-configured engine · 5.1
-
-- **Status:** open
-- **Problem:** hq's engine and personal instance data (including venture workflows and personal
-  projects) share one repo, so a work instance means a fork.
-- **Impact:** lets both personal and work instances install one versioned, deterministic engine from
-  a template without forking `hq`, unblocking `per-person-queues` and `work-pilot`.
-- **Why now:** needed immediately to run a clean work instance without personal data or venture
-  coupling.
-- **Solved when:** the hq CLI installs as a versioned tool, an instance repo keeps only declarative
-  code config and data, and `hq init` starts a personal or work instance from a template.
-- **Budget:** not set
-- **Run:** jflow · hq
-- **Serves:** A team instance at work
-- **After:** none
 
 ### hq-py39 · hq runs on the work laptop's Python · 5.2
 
