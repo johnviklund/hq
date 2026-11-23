@@ -318,6 +318,51 @@ with patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture"}), patch.object(hq, "
     def brain_env(self):
         self.brain(inherit_brain=True)
 
+    def brain_bad_kind(self):
+        work = self.init("work")
+        config = work / "hq.yml"
+        personal_brain = self.directory / "personal-brain"
+        (personal_brain / "raw").mkdir(parents=True)
+        env = {**ENV, "HQ_BRAIN": str(personal_brain), "HQ_CODE_DIRS": ""}
+        original = config.read_text()
+        try:
+            config.write_text(original.replace("kind: work", "kind: works", 1))
+            self.hq("--root", work, "brain", "index", env=env)
+        finally:
+            config.write_text(original)
+        with sqlite3.connect(personal_brain / ".hq/brain.db") as index:
+            entry = index.execute("SELECT path FROM docs WHERE path = 'work/DECISIONS.md'").fetchone()
+        assert entry == ("work/DECISIONS.md",), entry
+        print("With kind: works, brain index copies the work decision into $HQ_BRAIN.")
+
+    def brain_code_dirs(self):
+        work = self.init("work")
+        brain = self.directory / "work-brain"
+        (brain / "raw").mkdir(parents=True)
+        source = self.directory / "personal-code"
+        source.mkdir()
+        run("git", "init", "-q", cwd=source)
+        (source / "fixture.py").write_text("# Personal fixture\n")
+        run("git", "add", "fixture.py", cwd=source)
+        env = {**ENV, "HQ_CODE_DIRS": str(source)}
+        self.hq("--root", work, "brain", "--brain", brain, "index", env=env)
+        with sqlite3.connect(brain / ".hq/brain.db") as index:
+            entry = index.execute("SELECT body FROM docs WHERE path = 'personal-code/fixture.py'").fetchone()
+        assert entry == ("# Personal fixture\n",), entry
+        print("Work brain contains personal-code/fixture.py from inherited $HQ_CODE_DIRS.")
+
+    def routing_empty_map(self):
+        work = self.init("work")
+        config = work / "routing.yml"
+        original = config.read_bytes()
+        try:
+            config.write_text("{}\n")
+            check = self.hq("--root", work, "check", "all")
+            route = self.hq("--root", work, "route", "--list", expected=1)
+        finally:
+            config.write_bytes(original)
+        print(f"{check.stdout.strip()}. route --list: {route.stderr.strip().splitlines()[-1]}")
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["installed-files"]:
@@ -331,7 +376,8 @@ if __name__ == "__main__":
                     if check.isdecimal():
                         print(f"{check}: {getattr(proof, f'row_{check}')()}", flush=True)
                     elif check in {"business", "business_flags", "jev", "jev_default", "review_parse", "name",
-                                   "blank_dir", "schema", "routing", "empty_routing", "brain", "brain_env"}:
+                                   "blank_dir", "schema", "routing", "empty_routing", "brain", "brain_env",
+                                   "brain_bad_kind", "brain_code_dirs", "routing_empty_map"}:
                         getattr(proof, check)()
                     else:
                         raise SystemExit(f"Unknown check: {check}")
