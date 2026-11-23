@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-23
+Updated: 2026-11-24
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -39,9 +39,10 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. jflow-issue-pr-mode · lets multiplayer repos run from GitHub Issues into worktrees and clean PRs while solo repos keep file mode
-2. copilot-work-probe · verifies conductor's Copilot CLI flags across multiple model vendors on the work laptop
-3. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
+1. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
+2. kanban-queue · replaces ROADMAP.md queues with one multi-repo GitHub Project Kanban filterable by assignee, unblocking per-person-queues and work-pilot
+3. replay-command · every seat change needs a repeatable replay that records what it cost
+4. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
 
 ## Features
 
@@ -203,31 +204,6 @@ archive.
 
 ## Architecture
 
-### jflow-issue-pr-mode · jflow supports both solo file mode and GitHub issue/PR mode · new
-
-- **Status:** open
-- **Problem:** `jflow` today commits `.jflow/<slug>/` files into the repo checkout and pushes
-  straight to a branch, which works for solo repos but causes collisions and review noise in
-  multiplayer work repos that require GitHub Issues, branches/worktrees and clean PRs.
-- **Impact:** lets small solo repos stay in lightweight file mode while shared and work repos run
-  from GitHub Issues into isolated worktrees and clean PRs with zero `.jflow/` files in teammates'
-  diffs.
-- **Why now:** blocks multiplayer work adoption where Issues, PRs and clean diffs are mandatory.
-- **Solved when:** a repo config selects `file` mode (current default) or `github` mode; in `github`
-  mode `jflow spec` publishes the spec and Proof table to a GitHub Issue (`ready-for-agent`) and
-  updates durable repo docs (`DECISIONS.md`, `GLOSSARY.md`) when needed, `build`/`check` run in a
-  dedicated branch and git worktree with ephemeral `.jflow/` state kept out of the PR diff, and
-  `done` opens or updates a PR (`Closes #N`) with the proof receipt and open human checks in the PR
-  body or comment.
-- **Out of scope:** removing solo file mode; small personal projects keep it as the default.
-- **Budget:** about 150 lines plus skill text
-- **Run:** jflow · j-skills
-- **Serves:** Every change proved
-- **After:** none
-- **Open for spec:** should ephemeral `.jflow/` state live gitignored inside the worktree or under
-  `~/.local/state/jflow/<repo>/<issue>/`, and should `jflow.py` store the issue spec hash locally to
-  detect edits after `Base`?
-
 ### knowledge-scope · one search across hq-brain and every project's memory · 3.8
 
 - **Status:** open
@@ -358,28 +334,6 @@ archive.
   Copilot sandbox steps? Where does a project list its hosts, writable caches and local ports?
 
 ## Tooling
-
-### copilot-work-probe · verify conductor's Copilot CLI runner across model vendors · new
-
-- **Status:** open
-- **Problem:** `conductor.py` includes `copilot -p` flags, but they have never been live-probed
-  across multiple model vendors on the work laptop; the 17 Nov Codex probe caught a blocking `.git`
-  read-only bug that unit tests missed.
-- **Impact:** catches any Copilot CLI flag, model-ID, session-resume or worktree-commit failure
-  before `work-pilot` starts.
-- **Why now:** work uses Copilot CLI for all model vendors, so `work-pilot` depends on it working
-  reliably.
-- **Solved when:** on the work laptop, a throwaway worktree run drives build on one vendor and check
-  on another vendor through Copilot CLI with `conductor.py`, commits cleanly, resumes the builder
-  session on fix, and fixes any broken flag in `conductor.py`.
-- **Out of scope:** copying any work repo data off the work laptop; host allowlists belong to
-  `sandboxed-runs`.
-- **Budget:** one probe plus about 20 lines if flags need adjustment
-- **Run:** plain · conductor
-- **Serves:** Any harness, any model
-- **After:** none
-- **Open for spec:** which exact model IDs and `--reasoning-effort` values work in the work Copilot
-  CLI, and does Copilot CLI offer any filesystem/host sandbox flag?
 
 ### antigravity-harness · conductor drives jflow steps on Antigravity seats · new
 
