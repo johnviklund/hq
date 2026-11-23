@@ -814,8 +814,9 @@ def find_brain(explicit: str | None, root: Path | None = None) -> Path:
     for c in candidates:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
-    raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN"
-                  + (" (a work instance needs --brain; it ignores $HQ_BRAIN and ../hq-brain)" if work else ""))
+    if work:
+        raise HqError("a work instance needs --brain; it ignores $HQ_BRAIN and ../hq-brain")
+    raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
 
 
 def brain_pages(brain: Path, sub: str) -> list[Path]:
