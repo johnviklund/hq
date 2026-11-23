@@ -169,14 +169,15 @@ archive.
 ### foreman · a foreman takes the project's next issue and drives it unattended · 4.6
 
 - **Status:** blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct
-- **Problem:** work starts only when the human starts it, one project at a time, and after spec
-  approval a person still starts build and check by hand.
+- **Problem:** work starts only when the human starts it, one project at a time, after spec approval
+  a person still starts build and check by hand, and a crashed or stalled unattended run would leave
+  its claimed issue stuck in progress.
 - **Impact:** starts and drives each project's next run without a person launching build, check or
-  the next issue by hand.
+  the next issue by hand, and prevents stalled runs from wedging the queue.
 - **Solved when:** the conductor, as the project's foreman and woken by a schedule or a GitHub
-  event, takes the project's next ready issue, picks the lane, drives build, check and fix
-  unattended in an isolated worktree after spec approval with `hq run`, opens a PR and updates the
-  Kanban queue.
+  event, takes the project's next ready issue with an expiring lease it renews while working, picks
+  the lane, drives build, check and fix unattended in an isolated worktree after spec approval with
+  `hq run`, opens a PR and updates the Kanban queue.
 - **Budget:** not set
 - **Run:** jflow · conductor
 - **Serves:** A foreman per project
@@ -347,15 +348,18 @@ archive.
 ### hq-wake · a schedule wakes each project's foreman · 2.13
 
 - **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
-- **Problem:** nothing starts a project's work unless a person does.
+- **Problem:** nothing starts a project's work unless a person does, and a stalled unattended claim
+  would stay stuck in progress unless something checks its lease.
 - **Impact:** wakes each project's foreman on a schedule so idle issues do not wait for a person to
-  remember them.
-- **Solved when:** `hq wake <project>` exists, and a GitHub Actions cron wakes each project's
-  foreman.
+  remember them, and reclaims stalled runs automatically.
+- **Solved when:** `hq wake <project>` exists, a GitHub Actions cron wakes each project's foreman,
+  and `hq wake` returns any issue whose unattended lease has expired to `Ready` or `Needs Human`.
 - **Budget:** not set
 - **Run:** jflow · hq
 - **Serves:** A foreman per project
 - **After:** hq-run
+- **Open for spec:** where should the lease timestamp live (issue comment, label or project field)
+  and what lease duration fits a `conductor` step?
 
 ### sandboxed-runs · an unattended step is confined to its repo and named hosts · new
 
