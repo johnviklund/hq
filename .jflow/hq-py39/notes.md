@@ -32,3 +32,5 @@
   change; run pytest from the repo root.
 - Tests: one for Row 3 (the pyproject line) and one for Row 4 (the CI steps). Rows 1 and 2 need a
   3.9 interpreter; the new CI steps are their standing test.
+
+Yes: done · "yes" · 2026-11-23
