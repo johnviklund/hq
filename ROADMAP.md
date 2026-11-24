@@ -11,10 +11,10 @@ stays, and workflow goes once what other skills still need from it has moved.
 Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
 more than its budget, stop and ask whether it is needed. Work multiplayer (Engine/Instance split,
 Python 3.9 support, GitHub Issue/PR/worktree mode, Copilot CLI verification and GitHub Project
-Kanban) is now first-stage work alongside solo personal use, not gated behind Phase 5. Two gates
-remain: Phase 2 machinery items wait for first-hq-run so real use shows which machinery is worth
-building, and Phase 4 unattended launch items wait for five hq runs with no escaped defect that lost
-data or showed wrong data as correct, plus sandboxed-runs. jflow items never wait for hq: jflow also
+Kanban) is now first-stage work alongside solo personal use, not gated behind Phase 5. One gate
+remains: Phase 4 unattended launch items wait for five hq runs with no escaped defect that lost
+data or showed wrong data as correct, plus sandboxed-runs. Phase 2 opened on 2026-11-24 when
+first-hq-run shipped. jflow items never wait for hq: jflow also
 runs standalone in file mode on small solo repos.
 
 Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
@@ -39,10 +39,9 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. first-hq-run · proves one full issue-to-PR conductor run end to end and unblocks Phase 2
-2. kanban-queue · replaces ROADMAP.md queues with one multi-repo GitHub Project Kanban filterable by assignee, unblocking per-person-queues and work-pilot
-3. replay-command · every seat change needs a repeatable replay that records what it cost
-4. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
+1. kanban-queue · replaces ROADMAP.md queues with one multi-repo GitHub Project Kanban filterable by assignee, unblocking per-person-queues and work-pilot
+2. replay-command · every seat change needs a repeatable replay that records what it cost
+3. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
 
 ## Features
 
@@ -65,20 +64,6 @@ archive.
 - **After:** none
 - **Open for spec:** which exact Kanban columns and label mappings work best for both personal and
   work GitHub orgs?
-
-### first-hq-run · conductor starts a jflow run from an hq issue · 2.8
-
-- **Status:** open
-- **Problem:** conductor drives jflow, and hq knows its projects, but no run has started from an hq
-  issue yet. Until one does, nothing in Phases 2 to 4 has been tried end to end.
-- **Impact:** proves one full `conductor` run from an `hq` issue and unblocks all Phase 2 items.
-- **Solved when:** a my-volvo-cars task goes from an hq issue through spec, build, check and done,
-  with the human at the spec and conductor running the rest.
-- **Budget:** one run
-- **Run:** conductor · my-volvo-cars
-- **Serves:** A foreman per project
-- **After:** conductor-drives-jflow, project-files
-- **Open for spec:** which my-volvo-cars task; the slug is the task's own
 
 ### per-person-queues · a queue per person and owners per project · 5.3
 
@@ -115,7 +100,7 @@ archive.
 
 ### hq-jflow-pr · the PR body and review come from the run · 2.7
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** hq's PR and `REVIEW` comment are written by hand, while the spec and the newest
   receipt already hold what a reviewer needs.
 - **Impact:** removes manual PR body and `REVIEW` writing on every `hq` run; no run has timed those
@@ -128,7 +113,7 @@ archive.
 
 ### hq-feed · optional CLI feed and queue summary across projects · 2.10
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** checking what needs attention from the terminal still means opening GitHub, while
   `run.jsonl` and GitHub issues hold the state.
 - **Impact:** gives terminal users a one-command summary across projects alongside the GitHub
@@ -220,7 +205,7 @@ archive.
 
 ### seat-rules · three safety rules replace model_policy · 2.2
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** `model_policy` in `routing.yml` and `cli/hq.py` fixes model rules, while decision 1
   says only three safety rules stay fixed and seats change only through a scored comparison.
 - **Impact:** removes fixed `model_policy` rules so every seat change cites a benchmark result and
@@ -233,7 +218,7 @@ archive.
 
 ### lanes · hq suggests a lane for each task · 2.4
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** every task goes through jflow, though typos, config and docs need only one session
   and CI. The plan's Lanes section defines five lanes, and nothing in hq knows them yet.
 - **Impact:** gives `hq route --suggest` all five lanes so small work can take the direct lane
@@ -246,7 +231,7 @@ archive.
 
 ### project-seats · a project's roster sets its seats, and hq writes jflow's config from it · 2.5 and 2.9
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** seats would come from four places: jflow's `config.json`, the seat overrides in
   `project.yml`, a per-project install step and a roster. Roles and harnesses also sit in
   `routing.yml` and `TEAM.md`.
@@ -263,7 +248,7 @@ archive.
 
 ### queue-decisions · every queue answer is recorded with its reason · 2.11
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** `/approve`, `/reject` and wait-point answers leave no record of why, so nothing can
   learn from them.
 - **Impact:** records every `/approve`, `/reject` and wait-point answer with its reason, unblocking
@@ -277,7 +262,7 @@ archive.
 
 ### hq-run · hq starts a step in the seat's harness · 2.12
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** each step starts only when a person opens a session in the right CLI.
 - **Impact:** starts any step in Claude Code, Codex, Antigravity or Copilot CLI from one command
   instead of opening each CLI by hand.
@@ -292,7 +277,7 @@ archive.
 
 ### hq-wake · a schedule wakes each project's foreman · 2.13
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** nothing starts a project's work unless a person does, and a stalled unattended claim
   would stay stuck in progress unless something checks its lease.
 - **Impact:** wakes each project's foreman on a schedule so idle issues do not wait for a person to
@@ -441,7 +426,7 @@ archive.
 
 ### needs-human-label · rename needs-john to needs-human · 2.1
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** decision 5 says no personal names in commands or labels, and 24 files outside
   history in hq still say `needs-john`, among them `labels.yml`, `routing.yml`, `WORKFLOW.md` and
   `cli/hq.py`.
@@ -456,12 +441,11 @@ archive.
 
 ### j-skills-v4-pin · hq moves to j-skills v4 · 2.6
 
-- **Status:** blocked: Phase 2 waits for first-hq-run, so real use shows which machinery is worth building
+- **Status:** open
 - **Problem:** hq pins a j-skills version that uses workflow, so it keeps the old skill after v4
   ships.
 - **Impact:** moves `hq` from pinned `j-skills` 2.3.0 and `workflow` to v4 and `jflow`.
-- **Why now:** waits for `delete-workflow` in `j-skills` and for Phase 2 to open after
-  `first-hq-run`.
+- **Why now:** waits for `delete-workflow` in `j-skills`; Phase 2 opened after `first-hq-run`.
 - **Solved when:** an `eval` issue moves the j-skills pin to v4 and swaps workflow for jflow.
 - **Budget:** not set
 - **Run:** eval issue · hq

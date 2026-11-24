@@ -5,6 +5,24 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### first-hq-run · conductor starts a jflow run from an hq issue · 2.8
+
+- **Status:** done 2026-11-24 45db97c
+- **Problem:** conductor drives jflow, and hq knows its projects, but no run has started from an hq
+  issue yet. Until one does, nothing in Phases 2 to 4 has been tried end to end.
+- **Impact:** proves one full `conductor` run from an `hq` issue and unblocks all Phase 2 items.
+- **Solved when:** a my-volvo-cars task goes from an hq issue through spec, build, check and done,
+  with the human at the spec and conductor running the rest.
+- **Budget:** one run
+- **Run:** conductor · my-volvo-cars
+- **Serves:** A foreman per project
+- **After:** conductor-drives-jflow, project-files
+- **Done in my-volvo-cars:** `ask-tables` from `hq#73`, 6 of 6 Proof rows proved at check-2 (1
+  escaping defect caught at check-1 and fixed), net code +74, tests +34, docs +21, 4 sessions, 2
+  checks, 1 fix round. Trial finding: headless `done` stopped with exit 1 (`no progress`) because it
+  asked for human approval on `DESIGN.md` and `TODO.md` edits; passing the choice to the resumed
+  builder session finished `done` and pushed `45db97c`.
+
 ### copilot-work-probe · verify conductor's Copilot CLI runner across model vendors · new
 
 - **Status:** done 2026-11-23 cfd1bbd
