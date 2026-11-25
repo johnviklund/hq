@@ -3,6 +3,6 @@ schema_version: 1
 name: hq
 kind: personal
 gate_label: needs-john
-gate_column: Needs John
+gate_column: Escalated
 jev: true
 hosted_agents: true
