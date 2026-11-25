@@ -1,5 +1,11 @@
 # Team
 
+> **Scope:** This file describes the personal **venture pipeline** roster and the tables generated
+> from [routing.yml](routing.yml) (`hq docs`). For the **software factory** (Claude Code, Codex,
+> Antigravity, Copilot CLI at work, plus Grok Bot and Hermes Agent), seats and allowed models live
+> in [projects/](projects/) and `.jflow/config.json`; see [DESIGN.md](DESIGN.md). `seat-rules` and
+> `project-seats` will replace `model_policy` and `routing.yml` here.
+
 Each agent is three layers:
 
 - **Harness**: how it is triggered and which tools it can use (browser, shell, deploy).
