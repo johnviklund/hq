@@ -6,7 +6,9 @@ name: board
 # HQ_GATE_LABEL and HQ_GATE_COLUMN override hq.yml and the defaults needs-human and Escalated. A
 # repo without hq.yml whose gate workflow uses a label other than needs-human must set
 # HQ_GATE_LABEL to that label, or its gated cards miss Escalated.
-# Optional HQ_ENGINE_REPO = owner/repo of the hq engine when it isn't OWNER/hq.
+# Optional HQ_ENGINE_REPO = owner/repo of the hq engine when it isn't OWNER/hq. A repo that doesn't
+# contain the CLI checks the engine out with GITHUB_TOKEN, which can't read another private repo:
+# when the engine is private, set the HQ_READ_TOKEN secret to a token with read access to it.
 # Each human saves a "My Queue" view in the project, filtered by `assignee:@me`; GitHub's API
 # can't create views, so this is a one-time step in the project's UI.
 # Needs the PROJECT_TOKEN secret: a classic token with `project` and `repo` scopes. GITHUB_TOKEN

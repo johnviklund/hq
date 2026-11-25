@@ -13,3 +13,6 @@
 - Defect 2: a setup fix, not a code fix. `drive.py business-gate` still prints Backlog because it passes no gate flag and cannot set repo variables. The workflow header and `README.md` now say a repo without `hq.yml` whose gate label is not `needs-human` must set `HQ_GATE_LABEL`. With that override, `hq board --labels needs-john --gate-label needs-john` from `/tmp` prints Escalated. Goal 4 forbids naming `needs-john` in `board.yml`, so only the README names the business-repo case.
 - Defect 3: `--draft` alone now means a draft PR again and gives In Progress. A test case covers it.
 - Defect 4: the engine checkout reads `vars.HQ_ENGINE_REPO` and falls back to `OWNER/hq`.
+
+## Fix after check-2
+- Defect 1: a setup fix. The workflow header and `README.md` now say a private engine repo needs the `HQ_READ_TOKEN` secret with read access, because `GITHUB_TOKEN` can't read another private repo. The checkout already used `secrets.HQ_READ_TOKEN || github.token`, so the code stays as it was.
