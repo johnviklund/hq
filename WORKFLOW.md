@@ -1,5 +1,11 @@
 # Workflow
 
+> **Scope:** This file is the personal **venture pipeline** process (ideas, validation, MVP,
+> marketing, onboarding, grow) synced to [hq pipeline](https://github.com/users/johnviklund/projects/3).
+> **Software factory** repos (`hq`, `my-volvo-cars`, `hq-brain`, `j-skills`) use `jflow` and
+> `conductor` on [Software Factory](https://github.com/users/johnviklund/projects/4); see
+> [README.md](README.md) and [DESIGN.md](DESIGN.md).
+
 Principles:
 - **Nothing is done until someone other than the maker has verified it against evidence.**
 - **Code over instructions.** Anything that can be checked or formatted deterministically is done by the [`hq` CLI](cli/hq.py) and CI, not left to an agent's memory: rubric verdicts, comment formats, evidence checks, labels and WIP limits, learnings, routing. Skills say which command to run.
