@@ -98,7 +98,7 @@ def optional_root(explicit: str | None) -> Path | None:
 
 INSTANCE_KINDS = ("work", "personal")
 DEFAULT_GATE_LABEL = "needs-human"
-DEFAULT_GATE_COLUMN = "Needs Human"
+DEFAULT_GATE_COLUMN = "Escalated"
 
 
 def load_instance(root: Path | None) -> dict:
@@ -179,6 +179,7 @@ def init_instance(dest: Path, kind: str, name: str | None = None) -> list[str]:
     written = ["hq.yml"]
     for src, rel in files:
         rel = rel.with_name(".gitignore") if rel.as_posix() == "gitignore" else rel
+        rel = Path(".github", *rel.parts[1:]) if rel.parts[0] == "github" else rel  # dot dirs don't package
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest / rel)
         written.append(rel.as_posix())
@@ -1011,21 +1012,21 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
 
 # ---------------------------------------------------------------- board (the hq pipeline project)
 
-BOARD_STATUS = {"status:todo": "Todo", "status:doing": "Doing", "status:review": "Review"}
+BOARD_COLUMNS = [("Review", {"status:review"}), ("In Progress", {"in-progress", "status:doing"}),
+                 ("Ready", {"ready-for-agent", "status:todo"})]
 
 
 def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False,
                  gate_label: str = DEFAULT_GATE_LABEL, gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
-    """The project fields an issue or PR should show. Labels are the source of truth."""
+    """The project fields an issue or PR should show. Labels and PR state are the source of truth;
+    the first match wins: Done, the gate column, Review, In Progress, Ready, then Backlog."""
+    pr_column = None if not is_pr else "In Progress" if draft else "Review"
     if closed:
         status = "Done"
-    elif "status:blocked" in labels:
-        status = "Blocked"  # also a /reject: the human isn't being asked anymore
-    elif gate_label in labels:
+    elif gate_label in labels or "status:blocked" in labels:
         status = gate_column
     else:
-        status = next((BOARD_STATUS[l] for l in labels if l in BOARD_STATUS), None)
-        status = status or ("Doing" if draft else "Review" if is_pr else "Todo")
+        status = next((col for col, names in BOARD_COLUMNS if names & set(labels) or col == pr_column), "Backlog")
     pick = lambda prefix: next((l[len(prefix):] for l in labels if l.startswith(prefix)), None)
     return {"Status": status, "Stage": pick("stage:"), "Agent": pick("agent:")}
 

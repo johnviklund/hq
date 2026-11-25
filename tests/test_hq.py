@@ -470,15 +470,24 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
 
 # ---- board
 
-def test_board_columns_follow_labels():
-    f = hq.board_fields(["status:doing", "stage:mvp", "agent:codex"], closed=False)
-    assert f == {"Status": "Doing", "Stage": "mvp", "Agent": "codex"}
-    assert hq.board_fields(["status:review", "needs-human"], False)["Status"] == "Needs Human"
-    assert hq.board_fields(["needs-human", "status:blocked"], False)["Status"] == "Blocked"  # rejected
-    assert hq.board_fields(["needs-human"], closed=True)["Status"] == "Done"
-    assert hq.board_fields([], False) == {"Status": "Todo", "Stage": None, "Agent": None}
-    assert hq.board_fields([], False, is_pr=True)["Status"] == "Review"
-    assert hq.board_fields([], False, is_pr=True, draft=True)["Status"] == "Doing"
+@pytest.mark.parametrize("labels, state, column", [
+    ("", "", "Backlog"), ("ready-for-agent", "", "Ready"), ("in-progress", "", "In Progress"),
+    ("", "draft", "In Progress"), ("", "pr", "Review"), ("needs-human", "", "Escalated"), ("", "closed", "Done"),
+    ("status:todo", "", "Ready"), ("status:doing", "", "In Progress"), ("status:review", "", "Review"),
+    ("status:blocked", "", "Escalated"), ("needs-human,status:doing", "", "Escalated"),
+    ("status:blocked,ready-for-agent", "", "Escalated"), ("status:review,in-progress", "", "Review"),
+    ("needs-human", "closed", "Done"), ("ready-for-agent", "draft", "In Progress"),
+])
+def test_board_columns_follow_labels(labels, state, column):
+    f = hq.board_fields([l for l in labels.split(",") if l], state == "closed", state in ("pr", "draft"),
+                        state == "draft")
+    assert f["Status"] == column
+
+
+def test_board_keeps_stage_agent_and_gate_overrides():
+    f = hq.board_fields(["stage:mvp", "agent:codex", "custom-gate"], False, gate_label="custom-gate",
+                        gate_column="Custom Gate")
+    assert f == {"Status": "Custom Gate", "Stage": "mvp", "Agent": "codex"}
 
 
 def test_package_declares_python_39():

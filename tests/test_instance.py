@@ -43,7 +43,7 @@ def test_init_kinds(tmp_path, kind, cfg, agents, rubrics):
     dest = init(tmp_path, kind)
     hq_yml = yaml.safe_load((dest / "hq.yml").read_text())
     assert hq_yml == {"schema_version": 1, "name": kind, "gate_label": "needs-human",
-                      "gate_column": "Needs Human", **cfg}
+                      "gate_column": "Escalated", **cfg}
     assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == agents
     for part in ("projects", "learnings", "DECISIONS.md", "AGENTS.md", ".gitignore"):
         assert (dest / part).exists(), part
@@ -70,8 +70,8 @@ def test_no_instance_fails_cleanly(tmp_path, args):
 
 
 @pytest.mark.parametrize("where, flags, label, column", [
-    ("work", [], "needs-human", "Needs Human"),
-    ("repo", [], "needs-john", "Needs John"),
+    ("work", [], "needs-human", "Escalated"),
+    ("repo", [], "needs-john", "Escalated"),
     ("none", ["--gate-label", "needs-john", "--gate-column", "Needs John"], "needs-john", "Needs John"),
 ])
 def test_gate_settings(tmp_path, where, flags, label, column):
@@ -159,8 +159,21 @@ def test_review_parse_needs_no_instance(tmp_path):
 
 @pytest.mark.parametrize("workflow", [".github/workflows", "templates/business-repo/.github/workflows"])
 def test_gate_workflows_pass_this_repos_gate(workflow):
-    for name in ("needs-john.yml", "board.yml"):
-        assert '--gate-label needs-john --gate-column "Needs John"' in (REPO / workflow / name).read_text()
+    assert '--gate-label needs-john --gate-column "Needs John"' in (REPO / workflow / "needs-john.yml").read_text()
+
+
+def test_board_workflows_are_one_generic_file(tmp_path):
+    init(tmp_path, "work")
+    copies = [REPO / ".github/workflows/board.yml", REPO / "templates/business-repo/.github/workflows/board.yml",
+              tmp_path / "work/.github/workflows/board.yml"]
+    text = copies[0].read_text()
+    assert all(c.read_text() == text for c in copies[1:])
+    assert not re.search(r"needs-john|Needs John|johnviklund", text)
+    assert {"assigned", "unassigned"} <= set(yaml.safe_load(text)[True]["issues"]["types"])
+    script = yaml.safe_load(text)["jobs"]["sync"]["steps"][-1]["run"]
+    skip = subprocess.run(["bash", "-e", "-c", script], env={"BOARD": "", "GH_TOKEN": "t", "PATH": os.environ["PATH"]},
+                          capture_output=True, text=True)
+    assert skip.returncode == 0 and "HQ_BOARD isn't set" in skip.stdout
 
 
 def test_tests_import_the_installed_hq_when_there_is_one(tmp_path):

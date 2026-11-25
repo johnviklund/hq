@@ -24,7 +24,7 @@ Grok Bot or Hermes Agent as resident or webhook agents in a personal instance. S
 - One GitHub org. This repo (`hq`) holds the factory definition, the venture process and the shared skills. Each business gets its own repo, made from [templates/business-repo](templates/business-repo).
 - Each agent has its own GitHub account.
 - [projects/](projects/) records each project's repos, owners, allowed models, data rules, lanes and seat overrides.
-- **Pipeline board:** [hq pipeline](https://github.com/users/johnviklund/projects/3) shows every issue and PR in hq and the business repos, with columns Todo, Doing, Review, Blocked, Needs John and Done. Labels set the columns (the `board` workflow runs `hq board`), so don't drag cards: comment on the issue, use `hq status`, or `/approve`.
+- **Pipeline board:** [hq pipeline](https://github.com/users/johnviklund/projects/3) shows every issue and PR in hq and the business repos, with columns Backlog, Ready, In Progress, Review, Escalated and Done. Labels and PR state set the column, first match wins: closed is Done; the gate label or `status:blocked` is Escalated; `status:review` or a ready PR is Review; `in-progress`, `status:doing` or a draft PR is In Progress; `ready-for-agent` or `status:todo` is Ready; anything else is Backlog. The `board` workflow runs `hq board` and skips until the repo variable `HQ_BOARD` names the project. Don't drag cards: comment on the issue, use `hq status`, or `/approve`. Each human saves a `My Queue` view in the project filtered by `assignee:@me`, once by hand, because GitHub's API can't create views.
 - Labels: [labels.yml](labels.yml). Process: [WORKFLOW.md](WORKFLOW.md). Scoring: [rubrics/](rubrics/). Agent skills: [skills/](skills/).
 - Shared knowledge: [learnings/](learnings/) (mistakes, fixes, workarounds), [DECISIONS.md](DECISIONS.md) (team-wide choices), skills (procedures).
 - Team changes: [evals/](evals/README.md) test new models and members before they do real work. Tasks live in the private `hq-evals-private` repo.
@@ -72,6 +72,6 @@ hq check pr --body-file pr.md        # before asking for review
 hq review --rubric ui --round 1 ...  # verdict computed from the rubric
 ```
 
-The package is the engine; the data lives in an instance repo marked by `hq.yml`. `hq init <dir> --kind work|personal` starts one. Commands that read data find the instance from `--root`, `$HQ_ROOT`, or the current directory and its parents, and fail when there is none. This repo is itself a personal instance: its `hq.yml` sets the gate label `needs-john` and column `Needs John`; the engine default is `needs-human` and `Needs Human`. Tests: `pip install -e '.[test]' && pytest`.
+The package is the engine; the data lives in an instance repo marked by `hq.yml`. `hq init <dir> --kind work|personal` starts one. Commands that read data find the instance from `--root`, `$HQ_ROOT`, or the current directory and its parents, and fail when there is none. This repo is itself a personal instance: its `hq.yml` sets the gate label `needs-john` and column `Escalated`; the engine default is `needs-human` and `Escalated`. Tests: `pip install -e '.[test]' && pytest`.
 
 `hq route --suggest` needs `TYPESAFE_API_KEY` in the environment (a repo secret in CI). `hq brain` needs a checkout of [hq-brain](https://github.com/johnviklund/hq-brain) next to this repo, or `$HQ_BRAIN`.

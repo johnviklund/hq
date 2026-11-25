@@ -49,7 +49,7 @@ each **instance**:
   personal data.
 - An instance repo is marked by `hq.yml` (`name`, `kind: work|personal`, `gate_label`,
   `gate_column`). `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its
-  own install. The engine's gate defaults are `needs-human` / `Needs Human`. A work instance
+  own install. The engine's gate defaults are `needs-human` / `Escalated`. A work instance
   borrows nothing from the shell: no `$HQ_BRAIN`, no `../hq-brain`, no `$HQ_CODE_DIRS`, and Jev
   stays off unless `hq.yml` says `jev: true`.
 
