@@ -1,5 +1,5 @@
 # kanban-queue
-Status: ready
+Status: done
 Base: 4cbbd62
 Serves: One queue for what needs you
 

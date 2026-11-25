@@ -23,3 +23,6 @@ Yes: done · "yes" · 2026-11-25
 - No `PRODUCT.md` edit: "One queue for what needs you" is not reached yet. The board columns ship here; the per-person listing waits on `hq-feed` and `per-person-queues`.
 - No `drive.py` verbs to keep: `hq board --labels` already previews a card's column, and the other checks compare files or attack edge cases.
 Yes: edits · "yes" · 2026-11-25
+
+## Done
+jflow: 5 sessions · 2 fix rounds · 7 rows · 0 accepted · check 5 defects · net code +1 · tests +24 · docs +0
