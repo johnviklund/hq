@@ -476,11 +476,11 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
     ("status:todo", "", "Ready"), ("status:doing", "", "In Progress"), ("status:review", "", "Review"),
     ("status:blocked", "", "Escalated"), ("needs-human,status:doing", "", "Escalated"),
     ("status:blocked,ready-for-agent", "", "Escalated"), ("status:review,in-progress", "", "Review"),
-    ("needs-human", "closed", "Done"), ("ready-for-agent", "draft", "In Progress"),
+    ("needs-human", "closed", "Done"), ("ready-for-agent", "draft", "In Progress"), ("", "draft-only", "In Progress"),
 ])
 def test_board_columns_follow_labels(labels, state, column):
     f = hq.board_fields([l for l in labels.split(",") if l], state == "closed", state in ("pr", "draft"),
-                        state == "draft")
+                        state.startswith("draft"))
     assert f["Status"] == column
 
 

@@ -169,8 +169,10 @@ def test_board_workflows_are_one_generic_file(tmp_path):
     text = copies[0].read_text()
     assert all(c.read_text() == text for c in copies[1:])
     assert not re.search(r"needs-john|Needs John|johnviklund", text)
-    assert {"assigned", "unassigned"} <= set(yaml.safe_load(text)[True]["issues"]["types"])
-    script = yaml.safe_load(text)["jobs"]["sync"]["steps"][-1]["run"]
+    workflow = yaml.safe_load(text)
+    assert {"assigned", "unassigned"} <= set(workflow[True]["issues"]["types"])
+    assert workflow["jobs"]["sync"]["if"] == "vars.HQ_BOARD != ''"  # skips before fetching the CLI
+    script = workflow["jobs"]["sync"]["steps"][-1]["run"]
     skip = subprocess.run(["bash", "-e", "-c", script], env={"BOARD": "", "GH_TOKEN": "t", "PATH": os.environ["PATH"]},
                           capture_output=True, text=True)
     assert skip.returncode == 0 and "HQ_BOARD isn't set" in skip.stdout

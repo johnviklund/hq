@@ -3,7 +3,10 @@ name: board
 # state: Backlog, Ready, In Progress, Review, Escalated, Done. The mapping is `hq board`, which has
 # tests; this file only wires events to it.
 # Setup: repo variable HQ_BOARD = OWNER/NUMBER of the project; without it the job skips. Optional
-# HQ_GATE_LABEL and HQ_GATE_COLUMN override hq.yml and the defaults needs-human and Escalated.
+# HQ_GATE_LABEL and HQ_GATE_COLUMN override hq.yml and the defaults needs-human and Escalated. A
+# repo without hq.yml whose gate workflow uses a label other than needs-human must set
+# HQ_GATE_LABEL to that label, or its gated cards miss Escalated.
+# Optional HQ_ENGINE_REPO = owner/repo of the hq engine when it isn't OWNER/hq.
 # Each human saves a "My Queue" view in the project, filtered by `assignee:@me`; GitHub's API
 # can't create views, so this is a one-time step in the project's UI.
 # Needs the PROJECT_TOKEN secret: a classic token with `project` and `repo` scopes. GITHUB_TOKEN
@@ -20,17 +23,19 @@ concurrency:
   group: board-${{ github.event.issue.number || github.event.pull_request.number }}
 jobs:
   sync:
+    # Skip before fetching anything: without a board there is nothing to sync.
+    if: vars.HQ_BOARD != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: cli
-      # Business repos don't contain the CLI; fetch it from the owner's hq repo.
+      # Business repos don't contain the CLI; fetch it from the hq engine repo.
       - name: Fetch the hq CLI
         if: hashFiles('cli/hq.py') == ''
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/hq
+          repository: ${{ vars.HQ_ENGINE_REPO || format('{0}/hq', github.repository_owner) }}
           path: .hq
           sparse-checkout: cli
           token: ${{ secrets.HQ_READ_TOKEN || github.token }}

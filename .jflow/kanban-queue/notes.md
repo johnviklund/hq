@@ -7,3 +7,9 @@
 - `hq init` ships the board workflow as `hq_templates/common/github/workflows/board.yml` and renames `github/` to `.github/` on copy, like `gitignore`. Checked: the built wheel contains it.
 - One generic `board.yml`, three identical copies (this repo, business template, init template). A test asserts they match, so a fix to one cannot drift.
 - Open: `DESIGN.md` line 343 still says "the board's Needs John column". The spec's Ask first limits `DESIGN.md` to the default `gate_column` line, so I left it for the human.
+
+## Fix after check-1
+- Defect 1: the `sync` job now has `if: vars.HQ_BOARD != ''`, so it skips before either checkout. The shell guard stays for a direct run of the script, which row 3 checks.
+- Defect 2: a setup fix, not a code fix. `drive.py business-gate` still prints Backlog because it passes no gate flag and cannot set repo variables. The workflow header and `README.md` now say a repo without `hq.yml` whose gate label is not `needs-human` must set `HQ_GATE_LABEL`. With that override, `hq board --labels needs-john --gate-label needs-john` from `/tmp` prints Escalated. Goal 4 forbids naming `needs-john` in `board.yml`, so only the README names the business-repo case.
+- Defect 3: `--draft` alone now means a draft PR again and gives In Progress. A test case covers it.
+- Defect 4: the engine checkout reads `vars.HQ_ENGINE_REPO` and falls back to `OWNER/hq`.
