@@ -33,8 +33,9 @@ def test_real_project_files():
     assert sorted(p.parent.name for p in (REPO / "projects").glob("*/project.yml")) == NAMES
     for name in NAMES:
         project = yaml.safe_load((REPO / "projects" / name / "project.yml").read_text())
+        expected_models = MODELS[:6] + ["gemini-4-neon", "grok"] if name == "my-volvo-cars" else MODELS
         assert project == dict(name=name, repos=[f"johnviklund/{name}"], owners=["johnviklund"],
-                              models=MODELS, data=dict(jev=True, hosted_agents=True, notes=project["data"]["notes"]),
+                              models=expected_models, data=dict(jev=True, hosted_agents=True, notes=project["data"]["notes"]),
                               lanes=["direct", "design", "jflow", "jflow-plus-review"], seats={})
         assert isinstance(project["data"]["notes"], str)
 
