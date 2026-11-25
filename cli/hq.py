@@ -1012,14 +1012,29 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
 
 # ---------------------------------------------------------------- board (the hq pipeline project)
 
-BOARD_COLUMNS = [("Review", {"status:review"}), ("In Progress", {"in-progress", "status:doing"}),
-                 ("Ready", {"ready-for-agent", "status:todo"})]
+BOARD_COLUMNS = [
+    ("Review", {"status:review"}),
+    ("In Progress", {"in-progress", "status:doing"}),
+    ("Ready", {"ready-for-agent", "status:todo"}),
+    ("Next", {"next", "status:next"}),
+]
+LINKED_ISSUE_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)\b", re.I)
+
+
+def parse_linked_issues(body: str) -> list[int]:
+    """Return deduplicated issue numbers linked via Closes/Fixes/Resolves/Refs #N in a PR body."""
+    seen: list[int] = []
+    for m in LINKED_ISSUE_RE.finditer(body or ""):
+        n = int(m.group(1))
+        if n not in seen:
+            seen.append(n)
+    return seen
 
 
 def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bool = False,
                  gate_label: str = DEFAULT_GATE_LABEL, gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
     """The project fields an issue or PR should show. Labels and PR state are the source of truth;
-    the first match wins: Done, the gate column, Review, In Progress, Ready, then Backlog."""
+    the first match wins: Done, the gate column, Review, In Progress, Ready, Next, then Backlog."""
     pr_column = "In Progress" if draft else "Review" if is_pr else None
     if closed:
         status = "Done"
@@ -1038,20 +1053,10 @@ def gql(query: str, **variables) -> dict:
     return gh(*args, parse_json=True)["data"]
 
 
-def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_GATE_LABEL,
-               gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
-    """Add the issue or PR to the project (idempotent) and set its fields from its labels."""
-    owner, num = project.split("/")
-    node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
-        id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}}""",
-               o=owner, n=int(num))["repositoryOwner"]["projectV2"]
-    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
-    is_pr = "pull_request" in issue
-    content = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True) if is_pr else issue
-    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
-                          is_pr, bool(content.get("draft")), gate_label, gate_column)
+def _apply_board_fields(node: dict, content_id: str, fields: dict) -> dict:
+    """Add content_id to the project (idempotent) and update its single-select fields."""
     item = gql("mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
-               p=node["id"], c=content["node_id"])["addProjectV2ItemById"]["item"]["id"]
+               p=node["id"], c=content_id)["addProjectV2ItemById"]["item"]["id"]
     by_name = {f["name"]: f for f in node["fields"]["nodes"] if f}
     for name, value in fields.items():
         field = by_name.get(name)
@@ -1069,6 +1074,53 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
         gql("""mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
             fieldId:$f,value:{singleSelectOptionId:$o}}){clientMutationId}}""", p=node["id"], i=item, f=field["id"], o=option)
     return fields
+
+
+def _pr_closing_issues(repo: str, number: int) -> list[int]:
+    """Return same-repo issue numbers linked to a PR via GitHub closingIssuesReferences."""
+    owner, name = repo.split("/", 1)
+    try:
+        data = gql("""query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
+            pullRequest(number:$n){closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}""",
+                   o=owner, r=name, n=number)
+    except HqError:
+        return []
+    pr = ((data or {}).get("repository") or {}).get("pullRequest") or {}
+    nodes = (pr.get("closingIssuesReferences") or {}).get("nodes") or []
+    return [n["number"] for n in nodes if n and (n.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()]
+
+
+def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_GATE_LABEL,
+               gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
+    """Add the issue (or standalone PR) to the project and set its fields from labels and PR state.
+    When a PR links to one or more issues (Closes/Fixes/Resolves/Refs #N), moves those issue cards
+    instead of adding a duplicate PR card."""
+    owner, num = project.split("/")
+    node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
+        id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}}""",
+               o=owner, n=int(num))["repositoryOwner"]["projectV2"]
+    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
+    is_pr = "pull_request" in issue
+    if is_pr:
+        pr = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True)
+        linked = list(dict.fromkeys(parse_linked_issues(pr.get("body") or "") + _pr_closing_issues(repo, number)))
+        if linked:
+            pr_open = pr.get("state") == "open"
+            pr_draft = bool(pr.get("draft"))
+            synced = {}
+            for issue_num in linked:
+                target = gh("api", f"repos/{repo}/issues/{issue_num}", parse_json=True)
+                fields = board_fields([l["name"] for l in target["labels"]], target["state"] == "closed",
+                                      is_pr=pr_open, draft=pr_draft if pr_open else False,
+                                      gate_label=gate_label, gate_column=gate_column)
+                synced[f"#{issue_num}"] = _apply_board_fields(node, target["node_id"], fields)
+            return synced
+        fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+                              True, bool(pr.get("draft")), gate_label, gate_column)
+        return _apply_board_fields(node, pr["node_id"], fields)
+    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+                          False, False, gate_label, gate_column)
+    return _apply_board_fields(node, issue["node_id"], fields)
 
 
 # ---------------------------------------------------------------- j-skills (pinned upstream + hq overlays)
