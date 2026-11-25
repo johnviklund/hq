@@ -63,6 +63,10 @@ Or run the script directly from a terminal:
 python3 <conductor-skill>/scripts/conductor.py #42
 ```
 
+> Note: `conductor` currently drives local `.jflow/<slug>/` runs (`conductor my-feature`); GitHub
+> issue mode (`conductor #42`) is tracked in `conductor-github-mode`. Until it lands, run
+> `jflow build #42`, `jflow check #42` and `jflow done #42` directly in each step's session.
+
 What `conductor` does automatically:
 
 1. Creates branch `jflow/42` and opens a draft PR linked to `#42`. `board.yml` moves the PR card to **In Progress**.

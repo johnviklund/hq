@@ -39,8 +39,9 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. replay-command · every seat change needs a repeatable replay that records what it cost
+1. conductor-github-mode · `conductor #N` fails on GitHub issue/PR mode runs, blocking end-to-end Kanban runs
 2. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
+3. replay-command · every seat change needs a repeatable replay that records what it cost
 
 ## Features
 
@@ -298,6 +299,29 @@ archive.
   Copilot sandbox steps? Where does a project list its hosts, writable caches and local ports?
 
 ## Tooling
+
+### conductor-github-mode · conductor drives jflow runs in GitHub issue and PR mode · new
+
+- **Status:** open
+- **Problem:** `jflow` supports GitHub issue and PR mode (`#N`), where the spec and records live in
+  GitHub comments and `.jflow/` files are forbidden in the branch, while `conductor.py` rejects `#N`
+  (`bad slug: #3`), writes its own log to `.jflow/<slug>/run.jsonl`, commits `Yes:` lines to
+  `.jflow/<slug>/notes.md`, and denies `~/.config/gh` in Codex's permission profile.
+- **Impact:** lets `conductor #N` drive any GitHub issue/PR run end to end across the Software
+  Factory Kanban without manual step handoffs.
+- **Why now:** hit immediately on the first Kanban test (`j-skills#3`), blocking end-to-end
+  issue-driven runs.
+- **Solved when:** `conductor #N` drives a `jflow` run in GitHub issue and PR mode from build
+  through done, keeps conductor's own state outside the git tree, posts `Yes:` approvals via
+  `jflow.py note`, and works with both builder and checker seats without touching `.jflow/`.
+- **Out of scope:** creating or managing git worktrees, which belongs to `foreman`.
+- **Budget:** about 80 lines
+- **Run:** jflow · conductor
+- **Serves:** A foreman per project
+- **After:** none
+- **Open for spec:** where should conductor store its local session log in GitHub mode (such as
+  `.git/jflow/<issue>/conductor.jsonl`), and how should Codex access `gh` without exposing
+  `~/.config/gh` broadly (or should conductor pass/proxy read-only vs scoped `gh` calls)?
 
 ### antigravity-harness · conductor drives jflow steps on Antigravity seats · new
 
