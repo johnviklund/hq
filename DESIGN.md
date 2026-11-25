@@ -340,7 +340,7 @@ kept per project:        config, roster and seats, tools, secret names, project 
 | Seats | A role filled by a harness, a model and an effort | the instance defaults, and a project's roster with a reason for each change | `routing.yml`, `SKILL.md` |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
 | Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) replacing `ROADMAP.md` for live queues | `.github/workflows/board.yml` |
-| Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Needs John column |
+| Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column |
 | Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
 
 ### Agents in any harness
