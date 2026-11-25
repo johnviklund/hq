@@ -22,3 +22,4 @@ Yes: done · "yes" · 2026-11-25
 - `DESIGN.md` line 343, the Queue row's last cell: change "the board's Needs John column" to "the board's Escalated column". The spec's Ask first kept build to the default `gate_column` line, so this stale cell is still there.
 - No `PRODUCT.md` edit: "One queue for what needs you" is not reached yet. The board columns ship here; the per-person listing waits on `hq-feed` and `per-person-queues`.
 - No `drive.py` verbs to keep: `hq board --labels` already previews a card's column, and the other checks compare files or attack edge cases.
+Yes: edits · "yes" · 2026-11-25
