@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-24
+Updated: 2026-11-25
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -39,31 +39,10 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. kanban-queue · replaces ROADMAP.md queues with one multi-repo GitHub Project Kanban filterable by assignee, unblocking per-person-queues and work-pilot
-2. replay-command · every seat change needs a repeatable replay that records what it cost
-3. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
+1. replay-command · every seat change needs a repeatable replay that records what it cost
+2. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
 
 ## Features
-
-### kanban-queue · GitHub Project Kanban replaces ROADMAP.md for live multiplayer queues · new
-
-- **Status:** open
-- **Problem:** `ROADMAP.md` holds `Next up` and sections in one file per repo, which causes merge
-  conflicts with multiple humans and cannot span multiple repos, while `hq board` still maps only
-  the old venture columns and `needs-john`.
-- **Impact:** replaces `ROADMAP.md` queues with one multi-repo GitHub Project Kanban filterable by
-  human assignee, removing custom web-portal scope.
-- **Why now:** needed for multiplayer work across multiple repos alongside `jflow-issue-pr-mode`.
-- **Solved when:** `hq board` and its workflow sync issues and PRs across repos into deterministic
-  Kanban columns (`Backlog`, `Ready`, `In Progress`, `Needs Human`, `Done`) driven by labels such as
-  `ready-for-agent` and `needs-human`, with assignee views per human.
-- **Out of scope:** building a custom web UI; GitHub Projects is the UI.
-- **Budget:** about 80 lines
-- **Run:** jflow · hq
-- **Serves:** One queue for what needs you
-- **After:** none
-- **Open for spec:** which exact Kanban columns and label mappings work best for both personal and
-  work GitHub orgs?
 
 ### per-person-queues · a queue per person and owners per project · 5.3
 

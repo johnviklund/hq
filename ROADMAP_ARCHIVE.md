@@ -5,6 +5,26 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### kanban-queue · GitHub Project Kanban replaces ROADMAP.md for live multiplayer queues · new
+
+- **Status:** done 2026-11-25 860a01c
+- **Problem:** `ROADMAP.md` holds `Next up` and sections in one file per repo, which causes merge
+  conflicts with multiple humans and cannot span multiple repos, while `hq board` still maps only
+  the old venture columns and `needs-john`.
+- **Impact:** replaces `ROADMAP.md` queues with one multi-repo GitHub Project Kanban filterable by
+  human assignee, removing custom web-portal scope.
+- **Why now:** needed for multiplayer work across multiple repos alongside `jflow-issue-pr-mode`.
+- **Solved when:** `hq board` and its workflow sync issues and PRs across repos into deterministic
+  Kanban columns (`Backlog`, `Ready`, `In Progress`, `Needs Human`, `Done`) driven by labels such as
+  `ready-for-agent` and `needs-human`, with assignee views per human.
+- **Out of scope:** building a custom web UI; GitHub Projects is the UI.
+- **Budget:** about 80 lines
+- **Run:** jflow · hq
+- **Serves:** One queue for what needs you
+- **After:** none
+- **Open for spec:** which exact Kanban columns and label mappings work best for both personal and
+  work GitHub orgs?
+
 ### first-hq-run · conductor starts a jflow run from an hq issue · 2.8
 
 - **Status:** done 2026-11-24 45db97c
