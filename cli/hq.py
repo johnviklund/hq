@@ -1020,7 +1020,7 @@ def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bo
                  gate_label: str = DEFAULT_GATE_LABEL, gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
     """The project fields an issue or PR should show. Labels and PR state are the source of truth;
     the first match wins: Done, the gate column, Review, In Progress, Ready, then Backlog."""
-    pr_column = None if not is_pr else "In Progress" if draft else "Review"
+    pr_column = "In Progress" if draft else "Review" if is_pr else None
     if closed:
         status = "Done"
     elif gate_label in labels or "status:blocked" in labels:
