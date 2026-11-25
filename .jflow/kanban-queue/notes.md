@@ -16,3 +16,4 @@
 
 ## Fix after check-2
 - Defect 1: a setup fix. The workflow header and `README.md` now say a private engine repo needs the `HQ_READ_TOKEN` secret with read access, because `GITHUB_TOKEN` can't read another private repo. The checkout already used `secrets.HQ_READ_TOKEN || github.token`, so the code stays as it was.
+Yes: done · "yes" · 2026-11-25
