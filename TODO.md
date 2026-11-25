@@ -2,3 +2,6 @@
 
 - Move this repo's personal files (`projects/`, `routing.yml`, `TEAM.md`, `WORKFLOW.md`, `learnings/`, `rubrics/`, `overlays/`, `cli/roadmap_page.py`) into a separate personal instance repo before open-source publication; left out of engine-split.
 - `install` verb: build a wheel from HEAD, install it in a fresh venv and run `hq` there; the driver is `.jflow/engine-split/drive.py` in commit ae0478e (`Proof.__init__`). Add it through `verify.maintain` to the repo's `control` CLI; `hq-py39` drove the same path on Python 3.9 in `.jflow/hq-py39/drive.py`, commit 4f485cb.
+- Separate-context research stage before `build`: benchmark on a complex repo (`cx-intelligence`) once `#95` (`replay-command`) tracks tokens and minutes, before adding any new stage to `jflow` (from Ben Holmes's Warp Factories post, 2026-11-24).
+- Cheap/open-weight seats for the `direct` lane: test once `#84` (`lanes`) and `#101` (`replay-benchmark`) exist with cost columns (from Ben Holmes's Warp Factories post, 2026-11-24).
+- Platform-specific runners in `harnesses/` (e.g., macOS host for native desktop/iOS verification): only add when a project needs one (from Ben Holmes's Warp Factories post, 2026-11-24).
