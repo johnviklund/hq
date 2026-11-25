@@ -471,8 +471,13 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
 # ---- board
 
 @pytest.mark.parametrize("labels, state, column", [
-    ("", "", "Backlog"), ("ready-for-agent", "", "Ready"), ("in-progress", "", "In Progress"),
-    ("", "draft", "In Progress"), ("", "pr", "Review"), ("needs-human", "", "Escalated"), ("", "closed", "Done"),
+    ("", "", "Backlog"), ("next", "", "Next"), ("status:next", "", "Next"),
+    ("ready-for-agent", "", "Ready"), ("ready-for-agent,next", "", "Ready"),
+    ("in-progress", "", "In Progress"),
+    ("", "draft", "In Progress"), ("next", "draft", "In Progress"),
+    ("", "pr", "Review"), ("next", "pr", "Review"),
+    ("needs-human", "", "Escalated"), ("needs-human,next", "", "Escalated"),
+    ("", "closed", "Done"),
     ("status:todo", "", "Ready"), ("status:doing", "", "In Progress"), ("status:review", "", "Review"),
     ("status:blocked", "", "Escalated"), ("needs-human,status:doing", "", "Escalated"),
     ("status:blocked,ready-for-agent", "", "Escalated"), ("status:review,in-progress", "", "Review"),
@@ -482,6 +487,58 @@ def test_board_columns_follow_labels(labels, state, column):
     f = hq.board_fields([l for l in labels.split(",") if l], state == "closed", state in ("pr", "draft"),
                         state.startswith("draft"))
     assert f["Status"] == column
+
+
+def test_parse_linked_issues():
+    assert hq.parse_linked_issues("Closes #3\nFixes #12, resolves #4 and Refs #3") == [3, 12, 4]
+    assert hq.parse_linked_issues("No links here #99") == []
+    assert hq.parse_linked_issues("") == []
+
+
+def test_sync_board_moves_linked_issue_instead_of_adding_pr(monkeypatch):
+    added_contents = []
+    updated_options = []
+    project_node = {
+        "id": "PROJ_1",
+        "fields": {"nodes": [{
+            "id": "FIELD_STATUS", "name": "Status",
+            "options": [
+                {"id": "OPT_READY", "name": "Ready"},
+                {"id": "OPT_INPROG", "name": "In Progress"},
+                {"id": "OPT_REVIEW", "name": "Review"},
+                {"id": "OPT_DONE", "name": "Done"},
+            ],
+        }]},
+    }
+
+    def fake_gh(*args, parse_json=False):
+        if args[:2] == ("api", "repos/o/r/issues/5"):
+            return {"number": 5, "state": "open", "labels": [], "pull_request": {}, "node_id": "PR_NODE_5"}
+        if args[:2] == ("api", "repos/o/r/pulls/5"):
+            return {"number": 5, "state": "open", "draft": False, "body": "Closes #3", "node_id": "PR_NODE_5"}
+        if args[:2] == ("api", "repos/o/r/issues/3"):
+            return {"number": 3, "state": "open", "labels": [{"name": "ready-for-agent"}], "node_id": "ISSUE_NODE_3"}
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    def fake_gql(query, **variables):
+        if "projectV2(number:$n)" in query:
+            return {"repositoryOwner": {"projectV2": project_node}}
+        if "closingIssuesReferences" in query:
+            return {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}
+        if "addProjectV2ItemById" in query:
+            added_contents.append(variables["c"])
+            return {"addProjectV2ItemById": {"item": {"id": "ITEM_3"}}}
+        if "updateProjectV2ItemFieldValue" in query:
+            updated_options.append(variables["o"])
+            return {"updateProjectV2ItemFieldValue": {"clientMutationId": None}}
+        raise AssertionError(f"unexpected gql call: {query}")
+
+    monkeypatch.setattr(hq, "gh", fake_gh)
+    monkeypatch.setattr(hq, "gql", fake_gql)
+    res = hq.sync_board("o/1", "o/r", 5)
+    assert res == {"#3": {"Status": "Review", "Stage": None, "Agent": None}}
+    assert added_contents == ["ISSUE_NODE_3"]
+    assert updated_options == ["OPT_REVIEW"]
 
 
 def test_board_keeps_stage_agent_and_gate_overrides():
