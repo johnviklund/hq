@@ -2,7 +2,7 @@
 
 The parts of the jflow and hq plan that record how we got here. The plan itself was split on
 11 Nov 2026 into [PRODUCT.md](../../PRODUCT.md), [DESIGN.md](../../DESIGN.md),
-[ROADMAP.md](../../ROADMAP.md) and [DECISIONS.md](../../DECISIONS.md). This file is history: nobody
+`ROADMAP.md` (retired on 26 Nov 2026 for hq's open issues) and [DECISIONS.md](../../DECISIONS.md). This file is history: nobody
 reads it by default.
 
 ## Where the plan came from

@@ -153,7 +153,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
     <p class="eyebrow">hq · steering docs</p>
     <h1>{{TITLE}}</h1>
     <div class="intro">{{INTRO}}</div>
-    <div class="source"><span>Built from <a href="{{SRC_URL}}" target="_blank" rel="noopener">PRODUCT.md, DESIGN.md and ROADMAP.md</a> at <code>{{SHA}}</code>, {{DATE}}.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="{{SRC_URL}}" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>{{SHA}}</code> and <a href="{{ISSUES_URL}}" target="_blank" rel="noopener">open issues</a> <code>{{ISSUES}}</code>, {{DATE}}.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -163,7 +163,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
   </nav>
   <main>
     {{BODY}}
-    <footer>Copy buttons give the message that starts an item, linking the Markdown plan on GitHub, as the roadmap's "How to run an item" says.</footer>
+    <footer>Copy buttons give the message that starts an issue, such as <code>jflow spec #&lt;N&gt;</code>. Send it in a session in hq, as the <a href="https://github.com/johnviklund/hq/blob/main/README.md#roadmap" target="_blank" rel="noopener">README</a> says.</footer>
   </main>
 </div>
 
