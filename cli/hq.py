@@ -205,7 +205,7 @@ def section(body: str, heading: str) -> str | None:
 
 
 def checklist(text: str) -> list[str]:
-    return [l.strip() for l in text.splitlines() if re.match(r"^\s*[-*]\s*\[[ xX]\]", l)]
+    return [line.strip() for line in text.splitlines() if re.match(r"^\s*[-*]\s*\[[ xX]\]", line)]
 
 
 def read_text_arg(path: str) -> str:
@@ -640,7 +640,8 @@ GENERATED = {
 def routing_table(root: Path) -> str:
     routing = load_routing(root)
     agents = routing["agents"]
-    name = lambda k: "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
+    def name(k):
+        return "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
     rows = ["| Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |", "|---|---|---|---|---|---|"]
     for key, t in routing["task_types"].items():
         rubrics = " + ".join(f"[{r}](rubrics/{r}.md)" for r in t.get("rubrics") or []) or "—"
@@ -1042,7 +1043,8 @@ def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bo
         status = gate_column
     else:
         status = next((col for col, names in BOARD_COLUMNS if names & set(labels) or col == pr_column), "Backlog")
-    pick = lambda prefix: next((l[len(prefix):] for l in labels if l.startswith(prefix)), None)
+    def pick(prefix):
+        return next((label[len(prefix):] for label in labels if label.startswith(prefix)), None)
     return {"Status": status, "Stage": pick("stage:"), "Agent": pick("agent:")}
 
 
@@ -1099,7 +1101,7 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
     issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
     is_pr = "pull_request" in issue
     if not is_pr:
-        matched = sorted(skip & {l["name"] for l in issue["labels"]})
+        matched = sorted(skip & {label["name"] for label in issue["labels"]})
         if matched:
             return {"skipped": matched}
     owner, num = project.split("/")
@@ -1115,7 +1117,7 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
             synced = {}
             for issue_num in linked:
                 target = gh("api", f"repos/{repo}/issues/{issue_num}", parse_json=True)
-                target_labels = [l["name"] for l in target["labels"]]
+                target_labels = [label["name"] for label in target["labels"]]
                 matched = sorted(skip & set(target_labels))
                 if matched:
                     synced[f"#{issue_num}"] = {"skipped": matched}
@@ -1125,10 +1127,10 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
                                       gate_label=gate_label, gate_column=gate_column)
                 synced[f"#{issue_num}"] = _apply_board_fields(node, target["node_id"], fields)
             return synced
-        fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+        fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
                               True, bool(pr.get("draft")), gate_label, gate_column)
         return _apply_board_fields(node, pr["node_id"], fields)
-    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+    fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
                           False, False, gate_label, gate_column)
     return _apply_board_fields(node, issue["node_id"], fields)
 
@@ -1281,7 +1283,7 @@ def cmd_check(a):
     if a.what == "pr":
         body = read_text_arg(a.body_file)
         files = Path(a.changed_files).read_text().split() if a.changed_files else []
-        labels = [l for l in (a.labels or "").split(",") if l]
+        labels = [label for label in (a.labels or "").split(",") if label]
         errors = check_pr_body(body, files, labels, a.auto_screenshots)
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
@@ -1396,8 +1398,8 @@ def cmd_status(a):
     root = find_root(a.root)
     full, num = parse_ref(a.issue, a.repo)
     issue = gh("api", f"repos/{full}/issues/{num}", parse_json=True)
-    labels = [l["name"] for l in issue["labels"]]
-    agents = [l.split(":", 1)[1] for l in labels if l.startswith("agent:")]
+    labels = [label["name"] for label in issue["labels"]]
+    agents = [label.split(":", 1)[1] for label in labels if label.startswith("agent:")]
     if len(agents) != 1:
         raise HqError(f"issue must have exactly one agent:* label, has {len(agents)}")
     if a.state == "doing":
@@ -1409,9 +1411,9 @@ def cmd_status(a):
         if len(others) >= limit:
             raise HqError(f"{agent} already has {len(others)} issue(s) in status:doing (limit {limit}): "
                           + ", ".join(i["html_url"] for i in others))
-    stale = [l for l in labels if l.startswith("status:") and l != f"status:{a.state}"]
-    for l in stale:
-        gh("api", "-X", "DELETE", f"repos/{full}/issues/{num}/labels/{quote(l, safe='')}")
+    stale = [label for label in labels if label.startswith("status:") and label != f"status:{a.state}"]
+    for label in stale:
+        gh("api", "-X", "DELETE", f"repos/{full}/issues/{num}/labels/{quote(label, safe='')}")
     gh("api", f"repos/{full}/issues/{num}/labels", "-f", f"labels[]=status:{a.state}")
     print(f"{full}#{num}: status:{a.state}" + (f" (removed {', '.join(stale)})" if stale else ""))
 
@@ -1646,7 +1648,7 @@ def cmd_learn(a):
 # ---------------------------------------------------------------- CLI
 
 def cmd_gate(a):
-    labels = [l for l in (a.labels or "").split(",") if l]
+    labels = [label for label in (a.labels or "").split(",") if label]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
     result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0])
     print(json.dumps(result, indent=2))
@@ -1659,12 +1661,12 @@ def cmd_gate(a):
 def cmd_board(a):
     gate_label, gate_column = gate_settings(a)
     if a.labels is not None:
-        labels = [l for l in a.labels.split(",") if l]
+        labels = [label for label in a.labels.split(",") if label]
         print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft, gate_label, gate_column), indent=2))
         return
     if not (a.project and a.repo and a.number):
         raise HqError("give --labels to preview, or --project, --repo and --number to sync")
-    skip = {l.strip() for l in (a.skip_labels or "").split(",") if l.strip()}
+    skip = {label.strip() for label in (a.skip_labels or "").split(",") if label.strip()}
     print(json.dumps(sync_board(a.project, a.repo, a.number, gate_label, gate_column, skip_labels=skip), indent=2))
 
 
