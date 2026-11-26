@@ -541,6 +541,18 @@ def test_sync_board_moves_linked_issue_instead_of_adding_pr(monkeypatch):
     assert updated_options == ["OPT_REVIEW"]
 
 
+def test_sync_board_skips_ignored_labels(monkeypatch):
+    def fake_gh(*args, parse_json=False):
+        return {"number": 107, "state": "open", "labels": [{"name": "stage:idea"}], "node_id": "I_107"}
+
+    def fail_gql(*args, **kwargs):
+        raise AssertionError("gql should not be called for skipped labels")
+
+    monkeypatch.setattr(hq, "gh", fake_gh)
+    monkeypatch.setattr(hq, "gql", fail_gql)
+    assert hq.sync_board("o/1", "o/r", 107, skip_labels={"stage:idea"}) == {"skipped": ["stage:idea"]}
+
+
 def test_board_keeps_stage_agent_and_gate_overrides():
     f = hq.board_fields(["stage:mvp", "agent:codex", "custom-gate"], False, gate_label="custom-gate",
                         gate_column="Custom Gate")
