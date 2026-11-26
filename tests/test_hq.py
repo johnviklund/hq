@@ -589,3 +589,14 @@ def test_ruff_is_configured_pinned_and_enforced():
     ruff = [s for s in workflow["jobs"]["tests"]["steps"] if "ruff check" in s.get("run", "")]
     assert len(ruff) == 1 and "ruff==0.17.6" in ruff[0]["run"] and "continue-on-error" not in ruff[0]
     assert "|| true" not in ruff[0]["run"] and "set +e" not in ruff[0]["run"]
+
+
+def test_every_noqa_names_a_rule_and_a_reason():
+    import re
+
+    marker = "# no" + "qa"  # split so this test's own lines do not match
+    good = re.compile(marker + r": [A-Z]+[0-9]+(, [A-Z]+[0-9]+)* - \S")
+    bare = [f"{path.relative_to(REPO)}:{n}" for path in [*REPO.glob("cli/*.py"), *REPO.glob("tests/*.py")]
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if marker in line and not good.search(line)]
+    assert bare == []
