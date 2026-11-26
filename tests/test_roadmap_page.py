@@ -54,11 +54,23 @@ def test_the_real_docs_build_with_every_section_issue_and_anchor():
     ("plain · hq", "open", "jflow spec #7"),
     ("conductor · hq", "open", "conductor #7"),
     ("eval issue · hq", "open", None),
-    ("jflow · hq", "blocked: waits for a test", None),
+    ("jflow · hq", "blocked: waits for a test", "jflow spec #7"),
 ])
 def test_the_copy_button_starts_the_issue(run, status, msg):
     page, _ = build(issues=[issue(7, run=run, status=status)])
     assert re.findall(r'data-msg="([^"]*)"', page) == ([msg] if msg else [])
+
+
+def test_a_field_that_starts_on_the_next_line_keeps_its_list():
+    it = dict(issue(7), body="- **Solved when:**\n  - one thing\n  - another\n- **Budget:** small\n")
+    page, _ = build(issues=[it])
+    assert re.search(r"Solved when</span>\s*<ul>\s*<li>one thing</li>\s*<li>another</li>", page)
+
+
+def test_raw_html_in_an_issue_is_escaped_but_code_spans_stay():
+    it = dict(issue(7, status="<b>x</b>: y"), title='item-7: <img src=x onerror="alert(1)"> and `<tag>`')
+    page, _ = build(issues=[it])
+    assert "<img" not in page and "<b>x" not in page and "<code>&lt;tag&gt;</code>" in page
 
 
 def test_a_product_without_the_desired_state_fails():

@@ -64,6 +64,12 @@ def inline(md):
     return re.sub(r"^<p>|</p>$", "", render(md).strip())
 
 
+def safe(md):
+    """Issue text comes from anyone who can open an issue: escape raw HTML outside code spans."""
+    return "".join(p if p.startswith("`") else p.replace("&", "&amp;").replace("<", "&lt;")
+                   for p in re.split(r"(`[^`]*`)", md))
+
+
 def slugify(title):
     return re.sub(r"[\s]+", "-", re.sub(r"[^\w\s-]", "", title.lower())).strip("-")
 
@@ -98,12 +104,12 @@ def parse_issue(issue):
         slug, outcome = "", issue["title"]
     fields, last = {}, None
     for line in issue["body"].splitlines():
-        m = re.match(r"^- \*\*([A-Z][a-z]*(?: [a-z]+)*):\*\* (.*)$", line)
+        m = re.match(r"^- \*\*([A-Z][a-z]*(?: [a-z]+)*):\*\*(?: (.*))?$", line)
         if m:
             last = m.group(1)
-            fields.setdefault(last, m.group(2).strip())
+            fields.setdefault(last, (m.group(2) or "").strip())
         elif line.startswith("  ") and last:
-            fields[last] += " " + line.strip()
+            fields[last] = (fields[last] + "\n" + line[2:]).strip("\n")
         else:
             last = None
     return {"num": issue["number"], "slug": slug.strip(), "outcome": outcome, "fields": fields,
@@ -158,21 +164,21 @@ def build(product_text, design_text, issues, sha, date):
         after = [] if f.get("After", "none") == "none" else [d.strip() for d in f["After"].split(",")]
         deps = "".join(dep_html(d) for d in after)
         status = f.get("Status", "open")
-        state = status.split(":")[0].split(" ")[0]
+        state = html.escape(status.split(":")[0].split(" ")[0])
         copy = (f'<button class="copy" type="button" data-msg="{html.escape(message(it))}" '
                 f'aria-label="Copy the message that starts #{it["num"]}">Copy message</button>') \
-            if state != "blocked" and message(it) else ""
-        meta = [f'<span class="meta-k">{key}</span> {inline(f[key])}'
+            if message(it) else ""
+        meta = [f'<span class="meta-k">{key}</span> {inline(safe(f[key]))}'
                 for key in ("Serves", "Impact", "Solved when", "Why now", "Budget", "Out of scope", "Open for spec")
                 if f.get(key)]
-        status_note = f'<div class="status-note">{inline(status)}</div>' if state != "open" else ""
+        status_note = f'<div class="status-note">{inline(safe(status))}</div>' if state != "open" else ""
         return f'''<li class="item" id="item-{it["num"]}" data-repo="{html.escape(repo)}" data-status="{state}">
       <div class="item-num"><a href="{ISSUES_URL}/{it["num"]}" target="_blank" rel="noopener">#{it["num"]}</a></div>
       <div class="item-body">
-        <div class="item-text"><strong>{inline(it["outcome"])}</strong></div>
+        <div class="item-text"><strong>{inline(safe(it["outcome"]))}</strong></div>
         {status_note}
-        <div class="item-problem">{inline(f.get("Problem", ""))}</div>
-        <div class="item-meta">{"".join(f"<span>{m}</span>" for m in meta)}</div>
+        <div class="item-problem">{inline(safe(f.get("Problem", "")))}</div>
+        <div class="item-meta">{"".join(f"<div>{m}</div>" for m in meta)}</div>
       </div>
       <div class="item-side">
         <span class="pill {state}">{state}</span>
@@ -186,7 +192,7 @@ def build(product_text, design_text, issues, sha, date):
     repos, states = [], []
     for it in items:
         repo = run_of(it)[1]
-        state = it["fields"].get("Status", "open").split(":")[0].split(" ")[0]
+        state = html.escape(it["fields"].get("Status", "open").split(":")[0].split(" ")[0])
         if repo and repo not in repos:
             repos.append(repo)
         if state not in states:
@@ -248,7 +254,7 @@ def build(product_text, design_text, issues, sha, date):
     </figure>'''
 
     next_html = "".join(f'<li><a href="#item-{it["num"]}"><code class="slug">#{it["num"]} {html.escape(it["slug"])}</code></a>'
-                        f' <span>{inline(it["outcome"])}</span></li>' for it in items if it["next"])
+                        f' <span>{inline(safe(it["outcome"]))}</span></li>' for it in items if it["next"])
 
     product_rest = "".join(f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>{render(sb)}'
                            for st, sb in product.items())
