@@ -305,10 +305,11 @@ archive.
 
 - **Status:** open
 - **Problem:** hq keeps its roadmap twice. Issues #75 to #106 copy `ROADMAP.md` items word for
-  word, while #108 hq-ruff-anti-slop and #109 slop-escape-scorer, written on 2026-11-26, exist
-  only as issues, and `git config jflow.mode` is unset, so `roadmap` reads only the file.
-- **Impact:** one source for hq's roadmap; today 2 open items, #108 and #109, are missing from
-  the file.
+  word, and #108 hq-ruff-anti-slop shipped in 93e1f0d without ever being a file item. Now
+  `git config jflow.mode` is `github`, so `roadmap` reads the issues, while the roadmap page
+  still builds from the file.
+- **Impact:** one source for hq's roadmap; on 2026-11-26 tidy found #109 slop-escape-scorer
+  missing from the file and the GitHub Next column empty.
 - **Why now:** each issue-only item widens the gap, and the Kanban already shows the issues.
 - **Solved when:** `jflow.mode` is `github` for hq, `roadmap check --github` prints no `error:`
   line, `ROADMAP.md` is retired or generated from the issues, and the roadmap page still builds.
@@ -319,7 +320,8 @@ archive.
 - **After:** none
 - **Open for spec:** does the roadmap page build from issues or from a generated file? Does
   DESIGN.md need a change, and where do items that run in conductor, hq-brain and j-skills-evals
-  live? AGENTS.md names `ROADMAP.md` as a steering doc.
+  live? AGENTS.md names `ROADMAP.md` as a steering doc. Should `roadmap` skip the 66
+  `stage:idea` issues and #47 (`learning`), as board.yml does with `HQ_SKIP_LABELS` (c6648a9)?
 
 ### conductor-jev · conductor asks Jev at wait points · 1.7
 
@@ -505,6 +507,23 @@ archive.
 - **Run:** jflow · hq
 - **Serves:** Any harness, any model
 - **After:** scores-index
+
+### slop-escape-scorer · a code scorer counts suppressions, unsafe casts and mocks · new
+
+- **Status:** open
+- **Problem:** `DESIGN.md` lists code readability as a future judge scorer, which is noisy and
+  needs human ground truth. Signs that a builder silenced a check instead of fixing it, such as
+  `# noqa`, `@ts-ignore`, `as any` or `vi.mock`, can be counted from each run's diff for free.
+- **Impact:** gives `hq scores` a deterministic slop count per run and per seat, showing which
+  models and harnesses fix root causes instead of silencing checks or mocking tests.
+- **Solved when:** a code scorer in `scorers/` counts suppressions, unsafe casts and module mocks
+  added in `<Base>..HEAD` for Python and JS/TS, feeds them into the scorecard, and has unit tests.
+- **Budget:** about 100 lines
+- **Run:** jflow · hq
+- **Serves:** Any harness, any model
+- **After:** code-scorers
+- **Open for spec:** how many suppressions, casts and mocks did the last ten finished runs add?
+  Issue #109 holds the full pattern list and its source.
 
 ### replay-benchmark · a replay benchmark gates every seat change · 3.3
 
