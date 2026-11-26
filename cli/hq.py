@@ -126,12 +126,10 @@ def check_instance(root: Path) -> list[str]:
         errors.append("hq.yml: schema_version must be 1")
     if data.get("kind") not in INSTANCE_KINDS:
         errors.append(f"hq.yml: kind must be one of {', '.join(INSTANCE_KINDS)}, got {data.get('kind')!r}")
-    for key in ("name", "gate_label", "gate_column"):
-        if not isinstance(data.get(key), str) or not data[key].strip():
-            errors.append(f"hq.yml: {key} must be non-empty text")
-    for key in ("jev", "hosted_agents"):
-        if key in data and type(data[key]) is not bool:
-            errors.append(f"hq.yml: {key} must be true or false")
+    errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
+                  if not isinstance(data.get(key), str) or not data[key].strip())
+    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
+                  if key in data and type(data[key]) is not bool)
     return errors
 
 
@@ -205,7 +203,7 @@ def section(body: str, heading: str) -> str | None:
 
 
 def checklist(text: str) -> list[str]:
-    return [l.strip() for l in text.splitlines() if re.match(r"^\s*[-*]\s*\[[ xX]\]", l)]
+    return [line.strip() for line in text.splitlines() if re.match(r"^\s*[-*]\s*\[[ xX]\]", line)]
 
 
 def read_text_arg(path: str) -> str:
@@ -216,9 +214,9 @@ def gh(*args: str, parse_json: bool = False):
     try:
         out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
     except FileNotFoundError:
-        raise HqError("the gh CLI is not installed")
+        raise HqError("the gh CLI is not installed") from None
     except subprocess.CalledProcessError as e:
-        raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}")
+        raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
     return json.loads(out) if parse_json else out
 
 
@@ -294,7 +292,7 @@ def check_scores(scores: dict[str, float], rubric: dict) -> dict[str, float]:
         raise HqError(f"missing scores for: {', '.join(missing)}")
     for c, v in scores.items():
         if not 1 <= v <= 5:
-            raise HqError(f"{c}={v} is outside 1–5")
+            raise HqError(f"{c}={v} is outside 1–5")  # noqa: RUF001 - the en dash is the CLI's printed range, kept as is
     return {c: scores[c] for c in criteria}
 
 
@@ -345,7 +343,7 @@ def build_review(root: Path, a, gate_label: str = DEFAULT_GATE_LABEL) -> str:
     if a.rubric != "none":
         rubric = load_rubric(root, a.rubric)
         scores = parse_scores(a.score, rubric)
-        passed, reasons, total = rubric_verdict(rubric, scores)
+        _passed, reasons, total = rubric_verdict(rubric, scores)
         score_line = "Scores: " + " ".join(f"{c}:{v:g}" for c, v in scores.items())
         if total is not None:
             score_line += f" total:{total:g}"
@@ -477,9 +475,7 @@ def check_knowledge(root: Path) -> list[str]:
         if fm is None:
             errors.append(f"{rel}: missing front matter (use `hq learn new`)")
             continue
-        for key in LEARNING_REQUIRED:
-            if not fm.get(key):
-                errors.append(f"{rel}: missing '{key}'")
+        errors.extend(f"{rel}: missing '{key}'" for key in LEARNING_REQUIRED if not fm.get(key))
         if fm.get("status") not in LEARNING_STATUSES:
             errors.append(f"{rel}: status must be one of {sorted(LEARNING_STATUSES)}")
         if fm.get("status") == "promoted":
@@ -521,7 +517,7 @@ def load_projects(root: Path) -> tuple[list[dict], list[str]]:
         if not isinstance(project, dict):
             errors.append(f"{rel}: project must be a map")
             continue
-        def error(message):
+        def error(message, rel=rel):
             errors.append(f"{rel}: {message}")
         required = {"name", "repos", "owners", "models", "data", "lanes", "seats"}
         for field in sorted(required - project.keys()):
@@ -578,7 +574,7 @@ def load_routing(root: Path) -> dict:
     try:
         routing = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeError) as e:
-        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}")
+        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}") from e
     if not isinstance(routing, dict) or not all(isinstance(routing.get(k), dict) and routing[k]
                                                 for k in ("agents", "task_types")):
         raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
@@ -599,9 +595,8 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
     for key, a in agents.items():
         if a.get("family") == "human":
             continue
-        for field in ("build", "plan_review"):
-            if not a.get(field):
-                errors.append(f"routing.yml {key}: missing {field} model")
+        errors.extend(f"routing.yml {key}: missing {field} model" for field in ("build", "plan_review")
+                      if not a.get(field))
         for m in [a.get("build") or "", a.get("plan_review") or "", *(a.get("helpers") or [])]:
             hit = next((d for d in deny if d in m.lower()), None)
             if hit:
@@ -616,12 +611,10 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
                 errors.append(f"routing.yml {key}: unknown {role} '{who}'")
         if maker and maker == reviewer:
             errors.append(f"routing.yml {key}: maker and reviewer are both '{maker}'")
-        for r in t.get("rubrics") or []:
-            if not (root / "rubrics" / f"{r}.md").exists():
-                errors.append(f"routing.yml {key}: no rubric rubrics/{r}.md")
-        for e in t.get("evidence") or []:
-            if e not in EVIDENCE_TYPES:
-                errors.append(f"routing.yml {key}: unknown evidence type '{e}'")
+        errors.extend(f"routing.yml {key}: no rubric rubrics/{r}.md" for r in t.get("rubrics") or []
+                      if not (root / "rubrics" / f"{r}.md").exists())
+        errors.extend(f"routing.yml {key}: unknown evidence type '{e}'" for e in t.get("evidence") or []
+                      if e not in EVIDENCE_TYPES)
         if maker in agents and reviewer in agents:
             fm, fr = agents[maker].get("family"), agents[reviewer].get("family")
             if "TODO" in (fm, fr):
@@ -640,7 +633,8 @@ GENERATED = {
 def routing_table(root: Path) -> str:
     routing = load_routing(root)
     agents = routing["agents"]
-    name = lambda k: "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
+    def name(k):
+        return "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
     rows = ["| Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |", "|---|---|---|---|---|---|"]
     for key, t in routing["task_types"].items():
         rubrics = " + ".join(f"[{r}](rubrics/{r}.md)" for r in t.get("rubrics") or []) or "—"
@@ -1042,7 +1036,8 @@ def board_fields(labels: list[str], closed: bool, is_pr: bool = False, draft: bo
         status = gate_column
     else:
         status = next((col for col, names in BOARD_COLUMNS if names & set(labels) or col == pr_column), "Backlog")
-    pick = lambda prefix: next((l[len(prefix):] for l in labels if l.startswith(prefix)), None)
+    def pick(prefix):
+        return next((label[len(prefix):] for label in labels if label.startswith(prefix)), None)
     return {"Status": status, "Stage": pick("stage:"), "Agent": pick("agent:")}
 
 
@@ -1099,7 +1094,7 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
     issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
     is_pr = "pull_request" in issue
     if not is_pr:
-        matched = sorted(skip & {l["name"] for l in issue["labels"]})
+        matched = sorted(skip & {label["name"] for label in issue["labels"]})
         if matched:
             return {"skipped": matched}
     owner, num = project.split("/")
@@ -1115,7 +1110,7 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
             synced = {}
             for issue_num in linked:
                 target = gh("api", f"repos/{repo}/issues/{issue_num}", parse_json=True)
-                target_labels = [l["name"] for l in target["labels"]]
+                target_labels = [label["name"] for label in target["labels"]]
                 matched = sorted(skip & set(target_labels))
                 if matched:
                     synced[f"#{issue_num}"] = {"skipped": matched}
@@ -1125,10 +1120,10 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
                                       gate_label=gate_label, gate_column=gate_column)
                 synced[f"#{issue_num}"] = _apply_board_fields(node, target["node_id"], fields)
             return synced
-        fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+        fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
                               True, bool(pr.get("draft")), gate_label, gate_column)
         return _apply_board_fields(node, pr["node_id"], fields)
-    fields = board_fields([l["name"] for l in issue["labels"]], issue["state"] == "closed",
+    fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
                           False, False, gate_label, gate_column)
     return _apply_board_fields(node, issue["node_id"], fields)
 
@@ -1150,11 +1145,8 @@ def overlay_files(root: Path) -> list[Path]:
 
 
 def check_skills(root: Path) -> list[str]:
-    errors = []
     pin = load_pin(root)
-    for key in ("repo", "version", "ref", "skills"):
-        if not pin.get(key):
-            errors.append(f"skills/j-skills.yml: missing '{key}'")
+    errors = [f"skills/j-skills.yml: missing '{key}'" for key in ("repo", "version", "ref", "skills") if not pin.get(key)]
     if not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("ref") or "")):
         errors.append("skills/j-skills.yml: ref must be a full 40-character commit SHA, so the pin can't move")
     adopted = set(pin.get("skills") or [])
@@ -1182,7 +1174,7 @@ def git(*args: str) -> str:
     try:
         return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as e:
-        raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}")
+        raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
 
 
 def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) -> list[str]:
@@ -1281,7 +1273,7 @@ def cmd_check(a):
     if a.what == "pr":
         body = read_text_arg(a.body_file)
         files = Path(a.changed_files).read_text().split() if a.changed_files else []
-        labels = [l for l in (a.labels or "").split(",") if l]
+        labels = [label for label in (a.labels or "").split(",") if label]
         errors = check_pr_body(body, files, labels, a.auto_screenshots)
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
@@ -1300,7 +1292,7 @@ def cmd_check(a):
                 old, new = render_team(root)
                 if old != new:
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
-        if a.what == "skills" or a.what == "all" and (root / "skills" / "j-skills.yml").exists():
+        if a.what == "skills" or (a.what == "all" and (root / "skills" / "j-skills.yml").exists()):
             errors += check_skills(root)
         if a.what in ("projects", "all"):
             errors += load_projects(root)[1]
@@ -1308,7 +1300,7 @@ def cmd_check(a):
             for r in sorted((root / "rubrics").glob("*.md")):
                 try:
                     load_rubric(root, r.stem)
-                except HqError as e:
+                except HqError as e:  # noqa: PERF203 - each rubric's error is collected, so the try stays per rubric
                     errors.append(str(e))
         for w in warnings:
             print(f"warning: {w}")
@@ -1396,8 +1388,8 @@ def cmd_status(a):
     root = find_root(a.root)
     full, num = parse_ref(a.issue, a.repo)
     issue = gh("api", f"repos/{full}/issues/{num}", parse_json=True)
-    labels = [l["name"] for l in issue["labels"]]
-    agents = [l.split(":", 1)[1] for l in labels if l.startswith("agent:")]
+    labels = [label["name"] for label in issue["labels"]]
+    agents = [label.split(":", 1)[1] for label in labels if label.startswith("agent:")]
     if len(agents) != 1:
         raise HqError(f"issue must have exactly one agent:* label, has {len(agents)}")
     if a.state == "doing":
@@ -1409,9 +1401,9 @@ def cmd_status(a):
         if len(others) >= limit:
             raise HqError(f"{agent} already has {len(others)} issue(s) in status:doing (limit {limit}): "
                           + ", ".join(i["html_url"] for i in others))
-    stale = [l for l in labels if l.startswith("status:") and l != f"status:{a.state}"]
-    for l in stale:
-        gh("api", "-X", "DELETE", f"repos/{full}/issues/{num}/labels/{quote(l, safe='')}")
+    stale = [label for label in labels if label.startswith("status:") and label != f"status:{a.state}"]
+    for label in stale:
+        gh("api", "-X", "DELETE", f"repos/{full}/issues/{num}/labels/{quote(label, safe='')}")
     gh("api", f"repos/{full}/issues/{num}/labels", "-f", f"labels[]=status:{a.state}")
     print(f"{full}#{num}: status:{a.state}" + (f" (removed {', '.join(stale)})" if stale else ""))
 
@@ -1514,7 +1506,7 @@ def cmd_scores(a):
                         s = r.get("summary", {})
                         if not isinstance(s, dict) or any(s.get(k) is not None and
                                 (not isinstance(s[k], (int, float)) or
-                                 isinstance(s[k], float) and not math.isfinite(s[k])) for k in fields):
+                                 (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in fields):
                             raise ValueError("summary must contain numeric metrics or null")
                     if a.since:
                         dt.date.fromisoformat(r.get("at", "")[:10])
@@ -1646,7 +1638,7 @@ def cmd_learn(a):
 # ---------------------------------------------------------------- CLI
 
 def cmd_gate(a):
-    labels = [l for l in (a.labels or "").split(",") if l]
+    labels = [label for label in (a.labels or "").split(",") if label]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
     result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0])
     print(json.dumps(result, indent=2))
@@ -1659,12 +1651,12 @@ def cmd_gate(a):
 def cmd_board(a):
     gate_label, gate_column = gate_settings(a)
     if a.labels is not None:
-        labels = [l for l in a.labels.split(",") if l]
+        labels = [label for label in a.labels.split(",") if label]
         print(json.dumps(board_fields(labels, a.closed, a.pr, a.draft, gate_label, gate_column), indent=2))
         return
     if not (a.project and a.repo and a.number):
         raise HqError("give --labels to preview, or --project, --repo and --number to sync")
-    skip = {l.strip() for l in (a.skip_labels or "").split(",") if l.strip()}
+    skip = {label.strip() for label in (a.skip_labels or "").split(",") if label.strip()}
     print(json.dumps(sync_board(a.project, a.repo, a.number, gate_label, gate_column, skip_labels=skip), indent=2))
 
 

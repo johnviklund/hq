@@ -17,9 +17,11 @@ no pull requests.
 
 ```sh
 uv run -q --no-project --with markdown==3.7 --with pytest --with pyyaml python -m pytest -q
+uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
 ```
 
-Healthy output ends with `passed` and no failures. Run it before reporting any step done.
+Healthy output ends with `passed` and no failures, then Ruff's `All checks passed!`. Run both
+before reporting any step done. A Ruff `# noqa` names its rule code and says why.
 
 ## The roadmap page
 

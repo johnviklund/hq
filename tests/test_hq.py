@@ -484,7 +484,7 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
     ("needs-human", "closed", "Done"), ("ready-for-agent", "draft", "In Progress"), ("", "draft-only", "In Progress"),
 ])
 def test_board_columns_follow_labels(labels, state, column):
-    f = hq.board_fields([l for l in labels.split(",") if l], state == "closed", state in ("pr", "draft"),
+    f = hq.board_fields([label for label in labels.split(",") if label], state == "closed", state in ("pr", "draft"),
                         state.startswith("draft"))
     assert f["Status"] == column
 
@@ -574,3 +574,32 @@ def test_ci_runs_tests_on_python_39():
     after = steps[steps.index(setups[0]) + 1:]
     assert any("pytest" in s.get("run", "") for s in after)
     assert any("pytest" in s.get("run", "") for s in steps[: steps.index(setups[0])])
+
+
+def test_ruff_is_configured_pinned_and_enforced():
+    import yaml
+
+    pyproject = (REPO / "pyproject.toml").read_text()
+    assert 'target-version = "py39"' in pyproject
+    assert 'select = ["E", "F", "B", "SIM", "PERF", "PIE", "RUF", "BLE", "PGH003", "PGH004", "TC"]' in pyproject
+    assert 'ignore = ["E501"]' in pyproject
+    assert "--with ruff==0.17.6 ruff check" in (REPO / "AGENTS.md").read_text()
+    workflow = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())
+    assert set(workflow[True]) >= {"push", "pull_request"}
+    ruff = [s for s in workflow["jobs"]["tests"]["steps"] if "ruff check" in s.get("run", "")]
+    assert len(ruff) == 1 and "ruff==0.17.6" in ruff[0]["run"] and "continue-on-error" not in ruff[0]
+    assert "|| true" not in ruff[0]["run"] and "set +e" not in ruff[0]["run"]
+
+
+def test_every_noqa_names_a_rule_and_a_reason():
+    import re
+    import tokenize
+
+    noqa = re.compile(r"#\s*noqa", re.IGNORECASE)
+    good = re.compile(r"#\s*noqa:\s*[A-Z]+[0-9]+(?:,\s*[A-Z]+[0-9]+)*\s+-\s+\S")
+    bare = []
+    for path in [*REPO.glob("cli/*.py"), *REPO.glob("tests/*.py")]:
+        with tokenize.open(path) as f:
+            bare.extend(f"{path.relative_to(REPO)}:{tok.start[0]}" for tok in tokenize.generate_tokens(f.readline)
+                        if tok.type == tokenize.COMMENT and noqa.search(tok.string) and not good.search(tok.string))
+    assert bare == []

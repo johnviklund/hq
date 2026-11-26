@@ -8,7 +8,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "cli"))
 pytest.importorskip("markdown")
-import roadmap_page  # noqa: E402
+import roadmap_page  # noqa: E402 - imported after sys.path points at cli/ and markdown is known to be installed
 
 PRODUCT = (REPO / roadmap_page.PRODUCT).read_text(encoding="utf-8")
 DESIGN = (REPO / roadmap_page.DESIGN).read_text(encoding="utf-8")
