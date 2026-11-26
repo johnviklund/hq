@@ -593,10 +593,13 @@ def test_ruff_is_configured_pinned_and_enforced():
 
 def test_every_noqa_names_a_rule_and_a_reason():
     import re
+    import tokenize
 
-    marker = "# no" + "qa"  # split so this test's own lines do not match
-    good = re.compile(marker + r": [A-Z]+[0-9]+(, [A-Z]+[0-9]+)* - \S")
-    bare = [f"{path.relative_to(REPO)}:{n}" for path in [*REPO.glob("cli/*.py"), *REPO.glob("tests/*.py")]
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-            if marker in line and not good.search(line)]
+    noqa = re.compile(r"#\s*noqa", re.IGNORECASE)
+    good = re.compile(r"#\s*noqa:\s*[A-Z]+[0-9]+(?:,\s*[A-Z]+[0-9]+)*\s+-\s+\S")
+    bare = []
+    for path in [*REPO.glob("cli/*.py"), *REPO.glob("tests/*.py")]:
+        with tokenize.open(path) as f:
+            bare.extend(f"{path.relative_to(REPO)}:{tok.start[0]}" for tok in tokenize.generate_tokens(f.readline)
+                        if tok.type == tokenize.COMMENT and noqa.search(tok.string) and not good.search(tok.string))
     assert bare == []
