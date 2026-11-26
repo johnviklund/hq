@@ -126,12 +126,10 @@ def check_instance(root: Path) -> list[str]:
         errors.append("hq.yml: schema_version must be 1")
     if data.get("kind") not in INSTANCE_KINDS:
         errors.append(f"hq.yml: kind must be one of {', '.join(INSTANCE_KINDS)}, got {data.get('kind')!r}")
-    for key in ("name", "gate_label", "gate_column"):
-        if not isinstance(data.get(key), str) or not data[key].strip():
-            errors.append(f"hq.yml: {key} must be non-empty text")
-    for key in ("jev", "hosted_agents"):
-        if key in data and type(data[key]) is not bool:
-            errors.append(f"hq.yml: {key} must be true or false")
+    errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
+                  if not isinstance(data.get(key), str) or not data[key].strip())
+    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
+                  if key in data and type(data[key]) is not bool)
     return errors
 
 
@@ -477,9 +475,7 @@ def check_knowledge(root: Path) -> list[str]:
         if fm is None:
             errors.append(f"{rel}: missing front matter (use `hq learn new`)")
             continue
-        for key in LEARNING_REQUIRED:
-            if not fm.get(key):
-                errors.append(f"{rel}: missing '{key}'")
+        errors.extend(f"{rel}: missing '{key}'" for key in LEARNING_REQUIRED if not fm.get(key))
         if fm.get("status") not in LEARNING_STATUSES:
             errors.append(f"{rel}: status must be one of {sorted(LEARNING_STATUSES)}")
         if fm.get("status") == "promoted":
@@ -599,9 +595,8 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
     for key, a in agents.items():
         if a.get("family") == "human":
             continue
-        for field in ("build", "plan_review"):
-            if not a.get(field):
-                errors.append(f"routing.yml {key}: missing {field} model")
+        errors.extend(f"routing.yml {key}: missing {field} model" for field in ("build", "plan_review")
+                      if not a.get(field))
         for m in [a.get("build") or "", a.get("plan_review") or "", *(a.get("helpers") or [])]:
             hit = next((d for d in deny if d in m.lower()), None)
             if hit:
@@ -616,12 +611,10 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
                 errors.append(f"routing.yml {key}: unknown {role} '{who}'")
         if maker and maker == reviewer:
             errors.append(f"routing.yml {key}: maker and reviewer are both '{maker}'")
-        for r in t.get("rubrics") or []:
-            if not (root / "rubrics" / f"{r}.md").exists():
-                errors.append(f"routing.yml {key}: no rubric rubrics/{r}.md")
-        for e in t.get("evidence") or []:
-            if e not in EVIDENCE_TYPES:
-                errors.append(f"routing.yml {key}: unknown evidence type '{e}'")
+        errors.extend(f"routing.yml {key}: no rubric rubrics/{r}.md" for r in t.get("rubrics") or []
+                      if not (root / "rubrics" / f"{r}.md").exists())
+        errors.extend(f"routing.yml {key}: unknown evidence type '{e}'" for e in t.get("evidence") or []
+                      if e not in EVIDENCE_TYPES)
         if maker in agents and reviewer in agents:
             fm, fr = agents[maker].get("family"), agents[reviewer].get("family")
             if "TODO" in (fm, fr):
@@ -1152,11 +1145,8 @@ def overlay_files(root: Path) -> list[Path]:
 
 
 def check_skills(root: Path) -> list[str]:
-    errors = []
     pin = load_pin(root)
-    for key in ("repo", "version", "ref", "skills"):
-        if not pin.get(key):
-            errors.append(f"skills/j-skills.yml: missing '{key}'")
+    errors = [f"skills/j-skills.yml: missing '{key}'" for key in ("repo", "version", "ref", "skills") if not pin.get(key)]
     if not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("ref") or "")):
         errors.append("skills/j-skills.yml: ref must be a full 40-character commit SHA, so the pin can't move")
     adopted = set(pin.get("skills") or [])
@@ -1310,7 +1300,7 @@ def cmd_check(a):
             for r in sorted((root / "rubrics").glob("*.md")):
                 try:
                     load_rubric(root, r.stem)
-                except HqError as e:
+                except HqError as e:  # noqa: PERF203 - each rubric's error is collected, so the try stays per rubric
                     errors.append(str(e))
         for w in warnings:
             print(f"warning: {w}")
