@@ -1,5 +1,5 @@
 # Roadmap
-Updated: 2026-11-25
+Updated: 2026-11-26
 
 What to build next, and why. Each item names the outcome it moves in [PRODUCT.md](PRODUCT.md); how
 hq is built is in [DESIGN.md](DESIGN.md). Done items are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
@@ -18,8 +18,7 @@ first-hq-run shipped. jflow items never wait for hq: jflow also
 runs standalone in file mode on small solo repos.
 
 Start the session in the repo the item's `Run` line names, and link `ROADMAP.md` by its URL, never
-a local path, because j-skills is public. Items that run in j-skills, such as delete-workflow and
-escaped-defects, live in [j-skills' ROADMAP.md](https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md)
+a local path, because j-skills is public. Items that run in j-skills, such as escaped-defects, live in [j-skills' ROADMAP.md](https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md)
 and start there with `jflow spec <slug>`; an item here that waits for one of them notes it in
 `Why now`.
 
@@ -39,9 +38,11 @@ When an item ships, set its Status to `done <date> <sha>`, and `roadmap tidy` mo
 archive.
 
 ## Next up
-1. conductor-github-mode · `conductor #N` fails on GitHub issue/PR mode runs, blocking end-to-end Kanban runs
-2. antigravity-harness · Antigravity is installed today alongside Codex and Claude, and conductor cannot drive it yet
-3. replay-command · every seat change needs a repeatable replay that records what it cost
+1. hq-roadmap-github · the file and the issues already differ, and each new issue-only item widens the gap
+2. replay-benchmark · just unblocked by replay-command, and every seat change waits for it
+3. seat-rules · no After, and project-seats waits for it
+4. needs-human-label · no After, 35 files, and it unblocks queue-decisions and team reuse
+5. per-person-queues · both blockers are done, and work-pilot waits for it
 
 ## Features
 
@@ -52,8 +53,8 @@ archive.
   the same repo and multiple repos at work.
 - **Impact:** separates queues and ownership per teammate so a team shares one instance and Kanban
   without collisions.
-- **Why now:** multiplayer work is now first-stage work and waits only on `kanban-queue`, now
-  that `engine-split` is done.
+- **Why now:** multiplayer work is now first-stage work, and both blockers, `engine-split` and
+  `kanban-queue`, are done.
 - **Solved when:** each person sees their own queue by assignee, each project names its owners, and
   CODEOWNERS covers each project folder.
 - **Budget:** not set
@@ -300,47 +301,25 @@ archive.
 
 ## Tooling
 
-### conductor-github-mode · conductor drives jflow runs in GitHub issue and PR mode · new
+### hq-roadmap-github · hq's roadmap lives in GitHub issues · new
 
 - **Status:** open
-- **Problem:** `jflow` supports GitHub issue and PR mode (`#N`), where the spec and records live in
-  GitHub comments and `.jflow/` files are forbidden in the branch, while `conductor.py` rejects `#N`
-  (`bad slug: #3`), writes its own log to `.jflow/<slug>/run.jsonl`, commits `Yes:` lines to
-  `.jflow/<slug>/notes.md`, and denies `~/.config/gh` in Codex's permission profile.
-- **Impact:** lets `conductor #N` drive any GitHub issue/PR run end to end across the Software
-  Factory Kanban without manual step handoffs.
-- **Why now:** hit immediately on the first Kanban test (`j-skills#3`), blocking end-to-end
-  issue-driven runs.
-- **Solved when:** `conductor #N` drives a `jflow` run in GitHub issue and PR mode from build
-  through done, keeps conductor's own state outside the git tree, posts `Yes:` approvals via
-  `jflow.py note`, and works with both builder and checker seats without touching `.jflow/`.
-- **Out of scope:** creating or managing git worktrees, which belongs to `foreman`.
+- **Problem:** hq keeps its roadmap twice. Issues #75 to #106 copy `ROADMAP.md` items word for
+  word, while #108 hq-ruff-anti-slop and #109 slop-escape-scorer, written on 2026-11-26, exist
+  only as issues, and `git config jflow.mode` is unset, so `roadmap` reads only the file.
+- **Impact:** one source for hq's roadmap; today 2 open items, #108 and #109, are missing from
+  the file.
+- **Why now:** each issue-only item widens the gap, and the Kanban already shows the issues.
+- **Solved when:** `jflow.mode` is `github` for hq, `roadmap check --github` prints no `error:`
+  line, `ROADMAP.md` is retired or generated from the issues, and the roadmap page still builds.
+- **Out of scope:** moving other repos' roadmaps.
 - **Budget:** about 80 lines
-- **Run:** jflow · conductor
-- **Serves:** A foreman per project
+- **Run:** jflow · hq
+- **Serves:** One queue for what needs you
 - **After:** none
-- **Open for spec:** where should conductor store its local session log in GitHub mode (such as
-  `.git/jflow/<issue>/conductor.jsonl`), and how should Codex access `gh` without exposing
-  `~/.config/gh` broadly (or should conductor pass/proxy read-only vs scoped `gh` calls)?
-
-### antigravity-harness · conductor drives jflow steps on Antigravity seats · new
-
-- **Status:** open
-- **Problem:** Antigravity is one of the three harnesses available at home today alongside Codex and
-  Claude, while `conductor.py` supports only `claude`, `codex` and `copilot`.
-- **Impact:** lets `conductor` drive `jflow` steps on Antigravity seats alongside Claude and Codex,
-  covering all three installed personal harnesses.
-- **Why now:** Antigravity is installed now, while Hermes Agent is not yet installed.
-- **Solved when:** `conductor` runs a `jflow` step headless on an Antigravity seat from config and
-  logs its session in `run.jsonl`.
-- **Out of scope:** Hermes Agent support, which waits until Hermes Agent is installed, and host
-  allowlists, which belong to `sandboxed-runs`.
-- **Budget:** about 40 lines
-- **Run:** jflow · conductor
-- **Serves:** Any harness, any model
-- **After:** none
-- **Open for spec:** which Antigravity CLI flags handle headless runs, session resume, model
-  selection and sandboxing?
+- **Open for spec:** does the roadmap page build from issues or from a generated file? Does
+  DESIGN.md need a change, and where do items that run in conductor, hq-brain and j-skills-evals
+  live? AGENTS.md names `ROADMAP.md` as a steering doc.
 
 ### conductor-jev · conductor asks Jev at wait points · 1.7
 
@@ -430,10 +409,10 @@ archive.
 ### needs-human-label · rename needs-john to needs-human · 2.1
 
 - **Status:** open
-- **Problem:** decision 5 says no personal names in commands or labels, and 24 files outside
+- **Problem:** decision 5 says no personal names in commands or labels, and 35 files outside
   history in hq still say `needs-john`, among them `labels.yml`, `routing.yml`, `WORKFLOW.md` and
   `cli/hq.py`.
-- **Impact:** removes personal names from 24 files, labels and workflows, unblocking
+- **Impact:** removes personal names from 35 files, labels and workflows, unblocking
   `queue-decisions` and team reuse.
 - **Solved when:** labels, `hq gate`, workflows and docs say `needs-human`, and no file outside
   history says `needs-john`.
@@ -448,7 +427,8 @@ archive.
 - **Problem:** hq pins a j-skills version that uses workflow, so it keeps the old skill after v4
   ships.
 - **Impact:** moves `hq` from pinned `j-skills` 2.3.0 and `workflow` to v4 and `jflow`.
-- **Why now:** waits for `delete-workflow` in `j-skills`; Phase 2 opened after `first-hq-run`.
+- **Why now:** `j-skills` main no longer has the `workflow` skill, so the pin waits only for the
+  v4 tag; the newest tag is v2.1.0.
 - **Solved when:** an `eval` issue moves the j-skills pin to v4 and swaps workflow for jflow.
 - **Budget:** not set
 - **Run:** eval issue · hq
@@ -456,20 +436,6 @@ archive.
 - **After:** none
 
 ## Measurement
-
-### replay-command · the replay runs on demand and records its cost · 0.11
-
-- **Status:** open
-- **Problem:** the first replay ran 76 checks and 76 judge sessions and recorded no cost, and it is
-  not a command anyone can rerun.
-- **Impact:** turns the 76-check replay into one repeatable command with token and minute cost
-  columns plus a cheap subset pass.
-- **Solved when:** one command runs the replay on demand, records tokens and minutes per arm next
-  to the defects found, and takes a small subset for a cheap first pass.
-- **Budget:** about 80 lines
-- **Run:** jflow · j-skills-evals
-- **Serves:** Every change proved
-- **After:** replay-check
 
 ### keep-transcripts · keep session transcripts on every machine · 0.8
 
