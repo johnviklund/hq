@@ -1,5 +1,7 @@
 import html
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,11 +14,15 @@ import roadmap_page  # noqa: E402 - imported after sys.path points at cli/ and m
 
 PRODUCT = (REPO / roadmap_page.PRODUCT).read_text(encoding="utf-8")
 DESIGN = (REPO / roadmap_page.DESIGN).read_text(encoding="utf-8")
-ROAD = (REPO / roadmap_page.ROADMAP).read_text(encoding="utf-8")
-# An open jflow item gets a copy button; the first one stands in for all.
-SLUG = next(m[1] for m in re.finditer(r"^### (\S+) · [^\n]*\n(.*?)(?=^### |\Z)", ROAD, re.M | re.S)
-            if re.search(r"^(?:- \*\*Status:\*\*|Status:) open$", m[2], re.M)
-            and re.search(r"^(?:- \*\*Run:\*\*|Run:) jflow\b", m[2], re.M))
+
+
+def issue(n, run="jflow · hq", status="open", labels=(), after="none"):
+    body = (f"- **Status:** {status}\n- **Problem:** item {n} is\n  missing.\n- **Run:** {run}\n"
+            f"- **After:** {after}\n")
+    return {"number": n, "title": f"item-{n}: outcome {n}", "labels": sorted(labels), "body": body}
+
+
+ISSUES = [issue(3, labels=["next"]), issue(1, after="item-3 (#3), other-repo-thing"), issue(2, run="conductor · hq")]
 
 
 def text_of(page):
@@ -24,42 +30,35 @@ def text_of(page):
     return re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", " ", body)))
 
 
-def build(product=PRODUCT, design=DESIGN, road=ROAD):
-    return roadmap_page.build(product, design, road, "abc1234", "2026-11-11")
+def build(product=PRODUCT, design=DESIGN, issues=ISSUES):
+    return roadmap_page.build(product, design, issues, "abc1234", "2026-11-11")
 
 
-def test_the_real_docs_build_with_every_section_item_and_anchor():
+def test_the_real_docs_build_with_every_section_issue_and_anchor():
     page, warnings = build()
     assert warnings == []
     text = text_of(page)
     for doc in (PRODUCT, DESIGN):
         for title in re.findall(r"^## (.+)$", doc, flags=re.M):
             assert re.sub(r"\s+", "", title) in text, title
-    items = re.findall(r"^### (\S+) · ", ROAD, flags=re.M)
-    assert page.count('<li class="item"') == len(items) > 0
-    for slug in items:
-        assert f'id="item-{slug}"' in page, slug
+    assert re.findall(r'<li class="item" id="item-(\d+)"', page) == ["3", "1", "2"]
     ids = set(re.findall(r'id="([^"]+)"', page))
     assert {a for a in re.findall(r'href="#([^"]+)"', page)} <= ids
-    assert "abc1234" in page and "hq: the software factory" in page
+    assert 'href="#item-3">item-3 (#3)</a>' in page and '<code class="dep">other-repo-thing</code>' in page
+    assert "abc1234" in page and roadmap_page.digest(ISSUES) in page and "projects/4" in page
+    assert "item1ismissing." in text
 
 
-def test_next_up_and_messages_come_from_the_roadmap():
-    page, _ = build()
-    next_up = re.findall(r"^\d+\. (\S+) · ", ROAD.split("## Next up", 1)[1].split("\n## ", 1)[0], flags=re.M)
-    assert next_up
-    for slug in next_up:
-        assert page.count(f'href="#item-{slug}"') >= 2, slug  # the overview card and the roadmap list
-    assert html.escape(f"jflow spec {SLUG}: roadmap item {SLUG} in {roadmap_page.ROADMAP_URL}") in page
-
-
-def test_a_blocked_item_has_no_copy_button():
-    road, n = re.subn(rf"(^### {SLUG} · .*?\n(?:- \*\*Status:\*\*|Status:) )open", r"\1blocked: waits for a test",
-                      ROAD, count=1, flags=re.M | re.S)
-    assert n == 1
-    page, _ = build(road=road)
-    assert f"roadmap item {SLUG} in" not in page
-    assert 'data-status="blocked"' in page
+@pytest.mark.parametrize("run, status, msg", [
+    ("jflow · hq", "open", "jflow spec #7"),
+    ("plain · hq", "open", "jflow spec #7"),
+    ("conductor · hq", "open", "conductor #7"),
+    ("eval issue · hq", "open", None),
+    ("jflow · hq", "blocked: waits for a test", None),
+])
+def test_the_copy_button_starts_the_issue(run, status, msg):
+    page, _ = build(issues=[issue(7, run=run, status=status)])
+    assert re.findall(r'data-msg="([^"]*)"', page) == ([msg] if msg else [])
 
 
 def test_a_product_without_the_desired_state_fails():
@@ -67,25 +66,36 @@ def test_a_product_without_the_desired_state_fails():
         build(product=PRODUCT.replace("## The desired state", "## Goals"))
 
 
-def test_a_plain_item_starts_with_jflow_spec():
-    road, n = re.subn(rf"(^### {SLUG} · .*?\n(?:- \*\*Run:\*\*|Run:) )\w+", r"\1plain", ROAD, count=1, flags=re.M | re.S)
-    assert n == 1
-    page, _ = build(road=road)
-    assert html.escape(f"jflow spec {SLUG}: roadmap item {SLUG} in {roadmap_page.ROADMAP_URL}") in page
-    assert f"Roadmap item {SLUG} in" not in page
+def gh(monkeypatch, returncode=0, stdout="[]", stderr=""):
+    monkeypatch.setattr(roadmap_page.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, returncode, stdout, stderr))
 
 
-def test_a_conductor_item_copies_the_conductor_command():
-    road, n = re.subn(rf"(^### {SLUG} · .*?\n(?:- \*\*Run:\*\*|Run:) )\w+", r"\1conductor", ROAD, count=1, flags=re.M | re.S)
-    assert n == 1
-    page, _ = build(road=road)
-    assert f'data-msg="conductor {SLUG}"' in page
-    assert f"Roadmap item {SLUG} in" not in page
+def test_fetch_skips_ideas_and_learning_and_puts_next_first(monkeypatch):
+    raw = [dict(issue(n, labels=lab), labels=[{"name": x} for x in lab])
+           for n, lab in ((9, ["p3"]), (8, ["stage:idea"]), (7, ["learning"]), (6, ["next"]), (5, []))]
+    gh(monkeypatch, stdout=json.dumps(raw))
+    assert [i["number"] for i in roadmap_page.fetch_issues()] == [6, 5, 9]
 
 
-def test_an_eval_issue_item_has_no_copy_button():
-    road, n = re.subn(rf"(^### {SLUG} · .*?\n(?:- \*\*Run:\*\*|Run:) )\w+", r"\1eval issue", ROAD, count=1, flags=re.M | re.S)
-    assert n == 1
-    page, _ = build(road=road)
-    assert f'aria-label="Copy the message that starts {SLUG}"' not in page
-    assert "Roadmap item " not in page
+def test_a_gh_failure_stops_build_before_the_page_is_written(monkeypatch, tmp_path):
+    out = tmp_path / "page.html"
+    out.write_text("marker", encoding="utf-8")
+    monkeypatch.setattr(roadmap_page, "OUT", out)
+    gh(monkeypatch, returncode=4, stderr="To get started with GitHub CLI, please run:  gh auth login\nmore")
+    monkeypatch.setattr(roadmap_page, "plan_commit", lambda: ("abc1234", "2026-11-11"))
+    with pytest.raises(SystemExit, match=r"^error: gh could not list hq's issues \(To get started.*login\)"):
+        roadmap_page.main(["build"])
+    assert out.read_text(encoding="utf-8") == "marker"
+
+
+def test_status_goes_stale_when_an_issue_changes(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(roadmap_page, "MARK", tmp_path / "mark")
+    monkeypatch.setattr(roadmap_page, "plan_commit", lambda: ("abc1234", "2026-11-11"))
+    issues = [issue(1)]
+    monkeypatch.setattr(roadmap_page, "fetch_issues", lambda: issues)
+    (tmp_path / "mark").write_text(f"abc1234 {roadmap_page.digest(issues)}\n", encoding="utf-8")
+    assert roadmap_page.main(["status"]) == 0
+    issues[0] = issue(1, labels=["p3"])
+    assert roadmap_page.main(["status"]) == 1
+    assert "stale" in capsys.readouterr().out
