@@ -48,6 +48,7 @@ jobs:
           BOARD: ${{ vars.HQ_BOARD }}
           GATE_LABEL: ${{ vars.HQ_GATE_LABEL }}
           GATE_COLUMN: ${{ vars.HQ_GATE_COLUMN }}
+          SKIP_LABELS: ${{ vars.HQ_SKIP_LABELS }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
         run: |
           if [ -z "$BOARD" ]; then echo "HQ_BOARD isn't set; skipping"; exit 0; fi
@@ -57,4 +58,5 @@ jobs:
           gate=()
           if [ -n "$GATE_LABEL" ]; then gate+=(--gate-label "$GATE_LABEL"); fi
           if [ -n "$GATE_COLUMN" ]; then gate+=(--gate-column "$GATE_COLUMN"); fi
+          if [ -n "$SKIP_LABELS" ]; then gate+=(--skip-labels "$SKIP_LABELS"); fi
           python3 "$HQ" board --project "$BOARD" --repo "$GITHUB_REPOSITORY" --number "$NUMBER" "${gate[@]}"

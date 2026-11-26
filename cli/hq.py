@@ -1091,16 +1091,21 @@ def _pr_closing_issues(repo: str, number: int) -> list[int]:
 
 
 def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_GATE_LABEL,
-               gate_column: str = DEFAULT_GATE_COLUMN) -> dict:
+               gate_column: str = DEFAULT_GATE_COLUMN, skip_labels: set[str] | None = None) -> dict:
     """Add the issue (or standalone PR) to the project and set its fields from labels and PR state.
     When a PR links to one or more issues (Closes/Fixes/Resolves/Refs #N), moves those issue cards
-    instead of adding a duplicate PR card."""
+    instead of adding a duplicate PR card. Issues carrying any label in skip_labels are ignored."""
+    skip = set(skip_labels or ())
+    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
+    is_pr = "pull_request" in issue
+    if not is_pr:
+        matched = sorted(skip & {l["name"] for l in issue["labels"]})
+        if matched:
+            return {"skipped": matched}
     owner, num = project.split("/")
     node = gql("""query($o:String!,$n:Int!){repositoryOwner(login:$o){... on ProjectV2Owner{projectV2(number:$n){
         id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}}""",
                o=owner, n=int(num))["repositoryOwner"]["projectV2"]
-    issue = gh("api", f"repos/{repo}/issues/{number}", parse_json=True)
-    is_pr = "pull_request" in issue
     if is_pr:
         pr = gh("api", f"repos/{repo}/pulls/{number}", parse_json=True)
         linked = list(dict.fromkeys(parse_linked_issues(pr.get("body") or "") + _pr_closing_issues(repo, number)))
@@ -1110,7 +1115,12 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
             synced = {}
             for issue_num in linked:
                 target = gh("api", f"repos/{repo}/issues/{issue_num}", parse_json=True)
-                fields = board_fields([l["name"] for l in target["labels"]], target["state"] == "closed",
+                target_labels = [l["name"] for l in target["labels"]]
+                matched = sorted(skip & set(target_labels))
+                if matched:
+                    synced[f"#{issue_num}"] = {"skipped": matched}
+                    continue
+                fields = board_fields(target_labels, target["state"] == "closed",
                                       is_pr=pr_open, draft=pr_draft if pr_open else False,
                                       gate_label=gate_label, gate_column=gate_column)
                 synced[f"#{issue_num}"] = _apply_board_fields(node, target["node_id"], fields)
@@ -1654,7 +1664,8 @@ def cmd_board(a):
         return
     if not (a.project and a.repo and a.number):
         raise HqError("give --labels to preview, or --project, --repo and --number to sync")
-    print(json.dumps(sync_board(a.project, a.repo, a.number, gate_label, gate_column), indent=2))
+    skip = {l.strip() for l in (a.skip_labels or "").split(",") if l.strip()}
+    print(json.dumps(sync_board(a.project, a.repo, a.number, gate_label, gate_column, skip_labels=skip), indent=2))
 
 
 def cmd_init(a):
@@ -1855,6 +1866,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--closed", action="store_true", help="preview: it is closed or merged")
     sp.add_argument("--pr", action="store_true", help="preview: it is a PR")
     sp.add_argument("--draft", action="store_true", help="preview: it is a draft PR")
+    sp.add_argument("--skip-labels", help="comma-separated labels to ignore when syncing to the board")
     gate_flags(sp)
     sp.set_defaults(fn=cmd_board)
 
