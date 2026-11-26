@@ -137,15 +137,17 @@ items wait for five hq runs with no escaped defect that lost data or showed wron
 plus sandboxed-runs. jflow items never wait for hq: jflow also runs standalone in file mode on small
 solo repos.
 
-To start an item, open a fresh session in the repo its `Run` line names and send the message for
-its kind:
+To start an hq issue, open a fresh session in a clone of hq, because `#<N>` resolves against the
+current repo's GitHub remote. The `Run` line names where the work lands, such as a work instance;
+the spec session takes it from there. For an issue in another repo, start in that repo. Send the
+message for the issue's kind:
 
-- **jflow** or **plain**: `jflow spec #<N>` for an hq issue, or the issue URL for another repo. The
+- **jflow** or **plain**: `jflow spec #<N>`. The
   spec session reads the issue and its budget and asks you the rest. Every later step takes only
   `#<N>`, as its card says.
 - **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
   upgrade.
-- **conductor**: `conductor #<N>` in the product repo. It runs every step after the spec and stops
+- **conductor**: `conductor #<N>`. It runs every step after the spec and stops
   when you must decide.
 
 When an item ships, its pull request closes the issue.
