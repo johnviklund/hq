@@ -7,7 +7,7 @@ jflow takes one change from spec to proved and shipped, in either local file mod
 GitHub issue and PR mode for shared repos; conductor runs each project as its foreman; and hq
 defines the factory as versioned code and keeps its scores. A personal venture pipeline is one
 private instance use case on top of the same factory. How it is built is in [DESIGN.md](DESIGN.md);
-what comes next is in [ROADMAP.md](ROADMAP.md).
+what comes next is in hq's [open issues](https://github.com/johnviklund/hq/issues).
 
 ## The desired state
 

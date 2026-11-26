@@ -2,8 +2,8 @@
 
 How hq is built. The desired state is in [PRODUCT.md](PRODUCT.md), the decisions behind this design
 and their reasons are in [DECISIONS.md](DECISIONS.md), and the order of the work is in
-[ROADMAP.md](ROADMAP.md). Item numbers such as 1.5 refer to roadmap items; each roadmap heading ends
-with its number.
+hq's [open issues](https://github.com/johnviklund/hq/issues), with the `next` label first. Item numbers
+such as 1.5 refer to the old plan; done items in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md) end with them.
 
 ## The three parts
 
@@ -60,7 +60,7 @@ repo or project:
 
 | Aspect | File mode (solo standalone) | GitHub issue and PR mode (multiplayer) |
 |---|---|---|
-| Queue and priority | `ROADMAP.md` or ad hoc slug | GitHub Issues and a shared GitHub Project Kanban across repos |
+| Queue and priority | a roadmap file in the repo, or ad hoc slug | GitHub Issues and a shared GitHub Project Kanban across repos |
 | Spec home | `.jflow/<slug>/spec.md` in git | GitHub Issue body, labelled `ready-for-agent` (inspired by `to-spec`) |
 | Durable knowledge | Repo docs as needed | Grilling updates `DECISIONS.md` / ADRs and `GLOSSARY.md` in git (inspired by `grill-with-docs`) |
 | Isolation | Current checkout | Dedicated branch and git worktree per issue |
@@ -339,7 +339,7 @@ kept per project:        config, roster and seats, tools, secret names, project 
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI (multi-vendor at work), Grok Bot, Hermes Agent: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
 | Seats | A role filled by a harness, a model and an effort | the instance defaults, and a project's roster with a reason for each change | `routing.yml`, `SKILL.md` |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
-| Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) replacing `ROADMAP.md` for live queues | `.github/workflows/board.yml` |
+| Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml` |
 | Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column |
 | Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
 
@@ -517,7 +517,7 @@ Decisions 13 to 15 and the 2026-11-23 decision settled the names, projects, pref
 
 hq builds no custom web portal. In multiplayer and factory projects, GitHub Issues, pull requests
 and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
-from `PRODUCT.md`, `ROADMAP.md` and this file.
+from `PRODUCT.md`, this file and hq's open issues.
 
 ## Risks
 
