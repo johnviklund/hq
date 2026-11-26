@@ -22,3 +22,11 @@ packages = ["hq_templates"]
 
 [tool.setuptools.package-data]
 hq_templates = ["**/*"]
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "SIM", "PERF", "PIE", "RUF", "BLE", "PGH003", "PGH004", "TC"]
+# Long lines are left alone: wrapping them is reformatting, which this lint does not do.
+ignore = ["E501"]
