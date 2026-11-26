@@ -1,7 +1,7 @@
 # Roadmap archive
 
 Done items, newest first. Each heading ends with the item's number in the plan. The open items are
-in [ROADMAP.md](ROADMAP.md).
+hq's [open issues](https://github.com/johnviklund/hq/issues).
 
 ## Done
 
