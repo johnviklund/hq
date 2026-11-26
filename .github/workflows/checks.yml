@@ -34,7 +34,8 @@ jobs:
           args: --no-progress --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
           fail: true
   tests:
-    runs-on: ubuntu-latest
+    # actions/setup-python does not publish Python 3.9 for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Run tests
