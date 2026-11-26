@@ -27,7 +27,7 @@ def scores(tmp_path):
     keys = ["sessions", "checks", "fix_rounds", "defects", "first_check_clean",
             "hours_spec_to_end", "net_code", "tests"]
     for slug, date, builder, checker, values in cases:
-        def event(step, model):
+        def event(step, model, date=date):
             return dict(step=step, model=model, effort="high", at=date + "T12:00:00+00:00")
         records = [event("spec", opus), event("build", builder), event("check", checker),
                    dict(event("done", builder), summary=dict(zip(keys, values)))]
