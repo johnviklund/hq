@@ -74,3 +74,9 @@ jobs:
         run: |
           python -m pip install ".[test]"
           python -m pytest -q
+      # Ruff checks the hq CLI and its tests against the rules in pyproject.toml.
+      - name: Ruff lint on Python 3.9
+        if: hashFiles('cli/hq.py') != ''
+        run: |
+          python -m pip install ruff==0.17.6
+          ruff check --no-cache .

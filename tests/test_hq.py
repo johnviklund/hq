@@ -574,3 +574,18 @@ def test_ci_runs_tests_on_python_39():
     after = steps[steps.index(setups[0]) + 1:]
     assert any("pytest" in s.get("run", "") for s in after)
     assert any("pytest" in s.get("run", "") for s in steps[: steps.index(setups[0])])
+
+
+def test_ruff_is_configured_pinned_and_enforced():
+    import yaml
+
+    pyproject = (REPO / "pyproject.toml").read_text()
+    assert 'target-version = "py39"' in pyproject
+    assert 'select = ["E", "F", "B", "SIM", "PERF", "PIE", "RUF", "BLE", "PGH003", "PGH004", "TC"]' in pyproject
+    assert 'ignore = ["E501"]' in pyproject
+    assert "--with ruff==0.17.6 ruff check" in (REPO / "AGENTS.md").read_text()
+    workflow = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())
+    assert set(workflow[True]) >= {"push", "pull_request"}
+    ruff = [s for s in workflow["jobs"]["tests"]["steps"] if "ruff check" in s.get("run", "")]
+    assert len(ruff) == 1 and "ruff==0.17.6" in ruff[0]["run"] and "continue-on-error" not in ruff[0]
+    assert "|| true" not in ruff[0]["run"] and "set +e" not in ruff[0]["run"]
