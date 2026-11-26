@@ -5,6 +5,62 @@ in [ROADMAP.md](ROADMAP.md).
 
 ## Done
 
+### replay-command · the replay runs on demand and records its cost · 0.11
+
+- **Status:** done 2026-11-26 aa1e7e6
+- **Problem:** the first replay ran 76 checks and 76 judge sessions and recorded no cost, and it is
+  not a command anyone can rerun.
+- **Impact:** turns the 76-check replay into one repeatable command with token and minute cost
+  columns plus a cheap subset pass.
+- **Solved when:** one command runs the replay on demand, records tokens and minutes per arm next
+  to the defects found, and takes a small subset for a cheap first pass.
+- **Budget:** about 80 lines
+- **Run:** jflow · j-skills-evals
+- **Serves:** Every change proved
+- **After:** replay-check
+
+### conductor-github-mode · conductor drives jflow runs in GitHub issue and PR mode · new
+
+- **Status:** done 2026-11-25 55d8891
+- **Problem:** `jflow` supports GitHub issue and PR mode (`#N`), where the spec and records live in
+  GitHub comments and `.jflow/` files are forbidden in the branch, while `conductor.py` rejects `#N`
+  (`bad slug: #3`), writes its own log to `.jflow/<slug>/run.jsonl`, commits `Yes:` lines to
+  `.jflow/<slug>/notes.md`, and denies `~/.config/gh` in Codex's permission profile.
+- **Impact:** lets `conductor #N` drive any GitHub issue/PR run end to end across the Software
+  Factory Kanban without manual step handoffs.
+- **Why now:** hit immediately on the first Kanban test (`j-skills#3`), blocking end-to-end
+  issue-driven runs.
+- **Solved when:** `conductor #N` drives a `jflow` run in GitHub issue and PR mode from build
+  through done, keeps conductor's own state outside the git tree, posts `Yes:` approvals via
+  `jflow.py note`, and works with both builder and checker seats without touching `.jflow/`.
+- **Out of scope:** creating or managing git worktrees, which belongs to `foreman`.
+- **Budget:** about 80 lines
+- **Run:** jflow · conductor
+- **Serves:** A foreman per project
+- **After:** none
+- **Open for spec:** where should conductor store its local session log in GitHub mode (such as
+  `.git/jflow/<issue>/conductor.jsonl`), and how should Codex access `gh` without exposing
+  `~/.config/gh` broadly (or should conductor pass/proxy read-only vs scoped `gh` calls)?
+
+### antigravity-harness · conductor drives jflow steps on Antigravity seats · new
+
+- **Status:** done 2026-11-25 02ff0ee
+- **Problem:** Antigravity is one of the three harnesses available at home today alongside Codex and
+  Claude, while `conductor.py` supports only `claude`, `codex` and `copilot`.
+- **Impact:** lets `conductor` drive `jflow` steps on Antigravity seats alongside Claude and Codex,
+  covering all three installed personal harnesses.
+- **Why now:** Antigravity is installed now, while Hermes Agent is not yet installed.
+- **Solved when:** `conductor` runs a `jflow` step headless on an Antigravity seat from config and
+  logs its session in `run.jsonl`.
+- **Out of scope:** Hermes Agent support, which waits until Hermes Agent is installed, and host
+  allowlists, which belong to `sandboxed-runs`.
+- **Budget:** about 40 lines
+- **Run:** jflow · conductor
+- **Serves:** Any harness, any model
+- **After:** none
+- **Open for spec:** which Antigravity CLI flags handle headless runs, session resume, model
+  selection and sandboxing?
+
 ### kanban-queue · GitHub Project Kanban replaces ROADMAP.md for live multiplayer queues · new
 
 - **Status:** done 2026-11-25 860a01c
