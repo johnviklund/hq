@@ -292,7 +292,7 @@ def check_scores(scores: dict[str, float], rubric: dict) -> dict[str, float]:
         raise HqError(f"missing scores for: {', '.join(missing)}")
     for c, v in scores.items():
         if not 1 <= v <= 5:
-            raise HqError(f"{c}={v} is outside 1–5")
+            raise HqError(f"{c}={v} is outside 1–5")  # noqa: RUF001 - the en dash is the CLI's printed range, kept as is
     return {c: scores[c] for c in criteria}
 
 
@@ -343,7 +343,7 @@ def build_review(root: Path, a, gate_label: str = DEFAULT_GATE_LABEL) -> str:
     if a.rubric != "none":
         rubric = load_rubric(root, a.rubric)
         scores = parse_scores(a.score, rubric)
-        passed, reasons, total = rubric_verdict(rubric, scores)
+        _passed, reasons, total = rubric_verdict(rubric, scores)
         score_line = "Scores: " + " ".join(f"{c}:{v:g}" for c, v in scores.items())
         if total is not None:
             score_line += f" total:{total:g}"
@@ -1292,7 +1292,7 @@ def cmd_check(a):
                 old, new = render_team(root)
                 if old != new:
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
-        if a.what == "skills" or a.what == "all" and (root / "skills" / "j-skills.yml").exists():
+        if a.what == "skills" or (a.what == "all" and (root / "skills" / "j-skills.yml").exists()):
             errors += check_skills(root)
         if a.what in ("projects", "all"):
             errors += load_projects(root)[1]
@@ -1506,7 +1506,7 @@ def cmd_scores(a):
                         s = r.get("summary", {})
                         if not isinstance(s, dict) or any(s.get(k) is not None and
                                 (not isinstance(s[k], (int, float)) or
-                                 isinstance(s[k], float) and not math.isfinite(s[k])) for k in fields):
+                                 (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in fields):
                             raise ValueError("summary must contain numeric metrics or null")
                     if a.since:
                         dt.date.fromisoformat(r.get("at", "")[:10])
