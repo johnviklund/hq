@@ -5,3 +5,4 @@
 - Separate-context research stage before `build`: benchmark on a complex repo (`cx-intelligence`) once `#95` (`replay-command`) tracks tokens and minutes, before adding any new stage to `jflow` (from Ben Holmes's Warp Factories post, 2026-11-24).
 - Cheap/open-weight seats for the `direct` lane: test once `#84` (`lanes`) and `#101` (`replay-benchmark`) exist with cost columns (from Ben Holmes's Warp Factories post, 2026-11-24).
 - Platform-specific runners in `harnesses/` (e.g., macOS host for native desktop/iOS verification): only add when a project needs one (from Ben Holmes's Warp Factories post, 2026-11-24).
+- Roadmap page: list only issues opened by people with write access to hq, since anyone can open an issue on the public repo; `cli/roadmap_page.py` escapes their HTML but still shows them (left open in #111, 2026-11-26).
