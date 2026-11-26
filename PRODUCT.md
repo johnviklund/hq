@@ -59,9 +59,10 @@ the board, PR proofs and scores are shared within the instance.
 - **Factory as versioned, deterministic code.** Flows, lanes, harnesses, seats, board rules and
   scorers are defined in code so runs behave deterministically and agents can propose diffs to
   improve the factory itself.
-- **Review stays.** Every change still passes review and three safety rules: anything public or
-  paid waits for a human, a checker never edits product code, and secrets never go into config or
-  records.
+- **Review stays.** Every change still passes review and three safety rules: anything public to
+  end users or paid waits for a human (normal git/PR workflow on your own public repos is
+  configurable per instance), a checker never edits product code, and secrets never go into config
+  or records.
 - **Agents hold no state.** State lives in git and GitHub, so an agent that stops loses nothing.
 - **One definition, many projects.** A role is defined once, and its scores pool across projects.
 - **The project is the unit of data rules.** A private project never enters shared scores,
