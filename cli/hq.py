@@ -214,9 +214,9 @@ def gh(*args: str, parse_json: bool = False):
     try:
         out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
     except FileNotFoundError:
-        raise HqError("the gh CLI is not installed")
+        raise HqError("the gh CLI is not installed") from None
     except subprocess.CalledProcessError as e:
-        raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}")
+        raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
     return json.loads(out) if parse_json else out
 
 
@@ -517,7 +517,7 @@ def load_projects(root: Path) -> tuple[list[dict], list[str]]:
         if not isinstance(project, dict):
             errors.append(f"{rel}: project must be a map")
             continue
-        def error(message):
+        def error(message, rel=rel):
             errors.append(f"{rel}: {message}")
         required = {"name", "repos", "owners", "models", "data", "lanes", "seats"}
         for field in sorted(required - project.keys()):
@@ -574,7 +574,7 @@ def load_routing(root: Path) -> dict:
     try:
         routing = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeError) as e:
-        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}")
+        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}") from e
     if not isinstance(routing, dict) or not all(isinstance(routing.get(k), dict) and routing[k]
                                                 for k in ("agents", "task_types")):
         raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
@@ -1174,7 +1174,7 @@ def git(*args: str) -> str:
     try:
         return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as e:
-        raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}")
+        raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
 
 
 def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) -> list[str]:
