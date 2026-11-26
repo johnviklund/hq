@@ -120,12 +120,43 @@ Requires Python 3.9 or later. Run the test suite with:
 pip install -e '.[test]' && pytest
 ```
 
+## Roadmap
+
+hq's roadmap is its [open issues](https://github.com/johnviklund/hq/issues). The `next` label marks
+the short ordered list to take first; `stage:idea` and `learning` issues are not roadmap items.
+Items for conductor, hq-brain, j-skills-evals and j-skills stay as issues in those repos, and the
+[Software Factory board](https://github.com/users/johnviklund/projects/4) shows them all. Done items
+from the old roadmap file are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
+
+Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. Verdict, 16 Nov: jflow
+stays, and workflow goes once what other skills still need from it has moved.
+
+Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
+more than its budget, stop and ask whether it is needed. One gate remains: Phase 4 unattended launch
+items wait for five hq runs with no escaped defect that lost data or showed wrong data as correct,
+plus sandboxed-runs. jflow items never wait for hq: jflow also runs standalone in file mode on small
+solo repos.
+
+To start an hq issue, open a fresh session in a clone of hq, because `#<N>` resolves against the
+current repo's GitHub remote. The `Run` line names where the work lands, such as a work instance;
+the spec session takes it from there. For an issue in another repo, start in that repo. Send the
+message for the issue's kind:
+
+- **jflow** or **plain**: `jflow spec #<N>`. The
+  spec session reads the issue and its budget and asks you the rest. Every later step takes only
+  `#<N>`, as its card says.
+- **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
+  upgrade.
+- **conductor**: `conductor #<N>`. It runs every step after the spec and stops
+  when you must decide.
+
+When an item ships, its pull request closes the issue.
+
 ## Documentation
 
 | Doc | What it covers |
 |---|---|
 | [PRODUCT.md](PRODUCT.md) | Desired state, outcomes and principles |
 | [DESIGN.md](DESIGN.md) | Architecture: engine/instance split, dual-mode jflow, harnesses, Kanban, scores and knowledge |
-| [ROADMAP.md](ROADMAP.md) | Ordered next steps |
 | [DECISIONS.md](DECISIONS.md) | Architectural decisions and their reasons |
 | [AGENTS.md](AGENTS.md) | How coding agents work in this repo |
