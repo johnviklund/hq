@@ -236,7 +236,7 @@ def build(product_text, design_text, roadmap_text, sha, date):
 
     next_html = "".join(f'<li><a href="#item-{s}"><code class="slug">{html.escape(s)}</code></a> <span>{inline(why)}</span></li>'
                         for s, why in next_up)
-    trial = next((l[len("Trial: "):] for l in preamble.split("\n\n") if l.startswith("Trial: ")), "")
+    trial = next((part[len("Trial: "):] for part in preamble.split("\n\n") if part.startswith("Trial: ")), "")
     trial = trial[:1].upper() + trial[1:]
 
     product_rest = "".join(f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>{render(sb)}'
@@ -264,7 +264,7 @@ def build(product_text, design_text, roadmap_text, sha, date):
         body.append(f'<section class="group" id="{gid}" aria-labelledby="{gid}-h">'
                     f'<p class="eyebrow" id="{gid}-h">{gname}</p>{inner}</section>')
         nav.append(f'<div class="nav-group"><a class="nav-head" href="#{gid}">{gname}</a>'
-                   + "".join(f'<a href="#{i}">{html.escape(l)}</a>' for i, l in links) + "</div>")
+                   + "".join(f'<a href="#{i}">{html.escape(text)}</a>' for i, text in links) + "</div>")
 
     page = (TEMPLATE.read_text(encoding="utf-8").replace("{{NAV}}", "".join(nav)).replace("{{BODY}}", "".join(body))
             .replace("{{TITLE}}", html.escape(title)).replace("{{INTRO}}", render(intro_md))
