@@ -20,3 +20,8 @@ README.md	vi.mock("./api");	0
 .jflow/run/notes.md	x = 1  # noqa	0
 .jflow/run/drive.py	x = 1  # noqa	0
 src/app.rb	x = 1  # noqa	0
+src/app.py	example = "x = 1  # noqa"	0
+src/web.ts	const doc = "vi.mock('./api')";	0
+src/app.py	number = cast (int, value)	1
+tests/test_app.py	with mock.patch ("app.os"):	1
+src/web.ts	const g = (h as unknown) as Widget;	1

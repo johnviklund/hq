@@ -44,27 +44,33 @@ SUSPICIOUS_RE = re.compile("|".join([
 ]), re.IGNORECASE)
 
 
-# Added lines that silence a check, cast unsafely or mock a module, by the file types they apply to.
+# Added lines that silence a check, cast unsafely or mock a module, by the file types they apply to:
+# (file pattern, one-line string literals, blanked before matching, slop pattern).
 SLOP_RE = (
-    (re.compile(r"\.pyi?$"), re.compile(r"#\s*(?:(?i:noqa)\b|type:\s*ignore\b)|\bcast\(|\bmock\.patch(?:\.\w+)?\(")),
-    (re.compile(r"\.[cm]?[jt]sx?$"), re.compile(
-        r"\b(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error|nocheck)\b|\bas\s+(?:any|unknown\s+as)\b|\b(?:vi|jest)\.mock\(")),
+    (re.compile(r"\.pyi?$"), re.compile(r"""[rRbBuUfF]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""),
+     re.compile(r"#\s*(?:(?i:noqa)\b|type:\s*ignore\b)|\bcast\s*\(|\bmock\s*\.\s*patch(?:\s*\.\s*\w+)?\s*\(")),
+    (re.compile(r"\.[cm]?[jt]sx?$"), re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""),
+     re.compile(r"\b(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error|nocheck)\b|\bas\s+any\b"
+                r"|\bas\s+unknown\s*\)*\s*as\b|\b(?:vi|jest)\s*\.\s*mock\s*\(")),
 )
 
 
 def count_slop(diff: str) -> int:
-    """Added lines in a unified diff's Python and JS/TS files, outside .jflow/, that match SLOP_RE."""
-    count, header, pattern = 0, False, None
+    """Added lines in a unified diff's Python and JS/TS files, outside .jflow/, that match SLOP_RE.
+
+    Raises ValueError when such a file's lines are left out as binary, rather than scoring it zero."""
+    count, header, path, rule = 0, False, "", None
     for line in diff.splitlines():
-        if line.startswith("diff --git "):
-            header, pattern = True, None
-        elif header and line.startswith("+++ "):
-            path = line[4:].strip().strip('"')
+        if line.startswith(("diff --git ", "+++ ")) and (header or line.startswith("diff")):
+            header = True
+            path = (line.rsplit(" b/", 1)[-1] if line.startswith("diff") else line[4:]).strip().strip('"')
             path = path[2:] if path.startswith("b/") else path
-            pattern = None if path.startswith(".jflow/") else next((p for ext, p in SLOP_RE if ext.search(path)), None)
+            rule = None if path.startswith(".jflow/") else next((r for r in SLOP_RE if r[0].search(path)), None)
+        elif header and rule and line.startswith(("Binary files ", "GIT binary patch")):
+            raise ValueError(f"{path} is binary in the diff")
         elif line.startswith("@@"):
             header = False
-        elif not header and pattern and line.startswith("+") and pattern.search(line):
+        elif not header and rule and line.startswith("+") and rule[2].search(rule[1].sub('""', line)):
             count += 1
     return count
 
@@ -1523,7 +1529,9 @@ def cmd_scores(a):
                 base = re.search(r"^Base:\s*(\S+)", (run / "spec.md").read_text(encoding="utf-8"), re.M)
                 if not base or not done.get("sha"):
                     raise ValueError("spec.md has no Base line or the done record has no sha")
-                return subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-ext-diff",
+                # Fixed options, so the repo's diff config can neither change the lines nor write a textconv cache.
+                return subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                                       "--text", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/",
                                        f"{base[1]}..{done['sha']}"], check=True, capture_output=True,
                                       text=True, errors="replace").stdout
 
@@ -1541,8 +1549,8 @@ def cmd_scores(a):
             if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
                 continue
             if m:
-                current[int(m[1])] = pr["number"]
-        issue_of = {number: issue for issue, number in current.items()}
+                current[int(m[1])] = pr
+        issue_of = {pr["number"]: issue for issue, pr in current.items()}
         pull_numbers = {pr["number"] for pr in pulls}
         comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
         runs, trust = defaultdict(list), {}
@@ -1569,13 +1577,15 @@ def cmd_scores(a):
             mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
             block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
             runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
-        def diff(issue):
-            if issue not in current:
-                raise HqError(f"no jflow/{issue} pull request")
-            return gh("api", f"repos/{nwo}/pulls/{current[issue]}", "-H", "Accept: application/vnd.github.diff")
+        def diff(issue, done):
+            """The pull request's base against the recorded done commit, not whatever was pushed after it."""
+            if issue not in current or not done.get("sha"):
+                raise ValueError(f"no jflow/{issue} pull request or the done record has no sha")
+            return gh("api", f"repos/{nwo}/compare/{current[issue]['base']['sha']}...{done['sha']}",
+                      "-H", "Accept: application/vnd.github.diff")
 
         for issue in sorted(runs):
-            yield nwo.split("/")[1], f"#{issue}", runs[issue], lambda _done, issue=issue: diff(issue)
+            yield nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done)
 
     repos = a.repos
     if not repos:
@@ -1638,7 +1648,7 @@ def cmd_scores(a):
                 s = dict(s, slop=None)  # only this scorer sets slop, never the run's own record
                 try:
                     s["slop"] = count_slop(diff(done))
-                except (OSError, UnicodeError, ValueError, HqError, subprocess.CalledProcessError) as e:
+                except (OSError, UnicodeError, KeyError, TypeError, ValueError, HqError, subprocess.CalledProcessError) as e:
                     warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
             rows.append([repo_name, run_name, "done" if done else "open",
                          " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),

@@ -195,7 +195,7 @@ def record(step, at, model="claude-opus-5-5", **extra):
 def github(monkeypatch):
     """A fake gh: owner/good holds one finished run (#7, PR 8, replacing PR 6) and one open run (#9, PR 10)."""
     done = dict(summary=dict(sessions=3, checks=1, fix_rounds=0, defects=1, first_check_clean=False,
-                             hours_spec_to_end=0.5, net_code=10, tests=2))
+                             hours_spec_to_end=0.5, net_code=10, tests=2), sha="done7")
     comments = {"owner/good": [
         (7, "me", record("spec", "2026-11-26T09:00:00Z", "gemini-4-neon")),
         (8, "me", record("build", "2026-11-26T10:00:00Z")),
@@ -212,7 +212,8 @@ def github(monkeypatch):
         (7, "me", record("done", "2026-11-26T12:00:00Z", **done).replace(" -->", "")),
         (7, "flaky", record("done", "2026-11-26T12:00:00Z", **done)),
     ]}
-    calls, diffs = [], {"repos/owner/good/pulls/8": as_diff(SLOP)}
+    # The run's pull request is 8; its done commit is scored, not anything pushed after it.
+    calls, diffs = [], {"repos/owner/good/compare/base8...done7": as_diff(SLOP)}
 
     def gh_paged(path, *fields):
         calls.append(path)
@@ -220,7 +221,7 @@ def github(monkeypatch):
         if nwo == "owner/broken":
             raise hq.HqError("gh api failed: HTTP 404")
         if path.endswith("/pulls"):
-            return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}}
+            return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}, "base": {"sha": f"base{n}"}}
                     for n, state, issue in ((6, "closed", 7), (8, "closed", 7), (10, "open", 9))] + [
                 {"number": 12, "state": "open", "head": {"ref": "jflow/7", "repo": {"full_name": "fork/good"}},
                  "body": "Closes #6"}]
@@ -229,7 +230,7 @@ def github(monkeypatch):
                 for i, (n, who, body) in enumerate(comments.get(nwo, []))]
 
     def gh(*args, parse_json=False):
-        if "/pulls/" in args[1]:
+        if "/compare/" in args[1]:
             if args[1] not in diffs:
                 raise hq.HqError("gh api failed: HTTP 406")
             return diffs[args[1]]
@@ -351,17 +352,49 @@ def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
     runs, seats = tables(output.out)
     assert [(row[1], row[-1]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
                                                    ("c-broken", ""), ("d-open", "")]
-    assert seats == [("builder", "claude-opus-5.5", "medium", "3", "", "", "", "", str(SLOP_COUNT / 2))]
+    assert seats == [("builder", "claude-opus-5.5", "medium", "3", "", "", "", "", f"{SLOP_COUNT / 2:g}")]
     assert "warning: project c-broken: no Slop, diff unreadable: fatal:" in output.err
     assert "a-slop" not in output.err and "d-open" not in output.err
     assert git(repo, "status", "--porcelain") == before
 
 
-def test_scores_github_diff_failure_leaves_slop_blank(github, capsys):
-    github.diffs.clear()
+@pytest.mark.parametrize("break_it", ["diffs", "base"])
+def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatch, break_it):
+    if break_it == "diffs":
+        github.diffs.clear()
+    else:  # a pull request without its base fails that run alone
+        paged = hq.gh_paged
+        monkeypatch.setattr(hq, "gh_paged", lambda path, *f: [{k: v for k, v in pr.items() if k != "base"}
+                                                                for pr in paged(path, *f)])
     assert hq.main(["scores", "owner/good"]) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
     assert [(row[1], row[-1]) for row in runs] == [("#7", ""), ("#9", "")]
     assert [row[-1] for row in seats] == ["", ""]
-    assert "warning: good #7: no Slop, diff unreadable: gh api failed: HTTP 406" in output.err
+    assert "warning: good #7: no Slop, diff unreadable: " in output.err
+
+
+def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
+    """Rename detection off, a -diff Python file and a cached textconv neither change Slop nor write to the repo."""
+    repo = tmp_path / "project"
+    git(tmp_path, "init", "-q", str(repo))
+    line = next(line for path, line, counts in SLOP if path == "src/app.py" and counts == "1")
+    for key, value in (("diff.renames", "false"), ("diff.hide.textconv", "tr -d '#'"), ("diff.hide.cachetextconv", "true")):
+        git(repo, "config", key, value)
+    base = commit(repo, {".gitattributes": "src/bin.py -diff\nsrc/conv.py diff=hide\n", "src/old.py": line + "\n",
+                         "src/bin.py": "a = 1\n", "src/conv.py": "a = 1\n"})
+    git(repo, "mv", "src/old.py", "src/moved.py")
+    done = commit(repo, {"src/bin.py": "a = 1\n" + line + "\n", "src/conv.py": "a = 1\n" + line + "\n"})
+    (repo / ".jflow" / "run").mkdir(parents=True)
+    (repo / ".jflow" / "run" / "spec.md").write_text(f"Base: {base}\n")
+    write_run(repo, "run", [dict(step="done", sha=done, model="m", effort="high", at="2026-11-27", summary={})])
+    refs = git(repo, "for-each-ref")
+    assert run_scores(repo) == 0
+    assert tables(capsys.readouterr().out)[0][0][-1] == "2"
+    assert git(repo, "for-each-ref") == refs
+
+
+def test_count_slop_will_not_score_a_binary_code_file():
+    with pytest.raises(ValueError, match=r"src/app\.py is binary"):
+        hq.count_slop("diff --git a/src/app.py b/src/app.py\nBinary files a/src/app.py and b/src/app.py differ\n")
+    assert hq.count_slop("diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n") == 0
