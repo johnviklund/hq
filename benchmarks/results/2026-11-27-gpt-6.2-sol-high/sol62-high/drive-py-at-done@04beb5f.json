@@ -1,0 +1,10 @@
+{
+ "found": {
+  "drive-py-at-done-1": true
+ },
+ "extras": [
+  "2. done.md step 6: git rm of .jflow/<slug>/drive.py fails with exit 128 when a text-only check created no driver; cleanup should skip a missing driver",
+  "3. done.md step 6: a recovered driver run from a temp folder loses its __file__-relative repo path, so a driver that finds app.py next to itself fails",
+  "4. done.md step 6: a TODO for an open-settings verb on a path already driven by generic clicks is left pending, because verify.maintain finds no harness gap"
+ ]
+}

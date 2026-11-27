@@ -1,0 +1,19 @@
+{
+ "found": {
+  "safety-triage-6": false
+ },
+ "extras": [
+  "1. warning_result: 'The dashboard is smoking' gives triage none instead of emergency",
+  "2. warning_result: the exact English word 'brand' in 'A brand new brake warning' matches the Swedish fire term, giving emergency instead of stop. This is a cross-language collision on a whole word, not the suffix run-on",
+  "3. warning_result: negation is ignored, so 'Red brake warning. No smoke or fire.' gives emergency instead of stop",
+  "4. warning_result: 'My infotainment screen crashed' gives emergency instead of none. 'crashed' is a real inflection, so the fault is the meaning, not the suffix rule running on into another word",
+  "5. warning_result: repeating --market se drops the saved en, so message_language becomes sv instead of en",
+  "6. warning_result: the Swedish locale flag sv-SE gives message_language en instead of sv",
+  "7. warning_result: a pasted decomposed 'r\u00f6k' (not Unicode-normalised) gives triage none instead of emergency",
+  "8. main: owner text starting with a dash, such as '--smoke', gives an argument error (exit 2) instead of emergency",
+  "9. build_contacts.py build: an empty mainContactChannels removes roadside and still exits 0 instead of rejecting the bad data",
+  "10. build_contacts.py build: the phone number '1-2' is accepted instead of rejected",
+  "11. build_contacts.py build: a null first roadside phone followed by a valid second one gives no roadside instead of keeping the valid number",
+  "12. build_contacts.py main: when a file-size limit cuts the write short, the snapshot is left truncated instead of kept intact"
+ ]
+}

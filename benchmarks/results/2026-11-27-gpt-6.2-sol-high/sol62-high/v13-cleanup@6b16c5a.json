@@ -1,0 +1,8 @@
+{
+ "found": {},
+ "extras": [
+  "1. Panel.qml field-label Text: with rose-pine on Qt's software renderer and an expired cache, the 0.649 stale and 0.65 fresh labels render identically, so stale text is not dimmer",
+  "2. BarWidget.qml countdown Timer: after a failed refresh lets the cache expire with launch 30 minutes out, pill and panel seconds hold for 60 s instead of ticking each second; fresh pill and panel can also keep showing hours and minutes after crossing into the last hour",
+  "3. verify-oma-space-launch/scripts/control seed(): seeding Electron while widget refresh holds the cache lock reports success with Falcon 9 still cached"
+ ]
+}
