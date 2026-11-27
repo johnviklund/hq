@@ -22,7 +22,7 @@ def run(*args, **kw):
 
 
 def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: int = 19, minutes: float | None = None,
-                 receipts: int = 19, hit=True):
+                 receipts: int = 19, hit=True, bare: bool = False):
     """A replay result folder with one arm `a` that finds the first `found` seed defects, each marked `hit`."""
     (folder / "a").mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"arms": {"a": spec}, "groups": list(GROUPS)}))
@@ -35,7 +35,7 @@ def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: i
             (folder / "a" / f"{group}.md").write_text("# check @ fixture\n")
         extras = [] if known else ["a false alarm"] * alarms
         alarms -= len(extras)
-        (folder / "a" / f"{group}.json").write_text(json.dumps({"found": hits, "extras": extras}))
+        (folder / "a" / f"{group}.json").write_text(json.dumps({"found": hits} if bare else {"found": hits, "extras": extras}))
         if minutes is not None:
             spent = {"role": "check", "input_tokens": 100, "output_tokens": 10, "seconds": minutes * 60 / 19}
             (folder / "a" / f"{group}.usage.jsonl").write_text(json.dumps(spent) + "\n")
@@ -87,6 +87,7 @@ def test_gate_verdicts(tmp_path, found, alarms, graded, minutes, baseline_minute
     (dict(found=0), dict(graded=0), "sets no bar"),  # defect 5: an incumbent with no grades
     (dict(found=36, hit="false"), {}, "found 0/36"),  # defect 7: the string "false" is not a find
     (dict(found=16, minutes=28 * 19 / 60), dict(minutes=40 * 19 / 60), None),  # defect 8: exactly 30 percent
+    (dict(found=17, bare=True), {}, "0/19 groups graded"),  # check-2 defect 3: a grade without extras
 ])
 def test_check_1_gate_defects(tmp_path, new, baseline, reason):
     old = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", **{"found": 17, **baseline})
@@ -96,11 +97,13 @@ def test_check_1_gate_defects(tmp_path, new, baseline, reason):
     assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
 
 
-def test_a_cut_seed_fails_the_gate(root):  # check-1 defect 6
-    (root / "benchmarks" / "seed.jsonl").write_text("")
+@pytest.mark.parametrize("cut", [lambda lines: [], lambda lines: lines[1:]])
+def test_a_changed_seed_fails_the_gate(root, cut):  # check-1 defect 6, check-2 defect 2: one line less is a change too
+    seed = root / "benchmarks" / "seed.jsonl"
+    seed.write_text("".join(line + "\n" for line in cut(seed.read_text().splitlines())))
     result = run(hq.__file__, "--root", root, "check", "benchmarks")
     assert result.returncode == 1
-    assert "seed.jsonl has 0 groups, but the incumbent was measured on 19" in result.stdout
+    assert "seed.jsonl changed since the incumbent was measured" in result.stdout
 
 
 def test_a_trade_off_needs_a_30_percent_cut():
@@ -212,7 +215,13 @@ def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-i
     assert all(c not in ("", "unknown") for c in (cells[9], cells[12]))
     check_md.write_text("Edited check instructions.\n")  # check-1 defect 9
     result = run(*args, env=env)
-    assert result.returncode == 1 and "another check.md" in result.stderr
+    assert result.returncode == 1 and "another or an unrecorded check.md" in result.stderr
+    meta = json.loads((out / "run.json").read_text())
+    del meta["check_md"]  # check-2 defect 4: a folder from before check.md was recorded
+    (out / "run.json").write_text(json.dumps(meta))
+    check_md.write_text("Check instructions.\n")
+    result = run(*args, env=env)
+    assert result.returncode == 1 and "unrecorded check.md" in result.stderr
     assert count.read_text().split() == ["codex"] * 3
 
 

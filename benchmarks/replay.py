@@ -241,7 +241,9 @@ def judge(out, group, lines, arm):
     try:
         result = json.loads(match.group(0))
     except (AttributeError, ValueError):
-        print(f"judge {arm} {group}: unreadable reply", file=sys.stderr)
+        result = None
+    if not isinstance(result, dict) or not isinstance(result.get("found"), dict) or not isinstance(result.get("extras"), list):
+        print(f"judge {arm} {group}: unreadable reply", file=sys.stderr)  # a grade without extras would hide false alarms
         return
     # Only JSON true counts: a judge that writes "false" as a string found nothing.
     result["found"] = {line["id"]: result.get("found", {}).get(line["id"]) is True for line in known}
@@ -390,8 +392,8 @@ def main():
 
     with open(args.check_md, "rb") as f:
         check_md = hashlib.sha256(f.read()).hexdigest()
-    if meta.get("check_md", check_md) != check_md:  # receipts made under another check.md answer another question
-        sys.exit(f"{out} was run with another check.md than {args.check_md}: use a new label")
+    if meta and meta.get("check_md") != check_md:  # receipts made under another or an unrecorded check.md answer another question
+        sys.exit(f"{out} was run with another or an unrecorded check.md, not {args.check_md}: use a new label")
     os.makedirs(out, exist_ok=True)
     meta_arms = {**meta.get("arms", {}), **arms}
     meta_groups = list(dict.fromkeys(meta.get("groups", []) + list(chosen)))

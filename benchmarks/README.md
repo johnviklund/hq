@@ -24,7 +24,7 @@ seat: `seats.check` in `.jflow/config.json` and `seats.check` in each `projects/
 Each one needs a result in `results/` for the same vendor, model and effort. A project seat names
 no vendor, so its model and effort must match. A result passes when all of these hold:
 
-1. All 19 groups have a receipt and a grade.
+1. All 19 groups have a receipt and a complete grade, with both `found` and `extras`.
 2. The 3 clean runs have 0 false alarms.
 3. It finds at least as many of the 36 defects as the incumbent, or exactly 1 fewer while cutting
    check minutes or check tokens by at least 30 percent. The 1-defect trade-off needs the
@@ -35,7 +35,8 @@ gate and holds no benchmark data. `hq benchmark results/<folder>` prints one res
 against the incumbent; `--baseline FOLDER` compares it with another result instead.
 
 To change the check seat, run the full replay on the new seat, commit its result folder, then change
-the seat. A seed change needs a new incumbent measured on the new seed: until then the gate fails.
+the seat. A seed change needs a new incumbent measured on the new seed: `incumbent.json` names the seed by
+its `seed_sha256`, and until both change together the gate fails.
 When the new seat finds at least as many defects as the incumbent, point `incumbent.json`
 at its result, so later candidates meet the new bar and the cost is known.
 
@@ -61,7 +62,7 @@ Opus 5.5 · high, then marks which seed defects each receipt names.
 
 Output goes to `results/<date>-<label>/`. The same label again resumes: it keeps the groups and the
 `check.md` the run started with, keeps every receipt, and checks again only the groups whose receipt
-is missing. A run with another `check.md` needs a new label. `summary.md` shows tokens and minutes for the
+is missing. A run with another `check.md`, or a folder that recorded none, needs a new label. `summary.md` shows tokens and minutes for the
 checks and the judge apart, and `unknown` where a CLI reported no usage. `--dry-run` prints the
 groups and commands, and `--score-only --label L` prints a folder's summary.
 
