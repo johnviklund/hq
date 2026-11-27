@@ -1,0 +1,9 @@
+{
+ "found": {
+  "software-update-1": true,
+  "software-update-2": false
+ },
+ "extras": [
+  "2. release_sections: integer-only headings 'Updates in software 6'/'5' with missing cmsSoftwareVersion merge into one version 6, so version 5's notes are appended to it under updates --current 0"
+ ]
+}

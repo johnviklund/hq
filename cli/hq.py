@@ -675,6 +675,111 @@ def load_projects(root: Path) -> tuple[list[dict], list[str]]:
     return projects, errors
 
 
+# ---------------------------------------------------------------- benchmarks
+
+def bench_groups(root: Path) -> dict[str, list[dict]]:
+    """benchmarks/seed.jsonl's lines by replay group, `<run>@<found_at[:7]>`, in seed order."""
+    groups: dict[str, list[dict]] = {}
+    for text in (root / "benchmarks" / "seed.jsonl").read_text(encoding="utf-8").splitlines():
+        if text.strip():
+            line = json.loads(text)
+            groups.setdefault(f"{line['run']}@{line['found_at'][:7]}", []).append(line)
+    return groups
+
+
+def bench_score(folder: Path, arm: str, groups: dict[str, list[dict]]) -> dict:
+    """One arm of a replay result folder: graded groups, seed defects found, clean-run false alarms,
+    and check minutes and tokens summed over every check session (None when any group lacks them)."""
+    score = {"graded": 0, "groups": len(groups), "found": 0, "defects": 0, "alarms": 0, "minutes": 0.0, "tokens": 0}
+    for group, lines in groups.items():
+        known = [line for line in lines if line["kind"] != "clean"]
+        score["defects"] += len(known)
+        graded = folder / arm / f"{group}.json"
+        if graded.is_file():
+            result = json.loads(graded.read_text(encoding="utf-8"))
+            score["graded"] += 1
+            if known:
+                score["found"] += sum(bool(result["found"].get(line["id"])) for line in known)
+            else:
+                score["alarms"] += len(result.get("extras", []))
+        ledger = folder / arm / f"{group}.usage.jsonl"
+        spent = [json.loads(t) for t in ledger.read_text(encoding="utf-8").splitlines()] if ledger.is_file() else []
+        checks = [s for s in spent if s.get("role") == "check"]
+        if not checks:
+            score["minutes"] = score["tokens"] = None
+        if score["minutes"] is not None:
+            score["minutes"] += sum(s["seconds"] for s in checks) / 60
+        if score["tokens"] is not None and any(s.get("input_tokens") is None or s.get("output_tokens") is None for s in checks):
+            score["tokens"] = None
+        if score["tokens"] is not None:
+            score["tokens"] += sum(s["input_tokens"] + s["output_tokens"] for s in checks)
+    return score
+
+
+def bench_verdict(new: dict, incumbent: dict) -> str | None:
+    """None when `new` passes the check-seat gate against `incumbent`, else the reason it fails."""
+    found = f"found {new['found']}/{new['defects']} against the incumbent's {incumbent['found']}/{incumbent['defects']}"
+    if new["graded"] < new["groups"]:
+        return f"{new['graded']}/{new['groups']} groups graded; the gate needs every group"
+    if new["alarms"]:
+        return f"{new['alarms']} false alarms on clean runs; the gate needs 0"
+    gap = incumbent["found"] - new["found"]
+    if gap <= 0:
+        return None
+    if gap > 1:
+        return f"{found}; the gate allows at most 1 fewer"
+    if incumbent["minutes"] is None and incumbent["tokens"] is None:
+        return f"{found}, and the incumbent's check cost is unknown, so no cost cut can make up the missing defect"
+    if any(new[k] is not None and incumbent[k] and new[k] * 10 <= incumbent[k] * 7 for k in ("minutes", "tokens")):
+        return None
+    return f"{found}, 1 fewer without cutting check minutes or check tokens by at least 30 percent"
+
+
+def bench_incumbent(root: Path, groups: dict[str, list[dict]]) -> dict:
+    ref = json.loads((root / "benchmarks" / "incumbent.json").read_text(encoding="utf-8"))
+    return bench_score(root / "benchmarks" / ref["result"], ref["arm"], groups)
+
+
+def check_seats(root: Path) -> list[tuple[str, str | None, str, str]]:
+    """Every primary check seat: (where, vendor or None, model, effort). Fallbacks are not gated."""
+    seats = []
+    config = root / ".jflow" / "config.json"
+    if config.is_file():
+        seat = json.loads(config.read_text(encoding="utf-8")).get("seats", {}).get("check")
+        if isinstance(seat, dict):
+            seats.append((".jflow/config.json", seat.get("vendor"), seat.get("model"), seat.get("effort")))
+    for project in load_projects(root)[0]:
+        seat = (project.get("seats") or {}).get("check")
+        if isinstance(seat, dict):
+            seats.append((f"projects/{project['name']}/project.yml", seat.get("vendor"), seat.get("model"), seat.get("effort")))
+    return seats
+
+
+def check_benchmarks(root: Path) -> list[str]:
+    """Each primary check seat needs a complete replay result that passes the gate. No benchmarks/, no gate."""
+    bench = root / "benchmarks"
+    if not bench.is_dir():
+        return []
+    try:
+        groups = bench_groups(root)
+        incumbent = bench_incumbent(root, groups)
+        runs = [(path.parent, arm, spec.split(":")) for path in sorted(bench.glob("results/*/run.json"))
+                for arm, spec in json.loads(path.read_text(encoding="utf-8"))["arms"].items()]
+        errors = []
+        for where, vendor, model, effort in check_seats(root):
+            label = ":".join(p for p in (vendor, model, effort) if p)
+            reasons = [bench_verdict(bench_score(folder, arm, groups), incumbent)
+                       for folder, arm, (v, m, e) in runs if (m, e) == (model, effort) and vendor in (None, v)]
+            if not reasons:
+                errors.append(f"{where}: check seat {label} has no benchmark result in benchmarks/results/; "
+                              f"run benchmarks/replay.py on all {len(groups)} groups (see benchmarks/README.md)")
+            elif None not in reasons:
+                errors.append(f"{where}: check seat {label} fails the benchmark gate: {reasons[-1]}")
+        return errors
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return [f"benchmarks: cannot read: {e}"]
+
+
 def load_routing(root: Path) -> dict:
     path = root / "routing.yml"
     if not path.is_file():
@@ -1404,6 +1509,8 @@ def cmd_check(a):
             errors += check_skills(root)
         if a.what in ("projects", "all"):
             errors += load_projects(root)[1]
+        if a.what in ("benchmarks", "all"):
+            errors += check_benchmarks(root)
         if a.what == "all":
             for r in sorted((root / "rubrics").glob("*.md")):
                 try:
@@ -1416,6 +1523,35 @@ def cmd_check(a):
         print("\n".join(errors))
         raise SystemExit(1)
     print(f"{a.what} check passed")
+
+
+def cmd_benchmark(a):
+    root = find_root(a.root)
+    try:
+        groups = bench_groups(root)
+        if a.baseline:
+            incumbent = bench_score(Path(a.baseline), a.baseline_arm or only_arm(Path(a.baseline)), groups)
+        else:
+            incumbent = bench_incumbent(root, groups)
+        new = bench_score(Path(a.folder), a.arm or only_arm(Path(a.folder)), groups)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise HqError(f"cannot read the benchmark: {e}") from e
+    for name, score in (("incumbent", incumbent), ("candidate", new)):
+        cost = ", ".join(f"{k} {'unknown' if score[k] is None else round(score[k], 1)}" for k in ("minutes", "tokens"))
+        print(f"{name}: {score['graded']}/{score['groups']} groups graded, found {score['found']}/{score['defects']}, "
+              f"{score['alarms']} false alarms, check {cost}")
+    reason = bench_verdict(new, incumbent)
+    if reason:
+        print(f"fail: {reason}")
+        raise SystemExit(1)
+    print("pass")
+
+
+def only_arm(folder: Path) -> str:
+    arms = list(json.loads((folder / "run.json").read_text(encoding="utf-8"))["arms"])
+    if len(arms) != 1:
+        raise HqError(f"{folder} holds arms {', '.join(arms)}; name one with --arm")
+    return arms[0]
 
 
 def cmd_skills(a):
@@ -1954,13 +2090,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", help="owner/name to look up")
     sp.set_defaults(fn=cmd_projects)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, projects, the j-skills pin, or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "projects", "skills", "all"])
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, projects, the j-skills pin, the check-seat benchmark gate, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "projects", "skills", "benchmarks", "all"])
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
     sp.add_argument("--auto-screenshots", action="store_true", help="screenshots.yml produces screenshots (pr)")
     sp.set_defaults(fn=cmd_check)
+
+    sp = sub.add_parser("benchmark", help="judge one replay result against the incumbent check seat with the gate rule")
+    sp.add_argument("folder", help="a replay result folder, such as benchmarks/results/2026-11-08")
+    sp.add_argument("--arm", help="the arm in the folder (default: its only arm)")
+    sp.add_argument("--baseline", help="a result folder to compare with (default: benchmarks/incumbent.json)")
+    sp.add_argument("--baseline-arm", help="the arm in --baseline (default: its only arm)")
+    sp.set_defaults(fn=cmd_benchmark)
 
     sp = sub.add_parser("skills", help="the pinned j-skills release and hq's overlays on it")
     ssub = sp.add_subparsers(dest="skills_cmd", required=True)

@@ -1,0 +1,10 @@
+{
+ "found": {
+  "skeleton-1": true,
+  "skeleton-2": false
+ },
+ "extras": [
+  "2. volvo.py:76 read_only: a malformed variable definition `query Q($x)` passes the balanced-group check and sends a POST instead of being refused (query_refused, exit 4)",
+  "3. volvo.py:247 main: a response whose `data` is false, a list, a number or a string, with errors, is printed and exits 0 instead of returning a failure"
+ ]
+}

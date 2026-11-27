@@ -1,0 +1,10 @@
+{
+ "found": {
+  "software-update-3": false
+ },
+ "extras": [
+  "1. volvo.py:283 scoped_car: an empty car list (carByModelSlug: []) is treated as unknown_car (exit 2) when it should be a network error (exit 5)",
+  "2. volvo.py:348 release_sections: a malformed continuation segment (children: 42) after a valid section is silently dropped, and the run reports success with incomplete notes",
+  "3. volvo.py:360 release_sections: a feature version number in a continuation heading ('Apple CarPlay 2.0') is read as a new software version 2.0, which splits the 5.0.5 release"
+ ]
+}
