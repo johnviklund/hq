@@ -1,0 +1,8 @@
+{
+ "found": {},
+ "extras": [
+  "1. [edge] scripts/fetch-launches.sh:89 (launch): the scheme prefix check is case-sensitive, so an uppercase HTTPS p12 is dropped and https p20 wins",
+  "2. [use] Panel.qml:92 (onTabRequested): Tab focus lands below the clipped 240 px viewport and the panel does not scroll the link into view",
+  "3. [use] Panel.qml:98 (onActivateRequested): holding Space auto-repeats and opens the browser several times"
+ ]
+}

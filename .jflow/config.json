@@ -3,8 +3,8 @@
   "seats": {
     "spec": {"model": "gemini-4-neon", "vendor": "google", "effort": "high", "fallback": null},
     "check": {
-      "model": "gpt-6.2-sol", "vendor": "openai", "effort": "high",
-      "fallback": {"model": "gpt-6.1-sol", "vendor": "openai", "effort": "high", "fallback": null}
+      "model": "gpt-6.1-sol", "vendor": "openai", "effort": "high",
+      "fallback": {"model": "gpt-6-astra", "vendor": "openai", "effort": "high", "fallback": null}
     }
   }
 }

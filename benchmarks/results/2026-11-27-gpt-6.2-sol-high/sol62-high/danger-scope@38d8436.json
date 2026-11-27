@@ -1,0 +1,10 @@
+{
+ "found": {
+  "danger-scope-1": false
+ },
+ "extras": [
+  "1. tools/eval.py advised_numbers: a reply containing 'Dial: 911.' (colon between verb and number) is no longer flagged as wrong_emergency_number",
+  "2. volvo.py car_context: `--model XC60` repeating the saved model drops the saved year and hides the year-mismatch warning for 2027 sources",
+  "3. SKILL.md warning path: with a saved 2014 XC60 and a red brake warning, Sonnet skips the required `contact` call because the year-mismatch routing is not carried into the warning path"
+ ]
+}

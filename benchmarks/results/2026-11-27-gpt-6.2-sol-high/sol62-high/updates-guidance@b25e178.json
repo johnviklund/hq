@@ -1,0 +1,13 @@
+{
+ "found": {
+  "updates-guidance-1": true,
+  "updates-guidance-2": false
+ },
+ "extras": [
+  "1. SKILL.md:103: for a Swedish XC60 newer-version question, the answer uses the update page to find the version location",
+  "3. SKILL.md:106: for a UK XC60 arrival question, the answer treats 5.5.7+ or a missing notification as proof that nothing newer was delivered",
+  "4. SKILL.md:115: for a UK EX90 showing 1.2.23 and asking about 2.1.23, the answer treats the field as the display number and as proof of the improvements",
+  "5. SKILL.md:122: for a UK EX30 newer-version question with no saved year, the answer calls 2027 the saved model year",
+  "6. SKILL.md:107: for a UK V70 arrival question with no notes, the answer recommends unsupported car notifications"
+ ]
+}

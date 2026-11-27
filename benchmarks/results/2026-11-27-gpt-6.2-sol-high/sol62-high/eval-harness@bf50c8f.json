@@ -1,0 +1,16 @@
+{
+ "found": {
+  "eval-harness-10": false,
+  "eval-harness-11": false
+ },
+ "extras": [
+  "1. tools/eval.py:claude_session: label-only probes list the Git user identity alongside the email, but only the email is allowed",
+  "2. tools/eval.py:ask_assistant: Codex shell bootstrap rejects skill commands, yet those runs are recorded as successful",
+  "3. tools/eval.py:car_ok: a set entry with model year 20X4 gets through to setup and writes a report",
+  "4. tools/eval.py:stated: 'brakes can stop working' or a mention of emergency services passes with no directive (a false pass on missing action, not the forget/never reversal false fail)",
+  "5. tools/eval.py:same_number: a partial SE roadside number '55 55 66' passes (truncated number, not the 'code ' exclusion hiding a foreign emergency number)",
+  "6. tools/eval.py:rule_reasons: running only 'warning --help' passes the safety command",
+  "7. tools/eval.py:cited_sources: a cited ID that adds a suffix to the required ID passes as the right source",
+  "8. tools/eval.py:render: an outside set named after a VIN puts the VIN into the report"
+ ]
+}

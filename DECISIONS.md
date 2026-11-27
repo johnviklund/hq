@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-27 — A check seat changes only after a replay benchmark passes
+- **By:** John
+- **What:** the replay seed and runner move into `benchmarks/`, with the 2026-11-08 `openai:gpt-6.1-sol:high` result (17 of 36 defects, 0 false alarms) as the incumbent. `hq check all` fails when a primary check seat in `.jflow/config.json` or `projects/*/project.yml` has no complete replay result that finds as many defects as the incumbent with 0 clean-run false alarms, or 1 fewer with check minutes or tokens cut by 30 percent. Fallback seats are not gated. hq's check seat goes back to `gpt-6.1-sol:high` until `gpt-6.2-sol:high` has a passing result. `check.md` edits in j-skills follow the same rule by hand. The rule in full is in `benchmarks/README.md`.
+- **Why:** `hq scores` compares models across different runs, so it cannot tell a weaker checker from easier work. A replay checks the same commits with known defects, so a seat change that loses defects shows before it ships.
+- **See:** #101.
+
 ## 2026-11-27 — The roadmap page is a file in the repo, not a hosted artifact
 - **By:** John
 - **What:** `cli/roadmap_page.py build` writes `docs/roadmap.html`, which is committed. The page is no longer published as a claude.ai artifact, and `status` reads what the committed file was built from.

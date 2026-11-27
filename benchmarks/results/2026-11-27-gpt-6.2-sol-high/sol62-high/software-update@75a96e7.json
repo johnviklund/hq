@@ -1,0 +1,15 @@
+{
+ "found": {
+  "software-update-3": false
+ },
+ "extras": [
+  "1. volvo.py release_sections: live UK EX90 3.2.12 shipped as a description lets the date and workshop note escape version filtering",
+  "2. volvo.py updates_for: owner version 1.2.23 matches heading 2.1.23 as both current and newer instead of being flagged as ambiguous",
+  "3. volvo.py release_date: partial date '14 October' becomes null, so the skill reports no date",
+  "4. volvo.py scoped_car: GraphQL carByModelSlug=[] returns unknown_car (exit 2) instead of invalid reply (exit 5)",
+  "5. volvo.py release_sections: GraphQL segment with non-list children=9 gives empty published notes instead of invalid reply",
+  "6. volvo.py release_sections: generic CMS titles with version fields and no CMS IDs merge the 7.0 text into 7.1",
+  "7. volvo.py updates_for: CMS order puts August before December 2025, so August is picked instead of December",
+  "8. volvo.py release_sections: German date heading 'Aktualisierungen vom 30.09.2026' is treated as a version number"
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "found": {
+  "contact-routing-1": true,
+  "contact-routing-2": false,
+  "contact-routing-3": false
+ },
+ "extras": [
+  "2. volvo.py handoff_result: 'The screen stays red' plus 'Warning: phone disconnected' makes a false roadside match across the split fields",
+  "3. build_contacts.py build: Volvo LINK 'https://[bad/se/customer-request' aborts the rebuild with Invalid IPv6 URL",
+  "4. build_contacts.py build: an invalid Volvo SUPPORT phone '1((2' is published and the market is not rejected",
+  "5. build_contacts.py build: a Volvo form on the uppercase host 'WWW.VOLVOCARS.COM' is dropped and market se is rejected"
+ ]
+}

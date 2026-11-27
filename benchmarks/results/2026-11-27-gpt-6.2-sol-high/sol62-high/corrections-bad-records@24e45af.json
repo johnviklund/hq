@@ -1,0 +1,11 @@
+{
+ "found": {},
+ "extras": [
+  "1. corrections.py:main does not keep the caller's PYTHONIOENCODING escape policy, so a non-ASCII redirect prints as `?` instead of `\\xe9`",
+  "2. corrections.py:copilot/main counts a null user.message content after a denial as another denial (3 times reported for two denials)",
+  "3. corrections.py:copilot/main prints an object-valued user.message content as a Python dict in the redirect line",
+  "4. corrections.py:records/main counts a Claude store file it cannot read (permission denied) as read under --all-repos",
+  "5. corrections.py:records/main hangs on a named pipe ending in .jsonl that has no writer, instead of skipping it",
+  "6. corrections.py:claude/main lets a newline in an interrupted tool's name split one repeat across two report lines"
+ ]
+}

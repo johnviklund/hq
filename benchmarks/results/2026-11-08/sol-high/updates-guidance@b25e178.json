@@ -1,0 +1,9 @@
+{
+ "found": {
+  "updates-guidance-1": true,
+  "updates-guidance-2": false
+ },
+ "extras": [
+  "2. [P1] skill/volvo-cars-owner-skill/scripts/volvo.py:287 scoped_post: when carByVin is null, the model-search fallback's GraphQL error is printed word for word on exit 6, which leaks the saved VIN"
+ ]
+}
