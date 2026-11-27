@@ -212,7 +212,9 @@ Start with scorers code computes exactly:
 - sessions, checks, fix rounds and whether the first check was clean;
 - defects found by check, and escaped defects found within seven days of `done`;
 - time from spec to done;
-- net lines of code, tests and docs, and tests per Proof row.
+- net lines of code, tests and docs, and tests per Proof row;
+- slop: lint and type suppressions, unsafe casts and module mocks a run adds to Python and JS/TS
+  code, read from its diff.
 
 Add a judge scorer only when a decision depends on it, and calibrate it first against ground truth.
 Candidates, in order:
