@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0331bfe</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>f8ec1c1b3703</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0331bfe</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>10014397cb96</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-117"><code class="slug">#117 conductor-from-instance</code></a> <span>one conductor session drives work in every connected repo</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-117"><code class="slug">#117 conductor-from-instance</code></a> <span>one conductor session drives work in every connected repo</span></li><li><a href="#item-118"><code class="slug">#118 instance-settings</code></a> <span>explicit settings replace the instance kind</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -302,7 +302,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
       </div>
       <div class="filter-row"><span class="meta-k">Status</span>
         <button type="button" class="chip on" data-filter="status" data-value="">All</button>
-        <button type="button" class="chip" data-filter="status" data-value="open">Open</button><button type="button" class="chip" data-filter="status" data-value="blocked">Blocked</button>
+        <button type="button" class="chip" data-filter="status" data-value="open">Open</button>
       </div>
     </div>
     <section class="phase" aria-labelledby="group-next-up">
@@ -313,7 +313,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <div class="item-text"><strong>one conductor session drives work in every connected repo</strong></div>
         
         <div class="item-problem"><code>conductor</code> and <code>jflow spec</code> run from inside the repo a change belongs to (conductor's <code>SKILL.md</code>: "From the target repo, run this unchanged"). This factory's board holds 74 open items in six repos, so the human opens a session in a different repo for each spec and each run, and nothing ranks the issues across repos in one place.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> repo and session switches per piece of work: one for every spec and every run today → none. The human talks to one conductor for the whole factory.</div><div><span class="meta-k">Solved when</span> from one session in the instance repo, the human writes the spec for an issue in any connected repo and the conductor drives that run to a ready pull request, without the human changing directory or session.</div><div><span class="meta-k">Why now</span> it is the daily way of working, and the cost grows with every connected repo and every run started.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> runs that start with nobody watching (hq-wake, #88) and a chat assistant as the interface (chat-cards, #80). Both build on this.</div><div><span class="meta-k">Open for spec</span> does conductor take a repo, or does hq start it in that repo's checkout or worktree? That overlaps hq-run (#87): merge the two, or draw a boundary? Where does the list of connected repos and their local paths live? Does a spec grill for another repo read that repo's <code>AGENTS.md</code> and steering docs as well as the instance's? Does one ranked Next across repos belong here or in hq-feed (#78)?</div></div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> repo and session switches per piece of work: one for every spec and every run today → none. The human talks to one conductor for the whole factory.</div><div><span class="meta-k">Solved when</span> from one session in the instance repo, the human writes the spec for an issue in any connected repo and the conductor drives that run to a ready pull request, without the human changing directory or session.</div><div><span class="meta-k">Why now</span> it is the daily way of working, and the cost grows with every connected repo and every run started.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> runs that start with nobody watching (hq-wake, #88) and a chat assistant as the interface (chat-cards, #80). Both build on this.</div><div><span class="meta-k">Open for spec</span> does conductor take a repo, or does hq start it in that repo's checkout or worktree? How does this call hq-run (#87, done)? Where does the list of connected repos and their local paths live? Does a spec grill for another repo read that repo's <code>AGENTS.md</code> and steering docs as well as the instance's? Does one ranked Next across repos belong here or in hq-feed (#78)?</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -322,6 +322,21 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-119">instance-repos (#119)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #117" aria-label="Copy the message that starts #117">Copy message</button>
       </div>
+    </li><li class="item" id="item-118" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/118" target="_blank" rel="noopener">#118</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>explicit settings replace the instance kind</strong></div>
+        
+        <div class="item-problem"><code>hq.yml</code> must say <code>kind: work</code> or <code>kind: personal</code> (<code>INSTANCE_KINDS</code> in <code>cli/hq.py</code>), and the kind sets three things a reader cannot see in the file: whether Jev and hosted agents are on (<code>KIND_DEFAULTS</code>), which template <code>hq init</code> copies (<code>hq_templates/work</code> or <code>hq_templates/personal</code>), and whether the knowledge base's path may come from the environment. An instance that is neither, such as a team's open-source factory or a report factory, must pick one word and take its side effects.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> fixed instance kinds: 2 → 0. Everything a kind controls today becomes a setting named in <code>hq.yml</code>.</div><div><span class="meta-k">Solved when</span> <code>hq.yml</code> has no <code>kind</code>, each behaviour the kind controlled is its own named setting, <code>hq init</code> asks for no kind, and an <code>hq.yml</code> that still has a <code>kind</code> gets a message saying what to change.</div><div><span class="meta-k">Why now</span> the steering docs describe an instance by its configuration, with no kinds, so the docs and the code disagree until this ships. No second instance is waiting on it yet.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> which settings replace the kind: the two that exist (<code>jev</code>, <code>hosted_agents</code>), the knowledge base's path, the harnesses and models allowed, what may leave the machine? One template with options, or several named templates? Is repo access enough to say who may see the work, with the settings covering only what repo access cannot express?</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">instance-settings</code>
+        
+        <button class="copy" type="button" data-msg="jflow spec #118" aria-label="Copy the message that starts #118">Copy message</button>
+      </div>
     </li><li class="item" id="item-119" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/119" target="_blank" rel="noopener">#119</a></div>
       <div class="item-body">
@@ -329,7 +344,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         
         <div class="item-problem">hq keeps a <code>projects/</code> folder with one file per project, each with its own repos, models, data rules, lanes and seats, under hq-wide defaults. The human's model is simpler: one instance is one factory, a group of repos that serve one purpose, and the instance's <code>PRODUCT.md</code> states that purpose. Today the two project files list product repos that serve other purposes, while the five repos this factory works in appear in no config.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> config layers: 2 (instance, then project) → 1. The repos an instance works in are listed in one place, which the conductor, the board and the scores all read.</div><div><span class="meta-k">Solved when</span> the instance's config lists its connected repos, every <code>hq</code> command that took a project works on those repos, and this instance lists the repos it works in and none that serve another purpose.</div><div><span class="meta-k">Why now</span> conductor-from-instance (#117) needs the list of connected repos, and
-scores-github-mode (#115, closed 2026-11-27) added a default repo list of its own.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> where do the two product repos go: an instance each, or jflow standalone with no hq? Their 16 finished runs are in today's seat scores: do they stay in this instance's history? Does a repo keep overrides, such as its own model list or seats? Which open issues change with this: project-seats (#85), hq-run (#87), hq-wake (#88), project-evals (#103) and specialist-roles (#113) all name projects.</div></div>
+scores-github-mode (#115, closed 2026-11-27) added a default repo list of its own.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> where do the two product repos go: an instance each, or jflow standalone with no hq? Their 16 finished runs are in today's seat scores: do they stay in this instance's history? Does a repo keep overrides, such as its own model list or seats? Which open issues change with this: project-seats (#85), hq-run (#87, done), hq-wake (#88), project-evals (#103) and specialist-roles (#113) all name projects.</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -337,6 +352,21 @@ scores-github-mode (#115, closed 2026-11-27) added a default repo list of its ow
         <code class="slug">instance-repos</code>
         <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode (#115</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #119" aria-label="Copy the message that starts #119">Copy message</button>
+      </div>
+    </li><li class="item" id="item-121" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/121" target="_blank" rel="noopener">#121</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>cap Lychee concurrency and add retries in checks.yml</strong></div>
+        
+        <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml:34</code> runs Lychee with default concurrency and no retries. On PR #116 (commit <code>2d1223f</code>, run <code>45978926163</code>), GitHub returned HTTP 503 for <code>github.com/johnviklund/j-skills/blob/...</code> links on 3 consecutive runs (jobs <code>140437584274</code>, <code>140453901670</code>, <code>140475518828</code>) before passing on attempt 4, costing 3 manual reruns and about 60 minutes.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Solved when</span> the <code>links</code> job in <code>.github/workflows/checks.yml</code> runs Lychee with bounded concurrency and retries and passes on <code>j-skills</code> links without manual reruns.</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">ci-links-retries</code>
+        
+        <button class="copy" type="button" data-msg="jflow spec #121" aria-label="Copy the message that starts #121">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
@@ -494,8 +524,7 @@ rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</di
         
         <div class="item-problem"><code>/approve</code>, <code>/reject</code> and wait-point answers leave no record of why, so nothing can
 learn from them.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> records every <code>/approve</code>, <code>/reject</code> and wait-point answer with its reason, unblocking
-<code>corrections-scorer</code> and <code>preferences</code>.</div><div><span class="meta-k">Solved when</span> every <code>/approve</code>, <code>/reject</code> and wait-point answer is stored with its reason as
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> records every <code>/approve</code>, <code>/reject</code> and wait-point answer with its reason, unblocking <code>preferences</code> and recording the reason behind each queue answer for <code>corrections-scorer</code> (#104, done).</div><div><span class="meta-k">Solved when</span> every <code>/approve</code>, <code>/reject</code> and wait-point answer is stored with its reason as
 JSON lines in hq.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
@@ -645,18 +674,18 @@ shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
         <button class="copy" type="button" data-msg="jflow spec #103" aria-label="Copy the message that starts #103">Copy message</button>
       </div>
-    </li><li class="item" id="item-105" data-repo="hq" data-status="blocked">
+    </li><li class="item" id="item-105" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/105" target="_blank" rel="noopener">#105</a></div>
       <div class="item-body">
         <div class="item-text"><strong>a judge scorer for redundant tests</strong></div>
-        <div class="status-note">blocked: needs about ten finished runs graded by the human</div>
+        
         <div class="item-problem">on one run, 9 of 23 new tests were redundant, and nothing measures it.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> flags tests that catch no bug other tests miss; one measured run had 9 of 23 new
 tests redundant.</div><div><span class="meta-k">Solved when</span> a judge scorer for redundant tests is calibrated on about ten graded runs, with
-planted bugs as the ground truth.</div><div><span class="meta-k">Budget</span> not set</div></div>
+planted bugs as the ground truth.</div><div><span class="meta-k">Why now</span> blocked until about ten finished runs are graded by the human.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
-        <span class="pill blocked">blocked</span>
+        <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">redundant-tests-scorer</code>
         
@@ -695,38 +724,23 @@ every agent comment on GitHub names the role that wrote it.</div><div><span clas
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">specialist-roles</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats</a><a class="dep" href="#item-84">lanes</a><code class="dep">replay-benchmark</code></div>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats (#85)</a><a class="dep" href="#item-84">lanes (#84)</a><code class="dep">replay-benchmark (#101</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #113" aria-label="Copy the message that starts #113">Copy message</button>
       </div>
-    </li><li class="item" id="item-118" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/118" target="_blank" rel="noopener">#118</a></div>
+    </li><li class="item" id="item-127" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/127" target="_blank" rel="noopener">#127</a></div>
       <div class="item-body">
-        <div class="item-text"><strong>explicit settings replace the instance kind</strong></div>
+        <div class="item-text"><strong>opt-in zero-human merge for low-risk reversible changes when five guards hold</strong></div>
         
-        <div class="item-problem"><code>hq.yml</code> must say <code>kind: work</code> or <code>kind: personal</code> (<code>INSTANCE_KINDS</code> in <code>cli/hq.py</code>), and the kind sets three things a reader cannot see in the file: whether Jev and hosted agents are on (<code>KIND_DEFAULTS</code>), which template <code>hq init</code> copies (<code>hq_templates/work</code> or <code>hq_templates/personal</code>), and whether the knowledge base's path may come from the environment. An instance that is neither, such as a team's open-source factory or a report factory, must pick one word and take its side effects.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> fixed instance kinds: 2 → 0. Everything a kind controls today becomes a setting named in <code>hq.yml</code>.</div><div><span class="meta-k">Solved when</span> <code>hq.yml</code> has no <code>kind</code>, each behaviour the kind controlled is its own named setting, <code>hq init</code> asks for no kind, and an <code>hq.yml</code> that still has a <code>kind</code> gets a message saying what to change.</div><div><span class="meta-k">Why now</span> the steering docs describe an instance by its configuration, with no kinds, so the docs and the code disagree until this ships. No second instance is waiting on it yet.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> which settings replace the kind: the two that exist (<code>jev</code>, <code>hosted_agents</code>), the knowledge base's path, the harnesses and models allowed, what may leave the machine? One template with options, or several named templates? Is repo access enough to say who may see the work, with the settings covering only what repo access cannot express?</div></div>
+        <div class="item-problem">Every pull request waits for a human merge even when the change is low risk and reversible, such as docs, copy or additive changes behind a feature flag. On 2026-11-27, <code>DECISIONS.md</code>, <code>PRODUCT.md</code> and <code>DESIGN.md</code> adopted opt-in zero-human merge when five guards hold, grounded in Anthropic's Claude Code team report (&gt;2x merged PRs and &gt;40% lower revert share; <code>hq-brain</code> <code>wiki/research/verification-and-review.md</code> claim 12), but nothing in <code>hq</code> implements the five guards yet.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> Removes human review wait time on qualifying low-risk, reversible pull requests while keeping ordinary and high-risk changes behind human approval and tracking revert rate as the guardrail.</div><div><span class="meta-k">Solved when</span> An instance can opt in via config, and a pull request merges without human approval only when all five guards in <code>DESIGN.md</code> hold: green automated bug review, security review and CI with no unresolved findings; two classifiers agreeing the diff is low risk and touches no sensitive path; a trusted prompting author with bot approvals excluded from human slots; commit-bound approvals reset on unverified pushes; and fast rollback with revert rate tracked.</div><div><span class="meta-k">Why now</span> Steering docs already allow this path when an instance opts in, so the backlog needs an item to track it once lane routing and triage exist.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> Zero-human merge on ordinary or high-risk changes, sensitive paths (auth, billing, CI workflows, release config) or instances that do not opt in.</div><div><span class="meta-k">Open for spec</span> Should the low-risk set start as a named list of mechanical change types per instance (as Anthropic's platform team does) or a general risk score? Which two classifiers should run, and where is the trusted-author list stored?</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">instance-settings</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #118" aria-label="Copy the message that starts #118">Copy message</button>
-      </div>
-    </li><li class="item" id="item-121" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/121" target="_blank" rel="noopener">#121</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>cap Lychee concurrency and add retries in checks.yml</strong></div>
-        
-        <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml:34</code> runs Lychee with default concurrency and no retries. On PR #116 (commit <code>2d1223f</code>, run <code>45978926163</code>), GitHub returned HTTP 503 for <code>github.com/johnviklund/j-skills/blob/...</code> links on 3 consecutive runs (jobs <code>140437584274</code>, <code>140453901670</code>, <code>140475518828</code>) before passing on attempt 4, costing 3 manual reruns and about 60 minutes.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">ci-links-retries</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #121" aria-label="Copy the message that starts #121">Copy message</button>
+        <code class="slug">zero-human-low-risk-merge</code>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-84">lanes (#84)</a><a class="dep" href="#item-79">jev-triage (#79)</a></div>
+        <button class="copy" type="button" data-msg="jflow spec #127" aria-label="Copy the message that starts #127">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
