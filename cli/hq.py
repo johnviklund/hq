@@ -205,7 +205,6 @@ def optional_root(explicit: str | None) -> Path | None:
         return None
 
 
-INSTANCE_KINDS = ("work", "personal")
 DEFAULT_GATE_LABEL = "needs-human"
 DEFAULT_GATE_COLUMN = "Escalated"
 
@@ -233,12 +232,14 @@ def check_instance(root: Path) -> list[str]:
     errors = []
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         errors.append("hq.yml: schema_version must be 1")
-    if data.get("kind") not in INSTANCE_KINDS:
-        errors.append(f"hq.yml: kind must be one of {', '.join(INSTANCE_KINDS)}, got {data.get('kind')!r}")
+    if "kind" in data:
+        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents, brain and env_paths directly")
     errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
                   if not isinstance(data.get(key), str) or not data[key].strip())
-    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
+    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents", "env_paths")
                   if key in data and type(data[key]) is not bool)
+    if "brain" in data and (not isinstance(data["brain"], str) or not data["brain"].strip()):
+        errors.append("hq.yml: brain must be non-empty text")
     return errors
 
 
@@ -264,24 +265,19 @@ def version() -> str:
 
 
 TEMPLATES = Path(__file__).resolve().parent / "hq_templates"
-KIND_DEFAULTS = {"work": {"jev": False, "hosted_agents": False},
-                 "personal": {"jev": True, "hosted_agents": True}}
 
 
-def init_instance(dest: Path, kind: str, name: str | None = None) -> list[str]:
-    """Copy the common and kind templates into an empty dest and write hq.yml. Returns paths."""
+def init_instance(dest: Path, name: str | None = None) -> list[str]:
+    """Copy the template into an empty dest and write hq.yml with every opt-in off. Returns paths."""
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise HqError(f"{dest} exists and is not empty; pick an empty or new directory")
     name = (dest.resolve().name if name is None else name).strip()
     if not name:
         raise HqError("the instance name can't be blank; pass --name")
-    files = []
-    for part in ("common", kind):
-        base = TEMPLATES / part
-        files += [(f, f.relative_to(base)) for f in sorted(base.rglob("*")) if f.is_file()]
+    files = [(f, f.relative_to(TEMPLATES)) for f in sorted(TEMPLATES.rglob("*")) if f.is_file()]
     dest.mkdir(parents=True, exist_ok=True)
-    cfg = {"schema_version": 1, "name": name, "kind": kind,
-           "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN, **KIND_DEFAULTS[kind]}
+    cfg = {"schema_version": 1, "name": name, "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN,
+           "jev": False, "hosted_agents": False, "env_paths": False}
     (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     written = ["hq.yml"]
     for src, rel in files:
@@ -1039,14 +1035,15 @@ TEXT_EXT = {".md", ".txt", ".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", 
 
 
 def shares_env(root: Path | None) -> bool:
-    """Only a personal instance (or a legacy checkout, or none) may use $HQ_BRAIN, ../hq-brain and
-    $HQ_CODE_DIRS. A work instance, or one whose hq.yml kind is wrong, takes only explicit flags."""
-    return not root or not (root / "hq.yml").is_file() or load_instance(root).get("kind") == "personal"
+    """Only an instance with hq.yml `env_paths: true` (or a legacy checkout, or none) may use
+    $HQ_BRAIN, ../hq-brain and $HQ_CODE_DIRS. Any other instance takes only flags and hq.yml `brain`."""
+    return not root or not (root / "hq.yml").is_file() or load_instance(root).get("env_paths") is True
 
 
 def find_brain(explicit: str | None, root: Path | None = None) -> Path:
     shared = shares_env(root)
-    candidates = [explicit]
+    configured = load_instance(root).get("brain")
+    candidates = [explicit, str(root / configured) if root and isinstance(configured, str) and configured else None]
     if shared:
         candidates.append(os.environ.get("HQ_BRAIN"))
         if root:
@@ -1055,7 +1052,8 @@ def find_brain(explicit: str | None, root: Path | None = None) -> Path:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
     if not shared:
-        raise HqError("a work instance needs --brain; it ignores $HQ_BRAIN and ../hq-brain")
+        raise HqError("hq-brain checkout not found; pass --brain or set brain in hq.yml "
+                      "(env_paths: true also lets it use $HQ_BRAIN and ../hq-brain)")
     raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
 
 
@@ -2252,9 +2250,9 @@ def cmd_board(a):
 
 
 def cmd_init(a):
-    for path in init_instance(Path(a.dir), a.kind, a.name):
+    for path in init_instance(Path(a.dir), a.name):
         print(path)
-    print(f"hq: {a.kind} instance ready in {a.dir}; check it with `hq --root {a.dir} check all`", file=sys.stderr)
+    print(f"hq: instance ready in {a.dir}; check it with `hq --root {a.dir} check all`", file=sys.stderr)
 
 
 def cmd_brain(a):
@@ -2304,7 +2302,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("init", help="start a new instance repo from a template")
     sp.add_argument("dir", help="new or empty directory")
-    sp.add_argument("--kind", required=True, choices=INSTANCE_KINDS)
     sp.add_argument("--name", help="instance name (default: the directory name)")
     sp.set_defaults(fn=cmd_init)
 
@@ -2474,7 +2471,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_board)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
-    sp.add_argument("--brain", help="path to the hq-brain checkout (default outside work instances: $HQ_BRAIN or ../hq-brain; a work instance needs it)")
+    sp.add_argument("--brain", help="path to the hq-brain checkout (default: hq.yml brain, then $HQ_BRAIN or ../hq-brain when hq.yml has env_paths: true)")
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
     bp = bsub.add_parser("add", help="save a raw source (transcript, paper, post) with front matter")
     bp.add_argument("--title", required=True)
@@ -2486,7 +2483,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp = bsub.add_parser("check", help="validate raw front matter, wiki index, secrets, raw immutability")
     bp.add_argument("--diff-status", help="file with `git diff --name-status base...HEAD` output")
     bp = bsub.add_parser("index", help="rebuild the local search index (.hq/brain.db in the brain checkout)")
-    bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS outside work instances)")
+    bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS when hq.yml has env_paths: true)")
     bp = bsub.add_parser("search", help="full-text search over raw, wiki, learnings, decisions, skills and code")
     bp.add_argument("query", nargs="+")
     bp.add_argument("--kind", action="append", choices=["raw", "wiki", "learning", "hq", "skill", "code"])
