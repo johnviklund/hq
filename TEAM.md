@@ -18,11 +18,11 @@ All agents share the same **baseline skills** ([skills/baseline](skills/baseline
 
 | Member | Harness / trigger | Primary role | Review role | Skill packs | Tool and credential scope |
 |---|---|---|---|---|---|
-| **John** (human) | GitHub notifications, `needs-john` | Final gate: picks ideas, approves public or paid actions | Anything, at will | — | Owns all accounts, billing, domains |
+| **John** (human) | GitHub notifications, `needs-human` | Final gate: picks ideas, approves public or paid actions | Anything, at will | — | Owns all accounts, billing, domains |
 | **Grok Bot** | Schedules; PR opened, pushed, merged and commented. Also John's chat interface. | Research, X and news signals, coordination, marketing copy | Outreach (claims, market fit) | baseline, research, growth | Web and X search, GitHub triage (labels, assignment), messages to John. No deploy credentials, no sending to customers. |
 | **Claude Code** | `@claude` via `claude-code-action`, CLI | Product & design: UI, frontend, landing pages | Engineering (code review) | baseline, design | Repo write, browser and screenshots, preview deploys (read) |
 | **Codex** | `@codex` in an issue or PR | Engineering & cloud: backend, data, payments, infra | Ops and onboarding flows | baseline, engineering | Repo write, CI, deploy-scoped cloud credentials, payments in test mode |
-| **Hermes Agent** | Webhook → agent, acts via `gh` | Growth: outreach, SEO, launch. Wiki curator; YouTube and paper signals; monthly gardening | Research, signals, copy | baseline, growth | Analytics (read). Email and social **drafts only**; sending needs `needs-john`. |
+| **Hermes Agent** | Webhook → agent, acts via `gh` | Growth: outreach, SEO, launch. Wiki curator; YouTube and paper signals; monthly gardening | Research, signals, copy | baseline, growth | Analytics (read). Email and social **drafts only**; sending needs `needs-human`. |
 | **OpenClaw** | Webhook → agent, acts via `gh` | Ops & QA: deploys, monitoring, onboarding flows | Visual QA (UI review) | baseline, ops-qa, design (review only) | Browser, monitoring, deploy logs (read), uptime alerts |
 
 ## Seats
@@ -84,7 +84,7 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 | Cloud, infra, deploy | `infra` | Codex | Claude Code | [mvp](rubrics/mvp.md) | output, url |
 | Payments, analytics | `payments` | Codex | Claude Code | [mvp](rubrics/mvp.md) | test, metric |
 | Marketing copy | `copy` | Grok Bot | Hermes Agent | [marketing-copy](rubrics/marketing-copy.md) | screenshot |
-| Outreach, email (sending needs needs-john) | `outreach` | Hermes Agent | Grok Bot | [marketing-copy](rubrics/marketing-copy.md) | doc |
+| Outreach, email (sending needs needs-human) | `outreach` | Hermes Agent | Grok Bot | [marketing-copy](rubrics/marketing-copy.md) | doc |
 | Onboarding flow | `onboarding` | OpenClaw | Claude Code | [onboarding](rubrics/onboarding.md) | screenshot, recording |
 | Monitoring, QA | `qa` | OpenClaw | Claude Code | [mvp](rubrics/mvp.md) | output |
 | Weekly portfolio report | `report` | Grok Bot | John | — | metric |
@@ -103,6 +103,6 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 - Each member has an `agent:<name>` label and their own GitHub account. Agents on John's machines log in to `gh` as themselves, never as John.
 - Grok Bots are cheap to spin up (each with its own VM, skills and tools). Another one joins the team only like any member: its own account and label, an entry here, and the eval ladder.
 - The maker never reviews their own work.
-- An agent never removes `needs-john`.
+- An agent never removes `needs-human`.
 - Credentials follow the scope column. An agent asks for a handoff instead of borrowing another agent's access.
 - Roles are defaults. Reassign by changing the owner label and posting a HANDOFF comment. Change this file when the scorecard shows a better fit.

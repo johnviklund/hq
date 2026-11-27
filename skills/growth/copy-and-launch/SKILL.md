@@ -14,11 +14,11 @@ Target: pass [rubrics/marketing-copy.md](../../../rubrics/marketing-copy.md) wit
 - Evidence: the copy rendered in place (screenshot of the page or email preview), not a text file.
 
 ## Outreach
-- Drafts only. Sending needs `needs-john`, and must follow the platform's rules and anti-spam law (unsubscribe link, real sender, no purchased lists).
+- Drafts only. Sending needs `needs-human`, and must follow the platform's rules and anti-spam law (unsubscribe link, real sender, no purchased lists).
 - Personalize from public information about the recipient's business, not their private life.
 
 ## Launch
-A launch plan lists channels, dates, the exact posts, and the metric each one should move. Each public post is a separate `needs-john` item in the daily digest.
+A launch plan lists channels, dates, the exact posts, and the metric each one should move. Each public post is a separate `needs-human` item in the daily digest.
 
 ## Reviewing copy
 Check every claim against a source. Read the page at 390px. Is the CTA visible without scrolling?

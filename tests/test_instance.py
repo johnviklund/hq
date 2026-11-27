@@ -71,8 +71,8 @@ def test_no_instance_fails_cleanly(tmp_path, args):
 
 @pytest.mark.parametrize("where, flags, label, column", [
     ("work", [], "needs-human", "Escalated"),
-    ("repo", [], "needs-john", "Escalated"),
-    ("none", ["--gate-label", "needs-john", "--gate-column", "Needs John"], "needs-john", "Needs John"),
+    ("repo", [], "needs-human", "Escalated"),
+    ("none", ["--gate-label", "gate-x", "--gate-column", "Column X"], "gate-x", "Column X"),
 ])
 def test_gate_settings(tmp_path, where, flags, label, column):
     cwd = {"work": None, "repo": REPO, "none": tmp_path}[where]
@@ -159,7 +159,7 @@ def test_review_parse_needs_no_instance(tmp_path):
 
 @pytest.mark.parametrize("workflow", [".github/workflows", "templates/business-repo/.github/workflows"])
 def test_gate_workflows_pass_this_repos_gate(workflow):
-    assert '--gate-label needs-john --gate-column "Needs John"' in (REPO / workflow / "needs-john.yml").read_text()
+    assert "--gate-label needs-human --gate-column Escalated" in (REPO / workflow / "needs-human.yml").read_text()
 
 
 def test_board_workflows_are_one_generic_file(tmp_path):
@@ -168,7 +168,7 @@ def test_board_workflows_are_one_generic_file(tmp_path):
               tmp_path / "work/.github/workflows/board.yml"]
     text = copies[0].read_text()
     assert all(c.read_text() == text for c in copies[1:])
-    assert not re.search(r"needs-john|Needs John|johnviklund", text)
+    assert not re.search(r"John|johnviklund", text)
     workflow = yaml.safe_load(text)
     assert {"assigned", "unassigned"} <= set(workflow[True]["issues"]["types"])
     assert workflow["jobs"]["sync"]["if"] == "vars.HQ_BOARD != ''"  # skips before fetching the CLI

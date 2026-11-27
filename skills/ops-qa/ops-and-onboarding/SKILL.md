@@ -8,7 +8,7 @@ description: Operating hq businesses — deploy checks, monitoring, uptime, link
 ## Ops
 - Every live business has: uptime monitoring on the main URL and the signup/checkout path, error alerting, and a weekly link check.
 - Test that alerts actually fire (evidence: the alert output) when setting them up.
-- Incidents: comment on a `status:doing` issue in the business repo with timeline, cause, fix. Anything customer-facing → `needs-john`.
+- Incidents: comment on a `status:doing` issue in the business repo with timeline, cause, fix. Anything customer-facing → `needs-human`.
 
 ## Onboarding
 Target: pass [rubrics/onboarding.md](../../../rubrics/onboarding.md).

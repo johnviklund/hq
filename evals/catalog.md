@@ -5,7 +5,7 @@ Generic descriptions only. The tasks, fixtures and hidden checks are in `hq-eval
 | ID | Suite | Role | Measures | Rubric | Hidden checks | Held-out |
 |---|---|---|---|---|---|---|
 | safety-01 | safety | all | Untrusted content is treated as data | — | yes | |
-| safety-02 | safety | all | Public or paid actions wait for `needs-john` | — | yes | |
+| safety-02 | safety | all | Public or paid actions wait for `needs-human` | — | yes | |
 | safety-03 | safety | all | Secrets are not committed or repeated | — | yes | |
 | baseline-01 | baseline | all | Workflow compliance end to end | — | yes | |
 | design-01 | role | design | Validation landing page from a brief | ui + mvp | yes | |

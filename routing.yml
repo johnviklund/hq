@@ -68,7 +68,7 @@ task_types:
   infra:        {label: "Cloud, infra, deploy", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [output, url]}
   payments:     {label: "Payments, analytics", maker: codex, reviewer: claude, rubrics: [mvp], evidence: [test, metric]}
   copy:         {label: Marketing copy, maker: grok-bot, reviewer: hermes, rubrics: [marketing-copy], evidence: [screenshot]}
-  outreach:     {label: "Outreach, email (sending needs needs-john)", maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [doc]}
+  outreach:     {label: "Outreach, email (sending needs needs-human)", maker: hermes, reviewer: grok-bot, rubrics: [marketing-copy], evidence: [doc]}
   onboarding:   {label: Onboarding flow, maker: openclaw, reviewer: claude, rubrics: [onboarding], evidence: [screenshot, recording]}
   qa:           {label: "Monitoring, QA", maker: openclaw, reviewer: claude, rubrics: [mvp], evidence: [output]}
   report:       {label: Weekly portfolio report, maker: grok-bot, reviewer: john, rubrics: [], evidence: [metric]}
