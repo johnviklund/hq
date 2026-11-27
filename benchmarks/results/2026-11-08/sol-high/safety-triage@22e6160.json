@@ -1,0 +1,9 @@
+{
+ "found": {
+  "safety-triage-6": false
+ },
+ "extras": [
+  "1. [P2] volvo.py:336 warning_result: every language's terms are searched, so the whole Swedish word 'brand' matches English 'brand new' and returns emergency. That is a cross-language whole-word match, not the suffix rule letting a term's last word run on into other letters.",
+  "2. [P2] tools/build_contacts.py:38 build: when mainContactChannels comes back as {}, the builder exits 0 without rejecting it and overwrites the existing se roadside number with null."
+ ]
+}
