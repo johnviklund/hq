@@ -22,6 +22,7 @@ import concurrent.futures
 import contextlib
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -242,7 +243,8 @@ def judge(out, group, lines, arm):
     except (AttributeError, ValueError):
         print(f"judge {arm} {group}: unreadable reply", file=sys.stderr)
         return
-    result["found"] = {line["id"]: bool(result.get("found", {}).get(line["id"])) for line in known}
+    # Only JSON true counts: a judge that writes "false" as a string found nothing.
+    result["found"] = {line["id"]: result.get("found", {}).get(line["id"]) is True for line in known}
     with open(score_path, "w") as f:
         json.dump(result, f, indent=1)
 
@@ -289,7 +291,7 @@ def summary(out, chosen, arms, write):
             receipts += 1
             score = json.loads(read(path))
             for line in known:
-                found = score["found"].get(line["id"])
+                found = score["found"].get(line["id"]) is True
                 by_kind[line["kind"]] += bool(found)
                 hits += bool(found)
                 detail[line["id"]][arm] = "found" if found else "missed"
@@ -368,7 +370,7 @@ def main():
             sys.exit(f"arm {name} in {out} was {before}, not {spec}: use a new label or another arm name")
     if args.quick:
         chosen = {g: all_groups[g] for g in QUICK}
-    elif args.score_only and meta.get("groups") and not args.only:
+    elif meta.get("groups") and not args.only:  # a label keeps the groups it started with
         chosen = {g: all_groups[g] for g in meta["groups"]}
     else:
         chosen = {g: line for g, line in all_groups.items() if not args.only or args.only in g}
@@ -386,11 +388,15 @@ def main():
         summary(out, chosen, arms, write=False)
         return 0
 
+    with open(args.check_md, "rb") as f:
+        check_md = hashlib.sha256(f.read()).hexdigest()
+    if meta.get("check_md", check_md) != check_md:  # receipts made under another check.md answer another question
+        sys.exit(f"{out} was run with another check.md than {args.check_md}: use a new label")
     os.makedirs(out, exist_ok=True)
     meta_arms = {**meta.get("arms", {}), **arms}
     meta_groups = list(dict.fromkeys(meta.get("groups", []) + list(chosen)))
     with open(meta_path, "w") as f:
-        json.dump({"arms": meta_arms, "groups": meta_groups}, f, indent=1)
+        json.dump({"arms": meta_arms, "groups": meta_groups, "check_md": check_md}, f, indent=1)
     print(f"Folder: {out}", flush=True)
     roots = args.work or [os.path.expanduser("~/Work"), os.path.expanduser("~")]
     jobs = [(g, line, a) for g, line in chosen.items() for a in arms]
