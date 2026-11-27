@@ -1622,12 +1622,17 @@ def cmd_scores(a):
     def github_runs(nwo):
         """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
         pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
-        # A run reads only its current pull request, as jflow does: the open one, else the newest.
-        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open", pr["number"])):
+
+        def fork(pr):
+            return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
+
+        # A run reads only its current pull request, as jflow does: an open one from this repo, else any open one,
+        # else the newest.
+        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open" and not fork(pr), pr.get("state") == "open",
+                                                pr["number"])):
             m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
             # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
-            fork = (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
-            if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
+            if m and fork(pr) and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
                 continue
             if m:
                 current[int(m[1])] = pr["number"]
@@ -1723,7 +1728,7 @@ def cmd_scores(a):
                     sibling = root.parent / nwo.split("/")[1]
                     repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
     rows, finished, groups, skipped = [], [], defaultdict(list), 0
-    corrected = {}  # repo name -> the Corrections of its scored runs
+    corrected = {}  # repo key -> (short name, full name, the Corrections of its scored runs)
     seen = set()
     for name in repos:
         slug = re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).expanduser().exists()
@@ -1742,6 +1747,8 @@ def cmd_scores(a):
         except (OSError, HqError, KeyError, TypeError, ValueError) as e:
             warn(name, e)
             continue
+        # Every repo read gets a Repos row, even with no runs to score.
+        corrected[key] = (name.split("/")[1], name, []) if slug else (repo.name, str(repo), [])
         for repo_name, run_name, records, diff, requested in runs:
             if not records:
                 continue
@@ -1765,9 +1772,8 @@ def cmd_scores(a):
                     corrections = s["fix_rounds"] + requested()
                 except (KeyError, TypeError, ValueError, HqError) as e:
                     warn(f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
-            corrected.setdefault(repo_name, [])
             if corrections is not None:
-                corrected[repo_name].append(corrections)
+                corrected[key][2].append(corrections)
             rows.append([repo_name, run_name, "done" if done else "open",
                          " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),
                          *[s.get(k) for k in (*fields, "slop")], corrections])
@@ -1796,11 +1802,14 @@ def cmd_scores(a):
     table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
            "Defects per check", "First check clean share", "Slop per run"], seats)
     print(footer + "\n")
-    everything = [c for values in corrected.values() for c in values]
+    everything = [c for _, _, values in corrected.values() for c in values]
+    shorts = [short for short, _, _ in corrected.values()]
+    # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
+    labelled = [(full if shorts.count(short) > 1 else short, values) for short, full, values in corrected.values()]
     print("Repos")
     table(["Repo", "Scored runs", "Corrections", "Corrections per change"],
           [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
-           for name, values in [*corrected.items(), ("Total", everything)]])
+           for name, values in [*labelled, ("Total", everything)]])
     print(f"Skipped {skipped} runs with no run.jsonl")
 
 
