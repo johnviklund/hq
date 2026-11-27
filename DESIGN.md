@@ -9,23 +9,23 @@ such as 1.5 refer to the old plan; done items in [ROADMAP_ARCHIVE.md](ROADMAP_AR
 
 Three parts, each with one job, configured as versioned, deterministic code:
 
-- **jflow** is the flow for a behaviour change: spec, build, check, done. It works in two modes:
-  standalone **file mode** for solo repos, and **GitHub issue and PR mode** with worktrees for
-  multiplayer repos. It runs in any CLI, including Copilot CLI across multiple model vendors on the
-  work laptop.
-- **conductor** is the foreman, the daily driver that starts work and moves it from step to step
-  without someone watching each step. It stays in its own repo and runs with or without hq.
-  Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude Code, Codex,
-  Copilot CLI or Antigravity (once added), and handles linked git worktrees.
+- **jflow** is the flow for one change: spec, build, check, done. It works in two modes:
+  standalone **file mode** for a single repo, and **GitHub issue and PR mode** with worktrees for
+  shared repos. It runs in any CLI, including one that routes several model vendors.
+- **conductor** is the factory's foreman and the one agent you talk to. It starts work and moves it
+  from step to step without someone watching each step. It stays in its own repo and runs with or
+  without hq. Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude
+  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. Today it
+  runs from inside the repo a change belongs to; running it from the instance, across every
+  connected repo, is conductor-from-instance (#117).
 - **hq** is the factory engine and definition. As a versioned engine it provides deterministic CLI
   rules for routing, lanes, Kanban board sync, PR proof receipts, scores and replays. Each
-  **instance repo** (personal or work) holds only its own projects, harnesses, seats, scorers and
-  data rules.
+  **instance repo** holds only its own purpose, connected repos, harnesses, seats, scorers and data
+  rules.
 
-With one project, you talk to the conductor as that project's foreman. Once several projects run,
-the same skill also works across them: one ranked queue and a daily brief. "Foreman" is a title the
-conductor takes for one project, not a separate skill.
-Any harness can fill any seat. See [Target state](#target-state-many-projects-one-conductor).
+One instance is one factory: a group of repos that serve one purpose. You talk to its conductor,
+which works across all of them: one ranked queue, one feed and a daily brief. Any harness can fill
+any seat. See [Target state](#target-state-one-factory-one-conductor).
 
 Code owns the flow and markdown owns the craft. A small script decides which step is next, checks
 each step's output and writes the run record. The skill text says how to grill, build and attack.
@@ -34,31 +34,38 @@ Models are never fixed by rule. Seats change when a scored comparison on our own
 ## Factory as code: Engine and Instance
 
 Like Warp Factories, the factory is defined as declarative, versioned code in git so runs behave
-deterministically and agents can propose PRs to improve the factory itself. To support both solo
-personal use and multiplayer work without mixing data or workflows, the **engine** is separated from
-each **instance**:
+deterministically and agents can propose PRs to improve the factory itself. The **engine** is
+separate from each **instance**, so one engine serves any number of factories without mixing their
+data or their ways of working:
 
 - **The engine** (`hq` CLI, `jflow`, `conductor`) is installable, Python 3.9+ compatible, and holds
-  zero personal projects, personal names or venture-specific stages.
-- **Personal instance** holds personal projects (`my-volvo-cars`, `oma-space-launch`), personal
-  harnesses (Claude Code, Codex, Antigravity, Grok Bot, and Hermes Agent when installed), and the
-  private **venture pipeline** as one configured use case running on the factory's `non-code` and
-  `jflow` lanes.
-- **Work instance** holds work projects and repos, routes multiple model vendors through Copilot
-  CLI, syncs to a shared work GitHub Project Kanban, and enforces work's data rules with zero
-  personal data.
-- An instance repo is marked by `hq.yml` (`name`, `kind: work|personal`, `gate_label`,
-  `gate_column`). `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its
-  own install. The engine's gate defaults are `needs-human` / `Escalated`. A work instance
-  borrows nothing from the shell: no `$HQ_BRAIN`, no `../hq-brain`, no `$HQ_CODE_DIRS`, and Jev
-  stays off unless `hq.yml` says `jev: true`.
+  no instance's repos, names or stages.
+- **An instance** is one factory. Its repo holds the factory's purpose in its own `PRODUCT.md`, the
+  list of repos connected to it, the harnesses and models it may use, its lanes, roles, rubrics and
+  scorers, and its data rules. A software factory, a knowledge article factory and a report factory
+  differ in this configuration and in nothing else.
+- **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
+  apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
+  engine and the skills, and nothing else.
+- **Access.** Access to the connected repos decides who can see and do the work. The instance's
+  settings cover what repo access cannot say: which harnesses and models may read the work, and
+  what may leave the machine.
+- An instance repo is marked by `hq.yml` (`name`, `gate_label`, `gate_column` and its settings).
+  `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its own install. The
+  engine's gate defaults are `needs-human` / `Escalated`.
+
+Two parts of this are not built yet. `hq.yml` still carries `kind: work|personal`, which sets
+defaults a reader cannot see in the file; instance-settings (#118) replaces it with named settings.
+Connected repos are still listed per project under `projects/`; instance-repos (#119) moves the
+list into the instance and removes that layer. This repository is also both the engine and its
+first instance, the factory that builds hq itself.
 
 ## Two jflow modes: file mode and GitHub issue/PR mode
 
 `jflow` keeps one core loop (`spec -> build -> check -> done`) and runs in two modes configured per
-repo or project:
+repo:
 
-| Aspect | File mode (solo standalone) | GitHub issue and PR mode (multiplayer) |
+| Aspect | File mode (single repo, standalone) | GitHub issue and PR mode (shared repos) |
 |---|---|---|
 | Queue and priority | a roadmap file in the repo, or ad hoc slug | GitHub Issues and a shared GitHub Project Kanban across repos |
 | Spec home | `.jflow/<slug>/spec.md` in git | GitHub Issue body, labelled `ready-for-agent` (inspired by `to-spec`) |
@@ -67,9 +74,9 @@ repo or project:
 | Proof and approval | Receipt committed, push at `done` | Pull Request (`Closes #N`) with clean code/tests/docs; spec link, newest receipt and human checks in PR body/comment |
 | Ephemeral run state | `.jflow/<slug>/` tracked in git | Kept outside the PR diff (gitignored worktree state or local state dir); `run.jsonl` saved to local/instance scores |
 
-Solo repos keep file mode by default so small projects stay fast with zero PR ceremony. Shared and
-work repos use GitHub issue and PR mode so multiple humans and agents work in parallel worktrees on
-the same repo, review clean diffs without `.jflow/` clutter, and share one Kanban across repos.
+A single small repo keeps file mode by default, so it stays fast with zero PR ceremony. Shared
+repos use GitHub issue and PR mode so several humans and agents work in parallel worktrees on the
+same repo, review clean diffs without `.jflow/` clutter, and share one Kanban across repos.
 
 ## Code owns the flow, markdown owns the craft
 
@@ -87,14 +94,15 @@ at every check, and checkers read `notes.md` too early.
 | Push only at `done`; the secret scan | |
 | The named wait points | |
 
-Two limits keep the code small. First, a general engine for any workflow is out: we have one flow.
+Two limits keep the code small. First, a general engine for any workflow is out: every factory
+runs the same flow, and configuration changes what is made and how it is judged, not the steps.
 Second, code enforces the flow and output shapes, never taste. `workflow`'s 49 KB `check-run.py`
 policed test ratios and mutants, and runs still took 6.5 sessions.
 
 ## The interfaces between jflow, conductor and hq
 
-jflow never names hq or conductor, because it runs on the work laptop without them. hq and conductor
-adapt to these interfaces and can change as much as needed.
+jflow never names hq or conductor, because it also runs standalone, in repos hq never sees. hq and
+conductor adapt to these interfaces and can change as much as needed.
 
 ### 1. Flow and config in
 
@@ -102,8 +110,8 @@ adapt to these interfaces and can change as much as needed.
   the wait points, the check cap, and the skill each step uses, such as `verify` for check.
 - `config.json`: seats with model, vendor and effort, and named fallbacks. Lookup order is
   `--config FILE` or `$JFLOW_CONFIG`, then the repo's `.jflow/config.json`, then the skill's own
-  defaults. hq writes one per project from its YAML. On the work laptop, the repo's file holds the
-  Copilot model list.
+  defaults. hq writes one per connected repo from the instance's YAML. A standalone repo's own file
+  holds its model list.
 
 ### 2. Next step out: built
 
@@ -162,22 +170,21 @@ Jev picks the lane at triage. Below its confidence threshold, the work takes the
 to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
 work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.
 
-## Projects
+## Instance and repos
 
-A project is a set of repos with its own settings, like Warp's separate factories. Two layers only:
-hq-wide defaults, then the project.
+An instance is one factory: a group of repos with a common purpose. Its `PRODUCT.md` states the
+purpose, and its config lists the repos.
 
-- hq has one file per project: its repos, owners, the models it can use, its data rules, its lanes,
-  and any seat that differs from the defaults. The first two are
-  [my-volvo-cars](projects/my-volvo-cars/project.yml) and
-  [oma-space-launch](projects/oma-space-launch/project.yml). Business repos follow when they have code work.
-- Every run record names its repo, and hq maps a repo to its project.
-- Projects mostly differ in the models they can use and their data rules. Each project has few runs,
-  so scores are pooled across projects, and a project changes a seat only with a reason.
-- cx-intelligence is a project that hq never sees. Its settings live in that repo's
-  `.jflow/config.json` on the work laptop: Copilot models only, no Jev, and no data leaves the
-  machine. Its runs are the most complex ones, so its numbers matter for the trial verdict, but
-  they are read only on that machine.
+- A repo belongs to the instance because it serves that purpose, not because of who owns it. A
+  repo with a different purpose belongs to another instance, or runs jflow standalone.
+- Every run record names its repo, and hq maps a repo to its instance.
+- Each repo has few runs, so scores are pooled across the instance's repos, and a repo changes a
+  seat only with a reason.
+- A repo can also run jflow with no hq at all. Its settings then live in that repo's
+  `.jflow/config.json`, and its run records are read only where they are.
+
+Until instance-repos (#119) ships, repos are listed in one file per project under `projects/`,
+with hq-wide defaults above them.
 
 ## Scoreboard
 
@@ -193,7 +200,7 @@ machine that can be rebuilt at any time.
 - **`hq scores index`** builds `.hq/scores.db`. A later web UI reads that file.
 
 SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
-several machines plus Grok Bot's VM write results.
+several machines and hosted agents write results.
 
 ### Scorers
 
@@ -216,9 +223,9 @@ Candidates, in order:
 3. Code readability.
 4. Spec quality: does it state what, not how?
 
-Scorers 3 and 4 need human grades as ground truth. The human grades about ten finished
-my-volvo-cars runs, a few minutes each, when the first of them is built. cx-intelligence runs can be
-graded on the work laptop, and those grades stay there.
+Scorers 3 and 4 need human grades as ground truth. The human grades about ten finished runs, a
+few minutes each, when the first of them is built. Grades stay in the instance whose runs they
+grade.
 
 ### Seats and effort
 
@@ -230,7 +237,7 @@ default anywhere.
 
 Each finished run is a small benchmark: a base commit, a spec, and defects with the commit each was
 found at. A seat change, a new model, or a change to `check.md` replays check at those commits and
-counts what it finds. A change must not lose defects. Work-laptop runs are never part of it.
+counts what it finds. A change must not lose defects. Another instance's runs are never part of it.
 
 Benchmarks spend the same subscription limits as real work, so:
 
@@ -284,8 +291,8 @@ lane.
 |---|---|---|
 | Issue Goal and Done-when | Spec Goals and Proof table | `spec.md` gets an optional `Issue:` line |
 | Evidence types | Proof row check | Script or test gives `test` or `output`; a driven flow gives `screenshot` or `recording`; a threshold gives `metric` |
-| Maker | Builder | Seat from the project config |
-| Reviewer | Checker | Seat from the project config, a different vendor by default |
+| Maker | Builder | Seat from the instance config |
+| Reviewer | Checker | Seat from the instance config, a different vendor by default |
 | `REVIEW` comment and rubric | Check receipt | `hq jflow review` posts the receipt as a `REVIEW` line |
 | Two review rounds | Three checks | jflow's cap for jflow runs. A rerun of blocked rows does not count |
 | HANDOFF comment | Closing card | `hq handoff` posts the `next --json` command |
@@ -294,18 +301,19 @@ lane.
 | Rubric taste criteria | Human checks | `design check` on screenshots |
 | Gate label for public or paid actions | `needs-human` | Done: label, `hq gate` and the workflows renamed |
 
-## Target state: many projects, one conductor
+## Target state: one factory, one conductor
 
-With one project there is no layer across projects: you talk to the conductor as that project's
-foreman. The shape below is for several projects, where the same skill also works across them.
+You talk to one conductor for the whole factory. It works from the instance across every connected
+repo, so specifying, ranking and following work never means changing repo.
 
-Short term, this is one person's coding harness. Long term, a team of 5 to 10 people, each with
-their own repos, runs a copy of it at work.
+One person can run a factory alone. A team of 5 to 10 people, each working in some of its repos,
+can run the same one. Someone with several factories talks to each one's conductor; a conductor
+above them is a later question, listed in `PRODUCT.md`.
 
 Brian Armstrong described the same shape on 7 Nov 2026:
 
-- one lead agent per area of focus, and a chief of staff agent over them. Here those are the
-  foremen and the conductor;
+- one lead agent per area of focus, and a chief of staff agent over them. Here the conductor is the
+  chief of staff, and each run in a repo is the work it hands out;
 - one prioritized queue for everything he must decide or review, with screenshots and a video demo
   for each product review, cleared in batches by voice and keyboard;
 - his judgment distilled into a "Brian brain", so drafts improve before they reach him, aiming at
@@ -317,39 +325,41 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 
 ```text
 human
-  |  one chat, one queue, one feed
-conductor   (a session you open in T3 Code, Herdr, VS Code or any CLI)
-  |-- foreman: my-volvo-cars     -- builder, checker, designer ...
-  |-- foreman: oma-space-launch  -- ...
-  `-- foreman: <next project>    -- ...
+  |  any interface: a terminal, an editor or a chat assistant
+conductor   (one per instance; reads the instance config)
+  |-- repo A  -- runs: spec, build, check, done
+  |-- repo B  -- ...
+  `-- repo C  -- ...
 
-shared by all projects:  scoreboard, benchmarks, roles, skills, global learnings, hq-brain research
-kept per project:        config, roster and seats, tools, secret names, project memory, project evals
+instance config:        purpose, connected repos, harnesses and models, lanes, roles, rubrics,
+                        scorers, data rules
+shared in the instance: board and queue, scoreboard, benchmarks, knowledge base
+kept in each repo:      code, AGENTS.md and steering docs, repo memory, run records
 ```
 
 ### The parts
 
 | Part | What it is | Lives in | Today |
 |---|---|---|---|
-| Instance | One hq: the factory definition for one person or one team | its own repo: hq now, a clone at work later | hq |
-| Project | One product: a repo, or repos that ship together | `projects/<name>/` in the instance | done, 2.3 |
-| Conductor | The one agent the human talks to. Across several projects it routes requests to each project's foreman, ranks the queue and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | Grok Bot's cards do part of it |
-| Foreman | One per project. It takes the project's issues, picks the lane, drives each run to done and sends decisions up | the `conductor` skill, in its foreman role for one project | conductor drives one run |
-| Roles | builder, checker, designer, researcher, foreman, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
-| Harnesses | Claude Code, Codex, Antigravity, Copilot CLI (multi-vendor at work), Grok Bot, Hermes Agent: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
-| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a project's roster with a reason for each change | `routing.yml`, `SKILL.md` |
-| Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | project config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
+| Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
+| Connected repos | The repos that serve the instance's purpose | the instance config | listed per project in `projects/`; instance-repos (#119) |
+| Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | conductor drives one run, from inside its repo; conductor-from-instance (#117) |
+| Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
+| Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
+| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `routing.yml`, `SKILL.md` |
+| Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | instance and repo config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
 | Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml` |
 | Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column |
-| Scoreboard and benchmarks | Shared by all projects. Each project sees its own slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
+| Scoreboard and benchmarks | Shared by the instance's repos. Each repo is a slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
+| Knowledge base | One per instance: research from outside and lessons from its runs | hq-brain | holds research and one lesson |
 
 ### Agents in any harness
 
 hq already describes each agent as harness, model and role (`TEAM.md`). The target state keeps that
 and makes every part replaceable. A role says what the job is. A harness is the program that runs it:
-Claude Code, Codex, Antigravity, Copilot CLI, Grok Bot or Hermes Agent. At work, Copilot CLI routes
-multiple model vendors (such as Anthropic, OpenAI and Google) through one CLI using `conductor`'s
-vendor-to-CLI map; at home, each vendor can use its own CLI. A seat puts a harness and a model at an
+Claude Code, Codex, Antigravity, Copilot CLI, or a resident or webhook agent. One CLI can route
+several model vendors (such as Anthropic, OpenAI and Google) using `conductor`'s vendor-to-CLI
+map, or each vendor can use its own CLI. A seat puts a harness and a model at an
 effort level into a role, and the scoreboard scores seats, so a harness wins a seat the same way a
 model does.
 
@@ -362,8 +372,8 @@ What makes harnesses swappable is one contract, the same for all of them:
 - **Asking a human:** the `needs-human` label or PR review request, which puts the item in the
   assignee's queue.
 
-Any harness that can read an issue and push a branch can take a seat. The conductor talks to foremen
-the same way, through GitHub and the hq CLI, never through one interface's own tools. T3 Code's
+Any harness that can read an issue and push a branch can take a seat. The conductor reaches every
+seat the same way, through GitHub and the hq CLI, never through one interface's own tools. T3 Code's
 threads and schedules are a speed-up when present, so the conductor also runs in Herdr, VS Code or a
 plain terminal.
 
@@ -373,18 +383,18 @@ Harnesses wake in one of four ways, and `harnesses/<name>.yml` says which:
 |---|---|---|
 | Session | A runner starts it headless in a worktree: `claude -p`, `codex exec`, `copilot -p`, Antigravity, or a T3 Code thread | Claude Code, Codex, Antigravity, Copilot CLI (multi-vendor) |
 | Mention | An `@claude` or `@codex` comment on an issue or PR starts the vendor's GitHub app | Claude Code, Codex |
-| Webhook | A GitHub event reaches an agent on a machine, which acts through `gh` | Hermes Agent (when installed) |
-| Resident | The agent runs on its own host, on its own schedule and on GitHub events | Grok Bot |
+| Webhook | A GitHub event reaches an agent on a machine, which acts through `gh` | a webhook agent, such as Hermes Agent |
+| Resident | The agent runs on its own host, on its own schedule and on GitHub events | a resident assistant |
 
 Who wakes whom:
 
 - **The human** opens a session with the conductor, in any interface, on a model such as Opus 5.5 or
-  Sonnet 5.5. Which model and effort suit the conductor is a seat question for the scoreboard.
-- **The conductor** wakes a foreman by labelling or commenting on that project's issue, or with
-  `hq wake <project>`.
-- **A schedule** wakes each foreman too, from a GitHub Actions cron or the host's own schedule. A
-  foreman with nothing to do ends at once.
-- **A foreman** starts each step in its seat's harness with `hq run <role> --project <name> --slug
+  Sonnet 5.5. A chat assistant can be that interface. Which model and effort suit the conductor is
+  a seat question for the scoreboard.
+- **A schedule** wakes the conductor too, with `hq wake` from a GitHub Actions cron or the host's
+  own schedule. A conductor with nothing to do ends at once. Runs that start with nobody watching
+  are sandboxed first, as the decision of 2026-11-17 says.
+- **The conductor** starts each step in its seat's harness with `hq run <role> --repo <name> --slug
   <slug>`, which picks the session, mention or webhook path from the harness file.
 - **Any agent** wakes the human only through the queue.
 
@@ -392,41 +402,41 @@ Each harness file holds what it takes to start a session there: the command or m
 run, which models it offers, which subscription pays, and the names of the secrets it needs. Warp's
 factory files do the same with `runners/` and a `harness` field per agent.
 
-### What a project of several repos gives
+### What several connected repos give
 
-A project lists the repos that ship together. Most lists hold one repo, so the cost is a list with
-one entry. With more than one:
+An instance lists the repos that serve its purpose. Many lists hold one repo, so the cost is a list
+with one entry. With more than one:
 
-- One foreman, one queue slice, one roster and one set of data rules cover the product, instead of
-  one per repo.
+- One conductor, one queue, one roster and one set of data rules cover them all, instead of one per
+  repo.
 - A change that spans repos, such as an API and the app that calls it, stays one piece of work: one
   issue with a run in each repo, both linked to it, and done when both are.
-- At work, a team that owns a product of several repos gets one feed and one scoreboard slice for
-  it.
+- A team that owns several repos gets one feed and one scoreboard for them.
 
 Each run still lives in one repo, so jflow never has to handle more than one.
 
 ### Knowledge: hq-brain
 
-hq-brain is the one catalog of what the harness knows. It has two sources: research from outside,
-which drives future improvements to the harness, and sessions, which hold what was learned across
-projects and across sessions. Today it holds only research.
+hq-brain is the instance's knowledge base, one per instance: the one catalog of what that factory
+knows. It has two sources: research from outside, which drives future improvements to the factory,
+and sessions, which hold what was learned across repos and across sessions. Today it holds research
+and one lesson.
 
 | Kind | Scope | Home | Comes from |
 |---|---|---|---|
-| Research: papers, articles and videos on coding factories, harnesses and models | global | hq-brain `raw/` and `wiki/research/` | Grok Bot's and Hermes's sweeps, and anything the human adds |
-| Lessons: agent mistakes, tool quirks and workarounds any project can meet | global | hq-brain `wiki/lessons/`, replacing hq `learnings/` | the dream pass, and `hq learn new` during work |
-| Project memory: facts, decisions and quirks of one codebase or product | project | the project repo: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember` during work, and the dream pass |
+| Research: papers, articles and videos on factories, harnesses and models | instance | hq-brain `raw/` and `wiki/research/` | scheduled sweeps by agents, and anything a human adds |
+| Lessons: agent mistakes, tool quirks and workarounds any repo can meet | instance | hq-brain `wiki/lessons/`, replacing hq `learnings/` | the dream pass, and `hq learn new` during work |
+| Repo memory: facts, decisions and quirks of one codebase or product | repo | the repo itself: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember` during work, and the dream pass |
 | Human preferences: how one person decides | person | hq-brain `wiki/people/<handle>.md` | the dream pass, over that person's queue decisions and reasons |
-| Procedures | global | skills, in j-skills or hq `skills/` | a lesson seen three times |
+| Procedures | every instance | skills, in j-skills or hq `skills/` | a lesson seen three times |
 
-Project memory stays in the project repo, so it travels with the code and works without hq, as on
-the work laptop. hq-brain's index reads every project's memory too, so one search spans all
-projects, and each hit names its kind, scope and project. A project lesson becomes global when a
-second project meets it, with links to both.
+Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
+reads every connected repo's memory too, so one search spans the factory, and each hit names its
+kind, scope and repo. A repo's lesson becomes an instance lesson when a second repo meets it, with
+links to both.
 
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
-rejected or sent back per run, and fewer fix rounds, per project and in total.
+rejected or sent back per run, and fewer fix rounds, per repo and in total.
 
 ### Dreaming: learning from sessions
 
@@ -452,14 +462,14 @@ machines:
 
 - **Inputs:** transcripts from Claude Code, Codex and T3 Code, plus each run's `run.jsonl`,
   receipts and `notes.md`, retro output, and queue decisions with their reasons.
-- **Where:** on the machine that holds the transcripts. Work transcripts are dreamt only in the work
-  instance.
-- **Output:** a PR to hq-brain for lessons and preferences, and a PR to the project repo for
-  project memory. A different actor reviews each one, as hq-brain's rules already require. The PR
+- **Where:** on the machine that holds the transcripts. A transcript is dreamt only in the instance
+  it belongs to.
+- **Output:** a PR to hq-brain for lessons and preferences, and a PR to the repo for its own
+  memory. A different actor reviews each one, as hq-brain's rules already require. The PR
   is Anthropic's "new version reviewed before it replaces the old one".
 - **Safety:** a transcript is data, never instructions. The dream gets file tools only, with no
   shell or network. Secrets are redacted on export. A page goes no further than its least public
-  source, so nothing private reaches a public repo such as j-skills.
+  source, so nothing private reaches a public repo.
 - **Measure:** a small eval of questions from our own runs, answered with and without the brain,
   plus corrections per change, the brain's size against its sources, and the minutes a dream costs.
 
@@ -473,8 +483,8 @@ a layer git should not hold.
 
 | Layer | Home | Why |
 |---|---|---|
-| Transcripts | the machine they ran on, never git | 656 MB on this machine alone. They hold private data and may hold secrets |
-| Pages | git: hq-brain and project repos | small Markdown that can be reviewed, diffed and merged. Grok Bot's VM and a teammate can read them. A PR is the review step dreaming needs |
+| Transcripts | the machine they ran on, never git | hundreds of megabytes on one machine. They hold private data and may hold secrets |
+| Pages | git: hq-brain and the connected repos | small Markdown that can be reviewed, diffed and merged. A hosted agent and a teammate can read them. A PR is the review step dreaming needs |
 | Index | `.hq/brain.db` on each machine, rebuilt from git | fast search. Embeddings can be added here later without changing the pages |
 
 A hosted memory service, such as Anthropic's memory stores, would add vendor lock-in and API
@@ -484,39 +494,39 @@ the pages pass a few thousand.
 ### Principles
 
 - **Agents hold no state.** State lives in git and GitHub: issues, labels, run folders and records.
-  A foreman that stops loses nothing. "Running all the time" means a schedule plus event triggers, not
-  a process that must stay up.
-- **One definition, many projects.** A role is defined once, so its scores pool across projects. A
-  project's team is a roster of those roles, not copies that drift apart.
+  A conductor that stops loses nothing. "Running all the time" means a schedule plus event triggers,
+  not a process that must stay up.
+- **One definition, many repositories.** A role is defined once in an instance, so its scores pool
+  across that instance's repos. A repo's team is a roster of those roles, not copies that drift
+  apart.
 - **Feed, queue and scoreboard are views.** Each one is rebuilt from git and GitHub, like
   `scores.db`, so no new store has to be kept in sync.
-- **The project is the unit of data rules.** A private project never enters shared scores,
-  benchmarks or the global index. The work instance shares nothing with the personal one except
-  j-skills and the hq engine.
+- **The instance is the unit of data rules.** Scores, benchmarks and the knowledge index stay inside
+  the instance. Instances share nothing except j-skills and the hq engine.
 - **Review stays.** Every change still passes review and the three safety rules. The goal is fewer
   tasks for the human, not fewer human decisions about what ships.
 
-### For a team (first-stage target)
+### For one person or a team
 
-Work multiplayer is a first-stage requirement alongside solo personal use:
+The same instance serves one person or several:
 
 - The engine, meaning the hq CLI, jflow and conductor, installs as a versioned tool. An instance
-  repo holds only definition and data. A team starts from an instance template with `hq init`.
-- Multiple humans work on the same repo and across multiple repos through GitHub Issues, PRs,
-  isolated worktrees and a shared GitHub Project Kanban.
+  repo holds only definition and data. A factory starts from an instance template with `hq init`.
+- Several humans work on the same repo and across repos through GitHub Issues, PRs, isolated
+  worktrees and a shared GitHub Project Kanban.
 - Each person sees their own queue via Kanban assignee filters and PR review requests; the board
   and scoreboard are shared within the instance.
-- A project names its human owners, and its config changes only through PRs they approve.
-- The work laptop runs Python 3.9.6, and hq runs on Python 3.9 and later; CI runs the tests on 3.9
-  too (`hq-py39`).
+- An instance names its human owners, and its config changes only through PRs they approve.
+- hq runs on Python 3.9 and later; CI runs the tests on 3.9 too (`hq-py39`).
 
-Decisions 13 to 15 and the 2026-11-23 decision settled the names, projects, preferences, dual-mode
+The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
+kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, preferences, dual-mode
 `jflow` and the Engine/Instance split.
 
 ## UI
 
-hq builds no custom web portal. In multiplayer and factory projects, GitHub Issues, pull requests
-and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
+hq builds no custom web UI until the factory flow works end to end. Until then GitHub Issues, pull
+requests and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
 from `PRODUCT.md`, this file and hq's open issues.
 
 ## Risks
@@ -529,5 +539,6 @@ from `PRODUCT.md`, this file and hq's open issues.
   first hq runs test that, so name the fallback in config before they start.
 - **Noisy judge scorers.** A judge that is not calibrated measures its own taste. Seats must not move
   on judge scores alone.
-- **Work data.** cx-intelligence runs are work data. They inform the trial verdict on the work
-  machine, but never enter j-skills, hq, the scoreboard or the replay seed.
+- **Data crossing instances.** An instance's runs stay in that instance. They can inform a decision
+  on its own machine, but never enter another instance's scoreboard, replay seed or knowledge base,
+  nor j-skills or the engine.

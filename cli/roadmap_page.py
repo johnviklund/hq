@@ -221,35 +221,38 @@ def build(product_text, design_text, issues, sha, date):
     </section>''' for g, its in groups)
 
     # ---------- overview extras ----------
-    DIAGRAM = '''<figure class="diagram" aria-label="The conductor talks to one foreman per project; some things are shared by all projects, others kept per project">
+    DIAGRAM = '''<figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
     <svg viewBox="0 0 720 300" role="img" xmlns="http://www.w3.org/2000/svg">
-      <title>Conductor, foremen and what is shared</title>
+      <title>One factory: a conductor, its config and the connected repos</title>
       <rect class="d-human" x="300" y="8" width="120" height="34" rx="17"/>
       <text class="d-t" x="360" y="30" text-anchor="middle">you</text>
       <line class="d-l" x1="360" y1="42" x2="360" y2="66"/>
-      <text class="d-s" x="372" y="58">one chat, one queue, one feed</text>
+      <text class="d-s" x="372" y="58">a terminal, an editor or a chat assistant</text>
       <rect class="d-cond" x="230" y="66" width="260" height="48" rx="8"/>
       <text class="d-tb" x="360" y="88" text-anchor="middle">conductor</text>
-      <text class="d-s" x="360" y="105" text-anchor="middle">T3 Code, Herdr, VS Code or any CLI</text>
+      <text class="d-s" x="360" y="105" text-anchor="middle">one per factory</text>
+      <line class="d-l" x1="490" y1="90" x2="520" y2="90"/>
+      <rect class="d-human" x="520" y="66" width="180" height="48" rx="8"/>
+      <text class="d-tb" x="610" y="88" text-anchor="middle">instance config</text>
+      <text class="d-s" x="610" y="105" text-anchor="middle">purpose · repos · rules</text>
       <path class="d-l" d="M360 114 V134 H120 V150 M360 134 V150 M360 134 H600 V150"/>
       <g>
         <rect class="d-fore" x="30" y="150" width="180" height="62" rx="8"/>
-        <text class="d-tb" x="120" y="172" text-anchor="middle">foreman</text>
-        <text class="d-s" x="120" y="189" text-anchor="middle">my-volvo-cars</text>
-        <text class="d-s" x="120" y="204" text-anchor="middle">builder · checker · designer</text>
+        <text class="d-tb" x="120" y="172" text-anchor="middle">repo A</text>
+        <text class="d-s" x="120" y="189" text-anchor="middle">runs in worktrees</text>
+        <text class="d-s" x="120" y="204" text-anchor="middle">spec · build · check · done</text>
         <rect class="d-fore" x="270" y="150" width="180" height="62" rx="8"/>
-        <text class="d-tb" x="360" y="172" text-anchor="middle">foreman</text>
-        <text class="d-s" x="360" y="189" text-anchor="middle">oma-space-launch</text>
-        <text class="d-s" x="360" y="204" text-anchor="middle">its own roster</text>
+        <text class="d-tb" x="360" y="172" text-anchor="middle">repo B</text>
+        <text class="d-s" x="360" y="189" text-anchor="middle">the same flow</text>
         <rect class="d-fore dashed" x="510" y="150" width="180" height="62" rx="8"/>
-        <text class="d-tb" x="600" y="172" text-anchor="middle">foreman</text>
-        <text class="d-s" x="600" y="189" text-anchor="middle">next project</text>
+        <text class="d-tb" x="600" y="172" text-anchor="middle">next repo</text>
+        <text class="d-s" x="600" y="189" text-anchor="middle">added in the config</text>
       </g>
       <rect class="d-shared" x="30" y="232" width="660" height="30" rx="6"/>
-      <text class="d-s strong" x="44" y="252">Shared</text>
-      <text class="d-s" x="110" y="252">scoreboard · benchmarks · roles · skills · lessons · hq-brain research</text>
-      <text class="d-s strong" x="44" y="288">Per project</text>
-      <text class="d-s" x="130" y="288">config · roster and seats · tools · secret names · project memory · project evals</text>
+      <text class="d-s strong" x="44" y="252">Shared in the factory</text>
+      <text class="d-s" x="196" y="252">board and queue · scoreboard · benchmarks · knowledge base · roles · skills</text>
+      <text class="d-s strong" x="44" y="288">Kept in each repo</text>
+      <text class="d-s" x="174" y="288">code · steering docs · repo memory · run records · tools and secret names</text>
     </svg>
     </figure>'''
 

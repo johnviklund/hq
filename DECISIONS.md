@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-27 — One instance is one factory with one purpose; no instance kinds
+- **By:** John
+- **What:** an hq instance is one factory: a group of repos that serve one purpose, which the instance's own `PRODUCT.md` states. There is no project layer between the instance and its repos, and a repo with another purpose belongs to another instance or runs `jflow` standalone. An instance is not "personal" or "work": what makes it its own is configuration (connected repos, harnesses and models, lanes, roles, rubrics, scorers, data rules), and access to the repos decides who can see and do the work. Each instance has one knowledge base (`hq-brain`). One conductor per instance works across every connected repo and is the one agent the human talks to, through any interface. What a factory makes is configuration too: software, knowledge articles or reports, on the same loop of spec, make, independent check and done. `PRODUCT.md` is the desired state as understood today and changes on evidence. The steering docs name no person, employer, machine or private repo.
+- **Why:** running `jflow spec` and `conductor` inside each repo means changing repo for every spec and run, and the board holds work in six repos. Two fixed kinds and a project layer were two ways to keep work apart; deploying another instance does that with one rule. Docs without personal detail can be shared with colleagues and later published.
+- **See:** Updates [2026-11-23 — Deterministic code-defined factory](#2026-11-23--deterministic-code-defined-factory-for-solo-and-multiplayer-work-dual-mode-jflow-github-issuesprskanban-copilot-cli-and-engineinstance-split). The code follows in conductor-from-instance (#117), instance-settings (#118) and instance-repos (#119).
+
 ## 2026-11-26 — Public-repo jflow writes are opt-in via config, not gated by default
 - **By:** John
 - **What:** `jflow`'s GitHub issue/PR mode no longer blocks branch pushes, draft PRs, or `jflow` comments on public repositories by default. Instances or repos that want per-write confirmation on public repos opt in via `confirm_public_writes: true` in config or `git config jflow.confirmPublicWrites true` (which restores the `--confirmed` requirement). The safety rule in `PRODUCT.md` applies to public user-facing deployments/communications and paid actions, not normal PR workflow on owned repos.
