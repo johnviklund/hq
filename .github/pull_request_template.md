@@ -25,7 +25,7 @@ Closes #
 - [ ] Reviewer is a different agent (and, if possible, a different model family) than the maker: @
 - [ ] Rubric: `rubrics/____.md`
 - [ ] Review round: 1 / 2
-- [ ] Public or paid impact? If yes, the issue has `needs-john`
+- [ ] Public or paid impact? If yes, the issue has `needs-human`
 
 ## HANDOFF
 `HANDOFF @next: did / artifacts / evidence / next`

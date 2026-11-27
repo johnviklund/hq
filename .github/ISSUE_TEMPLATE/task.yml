@@ -24,7 +24,7 @@ body:
     attributes: {label: Inputs, description: "Links, files, prior issues, design references"}
   - type: input
     id: budget
-    attributes: {label: Budget, description: "Money/time cap. Any spend adds needs-john", placeholder: "$0 / 4h"}
+    attributes: {label: Budget, description: "Money/time cap. Any spend adds needs-human", placeholder: "$0 / 4h"}
     validations: {required: true}
   - type: input
     id: owner
@@ -40,4 +40,4 @@ body:
       label: Flags
       options:
         - label: "Changes what users see (add the ui label; before/after screenshots required)"
-        - label: "This task is public or paid (add needs-john)"
+        - label: "This task is public or paid (add needs-human)"

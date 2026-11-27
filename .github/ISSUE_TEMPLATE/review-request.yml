@@ -31,7 +31,7 @@ body:
     validations: {required: true}
   - type: dropdown
     id: round
-    attributes: {label: Round, options: ["1", "2 (final — fail => needs-john)"]}
+    attributes: {label: Round, options: ["1", "2 (final — fail => needs-human)"]}
     validations: {required: true}
   - type: checkboxes
     id: checks

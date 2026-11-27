@@ -1,6 +1,6 @@
 ---
 name: hq-workflow
-description: How work moves through the hq venture team on GitHub — issues, labels, branches, PRs, handoffs and the needs-john gate, using the hq CLI. Use at the start of any task from an hq or business-repo issue, and whenever picking up, handing off or closing work.
+description: How work moves through the hq venture team on GitHub — issues, labels, branches, PRs, handoffs and the needs-human gate, using the hq CLI. Use at the start of any task from an hq or business-repo issue, and whenever picking up, handing off or closing work.
 ---
 
 # hq workflow
@@ -15,7 +15,7 @@ The full process is in `hq/WORKFLOW.md`. Use the `hq` CLI for every step it cove
 
 ## While working
 - Stay inside the Budget. If you will exceed it, stop and comment.
-- Anything public or paid needs `needs-john`. Prepare it, don't run it.
+- Anything public or paid needs `needs-human`. Prepare it, don't run it.
 
 ## Finishing
 1. Follow the `evidence` skill, then fill in the PR template.
@@ -26,4 +26,4 @@ The full process is in `hq/WORKFLOW.md`. Use the `hq` CLI for every step it cove
 ## When stuck
 `hq status <issue> blocked`, then comment the blocker and what would unblock it.
 
-Never remove `needs-john`. Never hand-write REVIEW, SCORE or HANDOFF lines: the CLI builds them.
+Never remove `needs-human`. Never hand-write REVIEW, SCORE or HANDOFF lines: the CLI builds them.

@@ -1,7 +1,7 @@
 name: Candidate
 description: Propose a new model, assistant or harness version for evaluation
 title: "[eval] <candidate>: evaluate for <role>"
-labels: ["eval", "status:todo", "needs-john"]
+labels: ["eval", "status:todo", "needs-human"]
 body:
   - type: dropdown
     id: type

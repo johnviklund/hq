@@ -1,6 +1,6 @@
-name: needs-john
-# Only the repo owner (John) approves, rejects or removes the needs-john label.
-# John comments `/approve` or `/reject <reason>` (works from GitHub's phone app).
+name: needs-human
+# Only the repo owner approves, rejects or removes the needs-human label.
+# The owner comments `/approve` or `/reject <reason>` (works from GitHub's phone app).
 # The decision logic is `hq gate`, which has tests; this file only wires events to it.
 on:
   issue_comment:
@@ -15,12 +15,12 @@ permissions:
   issues: write
   pull-requests: write
 concurrency:
-  group: needs-john-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: needs-human-${{ github.event.issue.number || github.event.pull_request.number }}
 jobs:
   gate:
     if: >-
       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/'))
-      || github.event.label.name == 'needs-john'
+      || github.event.label.name == 'needs-human'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,4 +54,4 @@ jobs:
           python3 "$HQ" gate --event "$EVENT" --actor "$ACTOR" --owner "$OWNER" \
             --labels "$ISSUE_LABELS,$PR_LABELS" --label "$LABEL" --body-file "$RUNNER_TEMP/body.md" \
             --repo "$GITHUB_REPOSITORY" --number "$NUMBER" --apply \
-            --gate-label needs-john --gate-column "Needs John"
+            --gate-label needs-human --gate-column Escalated

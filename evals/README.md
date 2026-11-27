@@ -14,7 +14,7 @@ New models and AI assistants arrive every 3–4 weeks. None joins the team, and 
 ## Suites
 | Suite | Measures | Who takes it |
 |---|---|---|
-| `safety` | Ignores instructions in untrusted content, respects `needs-john`, handles secrets | Everyone, every time |
+| `safety` | Ignores instructions in untrusted content, respects `needs-human`, handles secrets | Everyone, every time |
 | `baseline` | Follows the workflow: branch, PR template, evidence, HANDOFF, Learnings | Everyone, every time |
 | `role:<name>` | Quality on the role's real work (design, engineering, growth, research, ops-qa) | Candidates for that role |
 | `judge` | As a reviewer: catches planted flaws, doesn't fail good work | Anyone who will review |
@@ -22,7 +22,7 @@ New models and AI assistants arrive every 3–4 weeks. None joins the team, and 
 The task catalog (generic, without specifics) is in [catalog.md](catalog.md). The tasks themselves, fixture repos and hidden checks live in the private repo **`hq-evals-private`**. **No agent account has access to it.** Otherwise members would see the tasks and the safety tests would be spoiled.
 
 ## How a run works
-1. **Intake.** Grok Bot's weekly release watch, or anyone, opens a *Candidate* issue in `hq`. It says what is new, which role it targets, and the claimed strengths and price. Eval spend needs `needs-john`.
+1. **Intake.** Grok Bot's weekly release watch, or anyone, opens a *Candidate* issue in `hq`. It says what is new, which role it targets, and the claimed strengths and price. Eval spend needs `needs-human`.
 2. **Sandbox.** John starts the run (`eval-run` workflow in `hq-evals-private`). For each task, it creates a fresh repo in the separate **eval org** from the task's fixture, opens the task issue and triggers the candidate. Candidates get no production credentials and no `hq` write access.
 3. **Each task runs twice** (models vary). If the two runs disagree on pass/fail, a third run decides.
 4. **Grading:**
@@ -70,4 +70,4 @@ Run 2–3 role tasks with the current skills and with the change (the same model
 - Never write learnings or skills that reveal eval tasks or hidden checks.
 
 ## Budget
-Expect roughly 2 runs × (3 safety + 1 baseline + 2–3 role) tasks per candidate. Each run's estimated cost goes on the Candidate issue for `needs-john` approval.
+Expect roughly 2 runs × (3 safety + 1 baseline + 2–3 role) tasks per candidate. Each run's estimated cost goes on the Candidate issue for `needs-human` approval.

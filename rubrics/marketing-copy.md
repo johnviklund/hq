@@ -14,4 +14,4 @@ pass: {min_avg: 3.5, min: {truth: 5}}
 | Truthfulness and compliance | False or unverifiable claims | Mostly fine | Every claim is true; no fake reviews; platform and ad rules met |
 | Voice and length | Bloated or off-brand | OK | Tight and on-brand |
 
-**Pass:** average ≥ 3.5 and Truthfulness = 5. Publishing still requires `needs-john`.
+**Pass:** average ≥ 3.5 and Truthfulness = 5. Publishing still requires `needs-human`.

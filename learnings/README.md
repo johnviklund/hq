@@ -14,7 +14,7 @@ The team's shared memory of mistakes, fixes and workarounds. One short file per 
 ## When to write one (required)
 - A review failed. The maker writes or links a learning while fixing it.
 - A blocker was resolved. Whoever unblocked it writes one.
-- An incident, a platform or tool quirk with a workaround, or a `needs-john` rejection.
+- An incident, a platform or tool quirk with a workaround, or a `needs-human` rejection.
 - A stage closed. Post a short retro on the issue (worked / didn't / change), and turn each "change" into a learning.
 
 Search first with `hq learn search <keywords>`. If a learning already covers it, run `hq learn confirm <file> --source <url>` instead of creating a duplicate.
