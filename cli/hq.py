@@ -1615,18 +1615,24 @@ def cmd_scores(a):
                             "-l0", "--src-prefix=a/", "--dst-prefix=b/", f"{base[1]}..{done['sha']}"),
                         lambda name: git("cat-file", "blob", f"{done['sha']}:{name}"))
 
+            # File-mode runs have no pull request, so fix rounds are their only corrections.
             yield repo.name, run.name, [r for n, line in enumerate(lines, 1) if line.strip()
-                                        for r in parse(line, f"{path}:{n}")], diff
+                                        for r in parse(line, f"{path}:{n}")], diff, lambda: 0
 
     def github_runs(nwo):
         """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
         pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
-        # A run reads only its current pull request, as jflow does: the open one, else the newest.
-        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open", pr["number"])):
+
+        def fork(pr):
+            return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
+
+        # A run reads only its current pull request, as jflow does: an open one from this repo, else any open one,
+        # else the newest.
+        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open" and not fork(pr), pr.get("state") == "open",
+                                                pr["number"])):
             m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
             # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
-            fork = (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
-            if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
+            if m and fork(pr) and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
                 continue
             if m:
                 current[int(m[1])] = pr["number"]
@@ -1634,6 +1640,19 @@ def cmd_scores(a):
         pull_numbers = {pr["number"] for pr in pulls}
         comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
         runs, trust, bases = defaultdict(list), {}, {}
+
+        def writer(login):
+            """True or False for a repo writer, None when the permission lookup failed."""
+            if login not in trust:
+                try:
+                    perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
+                    trust[login] = perm.get("permission") in ("admin", "maintain", "write")
+                except HqError as e:
+                    trust[login] = False if "HTTP 404" in str(e) else None
+                    if trust[login] is None:
+                        warn(f"{nwo} permission for {login}", e)
+            return trust[login]
+
         for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
             body = (c.get("body") or "").replace("\r\n", "\n")
             if not body.startswith(("<!-- jflow:record", "<!-- jflow:spec")):
@@ -1643,15 +1662,7 @@ def cmd_scores(a):
             login = (c.get("user") or {}).get("login", "")
             if issue is None or not login:
                 continue
-            if login not in trust:
-                try:
-                    perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
-                    trust[login] = perm.get("permission") in ("admin", "maintain", "write")
-                except HqError as e:
-                    trust[login] = False
-                    if "HTTP 404" not in str(e):
-                        warn(f"{nwo} permission for {login}", e)
-            if not trust[login]:
+            if not writer(login):
                 continue
             if body.startswith("<!-- jflow:spec"):
                 base = re.search(r"^Base:\s*(\S+)", body, re.M)
@@ -1670,8 +1681,32 @@ def cmd_scores(a):
                     lambda path: gh("api", f"repos/{nwo}/contents/{quote(path)}?ref={done['sha']}", "-H",
                                     "Accept: application/vnd.github.raw"))
 
+        def requested(issue):
+            """Writers' CHANGES_REQUESTED reviews on the run's current pull request."""
+            if issue not in current:
+                return 0
+            count = 0
+            for review in gh_paged(f"repos/{nwo}/pulls/{current[issue]}/reviews", "per_page=100"):
+                login = (review.get("user") or {}).get("login", "")
+                if review.get("state") != "CHANGES_REQUESTED" or not login:  # a deleted account has no login
+                    continue
+                trusted = writer(login)
+                if trusted is None:
+                    raise HqError(f"could not read the permission of {login}")
+                count += trusted
+            return count
+
         for issue in sorted(runs):
-            yield nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done)
+            yield (nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done),
+                   lambda issue=issue: requested(issue))
+
+    def origin(path):
+        if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+            return None
+        remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                                capture_output=True, text=True).stdout.strip()
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
+        return m[1].casefold() if m else None
 
     repos = a.repos
     if not repos:
@@ -1683,14 +1718,6 @@ def cmd_scores(a):
             except (OSError, UnicodeError) as e:
                 warn(path, e)
         else:
-            def origin(path):
-                if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
-                    return None
-                remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                                        capture_output=True, text=True).stdout.strip()
-                m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
-                return m[1].casefold() if m else None
-
             repos = [str(root), *filter(None, [origin(root)])]
             for project in load_projects(root)[0]:
                 for nwo in project.get("repos") if isinstance(project.get("repos"), list) else []:
@@ -1701,6 +1728,7 @@ def cmd_scores(a):
                     sibling = root.parent / nwo.split("/")[1]
                     repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
     rows, finished, groups, skipped = [], [], defaultdict(list), 0
+    corrected = {}  # repo key -> (short name, full name, the Corrections of its scored runs)
     seen = set()
     for name in repos:
         slug = re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).expanduser().exists()
@@ -1719,7 +1747,12 @@ def cmd_scores(a):
         except (OSError, HqError, KeyError, TypeError, ValueError) as e:
             warn(name, e)
             continue
-        for repo_name, run_name, records, diff in runs:
+        # Every repo read gets a Repos row, even with no runs to score.
+        # A checkout shares its GitHub origin's row, so one repository's file-mode and GitHub runs add up.
+        nwo = name if slug else origin(repo)
+        group = nwo.casefold() if nwo else key
+        corrected.setdefault(group, (nwo.split("/")[1], nwo, []) if nwo else (repo.name, str(repo), []))
+        for repo_name, run_name, records, diff, requested in runs:
             if not records:
                 continue
             start = next((r for r in records if r["step"] == "spec"), records[0])
@@ -1736,9 +1769,17 @@ def cmd_scores(a):
                     s["slop"] = count_slop(*diff(done))
                 except (OSError, UnicodeError, KeyError, TypeError, ValueError, HqError, subprocess.CalledProcessError) as e:
                     warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
+            corrections = None
+            if done and s.get("fix_rounds") is not None:
+                try:
+                    corrections = s["fix_rounds"] + requested()
+                except (KeyError, TypeError, ValueError, HqError) as e:
+                    warn(f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
+            if corrections is not None:
+                corrected[group][2].append(corrections)
             rows.append([repo_name, run_name, "done" if done else "open",
                          " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),
-                         *[s.get(k) for k in (*fields, "slop")]])
+                         *[s.get(k) for k in (*fields, "slop")], corrections])
             if done:
                 finished.append(s)
                 for role, record in (("builder", builder), ("checker", checker)):
@@ -1746,7 +1787,7 @@ def cmd_scores(a):
                         groups[(role, *seat(record))].append(s)
     print("Runs")
     table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
-           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop"], rows)
+           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop", "Corrections"], rows)
     overall = mid(finished, "sessions")
     footer = f"Median sessions: {overall if overall is not None else ''}"
     print(footer + "\n")
@@ -1763,7 +1804,15 @@ def cmd_scores(a):
     print("Seats")
     table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
            "Defects per check", "First check clean share", "Slop per run"], seats)
-    print(footer)
+    print(footer + "\n")
+    everything = [c for _, _, values in corrected.values() for c in values]
+    shorts = [short for short, _, _ in corrected.values()]
+    # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
+    labelled = [(full if shorts.count(short) > 1 else short, values) for short, full, values in corrected.values()]
+    print("Repos")
+    table(["Repo", "Scored runs", "Corrections", "Corrections per change"],
+          [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
+           for name, values in [*labelled, ("Total", everything)]])
     print(f"Skipped {skipped} runs with no run.jsonl")
 
 
