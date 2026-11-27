@@ -1700,6 +1700,14 @@ def cmd_scores(a):
             yield (nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done),
                    lambda issue=issue: requested(issue))
 
+    def origin(path):
+        if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+            return None
+        remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                                capture_output=True, text=True).stdout.strip()
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
+        return m[1].casefold() if m else None
+
     repos = a.repos
     if not repos:
         root = find_root(a.root).resolve()
@@ -1710,14 +1718,6 @@ def cmd_scores(a):
             except (OSError, UnicodeError) as e:
                 warn(path, e)
         else:
-            def origin(path):
-                if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
-                    return None
-                remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                                        capture_output=True, text=True).stdout.strip()
-                m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
-                return m[1].casefold() if m else None
-
             repos = [str(root), *filter(None, [origin(root)])]
             for project in load_projects(root)[0]:
                 for nwo in project.get("repos") if isinstance(project.get("repos"), list) else []:
@@ -1748,7 +1748,10 @@ def cmd_scores(a):
             warn(name, e)
             continue
         # Every repo read gets a Repos row, even with no runs to score.
-        corrected[key] = (name.split("/")[1], name, []) if slug else (repo.name, str(repo), [])
+        # A checkout shares its GitHub origin's row, so one repository's file-mode and GitHub runs add up.
+        nwo = name if slug else origin(repo)
+        group = nwo.casefold() if nwo else key
+        corrected.setdefault(group, (nwo.split("/")[1], nwo, []) if nwo else (repo.name, str(repo), []))
         for repo_name, run_name, records, diff, requested in runs:
             if not records:
                 continue
@@ -1773,7 +1776,7 @@ def cmd_scores(a):
                 except (KeyError, TypeError, ValueError, HqError) as e:
                     warn(f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
             if corrections is not None:
-                corrected[key][2].append(corrections)
+                corrected[group][2].append(corrections)
             rows.append([repo_name, run_name, "done" if done else "open",
                          " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),
                          *[s.get(k) for k in (*fields, "slop")], corrections])
