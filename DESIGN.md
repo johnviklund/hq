@@ -292,7 +292,7 @@ lane.
 | PR Learnings field | `memory.remember` on corrections | Corrections another agent could meet go to `hq learn new` |
 | `ui` rule: screenshots at 390 and 1440 px | Proof rows | The `ui` lane asks the spec for those rows |
 | Rubric taste criteria | Human checks | `design check` on screenshots |
-| `needs-john` | `needs-human` | Rename the label, `hq gate` and the workflows |
+| Gate label for public or paid actions | `needs-human` | Done: label, `hq gate` and the workflows renamed |
 
 ## Target state: many projects, one conductor
 

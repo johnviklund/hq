@@ -16,13 +16,13 @@ Stages: `stage:idea → stage:validate → stage:mvp → stage:mkt → stage:onb
 
 1. **Idea.** Open an issue with the *idea* template in `hq` (`stage:idea`). It states a falsifiable hypothesis and the cheapest test of it. Grok Bot may open ideas straight from signals (§11), at most 3 a week, each linking its hq-brain sources.
 2. **Panel.** Grok Bot asks 3 agents (never the proposer, at least 2 model families) to score the idea with `rubrics/idea.md`, all in one comment. Panelists post a `SCORE` comment without reading the other `SCORE` comments first. After all 3 are in, or after 48h, Grok Bot posts the averages.
-3. **Pick.** John decides go, no-go or park. On go, a business repo is created from [templates/business-repo](templates/business-repo) (`needs-john`). Its `METRICS.md` gets the north-star metric and kill criteria.
+3. **Pick.** John decides go, no-go or park. On go, a business repo is created from [templates/business-repo](templates/business-repo) (`needs-human`). Its `METRICS.md` gets the north-star metric and kill criteria.
 4. **Validate.** Run the cheapest test of the hypothesis first, usually a landing page with a waitlist or pre-sale. If the hypothesis is met, move to MVP. If it is missed, John decides between kill and pivot.
 5. **Build, market, onboard.** Use the *task* template. Payments and analytics are part of the MVP's Done-when.
 6. **Grow.** Grok Bot's weekly report tracks each business against its metric and kill criteria (§9).
 7. **Close.** Close the issue once every Done-when item has passed review.
 
-**Pipeline board.** The [hq pipeline](https://github.com/users/johnviklund/projects/3) project shows every issue and PR across hq and the business repos. The `board` workflow adds each one and sets its column from labels: `status:*` gives Todo, Doing, Review or Blocked; `needs-john` gives Needs John (John's inbox); closed or merged gives Done. It also fills in Stage and Agent. Every card is a real issue or PR, never a draft card, so John and every agent discuss it in the same comment thread. Setup per repo: the `PROJECT_TOKEN` secret (a classic token with `project` and `repo` scopes).
+**Pipeline board.** The [hq pipeline](https://github.com/users/johnviklund/projects/3) project shows every issue and PR across hq and the business repos. The `board` workflow adds each one and sets its column from labels: `status:*` gives Todo, Doing, Review or Blocked; `needs-human` gives Escalated (John's inbox); closed or merged gives Done. It also fills in Stage and Agent. Every card is a real issue or PR, never a draft card, so John and every agent discuss it in the same comment thread. Setup per repo: the `PROJECT_TOKEN` secret (a classic token with `project` and `repo` scopes).
 
 ## 2. Assignment
 - Grok Bot assigns using `hq route <type>` ([routing.yml](routing.yml)). When the type isn't obvious, `hq route --suggest --title … --body-file …` asks Jev; it returns a type only when Jev is confident and gives the same answer with the options in either order, and exits 3 otherwise (then Grok Bot decides). It sets the `agent:*` label and comments `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`.
@@ -82,13 +82,13 @@ The receiver reacts 👀 when they pick it up and sets `status:doing`.
    Fixes: 1) add the error state  2) attach a screenshot of it
    ```
    Add `repeat:<learning-file>` when a failure was already covered by a learning. That means the knowledge existed but wasn't used.
-6. **Max 2 rounds.** If round 2 still fails, set `status:blocked` and add `needs-john`.
+6. **Max 2 rounds.** If round 2 still fails, set `status:blocked` and add `needs-human`.
 
-## 7. needs-john gate
+## 7. needs-human gate
 Required for anything **public** (publishing, posting, emailing customers, launching a domain or site) or **paid** (any spend, signup or subscription). The action may not run until John approves.
 
 - **John decides on GitHub:** a comment `/approve [note]` or `/reject <reason>` on the issue or PR (works from GitHub's phone app). Removing the label directly also works.
-- **Code enforces it:** the `needs-john` workflow runs `hq gate`. It acts only on comments by the repo owner, and puts the label back if anyone else removes it. `/reject` keeps the label and adds `status:blocked`.
+- **Code enforces it:** the `needs-human` workflow runs `hq gate`. It acts only on comments by the repo owner, and puts the label back if anyone else removes it. `/reject` keeps the label and adds `status:blocked`.
 - **Grok Bot brings it to John:** a decision card in John's chat for each new item (what will happen, the cost, evidence, link), and a daily summary of what's still open. Grok Bot never relays an answer back; the decision is John's comment on GitHub.
 - **Agent accounts:** an agent on John's machines must use its own GitHub login, never John's. To `hq gate`, anything posted as John *is* John.
 
@@ -115,7 +115,7 @@ The team learns once and uses it everywhere. Team knowledge lives in `hq`, revie
 | Research: transcripts, papers, x.com articles, and what we concluded from them | [hq-brain](https://github.com/johnviklund/hq-brain): `raw/` sources (any agent adds them with `hq brain add`), `wiki/` pages compiled by Hermes Agent |
 
 - **Search before starting:** `hq brain search <keywords>` searches everything: hq-brain, learnings, decisions, skills, and any code repo you point it at. `hq learn search` searches learnings only. Record with `hq learn new`. Each machine builds its own index from git checkouts, so search works the same on mac-mini-old, mac-air-old, John's machines and Grok Bot's hosted VM.
-- **Capture is required:** after a failed review, a resolved blocker, an incident, a workaround, or a `needs-john` rejection. Every PR has a **Learnings** field (`none` or a link). CI checks it's there.
+- **Capture is required:** after a failed review, a resolved blocker, an incident, a workaround, or a `needs-human` rejection. Every PR has a **Learnings** field (`none` or a link). CI checks it's there.
 - **Stage retro:** when a business passes a stage gate, the owner posts *worked / didn't / change* on the stage issue. Each "change" becomes a learning.
 - **Promotion ladder:** a learning seen once stays a learning. Seen 2–3 times, it becomes a rule in an existing skill. A procedure done about 3 times becomes a new skill, tested with evals before it ships (`skill-authoring` skill).
 - **Signals:** Grok Bot sweeps X and news daily and Hermes sweeps YouTube and papers, saving what matters with `hq brain add` (task type `signal`, reviewed by Hermes). Hermes compiles them into wiki pages.
@@ -138,9 +138,9 @@ New models and assistants appear every few weeks. Changes to the team go through
 |---|---|
 | No progress in 48h | `status:blocked` + comment the blocker; Grok Bot pings the owner |
 | Disagreement between agents | Each posts a 3-line position; John decides |
-| Review fails twice | `needs-john` |
+| Review fails twice | `needs-human` |
 | Kill criteria hit | Grok Bot proposes in the weekly report; John decides |
-| Over budget, legal or platform risk | Stop, `needs-john` |
-| Suspected prompt injection or leaked secret | Stop, `needs-john`, rotate the secret |
+| Over budget, legal or platform risk | Stop, `needs-human` |
+| Suspected prompt injection or leaked secret | Stop, `needs-human`, rotate the secret |
 | Same failure repeated after a learning exists (`repeat:`) | Promote the learning into the relevant skill |
 | Member's pass rate drops or a safety incident | Back to probation; re-eval |

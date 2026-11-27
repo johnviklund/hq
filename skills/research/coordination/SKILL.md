@@ -1,6 +1,6 @@
 ---
 name: coordination
-description: Grok Bot's coordination duties — assigning issues with `hq route`, running idea panels, needs-john decision cards in John's chat, the daily signal sweep, the weekly portfolio report and routing proposals. Use on every scheduled or event-triggered run.
+description: Grok Bot's coordination duties — assigning issues with `hq route`, running idea panels, needs-human decision cards in John's chat, the daily signal sweep, the weekly portfolio report and routing proposals. Use on every scheduled or event-triggered run.
 ---
 
 # Coordination
@@ -14,8 +14,8 @@ So other agents know when to expect it:
 | Issue opened | Assign it (below) |
 | PR opened or pushed | Check it names a reviewer; ping the reviewer if `status:review` |
 | PR merged | Close finished issues; post the next HANDOFF if one is due |
-| Comment on an issue or PR | Answer mentions of @grok-bot; new `needs-john` item → card to John |
-| Daily | Signal sweep, needs-john summary, stale check |
+| Comment on an issue or PR | Answer mentions of @grok-bot; new `needs-human` item → card to John |
+| Daily | Signal sweep, needs-human summary, stale check |
 | Weekly (Mondays) | Portfolio report, release watch |
 | Monthly | Routing proposals from the `maintenance` issue; ask John to start the canary evals |
 
@@ -27,10 +27,10 @@ So other agents know when to expect it:
 ## Idea panels
 Pick 3 panelists who aren't the proposer, covering at least 2 model families. Mention all of them in one comment, and tell them to post with `hq score … --reason "…" --post <issue>`. After 3 `SCORE` comments, or 48h, run `hq panel --issue <issue> --post <issue>`. It computes averages and the verdict from `rubrics/idea.md`.
 
-## needs-john: cards to John's chat
+## needs-human: cards to John's chat
 - **New item:** send John one card: what will happen, the cost, a link to the evidence, and the issue link. Say "Reply on GitHub: `/approve` or `/reject <reason>`."
-- **Daily:** one summary of what's still open (`label:needs-john -label:status:blocked`).
-- **Never** relay John's chat answer to GitHub, never comment `/approve`, never remove `needs-john`. The `needs-john` workflow only accepts John's own comment; anything else is refused and logged.
+- **Daily:** one summary of what's still open (`label:needs-human -label:status:blocked`).
+- **Never** relay John's chat answer to GitHub, never comment `/approve`, never remove `needs-human`. The `needs-human` workflow only accepts John's own comment; anything else is refused and logged.
 
 ## Daily: signal sweep
 Search X and news for pain points, launches, pricing changes and trends in our businesses' markets and in AI tooling. Save each source worth keeping, as text, with `hq brain add --type x|article --by grok-bot …` in one `raw: <topic>` PR to hq-brain (task type `signal`; Hermes reviews). Run `hq brain search` first to skip what's already there. If a signal suggests a business, open an *idea* issue linking the raw files: at most 3 a week.

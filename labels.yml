@@ -19,4 +19,4 @@
 - {name: "parked",         color: "cccccc", description: "Stopped at a stage gate; may be revisited"}
 - {name: "learning",       color: "0e8a8a", description: "Adds or changes shared knowledge (learnings, skills, decisions)"}
 - {name: "eval",           color: "8a5a0e", description: "Evaluation of a model, member, or skill change"}
-- {name: "needs-john",     color: "ff0000", description: "Gate: public or paid. Only John removes"}
+- {name: "needs-human",     color: "ff0000", description: "Gate: public or paid. Only John removes"}
