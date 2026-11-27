@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>fd6e0b9</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>a3758d40c882</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>8fb1b7f</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>351eb2864a6f</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-118"><code class="slug">#118 instance-settings</code></a> <span>explicit settings replace the instance kind</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,22 +307,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-118" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/118" target="_blank" rel="noopener">#118</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>explicit settings replace the instance kind</strong></div>
-        
-        <div class="item-problem"><code>hq.yml</code> must say <code>kind: work</code> or <code>kind: personal</code> (<code>INSTANCE_KINDS</code> in <code>cli/hq.py</code>), and the kind sets three things a reader cannot see in the file: whether Jev and hosted agents are on (<code>KIND_DEFAULTS</code>), which template <code>hq init</code> copies (<code>hq_templates/work</code> or <code>hq_templates/personal</code>), and whether the knowledge base's path may come from the environment. An instance that is neither, such as a team's open-source factory or a report factory, must pick one word and take its side effects.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> fixed instance kinds: 2 → 0. Everything a kind controls today becomes a setting named in <code>hq.yml</code>.</div><div><span class="meta-k">Solved when</span> <code>hq.yml</code> has no <code>kind</code>, each behaviour the kind controlled is its own named setting, <code>hq init</code> asks for no kind, and an <code>hq.yml</code> that still has a <code>kind</code> gets a message saying what to change.</div><div><span class="meta-k">Why now</span> the steering docs describe an instance by its configuration, with no kinds, so the docs and the code disagree until this ships. No second instance is waiting on it yet.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> which settings replace the kind: the two that exist (<code>jev</code>, <code>hosted_agents</code>), the knowledge base's path, the harnesses and models allowed, what may leave the machine? One template with options, or several named templates? Is repo access enough to say who may see the work, with the settings covering only what repo access cannot express?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">instance-settings</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #118" aria-label="Copy the message that starts #118">Copy message</button>
-      </div>
-    </li><li class="item" id="item-119" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-119" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/119" target="_blank" rel="noopener">#119</a></div>
       <div class="item-body">
         <div class="item-text"><strong>an instance lists its repos, and the projects layer goes</strong></div>
@@ -775,11 +760,13 @@ data or their ways of working:</p>
   <code>hq</code> finds it from <code>--root</code>, <code>$HQ_ROOT</code> or the current directory, never from its own install. The
   engine's gate defaults are <code>needs-human</code> / <code>Escalated</code>.</li>
 </ul>
-<p>Two parts of this are not built yet. <code>hq.yml</code> still carries <code>kind: work|personal</code>, which sets
-defaults a reader cannot see in the file; instance-settings (#118) replaces it with named settings.
-Connected repos are still listed per project under <code>projects/</code>; instance-repos (#119) moves the
-list into the instance and removes that layer. This repository is also both the engine and its
-first instance, the factory that builds hq itself.</p><h2 id="two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes: file mode and GitHub issue/PR mode</h2><p><code>jflow</code> keeps one core loop (<code>spec -&gt; build -&gt; check -&gt; done</code>) and runs in two modes configured per
+<p><code>hq.yml</code> names each setting it controls, with no instance kind. <code>jev</code> and <code>hosted_agents</code> say what
+may leave the machine. <code>brain</code> names the instance's knowledge base, relative to the instance root.
+<code>env_paths</code> says whether <code>hq brain</code> may also read <code>$HQ_BRAIN</code>, <code>../hq-brain</code> and <code>$HQ_CODE_DIRS</code>.
+<code>hq init</code> copies one template and writes all three switches as <code>false</code>.</p>
+<p>One part of this is not built yet. Connected repos are still listed per project under <code>projects/</code>;
+instance-repos (#119) moves the list into the instance and removes that layer. This repository is
+also both the engine and its first instance, the factory that builds hq itself.</p><h2 id="two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes: file mode and GitHub issue/PR mode</h2><p><code>jflow</code> keeps one core loop (<code>spec -&gt; build -&gt; check -&gt; done</code>) and runs in two modes configured per
 repo:</p>
 <div class="tw"><table>
 <thead>
