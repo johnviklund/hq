@@ -102,11 +102,13 @@ def test_a_gh_failure_stops_build_before_the_page_is_written(monkeypatch, tmp_pa
 
 
 def test_status_goes_stale_when_an_issue_changes(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(roadmap_page, "MARK", tmp_path / "mark")
+    monkeypatch.setattr(roadmap_page, "OUT", tmp_path / "roadmap.html")
     monkeypatch.setattr(roadmap_page, "plan_commit", lambda: ("abc1234", "2026-11-11"))
     issues = [issue(1)]
     monkeypatch.setattr(roadmap_page, "fetch_issues", lambda: issues)
-    (tmp_path / "mark").write_text(f"abc1234 {roadmap_page.digest(issues)}\n", encoding="utf-8")
+    assert roadmap_page.main(["status"]) == 1
+    (tmp_path / "roadmap.html").write_text(roadmap_page.build(PRODUCT, DESIGN, issues, "abc1234", "2026-11-11")[0],
+                                           encoding="utf-8")
     assert roadmap_page.main(["status"]) == 0
     issues[0] = issue(1, labels=["p3"])
     assert roadmap_page.main(["status"]) == 1

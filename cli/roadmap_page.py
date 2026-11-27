@@ -2,13 +2,12 @@
 
 The sources stay where agents read and edit them: PRODUCT.md, DESIGN.md and hq's open GitHub issues,
 which are its roadmap in the format of the j-skills `roadmap` skill. This page is a view rebuilt from them
-and published as a private claude.ai artifact (PAGE_URL), which only a Claude session can publish.
+and kept in the repo as docs/roadmap.html, so anyone with the repo can open it in a browser.
 
-  python3 cli/roadmap_page.py build      write .hq/roadmap-page.html from the committed steering docs
-  python3 cli/roadmap_page.py status     say whether the published page is behind the docs or issues (exit 1)
-  python3 cli/roadmap_page.py published  record that the last build was published
+  python3 cli/roadmap_page.py build      write docs/roadmap.html from the committed steering docs
+  python3 cli/roadmap_page.py status     say whether docs/roadmap.html is behind the docs or issues (exit 1)
 
-After `build`, publish .hq/roadmap-page.html to PAGE_URL with the Artifact tool, then run `published`.
+After `build`, commit docs/roadmap.html.
 """
 import argparse
 import hashlib
@@ -26,13 +25,11 @@ PRODUCT = "PRODUCT.md"
 DESIGN = "DESIGN.md"
 SOURCES = (PRODUCT, DESIGN)
 REPO = "johnviklund/hq"
-PAGE_URL = "https://claude.ai/artifact/Sjp4KL1k4cnncwdeq7QvHS"
 BLOB = "https://github.com/johnviklund/hq/blob/main/"
 TREE_URL = "https://github.com/johnviklund/hq/tree/main"
 ISSUES_URL = "https://github.com/johnviklund/hq/issues"
 BOARD_URL = "https://github.com/users/johnviklund/projects/4"
-OUT = ROOT / ".hq" / "roadmap-page.html"
-MARK = ROOT / ".hq" / "roadmap-page.published"
+OUT = ROOT / "docs" / "roadmap.html"
 TEMPLATE = Path(__file__).resolve().parent / "roadmap_page.html"
 
 
@@ -297,19 +294,18 @@ def plan_commit():
     return out[0], out[1]
 
 
+def built_from():
+    """The docs commit and issues digest the committed page says it was built from, or "none"."""
+    built = re.search(r"at <code>([0-9a-f]+)</code> and <a [^>]*>open issues</a> <code>([0-9a-f]+)</code>",
+                      OUT.read_text(encoding="utf-8")) if OUT.exists() else None
+    return f"{built.group(1)} {built.group(2)}" if built else "none"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build the roadmap page from the steering docs and issues.")
-    parser.add_argument("cmd", choices=("build", "status", "published"))
+    parser.add_argument("cmd", choices=("build", "status"))
     a = parser.parse_args(argv)
     sha, date = plan_commit()
-    if a.cmd == "published":
-        built = re.search(r"at <code>([0-9a-f]+)</code> and <a [^>]*>open issues</a> <code>([0-9a-f]+)</code>",
-                          OUT.read_text(encoding="utf-8")) if OUT.exists() else None
-        if not built:
-            raise SystemExit("no build to mark; run build first")
-        MARK.write_text(f"{built.group(1)} {built.group(2)}\n", encoding="utf-8")
-        print(f"recorded {built.group(1)} with issues {built.group(2)} as published")
-        return 0
     issues = fetch_issues()
     if a.cmd == "build":
         docs = [subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{f}"], capture_output=True, text=True,
@@ -319,15 +315,14 @@ def main(argv=None):
         OUT.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
-        print(f"built {OUT} from {', '.join(SOURCES)} at {sha} and {len(issues)} issues. "
-              f"Publish it to {PAGE_URL}, then run this command again with published")
+        print(f"built {OUT} from {', '.join(SOURCES)} at {sha} and {len(issues)} issues. Commit it")
         return 0
     now = f"{sha} {digest(issues)}"
-    published = MARK.read_text(encoding="utf-8").strip() if MARK.exists() else "none"
+    published = built_from()
     if published == now:
         print(f"current: the page shows the steering docs at {sha} and the issues as they are")
         return 0
-    print(f"stale: the steering docs and issues are at {now}, the page was last published from {published}")
+    print(f"stale: the steering docs and issues are at {now}, the page was last built from {published}")
     return 1
 
 
