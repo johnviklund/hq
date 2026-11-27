@@ -168,6 +168,35 @@ def test_pr_ui_with_auto_screenshots():
     assert hq.check_pr_body(body, ["src/a.css"], [], True) == []
 
 
+JFLOW_PR = """## What changed
+`hq scores` now counts corrections.
+
+## What was proved
+6 of 7 proof rows passed.
+
+## What you need to do
+Nothing for you to test.
+
+Closes #104
+"""
+SHOTS = "\n![before](https://x/b.png) ![after](https://x/a.png)\n"
+
+
+@pytest.mark.parametrize("body, files, auto, expected", [  # rows 1-3
+    (JFLOW_PR, [], False, None),
+    (JFLOW_PR.replace("`hq scores` now counts corrections.", "<!-- say what changed -->"), [], False,
+     '"## What changed"'),
+    (JFLOW_PR.split("## What you need to do")[0], [], False, '"## What you need to do"'),
+    (JFLOW_PR, ["src/app.css"], False, "0 image"),
+    (JFLOW_PR + SHOTS, ["src/app.css"], False, None),
+    (JFLOW_PR, ["src/app.css"], True, None),
+    ("## What changed\nA summary.\n" + GOOD_PR, [], False, None),  # check-1 defect 1
+])
+def test_pr_jflow_body(body, files, auto, expected):
+    errors = hq.check_pr_body(body, files, [], auto)
+    assert (errors == []) if expected is None else any(expected in e for e in errors), errors
+
+
 def test_pr_template_fails_until_filled():
     template = (REPO / ".github" / "pull_request_template.md").read_text()
     assert hq.check_pr_body(template, [], [], False)
