@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-27 — Low-risk reversible changes may merge without a human when five guards hold
+- **By:** John
+- **What:** An instance may opt in to zero-human merge on low-risk, reversible changes such as docs, copy or additive changes behind a feature flag. Five guards must hold: green automated bug review, security review and CI with no unresolved findings; two classifiers agreeing the diff is low risk and needs no human, with sensitive paths such as auth, billing, CI workflows and release config always requiring a human; a trusted prompting author, with bot approvals never filling human slots; commit-bound approvals that reset on unverified pushes; and fast rollback through a merge queue, feature flags or one-step revert, tracked against revert and incident rates.
+- **Why:** Anthropic's Claude Code team more than doubled merged PRs from June to September 2026 while cutting revert share by more than 40 percent using these guards. Keeping human attention for ordinary and high-risk changes lowers review wait time without raising reverts.
+- **See:** Updates [2026-11-07 — Plan decision 4](#2026-11-07--plan-decision-4-on-low-risk-changes-the-human-reads-the-spec-and-receipt-not-the-diff) and `hq-brain` `wiki/research/verification-and-review.md`.
+
 ## 2026-11-27 — A check seat changes only after a replay benchmark passes
 - **By:** John
 - **What:** the replay seed and runner move into `benchmarks/`, with the 2026-11-08 `openai:gpt-6.1-sol:high` result (17 of 36 defects, 0 false alarms) as the incumbent. `hq check all` fails when a primary check seat in `.jflow/config.json` or `projects/*/project.yml` has no complete replay result that finds as many defects as the incumbent with 0 clean-run false alarms, or 1 fewer with check minutes or tokens cut by 30 percent. Fallback seats are not gated. hq's check seat goes back to `gpt-6.1-sol:high` until `gpt-6.2-sol:high` has a passing result. `check.md` edits in j-skills follow the same rule by hand. The rule in full is in `benchmarks/README.md`.
