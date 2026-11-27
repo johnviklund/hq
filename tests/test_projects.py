@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parent.parent
 NAMES = ["my-volvo-cars", "oma-space-launch"]
 MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5",
           "gpt-6.1-sol", "gpt-6-astra", "grok"]
+SEATS = {"spec": ("gemini-4-neon", "high"), "build": ("claude-opus-5-5", "medium"), "check": ("gpt-6.1-sol", "high")}
 
 
 def run(root, *args):
@@ -33,10 +34,12 @@ def test_real_project_files():
     assert sorted(p.parent.name for p in (REPO / "projects").glob("*/project.yml")) == NAMES
     for name in NAMES:
         project = yaml.safe_load((REPO / "projects" / name / "project.yml").read_text())
-        expected_models = [*MODELS[:6], "gemini-4-neon", "grok"] if name == "my-volvo-cars" else MODELS
+        expected_models = [*MODELS[:6], "gemini-4-neon", "grok"]
         assert project == dict(name=name, repos=[f"johnviklund/{name}"], owners=["johnviklund"],
                               models=expected_models, data=dict(jev=True, hosted_agents=True, notes=project["data"]["notes"]),
-                              lanes=["direct", "design", "jflow", "jflow-plus-review"], seats={})
+                              lanes=["direct", "design", "jflow", "jflow-plus-review"], seats=project["seats"])
+        assert {role: (s["model"], s["effort"]) for role, s in project["seats"].items()} == SEATS
+        assert all(s["reason"].strip() for s in project["seats"].values())
         assert isinstance(project["data"]["notes"], str)
 
 
