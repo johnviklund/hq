@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>a06838d</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>a1b54dc2fc81</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>c2bc447</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>5dba2bd81b7e</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-101"><code class="slug">#101 replay-benchmark</code></a> <span>a replay benchmark gates every seat change</span></li><li><a href="#item-104"><code class="slug">#104 corrections-scorer</code></a> <span>count corrections per change</span></li><li><a href="#item-117"><code class="slug">#117 conductor-from-instance</code></a> <span>one conductor session drives work in every connected repo</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-117"><code class="slug">#117 conductor-from-instance</code></a> <span>one conductor session drives work in every connected repo</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-120"><code class="slug">#120 evidence-jflow-pr-body</code></a> <span>hq check pr accepts jflow pull request bodies</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -305,37 +305,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-101" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/101" target="_blank" rel="noopener">#101</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a replay benchmark gates every seat change</strong></div>
-        
-        <div class="item-problem">a seat or <code>check.md</code> change can lose defects that check used to find, and nothing catches it. The scorecard's only evidence on the checker seat is 2.9 defects per check for gpt-6.2-sol (6 runs) against 1.0 for gpt-6.1-sol (12 runs), on different runs, which cannot separate the checker from the work it was given.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> every seat change is gated on defect recall and cost on the same cases: no gate today → required, so a swap cannot drop defects <code>check</code> used to catch.</div><div><span class="meta-k">Solved when</span> a replay benchmark in <code>benchmarks/</code>, grown from replay-command, is required for any seat change.</div><div><span class="meta-k">Why now</span> new models arrive every few weeks, and replay-command (done 2026-11-26) already runs the replay on demand with token and minute columns.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> how many cases make a gate worth trusting, and what does one full run cost in tokens and minutes? What blocks a change: any lost defect, or a recall threshold? Does the gate cover the builder and spec seats, or check only? Where is "required" enforced: CI on <code>.jflow/config.json</code> and <code>check.md</code>, or a rule a person follows?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">replay-benchmark</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">replay-command (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #101" aria-label="Copy the message that starts #101">Copy message</button>
-      </div>
-    </li><li class="item" id="item-104" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/104" target="_blank" rel="noopener">#104</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>count corrections per change</strong></div>
-        
-        <div class="item-problem"><code>PRODUCT.md</code>'s first measure is corrections per change, the pull requests or queue items rejected or sent back, and nothing computes it. The 21 finished file-mode runs hold 47 <code>fix</code> and 5 <code>answer</code> records, but no number joins them, and no record says whether a defect came from the spec or from the build. So the human, who now approves specs faster, cannot tell whether that costs fix rounds.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> corrections per change per run, per project and in total: not computed today → on the scorecard. The nearest number today is a median of 3 fix rounds for the most-used builder seat (14 runs).</div><div><span class="meta-k">Solved when</span> the scoreboard shows corrections per change for each run, per project and in total.</div><div><span class="meta-k">Why now</span> it is the measure <code>PRODUCT.md</code> names for compounding learning, so until it exists no skill, seat or memory change can be shown to help.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> what counts as a correction: a fix round after check, a human "no" at a wait point, a pull request review that requests changes? Must queue-decisions (#86) ship first, or are the records and pull request reviews that exist today enough to start? Should check tag each defect as a spec gap or a build mistake, so the scorecard can show what fast spec approval costs? That tag would be a j-skills change and its own item.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">corrections-scorer</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #104" aria-label="Copy the message that starts #104">Copy message</button>
-      </div>
-    </li><li class="item" id="item-117" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-117" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/117" target="_blank" rel="noopener">#117</a></div>
       <div class="item-body">
         <div class="item-text"><strong>one conductor session drives work in every connected repo</strong></div>
@@ -347,8 +317,39 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">conductor-from-instance</code>
-        
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-119">instance-repos (#119)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #117" aria-label="Copy the message that starts #117">Copy message</button>
+      </div>
+    </li><li class="item" id="item-119" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/119" target="_blank" rel="noopener">#119</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>an instance lists its repos, and the projects layer goes</strong></div>
+        
+        <div class="item-problem">hq keeps a <code>projects/</code> folder with one file per project, each with its own repos, models, data rules, lanes and seats, under hq-wide defaults. The human's model is simpler: one instance is one factory, a group of repos that serve one purpose, and the instance's <code>PRODUCT.md</code> states that purpose. Today the two project files list product repos that serve other purposes, while the five repos this factory works in appear in no config.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> config layers: 2 (instance, then project) → 1. The repos an instance works in are listed in one place, which the conductor, the board and the scores all read.</div><div><span class="meta-k">Solved when</span> the instance's config lists its connected repos, every <code>hq</code> command that took a project works on those repos, and this instance lists the repos it works in and none that serve another purpose.</div><div><span class="meta-k">Why now</span> conductor-from-instance (#117) needs the list of connected repos, and
+scores-github-mode (#115, closed 2026-11-27) added a default repo list of its own.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> where do the two product repos go: an instance each, or jflow standalone with no hq? Their 16 finished runs are in today's seat scores: do they stay in this instance's history? Does a repo keep overrides, such as its own model list or seats? Which open issues change with this: project-seats (#85), hq-run (#87), hq-wake (#88), project-evals (#103) and specialist-roles (#113) all name projects.</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">instance-repos</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode (#115</code><code class="dep">done)</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #119" aria-label="Copy the message that starts #119">Copy message</button>
+      </div>
+    </li><li class="item" id="item-120" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/120" target="_blank" rel="noopener">#120</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>hq check pr accepts jflow pull request bodies</strong></div>
+        
+        <div class="item-problem"><code>.github/workflows/evidence.yml</code> runs <code>hq check pr</code> (<code>check_pr_body</code> in <code>cli/hq.py:416</code>), which requires <code>## Done-when</code> and <code>## Learnings</code> headings. GitHub-mode <code>jflow done</code> writes <code>## What changed</code>, <code>## What was proved</code> and <code>## What you need to do</code>, so 4 of 4 <code>jflow</code> pull requests in <code>hq</code> (#110, #112, #114, #116) failed the <code>evidence</code> check.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">evidence-jflow-pr-body</code>
+        
+        <button class="copy" type="button" data-msg="jflow spec #120" aria-label="Copy the message that starts #120">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
@@ -370,7 +371,7 @@ that <code>engine-split</code> is done.</div><div><span class="meta-k">Budget</s
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">per-person-queues</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split</code><code class="dep">kanban-queue</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split (done)</code><code class="dep">kanban-queue (done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #75" aria-label="Copy the message that starts #75">Copy message</button>
       </div>
     </li><li class="item" id="item-76" data-repo="the second instance" data-status="open">
@@ -385,26 +386,8 @@ that <code>engine-split</code> is done.</div><div><span class="meta-k">Budget</s
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-plain">plain</span><span class="repo">the second instance</span></div>
         <code class="slug">team-pilot</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split</code><code class="dep">hq-py39</code><code class="dep">jflow-issue-pr-mode</code><code class="dep">copilot-work-probe</code><a class="dep" href="#item-75">per-person-queues</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split (done)</code><code class="dep">hq-py39 (done)</code><code class="dep">jflow-issue-pr-mode (done)</code><code class="dep">copilot-work-probe (done)</code><a class="dep" href="#item-75">per-person-queues (#75)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #76" aria-label="Copy the message that starts #76">Copy message</button>
-      </div>
-    </li><li class="item" id="item-77" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/77" target="_blank" rel="noopener">#77</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>the PR body and review come from the run</strong></div>
-        
-        <div class="item-problem">hq's PR and <code>REVIEW</code> comment are written by hand, while the spec and the newest
-receipt already hold what a reviewer needs.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> removes manual PR body and <code>REVIEW</code> writing on every <code>hq</code> run; no run has timed those
-minutes yet.</div><div><span class="meta-k">Solved when</span> <code>hq jflow pr &lt;slug&gt;</code> builds the PR body from the spec and the newest receipt,
-and <code>hq jflow review &lt;slug&gt;</code> posts the receipt as a <code>REVIEW</code> line.</div><div><span class="meta-k">Budget</span> about 150 lines</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">hq-jflow-pr</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #77" aria-label="Copy the message that starts #77">Copy message</button>
       </div>
     </li><li class="item" id="item-78" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/78" target="_blank" rel="noopener">#78</a></div>
@@ -421,40 +404,42 @@ built from GitHub and <code>run.jsonl</code>.</div><div><span class="meta-k">Bud
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">hq-feed</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">wait-points</code><code class="dep">project-files</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">wait-points (done)</code><code class="dep">project-files (done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #78" aria-label="Copy the message that starts #78">Copy message</button>
       </div>
-    </li><li class="item" id="item-79" data-repo="hq" data-status="blocked">
+    </li><li class="item" id="item-79" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/79" target="_blank" rel="noopener">#79</a></div>
       <div class="item-body">
         <div class="item-text"><strong>Jev picks the lane without asking</strong></div>
-        <div class="status-note">blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct</div>
+        
         <div class="item-problem">every task waits for a person to pick its lane, though small work could skip jflow.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> skips <code>jflow</code> overhead on small tasks when Jev is confident; no count of direct-lane
 tasks exists yet.</div><div><span class="meta-k">Solved when</span> Jev picks lanes at triage without asking whenever its confidence is above its
 threshold, and below it the task takes the heavier lane or goes to the human.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
-        <span class="pill blocked">blocked</span>
+        <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">jev-triage</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-84">lanes</a></div>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-84">lanes (#84)</a><a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq runs with no
+escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #79" aria-label="Copy the message that starts #79">Copy message</button>
       </div>
-    </li><li class="item" id="item-80" data-repo="hq" data-status="blocked">
+    </li><li class="item" id="item-80" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/80" target="_blank" rel="noopener">#80</a></div>
       <div class="item-body">
         <div class="item-text"><strong>spec approvals and blocked runs reach the human as chat cards</strong></div>
-        <div class="status-note">blocked: Phase 4 gate, five hq runs with no escaped defect that lost data or showed wrong data as correct</div>
+        
         <div class="item-problem">the human learns about a spec waiting for approval or a blocked run only by checking.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> sends spec approvals and blocked runs to chat so blocked runs do not sit unseen until
 the next manual check.</div><div><span class="meta-k">Solved when</span> a chat assistant sends spec approvals and blocked runs to the human as chat cards.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
-        <span class="pill blocked">blocked</span>
+        <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">chat-cards</code>
-        
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq
+runs with no escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #80" aria-label="Copy the message that starts #80">Copy message</button>
       </div>
     </li><li class="item" id="item-83" data-repo="hq" data-status="open">
@@ -464,9 +449,9 @@ the next manual check.</div><div><span class="meta-k">Solved when</span> a chat 
         
         <div class="item-problem"><code>model_policy</code> in <code>routing.yml</code> and <code>cli/hq.py</code> fixes model rules, while decision 1
 says only three safety rules stay fixed and seats change only through a scored comparison.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> removes fixed <code>model_policy</code> rules so every seat change cites a benchmark result and
-same-vendor builder and checker raise a warning.</div><div><span class="meta-k">Solved when</span> <code>model_policy</code> is gone, the three safety rules are in place, <code>hq check routing</code>
-warns on a same-vendor builder and checker, and a seat change must cite a benchmark result.</div><div><span class="meta-k">Budget</span> not set</div></div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> removes fixed <code>model_policy</code> rules, and a same-vendor builder and checker raise a
+warning. Check seats already need a replay result (replay-benchmark, #101).</div><div><span class="meta-k">Solved when</span> <code>model_policy</code> is gone, the three safety rules are in place, <code>hq check routing</code>
+warns on a same-vendor builder and checker.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -481,7 +466,9 @@ warns on a same-vendor builder and checker, and a seat change must cite a benchm
         <div class="item-text"><strong>hq suggests a lane for each task</strong></div>
         
         <div class="item-problem">every task goes through jflow, though typos, config and docs need only one session
-and CI. The plan's Lanes section defines five lanes, and nothing in hq knows them yet.</div>
+and CI. Both project files list lanes (<code>projects/*/project.yml</code>: direct, design, jflow,
+jflow-plus-review) and <code>hq check</code> validates that field, but nothing picks a lane:
+<code>hq route --suggest</code> returns a task type, not a lane (<code>suggest_route</code> in <code>cli/hq.py</code>).</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> gives <code>hq route --suggest</code> all five lanes so small work can take the direct lane
 instead of full <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> lanes live in hq config, and <code>hq route --suggest</code> returns a lane for a task.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
@@ -489,7 +476,7 @@ instead of full <code>jflow</code>.</div><div><span class="meta-k">Solved when</
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">lanes</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files (done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #84" aria-label="Copy the message that starts #84">Copy message</button>
       </div>
     </li><li class="item" id="item-85" data-repo="hq" data-status="open">
@@ -510,7 +497,7 @@ rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</di
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">project-seats</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config</code><code class="dep">project-files</code><a class="dep" href="#item-83">seat-rules</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><a class="dep" href="#item-83">seat-rules (#83)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #85" aria-label="Copy the message that starts #85">Copy message</button>
       </div>
     </li><li class="item" id="item-86" data-repo="hq" data-status="open">
@@ -528,26 +515,8 @@ JSON lines in hq.</div><div><span class="meta-k">Budget</span> not set</div></di
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">queue-decisions</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">needs-human-label</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">needs-human-label (#93</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #86" aria-label="Copy the message that starts #86">Copy message</button>
-      </div>
-    </li><li class="item" id="item-87" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/87" target="_blank" rel="noopener">#87</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq starts a step in the seat's harness</strong></div>
-        
-        <div class="item-problem">each step starts only when a person opens a session in the right CLI.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> starts any step in Claude Code, Codex, Antigravity or Copilot CLI from one command
-instead of opening each CLI by hand.</div><div><span class="meta-k">Solved when</span> <code>hq run &lt;role&gt; --project &lt;name&gt; --slug &lt;slug&gt;</code> starts a step in the seat's
-harness by session or mention, with session runners for Claude Code, Codex, Antigravity and
-Copilot CLI (which routes several model vendors through one CLI) first.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> webhook runners for Hermes Agent until Hermes Agent is installed.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">hq-run</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #87" aria-label="Copy the message that starts #87">Copy message</button>
       </div>
     </li><li class="item" id="item-88" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/88" target="_blank" rel="noopener">#88</a></div>
@@ -565,7 +534,7 @@ and what lease duration fits a <code>conductor</code> step?</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">hq-wake</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-87">hq-run</a></div>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-117">conductor-from-instance (#117)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #88" aria-label="Copy the message that starts #88">Copy message</button>
       </div>
     </li><li class="item" id="item-92" data-repo="hq" data-status="open">
@@ -592,7 +561,8 @@ hq-brain's research and lessons, and a person merges.</div><div><span class="met
         
         <div class="item-problem">hq pins a j-skills version that uses workflow, so it keeps the old skill after v4
 ships.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> moves <code>hq</code> from pinned <code>j-skills</code> 2.3.0 and <code>workflow</code> to v4 and <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> an <code>eval</code> issue moves the j-skills pin to v4 and swaps workflow for jflow.</div><div><span class="meta-k">Why now</span> waits for <code>delete-workflow</code> in <code>j-skills</code>; Phase 2 opened after <code>first-hq-run</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> moves <code>hq</code> from pinned <code>j-skills</code> 2.3.0 and <code>workflow</code> to v4 and <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> an <code>eval</code> issue moves the j-skills pin to v4 and swaps workflow for jflow.</div><div><span class="meta-k">Why now</span> startable: j-skills main has <code>jflow</code> and no <code>workflow</code> skill, while
+<code>skills/j-skills.yml</code> still pins 2.3.0 with <code>workflow</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -631,34 +601,19 @@ nowhere to go.</div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">scores-index</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
-      </div>
-    </li><li class="item" id="item-98" data-repo="the second instance" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/98" target="_blank" rel="noopener">#98</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>known defects from a second instance's runs stay on its machine</strong></div>
-        
-        <div class="item-problem">the replay seed holds runs from one instance only, while the most complex runs happen in an instance whose data may not leave its machine.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> adds known defects from those runs to a seed that stays on that instance's machine.</div><div><span class="meta-k">Solved when</span> a separate seed lists known defects from that instance's finished runs, with the commit each was found at, and stays on its machine.</div><div><span class="meta-k">Budget</span> one file</div><div><span class="meta-k">Out of scope</span> copying an instance's data off its machine.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">the second instance</span></div>
-        <code class="slug">replay-seed-local</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">replay-seed</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #98" aria-label="Copy the message that starts #98">Copy message</button>
       </div>
     </li><li class="item" id="item-100" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/100" target="_blank" rel="noopener">#100</a></div>
       <div class="item-body">
         <div class="item-text"><strong>code scorers and a generated scorecard</strong></div>
         
-        <div class="item-problem">the scores the plan lists, such as sessions, checks, fix rounds and escaped defects,
-are computed by hand for each verdict.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> computes sessions, checks, fix rounds and escaped defects automatically instead of by
-hand for each verdict.</div><div><span class="meta-k">Solved when</span> code scorers live in <code>scorers/</code>, and the scorecard page is generated from the
-index.</div><div><span class="meta-k">Budget</span> not set</div></div>
+        <div class="item-problem"><code>hq scores</code> already prints sessions, checks, fix rounds, defects and slop for each
+run, but <code>docs/scorecard.md</code> is still filled by hand each month from <code>hq scorecard</code>'s REVIEW
+comments (WORKFLOW.md:105), so the page and the run scores can disagree.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> the scorecard page: written by hand each month → generated from the run scores.
+Escaped defects come from defect-sweep (#102), not from this item.</div><div><span class="meta-k">Solved when</span> the scorecard page is generated from the scores index, with no hand edits.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -666,6 +621,21 @@ index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <code class="slug">code-scorers</code>
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
         <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
+      </div>
+    </li><li class="item" id="item-101" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/101" target="_blank" rel="noopener">#101</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>a replay benchmark gates every seat change</strong></div>
+        
+        <div class="item-problem">a seat or <code>check.md</code> change can lose defects that check used to find, and nothing catches it. The scorecard's only evidence on the checker seat is 2.9 defects per check for gpt-6.2-sol (6 runs) against 1.0 for gpt-6.1-sol (12 runs), on different runs, which cannot separate the checker from the work it was given.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> every seat change is gated on defect recall and cost on the same cases: no gate today → required, so a swap cannot drop defects <code>check</code> used to catch.</div><div><span class="meta-k">Solved when</span> a replay benchmark in <code>benchmarks/</code>, grown from replay-command, is required for any seat change.</div><div><span class="meta-k">Why now</span> new models arrive every few weeks, and replay-command (done 2026-11-26) already runs the replay on demand with token and minute columns.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> how many cases make a gate worth trusting, and what does one full run cost in tokens and minutes? What blocks a change: any lost defect, or a recall threshold? Does the gate cover the builder and spec seats, or check only? Where is "required" enforced: CI on <code>.jflow/config.json</code> and <code>check.md</code>, or a rule a person follows?</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">replay-benchmark</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">replay-command (done)</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #101" aria-label="Copy the message that starts #101">Copy message</button>
       </div>
     </li><li class="item" id="item-102" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/102" target="_blank" rel="noopener">#102</a></div>
@@ -675,8 +645,9 @@ index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <div class="item-problem">escaped defects are logged only when someone remembers to.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> logs escaped defects automatically seven days after <code>done</code> instead of relying on
 manual logging.</div><div><span class="meta-k">Solved when</span> a schedule sweeps each run seven days after <code>done</code> for fix commits that touch
-its files, and fills the escaped-defect log.</div><div><span class="meta-k">Why now</span> waits for <code>escaped-defects</code> in <code>j-skills</code> so bugs found after <code>done</code> have a per-run
-log.</div><div><span class="meta-k">Budget</span> not set</div></div>
+its files, and fills the escaped-defect log.</div><div><span class="meta-k">Why now</span> startable: jflow now ships <code>scripts/jflow_escaped.py</code>, the escaped-defects work in
+<code>j-skills</code> this waited for. Until it runs, the Phase 4 gate on jev-triage (#79) and chat-cards
+(#80) cannot be judged.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -702,6 +673,21 @@ shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
         <button class="copy" type="button" data-msg="jflow spec #103" aria-label="Copy the message that starts #103">Copy message</button>
       </div>
+    </li><li class="item" id="item-104" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/104" target="_blank" rel="noopener">#104</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>count corrections per change</strong></div>
+        
+        <div class="item-problem"><code>PRODUCT.md</code>'s first measure is corrections per change, the pull requests or queue items rejected or sent back, and nothing computes it. The 21 finished file-mode runs hold 47 <code>fix</code> and 5 <code>answer</code> records, but no number joins them, and no record says whether a defect came from the spec or from the build. So the human, who now approves specs faster, cannot tell whether that costs fix rounds.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> corrections per change per run, per project and in total: not computed today → on the scorecard. The nearest number today is a median of 3 fix rounds for the most-used builder seat (14 runs).</div><div><span class="meta-k">Solved when</span> the scoreboard shows corrections per change for each run, per project and in total.</div><div><span class="meta-k">Why now</span> it is the measure <code>PRODUCT.md</code> names for compounding learning, so until it exists no skill, seat or memory change can be shown to help.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> what counts as a correction: a fix round after check, a human "no" at a wait point, a pull request review that requests changes? Must queue-decisions (#86) ship first, or are the records and pull request reviews that exist today enough to start? Should check tag each defect as a spec gap or a build mistake, so the scorecard can show what fast spec approval costs? That tag would be a j-skills change and its own item.</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">corrections-scorer</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #104" aria-label="Copy the message that starts #104">Copy message</button>
+      </div>
     </li><li class="item" id="item-105" data-repo="hq" data-status="blocked">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/105" target="_blank" rel="noopener">#105</a></div>
       <div class="item-body">
@@ -718,21 +704,6 @@ planted bugs as the ground truth.</div><div><span class="meta-k">Budget</span> n
         <code class="slug">redundant-tests-scorer</code>
         
         <button class="copy" type="button" data-msg="jflow spec #105" aria-label="Copy the message that starts #105">Copy message</button>
-      </div>
-    </li><li class="item" id="item-109" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/109" target="_blank" rel="noopener">#109</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>deterministic code scorer for lint suppressions, unsafe casts, and test mocks</strong></div>
-        
-        <div class="item-problem">nothing counts the signs that a builder cut a corner: a new inline lint or type disable (<code># noqa</code>, <code># type: ignore</code>, <code>eslint-disable</code>, <code>oxlint-disable</code>, <code>@ts-ignore</code>, <code>@ts-expect-error</code>), an unsafe cast (<code>as any</code>, <code>as unknown as</code>, <code>cast(</code>), or a module mock (<code>vi.mock</code>, <code>jest.mock</code>, <code>unittest.mock.patch</code>). <code>DESIGN.md</code> plans code readability as a judge scorer, which needs human grades first; these signs can be counted from a run's diff at no model cost. hq's own Ruff pass on 26 Nov (#108) found 38 findings in code that earlier runs had shipped.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> a slop count per run and per seat on the scorecard: none today → one for every finished run, showing which seats fix causes and which silence checks or mock the test.</div><div><span class="meta-k">Solved when</span> a deterministic code scorer inspects each finished run's diff for newly added lint and type suppressions, unsafe casts and module mocks in Python and JS/TS files, and the scorecard shows the counts per run and per seat.</div><div><span class="meta-k">Why now</span> more runs ship each week and the human reads the proof, not the diff, so silenced checks pile up unseen.</div><div><span class="meta-k">Budget</span> about 100 lines</div><div><span class="meta-k">Open for spec</span> how many suppressions, casts and mocks did the last ten finished runs add? Does a suppression with a rule code and a reason, which <code>AGENTS.md</code> allows, count the same as a bare one? Do mocks in tests count when the spec's Proof rows are driven on the real app?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">slop-escape-scorer</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #109" aria-label="Copy the message that starts #109">Copy message</button>
       </div>
     </li><li class="item" id="item-113" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/113" target="_blank" rel="noopener">#113</a></div>
@@ -785,43 +756,13 @@ every agent comment on GitHub names the role that wrote it.</div><div><span clas
         
         <button class="copy" type="button" data-msg="jflow spec #118" aria-label="Copy the message that starts #118">Copy message</button>
       </div>
-    </li><li class="item" id="item-119" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/119" target="_blank" rel="noopener">#119</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>an instance lists its repos, and the projects layer goes</strong></div>
-        
-        <div class="item-problem">hq keeps a <code>projects/</code> folder with one file per project, each with its own repos, models, data rules, lanes and seats, under hq-wide defaults. The human's model is simpler: one instance is one factory, a group of repos that serve one purpose, and the instance's <code>PRODUCT.md</code> states that purpose. Today the two project files list product repos that serve other purposes, while the five repos this factory works in appear in no config.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> config layers: 2 (instance, then project) → 1. The repos an instance works in are listed in one place, which the conductor, the board and the scores all read.</div><div><span class="meta-k">Solved when</span> the instance's config lists its connected repos, every <code>hq</code> command that took a project works on those repos, and this instance lists the repos it works in and none that serve another purpose.</div><div><span class="meta-k">Why now</span> conductor-from-instance needs the list of connected repos, and scores-github-mode (#115) is adding a default repo list now.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> where do the two product repos go: an instance each, or jflow standalone with no hq? Their 16 finished runs are in today's seat scores: do they stay in this instance's history? Does a repo keep overrides, such as its own model list or seats? Which open issues change with this: project-seats (#85), hq-run (#87), hq-wake (#88), project-evals (#103) and specialist-roles (#113) all name projects.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">instance-repos</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #119" aria-label="Copy the message that starts #119">Copy message</button>
-      </div>
-    </li><li class="item" id="item-120" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/120" target="_blank" rel="noopener">#120</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq check pr accepts jflow pull request bodies</strong></div>
-        
-        <div class="item-problem"><code>.github/workflows/evidence.yml</code> runs <code>hq check pr</code> (<code>check_pr_body</code> in <code>cli/hq.py:416</code>), which requires <code>## Done-when</code> and <code>## Learnings</code> headings. GitHub-mode <code>jflow done</code> writes <code>## What changed</code>, <code>## What was proved</code> and <code>## What you need to do</code>, so 4 of 4 <code>jflow</code> pull requests in <code>hq</code> (#110, #112, #114, #116) failed the <code>evidence</code> check.</div>
-        <div class="item-meta"></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">evidence-jflow-pr-body</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #120" aria-label="Copy the message that starts #120">Copy message</button>
-      </div>
     </li><li class="item" id="item-121" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/121" target="_blank" rel="noopener">#121</a></div>
       <div class="item-body">
         <div class="item-text"><strong>cap Lychee concurrency and add retries in checks.yml</strong></div>
         
         <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml:34</code> runs Lychee with default concurrency and no retries. On PR #116 (commit <code>2d1223f</code>, run <code>45978926163</code>), GitHub returned HTTP 503 for <code>github.com/johnviklund/j-skills/blob/...</code> links on 3 consecutive runs (jobs <code>140437584274</code>, <code>140453901670</code>, <code>140475518828</code>) before passing on attempt 4, costing 3 manual reruns and about 60 minutes.</div>
-        <div class="item-meta"></div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -1122,7 +1063,9 @@ code or by a judge model, which judge, and how often it samples.</p>
 <li>sessions, checks, fix rounds and whether the first check was clean;</li>
 <li>defects found by check, and escaped defects found within seven days of <code>done</code>;</li>
 <li>time from spec to done;</li>
-<li>net lines of code, tests and docs, and tests per Proof row.</li>
+<li>net lines of code, tests and docs, and tests per Proof row;</li>
+<li>slop: lint and type suppressions, unsafe casts and module mocks a run adds to Python and JS/TS
+  code, read from its diff.</li>
 </ul>
 <p>Add a judge scorer only when a decision depends on it, and calibrate it first against ground truth.
 Candidates, in order:</p>
