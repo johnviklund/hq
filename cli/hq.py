@@ -1456,32 +1456,36 @@ def cmd_scores(a):
                      else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in row]
             print("| " + " | ".join(cells) + " |")
 
-    repos = a.repos
-    if not repos:
-        path = find_root(a.root) / ".hq" / "scores-repos.txt"
+    def check(r):
+        if not isinstance(r, dict):
+            raise ValueError("expected a JSON object")
+        if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done"):
+            return None
+        if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at")):
+            raise ValueError("model, effort and at must be strings")
+        if r["step"] == "done":
+            s = r.get("summary", {})
+            if not isinstance(s, dict) or any(s.get(k) is not None and
+                    (not isinstance(s[k], (int, float)) or
+                     (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in fields):
+                raise ValueError("summary must contain numeric metrics or null")
+        if a.since:
+            dt.date.fromisoformat(r.get("at", "")[:10])
+        return r
+
+    def parse(text, where):
         try:
-            repos = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        except (OSError, UnicodeError) as e:
-            warn(path, e)
-    rows, finished, groups, skipped = [], [], defaultdict(list), 0
-    seen = set()
-    for name in repos:
-        repo = Path(name).expanduser()
-        try:
-            repo = repo.resolve()
-            if repo in seen:
-                continue
-            seen.add(repo)
-            if not repo.is_dir():
-                raise OSError("repo is missing or is not a directory")
-            runs = sorted((repo / ".jflow").iterdir()) if (repo / ".jflow").exists() else []
-        except OSError as e:
-            warn(repo, e)
-            continue
-        for run in runs:
+            return [r for r in [check(json.loads(text))] if r]
+        except (ValueError, UnicodeError) as e:
+            warn(where, e)
+            return []
+
+    def file_runs(repo):
+        nonlocal skipped
+        for run in sorted((repo / ".jflow").iterdir()) if (repo / ".jflow").exists() else []:
+            path = run / "run.jsonl"
             if not run.is_dir():
                 continue
-            path = run / "run.jsonl"
             if not path.exists():
                 skipped += 1
                 continue
@@ -1490,29 +1494,98 @@ def cmd_scores(a):
             except OSError as e:
                 warn(path, e)
                 continue
-            records = []
-            for n, line in enumerate(lines, 1):
-                if not line.strip():
-                    continue
+            yield repo.name, run.name, [r for n, line in enumerate(lines, 1) if line.strip()
+                                        for r in parse(line, f"{path}:{n}")]
+
+    def github_runs(nwo):
+        """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
+        pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
+        # A run reads only its current pull request, as jflow does: the open one, else the newest.
+        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open", pr["number"])):
+            m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
+            # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
+            fork = (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
+            if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
+                continue
+            if m:
+                current[int(m[1])] = pr["number"]
+        issue_of = {number: issue for issue, number in current.items()}
+        pull_numbers = {pr["number"] for pr in pulls}
+        comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
+        runs, trust = defaultdict(list), {}
+        for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
+            body = (c.get("body") or "").replace("\r\n", "\n")
+            if not body.startswith("<!-- jflow:record"):
+                continue
+            number = int(c["issue_url"].rsplit("/", 1)[1])
+            issue = issue_of.get(number, None if number in pull_numbers else number)
+            login = (c.get("user") or {}).get("login", "")
+            if issue is None or not login:
+                continue
+            if login not in trust:
                 try:
-                    r = json.loads(line)
-                    if not isinstance(r, dict):
-                        raise ValueError("expected a JSON object")
-                    if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done"):
+                    perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
+                    trust[login] = perm.get("permission") in ("admin", "maintain", "write")
+                except HqError as e:
+                    trust[login] = False
+                    if "HTTP 404" not in str(e):
+                        warn(f"{nwo} permission for {login}", e)
+            if not trust[login]:
+                continue
+            where = f"{nwo}#{number} comment {c['id']}"
+            mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
+            block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
+            runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
+        for issue in sorted(runs):
+            yield nwo.split("/")[1], f"#{issue}", runs[issue]
+
+    repos = a.repos
+    if not repos:
+        root = find_root(a.root).resolve()
+        path = root / ".hq" / "scores-repos.txt"
+        if path.exists():
+            try:
+                repos = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            except (OSError, UnicodeError) as e:
+                warn(path, e)
+        else:
+            def origin(path):
+                if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+                    return None
+                remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                                        capture_output=True, text=True).stdout.strip()
+                m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
+                return m[1].casefold() if m else None
+
+            repos = [str(root), *filter(None, [origin(root)])]
+            for project in load_projects(root)[0]:
+                for nwo in project.get("repos") if isinstance(project.get("repos"), list) else []:
+                    if not isinstance(nwo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", nwo):
+                        warn(f"projects/{project.get('name')}", f"repo {nwo!r} must be owner/name")
                         continue
-                    if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at")):
-                        raise ValueError("model, effort and at must be strings")
-                    if r["step"] == "done":
-                        s = r.get("summary", {})
-                        if not isinstance(s, dict) or any(s.get(k) is not None and
-                                (not isinstance(s[k], (int, float)) or
-                                 (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in fields):
-                            raise ValueError("summary must contain numeric metrics or null")
-                    if a.since:
-                        dt.date.fromisoformat(r.get("at", "")[:10])
-                    records.append(r)
-                except (ValueError, UnicodeError) as e:
-                    warn(f"{path}:{n}", e)
+                    # A sibling checkout counts only when its origin is this repo, not a same-named fork.
+                    sibling = root.parent / nwo.split("/")[1]
+                    repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
+    rows, finished, groups, skipped = [], [], defaultdict(list), 0
+    seen = set()
+    for name in repos:
+        slug = re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).expanduser().exists()
+        try:
+            if slug:
+                key = name.casefold()
+            else:
+                repo = Path(name).expanduser().resolve()
+                key = repo
+                if not repo.is_dir():
+                    raise OSError("repo is missing or is not a directory")
+            if key in seen:
+                continue
+            seen.add(key)
+            runs = list(github_runs(name) if slug else file_runs(repo))
+        except (OSError, HqError, KeyError, TypeError, ValueError) as e:
+            warn(name, e)
+            continue
+        for repo_name, run_name, records in runs:
             if not records:
                 continue
             start = next((r for r in records if r["step"] == "spec"), records[0])
@@ -1523,7 +1596,7 @@ def cmd_scores(a):
             checker = next((r for r in records if r["step"] == "check"), {})
             done = next((r for r in reversed(records) if r["step"] == "done"), None)
             s = done.get("summary", {}) if done else {}
-            rows.append([repo.name, run.name, "done" if done else "open",
+            rows.append([repo_name, run_name, "done" if done else "open",
                          " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(), *[s.get(k) for k in fields]])
             if done:
                 finished.append(s)
@@ -1807,7 +1880,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_scorecard)
 
     sp = sub.add_parser("scores", help="summarize jflow run records by run and seat")
-    sp.add_argument("repos", nargs="*", metavar="REPO", help="default: paths in .hq/scores-repos.txt")
+    sp.add_argument("repos", nargs="*", metavar="REPO", help="a path or owner/name; default: .hq/scores-repos.txt, else this repo and projects/ repos")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
 
