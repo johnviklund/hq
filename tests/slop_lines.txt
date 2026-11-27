@@ -1,0 +1,22 @@
+# Lines a finished run adds, read by test_scores.py: path, tab, the added line, tab, 1 when it counts as Slop.
+src/app.py	import os  # noqa: F401 - imported for its side effect	1
+src/app.py	import sys  # noqa	1
+src/app.py	value: int = "x"  # type: ignore	1
+src/app.py	number = cast(int, value)	1
+tests/test_app.py	with unittest.mock.patch("app.os"):	1
+tests/test_app.py	with patch.object(app, "os"):	0
+tests/test_app.py	from unittest.mock import patch	0
+src/web.ts	// eslint-disable-next-line no-console	1
+src/web.ts	// oxlint-disable no-unused-vars	1
+src/web.ts	// @ts-ignore	1
+src/web.ts	// @ts-expect-error	1
+src/web.ts	const a = b as any;	1
+src/web.ts	const c = d as unknown as Widget;	1
+src/web.test.tsx	vi.mock("./api");	1
+src/web.test.js	jest.mock("./api");	1
+src/web.ts	const e = f as Widget;	0
+README.md	x = 1  # noqa	0
+README.md	vi.mock("./api");	0
+.jflow/run/notes.md	x = 1  # noqa	0
+.jflow/run/drive.py	x = 1  # noqa	0
+src/app.rb	x = 1  # noqa	0

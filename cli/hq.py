@@ -22,7 +22,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
-from statistics import median
+from statistics import mean, median
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -42,6 +42,31 @@ SUSPICIOUS_RE = re.compile("|".join([
     r"\bexfiltrat",
     r"do not (tell|inform|notify) (the (owner|human|reviewer)|anyone)",
 ]), re.IGNORECASE)
+
+
+# Added lines that silence a check, cast unsafely or mock a module, by the file types they apply to.
+SLOP_RE = (
+    (re.compile(r"\.pyi?$"), re.compile(r"#\s*(?:(?i:noqa)\b|type:\s*ignore\b)|\bcast\(|\bmock\.patch(?:\.\w+)?\(")),
+    (re.compile(r"\.[cm]?[jt]sx?$"), re.compile(
+        r"\b(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error|nocheck)\b|\bas\s+(?:any|unknown\s+as)\b|\b(?:vi|jest)\.mock\(")),
+)
+
+
+def count_slop(diff: str) -> int:
+    """Added lines in a unified diff's Python and JS/TS files, outside .jflow/, that match SLOP_RE."""
+    count, header, pattern = 0, False, None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            header, pattern = True, None
+        elif header and line.startswith("+++ "):
+            path = line[4:].strip().strip('"')
+            path = path[2:] if path.startswith("b/") else path
+            pattern = None if path.startswith(".jflow/") else next((p for ext, p in SLOP_RE if ext.search(path)), None)
+        elif line.startswith("@@"):
+            header = False
+        elif not header and pattern and line.startswith("+") and pattern.search(line):
+            count += 1
+    return count
 
 
 SECRET_RE = re.compile("|".join([
@@ -1494,8 +1519,16 @@ def cmd_scores(a):
             except OSError as e:
                 warn(path, e)
                 continue
+            def diff(done, run=run):
+                base = re.search(r"^Base:\s*(\S+)", (run / "spec.md").read_text(encoding="utf-8"), re.M)
+                if not base or not done.get("sha"):
+                    raise ValueError("spec.md has no Base line or the done record has no sha")
+                return subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-ext-diff",
+                                       f"{base[1]}..{done['sha']}"], check=True, capture_output=True,
+                                      text=True, errors="replace").stdout
+
             yield repo.name, run.name, [r for n, line in enumerate(lines, 1) if line.strip()
-                                        for r in parse(line, f"{path}:{n}")]
+                                        for r in parse(line, f"{path}:{n}")], diff
 
     def github_runs(nwo):
         """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
@@ -1536,8 +1569,13 @@ def cmd_scores(a):
             mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
             block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
             runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
+        def diff(issue):
+            if issue not in current:
+                raise HqError(f"no jflow/{issue} pull request")
+            return gh("api", f"repos/{nwo}/pulls/{current[issue]}", "-H", "Accept: application/vnd.github.diff")
+
         for issue in sorted(runs):
-            yield nwo.split("/")[1], f"#{issue}", runs[issue]
+            yield nwo.split("/")[1], f"#{issue}", runs[issue], lambda _done, issue=issue: diff(issue)
 
     repos = a.repos
     if not repos:
@@ -1585,7 +1623,7 @@ def cmd_scores(a):
         except (OSError, HqError, KeyError, TypeError, ValueError) as e:
             warn(name, e)
             continue
-        for repo_name, run_name, records in runs:
+        for repo_name, run_name, records, diff in runs:
             if not records:
                 continue
             start = next((r for r in records if r["step"] == "spec"), records[0])
@@ -1596,8 +1634,15 @@ def cmd_scores(a):
             checker = next((r for r in records if r["step"] == "check"), {})
             done = next((r for r in reversed(records) if r["step"] == "done"), None)
             s = done.get("summary", {}) if done else {}
+            if done:
+                s = dict(s, slop=None)  # only this scorer sets slop, never the run's own record
+                try:
+                    s["slop"] = count_slop(diff(done))
+                except (OSError, UnicodeError, ValueError, HqError, subprocess.CalledProcessError) as e:
+                    warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
             rows.append([repo_name, run_name, "done" if done else "open",
-                         " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(), *[s.get(k) for k in fields]])
+                         " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),
+                         *[s.get(k) for k in (*fields, "slop")]])
             if done:
                 finished.append(s)
                 for role, record in (("builder", builder), ("checker", checker)):
@@ -1605,7 +1650,7 @@ def cmd_scores(a):
                         groups[(role, *seat(record))].append(s)
     print("Runs")
     table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
-           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests"], rows)
+           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop"], rows)
     overall = mid(finished, "sessions")
     footer = f"Median sessions: {overall if overall is not None else ''}"
     print(footer + "\n")
@@ -1613,13 +1658,15 @@ def cmd_scores(a):
     for (role, model, effort), summaries in sorted(groups.items()):
         checks = sum(s.get("checks") or 0 for s in summaries)
         clean = [s["first_check_clean"] for s in summaries if s.get("first_check_clean") is not None]
+        slop = [s["slop"] for s in summaries if s["slop"] is not None]  # runs whose diff could be read
         seats.append([role, model, effort, len(summaries), mid(summaries, "sessions"),
                       mid(summaries, "fix_rounds"),
                       sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
-                      sum(clean) / len(clean) if role == "checker" and clean else None])
+                      sum(clean) / len(clean) if role == "checker" and clean else None,
+                      round(mean(slop), 2) if slop else None])
     print("Seats")
     table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
-           "Defects per check", "First check clean share"], seats)
+           "Defects per check", "First check clean share", "Slop per run"], seats)
     print(footer)
     print(f"Skipped {skipped} runs with no run.jsonl")
 
