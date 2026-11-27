@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-28 — jflow seats: Gemini specs, Opus builds, Sol checks, in every repo
+- **By:** John
+- **What:** hq's `.jflow/config.json` and both `projects/*/project.yml` set the same seats: spec `gemini-4-neon` high; build `claude-opus-5-5` medium with fallback `gemini-4-neon` medium; check `gpt-6.1-sol` high with fallback `gpt-6-astra` high. `oma-space-launch` adds `gemini-4-neon` to its models. The check seat is meant to be `gpt-6.2-sol` but stays on 6.1-sol, because 6.2-sol high's replay (`benchmarks/results/2026-11-27-gpt-6.2-sol-high`) found 21 of 36 defects with 12 clean-run false alarms, and the gate needs 0. project.yml seats hold no vendor or fallback, and hq does not yet apply them to a repo's own config.
+- **Why:** one seat table across the instance; build and check stay on different vendors, so jflow never swaps check to `other_vendor`.
+- **See:** [2026-11-27 — A check seat changes only after a replay benchmark passes](#2026-11-27--a-check-seat-changes-only-after-a-replay-benchmark-passes).
+
 ## 2026-11-27 — Low-risk reversible changes may merge without a human when five guards hold
 - **By:** John
 - **What:** An instance may opt in to zero-human merge on low-risk, reversible changes such as docs, copy or additive changes behind a feature flag. Five guards must hold: green automated bug review, security review and CI with no unresolved findings; two classifiers agreeing the diff is low risk and needs no human, with sensitive paths such as auth, billing, CI workflows and release config always requiring a human; a trusted prompting author, with bot approvals never filling human slots; commit-bound approvals that reset on unverified pushes; and fast rollback through a merge queue, feature flags or one-step revert, tracked against revert and incident rates.
