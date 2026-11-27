@@ -1453,6 +1453,145 @@ def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) 
     return list(pin["skills"])
 
 
+# ---------------------------------------------------------------- connected repos
+
+TARGET_RE = re.compile(r"^(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)|([\w.-]+(?:/[\w.-]+)?)#(\d+))/?$")
+ORIGIN_RE = re.compile(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+STEERING_DOCS = ("AGENTS.md", "PRODUCT.md", "DESIGN.md", "DECISIONS.md")
+SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
+
+
+def connected_repos(root: Path) -> tuple[list[str], bool]:
+    """(connected owner/name repos, strict): hq.yml `repos` when set, else every project's repos.
+    Strict means an owner/name outside the list is refused; the projects fallback accepts it (#119)."""
+    if (root / "hq.yml").is_file():
+        errors = check_instance(root)  # an unreadable hq.yml must not open the projects/ fallback
+        if errors:
+            raise HqError("\n".join(errors))
+    cfg = load_instance(root)
+    if "repos" in cfg:
+        repos = cfg["repos"]
+        if not isinstance(repos, list) or any(not isinstance(r, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", r)
+                                              for r in repos):
+            raise HqError("hq.yml: repos must be a list of owner/name")
+        return repos, True
+    projects, errors = load_projects(root)
+    if errors:
+        raise HqError("\n".join(errors))
+    return [r for p in projects for r in p["repos"]], False
+
+
+def resolve_target(root: Path, target: str) -> tuple[str, int]:
+    """`owner/name#N`, `name#N` or an issue URL → (owner/name of a connected repo, N)."""
+    m = TARGET_RE.match(target.strip())
+    if not m:
+        raise HqError(f"can't parse target '{target}'; use owner/repo#N, repo#N or an issue URL")
+    name, number = m.group(1) or m.group(3), int(m.group(2) or m.group(4))
+    repos, strict = connected_repos(root)
+    if "/" in name:
+        hits = [r for r in repos if r.casefold() == name.casefold()]
+        if hits or not strict:
+            return (hits or [name])[0], number
+        raise HqError(f"repo '{name}' is not in hq.yml repos: {', '.join(repos) or 'none'}")
+    hits = [r for r in repos if r.split("/")[1].casefold() == name.casefold()]
+    if len(hits) > 1:
+        raise HqError(f"repo name '{name}' is ambiguous: {', '.join(hits)}; pass owner/repo#{number}")
+    if not hits:
+        raise HqError(f"unknown repo '{name}'; connected repos: {', '.join(repos) or 'none'}")
+    return hits[0], number
+
+
+def find_checkout(root: Path, repo: str) -> Path:
+    """The repo's local checkout: the instance's .hq/repos.yml map first, then a sibling of the
+    instance whose git origin is the repo. Never clones."""
+    root = root.resolve()
+    mapping = root / ".hq" / "repos.yml"
+    if mapping.is_file():
+        try:
+            data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
+        except (yaml.YAMLError, UnicodeError) as e:
+            raise HqError(f"{mapping}: cannot read: {str(e).splitlines()[0]}") from e
+        if not isinstance(data, dict):
+            raise HqError(f"{mapping}: must map owner/repo to a local path")
+        for key, value in data.items():
+            if str(key).casefold() == repo.casefold():
+                path = root / Path(str(value)).expanduser()
+                if not (path / ".git").exists():
+                    raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
+                return path.resolve()
+    for sibling in sorted(root.parent.iterdir()):
+        if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
+            continue
+        origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
+                                capture_output=True, text=True).stdout.strip()
+        m = ORIGIN_RE.search(origin)
+        if m and m.group(1).casefold() == repo.casefold():
+            return sibling
+    raise HqError(f"no local checkout of {repo} beside {root}. Clone it with\n"
+                  f"  git clone https://github.com/{repo}.git {root.parent / repo.split('/')[1]}\n"
+                  f"or map an existing checkout in {mapping}:\n  {repo}: /path/to/checkout")
+
+
+def worktree_home() -> Path:
+    """Where hq puts run worktrees: outside every repo, so no parent folder's AGENTS.md reaches the run."""
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state) / "hq" / "worktrees"
+
+
+def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
+    """(path, created) of the linked worktree on branch jflow/N. Reuses the one git already has; else
+    adds one from the local or origin jflow/N branch, or a new branch from the default branch.
+    Never switches or touches the main checkout."""
+    branch = f"jflow/{number}"
+    if create:
+        git("-C", str(checkout), "worktree", "prune")
+    entries = [dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+               for block in git("-C", str(checkout), "worktree", "list", "--porcelain").strip().split("\n\n")]
+    for i, entry in enumerate(entries):
+        if entry.get("branch") == f"refs/heads/{branch}":
+            if i == 0 and create:
+                raise HqError(f"{branch} is checked out in the main checkout {entry['worktree']}; "
+                              "switch that checkout to another branch so hq can run it in a worktree")
+            return Path(entry["worktree"]), False
+    dest = worktree_home() / repo / str(number)
+    if not create:
+        return dest, False
+    if dest.exists():
+        raise HqError(f"{dest} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
+    def has(ref):
+        return subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "--quiet", ref],
+                              capture_output=True).returncode == 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if has(f"refs/heads/{branch}") or has(f"refs/remotes/origin/{branch}"):
+        git("-C", str(checkout), "worktree", "add", "--quiet", str(dest), branch)
+    else:
+        start = next(r for r in ("refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "HEAD") if has(r))
+        git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start)
+    return dest, True
+
+
+def target_context(root: Path, target: str) -> dict:
+    repo, number = resolve_target(root, target)
+    checkout = find_checkout(root, repo)
+    worktree, _ = jflow_worktree(checkout, repo, number, create=False)
+    def docs(base):
+        return {name: str(base / name) if (base / name).is_file() else None for name in STEERING_DOCS}
+    return {"repo": repo, "issue": number, "issue_url": f"https://github.com/{repo}/issues/{number}",
+            "checkout": str(checkout), "jflow_repo": str(checkout), "branch": f"jflow/{number}",
+            "worktree": str(worktree), "instance": str(root.resolve()),
+            "docs": {"instance": docs(root.resolve()), "target": docs(checkout)}}
+
+
+def find_conductor(explicit: str | None) -> Path:
+    given = explicit or os.environ.get("HQ_CONDUCTOR")
+    candidates = [Path(given)] if given else [Path(d).expanduser() / "conductor" / "scripts" / "conductor.py"
+                                               for d in SKILL_DIRS]
+    for path in candidates:
+        if path.is_file():
+            return path.resolve()
+    raise HqError(f"conductor.py not found at {', '.join(map(str, candidates))}; pass --conductor or set HQ_CONDUCTOR")
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_projects(a):
@@ -1467,6 +1606,32 @@ def cmd_projects(a):
             return
     if a.repo is not None:
         raise HqError(f"unknown repo '{a.repo}'")
+
+
+def cmd_context(a):
+    ctx = target_context(find_root(a.root), a.target)
+    if a.json:
+        print(json.dumps(ctx, indent=2))
+        return
+    for key in ("repo", "issue_url", "checkout", "jflow_repo", "branch", "worktree"):
+        print(f"{key}: {ctx[key]}")
+    for side in ("instance", "target"):
+        for name, path in ctx["docs"][side].items():
+            print(f"{side} {name}: {path or '(none)'}")
+
+
+def cmd_conduct(a):
+    root = find_root(a.root)
+    repo, number = resolve_target(root, a.target)
+    conductor = find_conductor(a.conductor)
+    worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
+    print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
+    args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
+    for flag in ("config", "jflow", "answer"):
+        if getattr(a, flag) is not None:
+            args += [f"--{flag}", getattr(a, flag)]
+    sys.stdout.flush()
+    raise SystemExit(subprocess.run(args).returncode)
 
 
 def cmd_route(a):
@@ -2163,6 +2328,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("projects", help="list projects and their repos, or find a repo's project")
     sp.add_argument("--repo", help="owner/name to look up")
     sp.set_defaults(fn=cmd_projects)
+
+    sp = sub.add_parser("context", help="resolve a connected repo's issue: checkout, issue URL, jflow --repo and steering docs")
+    sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_context)
+
+    sp = sub.add_parser("conduct", help="run conductor for a connected repo's issue in its own jflow/N worktree")
+    sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
+    sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
+    sp.add_argument("--config", help="passed to conductor")
+    sp.add_argument("--jflow", help="passed to conductor")
+    sp.add_argument("--answer", help="passed to conductor: the human's answer at a stop")
+    sp.set_defaults(fn=cmd_conduct)
 
     sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, projects, the j-skills pin, the check-seat benchmark gate, or all")
     sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "projects", "skills", "benchmarks", "all"])
