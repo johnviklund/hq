@@ -84,7 +84,7 @@ def test_review_failed_item_fails(root, capsys):
     assert run(root, "review", "--rubric", "ui", "--round", "2", "--maker", "claude", "--reviewer", "openclaw",
                "--item", "FAIL: error state — no evidence", *UI_SCORES, "--fix", "add it") == 0
     out = capsys.readouterr().out
-    assert "verdict:FAIL" in out and "needs-john" in out
+    assert "verdict:FAIL" in out and "add `needs-human`" in out
 
 
 def test_review_fail_needs_fix(root, capsys):

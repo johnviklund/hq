@@ -2,7 +2,7 @@
 schema_version: 1
 name: hq
 kind: personal
-gate_label: needs-john
+gate_label: needs-human
 gate_column: Escalated
 jev: true
 hosted_agents: true

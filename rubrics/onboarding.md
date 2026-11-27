@@ -13,7 +13,7 @@ Covers the path from signup to the user's first real result ("first value").
 | Clarity | User can't tell what to do next | Next step is findable | Each screen has one obvious next step |
 | Failure recovery | Errors dead-end the user | Errors are shown | Errors explain the fix and keep entered data |
 | Activation tracked | No events | Signup tracked | Each step and first value tracked as analytics events |
-| Follow-up | None | Welcome email | Welcome plus a nudge for users who stall (drafts gated by `needs-john`) |
+| Follow-up | None | Welcome email | Welcome plus a nudge for users who stall (drafts gated by `needs-human`) |
 | Evidence | None | Some screenshots | Screenshot or recording of every step, plus the analytics events firing |
 
 **Pass:** every criterion ≥ 3, Evidence = 5, Activation tracked ≥ 4.

@@ -8,7 +8,7 @@ description: Building backend, data, payments and infrastructure for hq business
 Target: pass [rubrics/mvp.md](../../../rubrics/mvp.md) on round 1, with Security = 5.
 
 ## Defaults (change them in AGENTS.md per business, with a reason)
-- Prefer boring, managed services with free tiers. Every new paid service needs `needs-john`.
+- Prefer boring, managed services with free tiers. Every new paid service needs `needs-human`.
 - One repo, one deploy command, run by CI. No manual production steps.
 - Preview deploy per PR. Production deploys only from `main`.
 - Set the repo variable `REQUIRE_TESTS=true` in every business repo.
