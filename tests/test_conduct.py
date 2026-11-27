@@ -1,0 +1,173 @@
+"""hq context and hq conduct: drive a connected repo's issue from the instance repo (#117)."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import hq
+import pytest
+import yaml
+
+HQ = Path(hq.__file__)
+REPO = Path(__file__).resolve().parent.parent
+STUB = """import json, os, sys
+repo = sys.argv[sys.argv.index("--repo") + 1]
+open(os.path.join(repo, "stub-was-here"), "w").write("x")
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+sys.exit(int(os.environ.get("STUB_EXIT", "0")))
+"""
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    """A workspace folder holding an instance repo `inst` and whatever target repos a test adds."""
+    for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                       "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
+                       "STUB_LOG": str(tmp_path / "stub.jsonl")}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("HQ_ROOT", raising=False)
+    monkeypatch.delenv("HQ_CONDUCTOR", raising=False)
+    (tmp_path / "stub.py").write_text(STUB)
+    return tmp_path
+
+
+def instance(ws, repos=None, projects=None):
+    inst = ws / "work" / "inst"
+    inst.mkdir(parents=True)
+    cfg = {"schema_version": 1, "name": "inst", "kind": "personal", "gate_label": "needs-human",
+           "gate_column": "Escalated"}
+    if repos is not None:
+        cfg["repos"] = repos
+    (inst / "hq.yml").write_text(yaml.safe_dump(cfg))
+    (inst / "AGENTS.md").write_text("# inst\n")
+    for name, project_repos in (projects or {}).items():
+        (inst / "projects" / name).mkdir(parents=True)
+        (inst / "projects" / name / "project.yml").write_text(yaml.safe_dump({
+            "name": name, "repos": project_repos, "owners": ["o"], "models": ["m"], "lanes": ["jflow"], "seats": {},
+            "data": {"jev": True, "hosted_agents": True, "notes": "n"}}))
+    return inst
+
+
+def target_repo(path, repo):
+    path.mkdir(parents=True)
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", f"git@github.com:{repo}.git"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    (path / "AGENTS.md").write_text("# target\n")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-qm", "init"], check=True)
+    return path
+
+
+def run(*args, cwd):
+    return subprocess.run([sys.executable, str(HQ), *args], capture_output=True, text=True, cwd=cwd)
+
+
+def conduct(ws, inst, target, *extra):
+    return run("conduct", target, "--conductor", str(ws / "stub.py"), *extra, cwd=inst)
+
+
+def stub_calls(ws):
+    log = ws / "stub.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def branch(path):
+    return subprocess.run(["git", "-C", str(path), "branch", "--show-current"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_context_and_conduct_from_the_instance(ws):
+    inst = instance(ws, repos=["org/demo"])
+    demo = target_repo(ws / "work" / "demo", "org/demo")
+    result = run("context", "org/demo#42", "--json", cwd=inst)
+    assert result.returncode == 0, result.stderr
+    ctx = json.loads(result.stdout)
+    assert ctx["checkout"] == ctx["jflow_repo"] == str(demo)
+    assert ctx["issue_url"] == "https://github.com/org/demo/issues/42"
+    assert ctx["docs"]["instance"]["AGENTS.md"] == str(inst.resolve() / "AGENTS.md")
+    assert ctx["docs"]["target"]["AGENTS.md"] == str(demo / "AGENTS.md")
+    assert ctx["docs"]["target"]["PRODUCT.md"] is None
+
+    result = conduct(ws, inst, "org/demo#42")
+    assert result.returncode == 0, result.stderr
+    [call] = stub_calls(ws)
+    worktree = Path(call["argv"][call["argv"].index("--repo") + 1])
+    assert call["argv"][0] == ctx["issue_url"] and str(worktree) == ctx["worktree"]
+    assert call["cwd"] == str(inst) and branch(worktree) == "jflow/42" and (worktree / "stub-was-here").exists()
+    agents = (REPO / "AGENTS.md").read_text()
+    assert "hq context" in agents and "hq conduct" in agents
+
+
+@pytest.mark.parametrize("repos, projects, target, want", [
+    (["org/demo"], None, "demo#7", "org/demo"),
+    (None, {"p": ["org/demo"]}, "demo#7", "org/demo"),
+    (None, {"p": ["org/demo"]}, "org/other#8", "org/other"),
+    (None, {"p": ["org/demo"]}, "missing#9", None),
+    (["org/demo"], {"p": ["org/other"]}, "other#9", None),
+    (["team-a/app", "team-b/app"], None, "app#5", None),
+])
+def test_resolve_target(tmp_path, repos, projects, target, want):
+    inst = instance(tmp_path, repos=repos, projects=projects)
+    if want:
+        assert hq.resolve_target(inst, target) == (want, int(target.split("#")[1]))
+    else:
+        with pytest.raises(hq.HqError) as e:
+            hq.resolve_target(inst, target)
+        name = target.split("#")[0]
+        assert f"'{name}'" in str(e.value)
+        if name == "app":
+            assert "team-a/app" in str(e.value) and "team-b/app" in str(e.value)
+
+
+def test_checkout_lookup(ws):
+    inst = instance(ws, repos=["org/demo", "org/side", "org/gone"])
+    sibling = target_repo(ws / "work" / "demo", "org/demo")
+    mapped = target_repo(ws / "elsewhere" / "demo", "org/demo")
+    side = target_repo(ws / "work" / "side", "org/side")
+    (inst / ".hq").mkdir()
+    (inst / ".hq" / "repos.yml").write_text(f"org/demo: {mapped}\n")
+    assert hq.find_checkout(inst, "org/demo") == mapped
+    assert hq.find_checkout(inst, "org/side") == side
+    assert sibling.exists()
+    before = sorted(p.name for p in (ws / "work").iterdir())
+    result = run("context", "gone#1", cwd=inst)
+    assert result.returncode == 1
+    assert "git clone https://github.com/org/gone.git" in result.stderr and "repos.yml" in result.stderr
+    assert sorted(p.name for p in (ws / "work").iterdir()) == before
+
+
+def test_conduct_leaves_the_main_checkout_alone(ws):
+    inst = instance(ws, repos=["org/demo"])
+    demo = target_repo(ws / "work" / "demo", "org/demo")
+    subprocess.run(["git", "-C", str(demo), "switch", "-qc", "feature"], check=True)
+    (demo / "AGENTS.md").write_text("# edited\n")
+    (demo / "untracked.txt").write_text("mine")
+    result = conduct(ws, inst, "org/demo#9")
+    assert result.returncode == 0, result.stderr
+    assert branch(demo) == "feature" and (demo / "AGENTS.md").read_text() == "# edited\n"
+    assert (demo / "untracked.txt").read_text() == "mine" and not (demo / "stub-was-here").exists()
+    [call] = stub_calls(ws)
+    worktree = Path(call["argv"][call["argv"].index("--repo") + 1])
+    assert worktree != demo and branch(worktree) == "jflow/9"
+
+
+def test_conduct_reuses_the_worktree_and_forwards(ws, monkeypatch):
+    inst = instance(ws, repos=["org/demo"])
+    demo = target_repo(ws / "work" / "demo", "org/demo")
+    monkeypatch.setenv("STUB_EXIT", "2")
+    assert conduct(ws, inst, "org/demo#12").returncode == 2
+    monkeypatch.setenv("STUB_EXIT", "0")
+    assert conduct(ws, inst, "org/demo#12", "--answer", "yes").returncode == 0
+    first, second = stub_calls(ws)
+    assert first["argv"][first["argv"].index("--repo") + 1] == second["argv"][second["argv"].index("--repo") + 1]
+    assert "--answer" not in first["argv"] and second["argv"][-2:] == ["--answer", "yes"]
+    worktrees = subprocess.run(["git", "-C", str(demo), "worktree", "list"], capture_output=True, text=True).stdout
+    assert len(worktrees.splitlines()) == 2
+
+
+def test_ambiguous_name_creates_no_worktree(ws):
+    inst = instance(ws, repos=["team-a/app", "team-b/app"])
+    for result in (run("context", "app#5", cwd=inst), conduct(ws, inst, "app#5")):
+        assert result.returncode == 1 and "team-a/app" in result.stderr and "team-b/app" in result.stderr
+    assert not (ws / "state").exists() and not stub_calls(ws)
