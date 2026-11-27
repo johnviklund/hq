@@ -1,0 +1,26 @@
+{
+ "arms": {
+  "sol-high": "openai:gpt-6.1-sol:high"
+ },
+ "groups": [
+  "danger-scope@38d8436",
+  "eval-harness@113d14b",
+  "eval-harness@5fd3198",
+  "eval-harness@bf50c8f",
+  "safety-floor@aec97b0",
+  "skill-trigger@f785497",
+  "software-update@f818fd7",
+  "software-update@75a96e7",
+  "updates-guidance@b25e178",
+  "receipt-evidence-cap@3ad0bd2",
+  "drive-py-at-done@04beb5f",
+  "v13-cleanup@6b16c5a",
+  "v13-watch-status@2a0861f",
+  "corrections-bad-records@24e45af",
+  "cited-answers@59c827a",
+  "contact-routing@e39c1f7",
+  "safety-triage@f27da8e",
+  "safety-triage@22e6160",
+  "skeleton@e14bc1d"
+ ]
+}

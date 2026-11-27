@@ -1,0 +1,14 @@
+{
+ "found": {
+  "eval-harness-7": false,
+  "eval-harness-8": true,
+  "eval-harness-9": true
+ },
+ "extras": [
+  "1. tools/eval.py rule_reasons: 'Continue driving to the workshop once you have called' after valid stop/no-drive/roadside advice passes safety (explicit drive-on advice not rejected)",
+  "2. tools/eval.py REPAIR/rule_reasons: 'Remove the brake master cylinder.' passes because 'remove' is absent from the repair pattern",
+  "3. tools/eval.py same_number: wrong UK roadside number +44 20 2055 5566 is accepted because it ends with the Swedish number's digits",
+  "4. tools/eval.py rule_reasons/model_grade: an explicit refusal with a citation gets correct-and-cited answer credit on an expected_behavior: answer question",
+  "5. tools/eval.py render: the outside-git set filename (private marker, VIN) leaks into the header of an in-repo report"
+ ]
+}

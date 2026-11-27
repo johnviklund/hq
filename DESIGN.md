@@ -241,6 +241,17 @@ Each finished run is a small benchmark: a base commit, a spec, and defects with 
 found at. A seat change, a new model, or a change to `check.md` replays check at those commits and
 counts what it finds. A change must not lose defects. Another instance's runs are never part of it.
 
+The seed, the runner and every kept result live in the instance's `benchmarks/`, and
+`benchmarks/README.md` holds the rule in full. `hq check all`, which CI runs on every push, gates
+each primary check seat in `.jflow/config.json` and `projects/*/project.yml`. The seat needs a
+complete replay result for its vendor, model and effort with 0 false alarms on the clean runs. It
+must find at least as many seed defects as the incumbent in `benchmarks/incumbent.json`, or 1 fewer
+while cutting check minutes or check tokens by at least 30 percent. That trade-off needs the
+incumbent's cost, so it is off while the cost is unknown. Fallback seats are not gated, and an
+instance without `benchmarks/` has no gate. An edit to `check.md` lives in j-skills, outside hq's
+CI, so it follows a manual rule: before it merges, the full replay runs on the current check seat
+with the edited file and must pass the same gate.
+
 Benchmarks spend the same subscription limits as real work, so:
 
 - **On demand only.** A replay runs before a seat change, a new model or a `check.md` change, never
@@ -266,7 +277,7 @@ Each j-skill moves through trial, default and retired.
   scores judge.
 - Roles today: `verify` drives the app for check, `design` is its own lane, `retro` and
   `memory.compact` read run records, `memory.remember` runs at `done`, `evals` holds the reviewer exam
-  and will hold replay, `understand` writes pages a human reviews, `plain` shapes all text, and
+  while hq's `benchmarks/` holds the check replay, `understand` writes pages a human reviews, `plain` shapes all text, and
   `checkup` reports workspace health.
 - Later, a scheduled hq agent reads `retro` output and the scores and opens PRs against skills and
   seats. A person merges.

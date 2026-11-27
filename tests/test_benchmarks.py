@@ -1,0 +1,232 @@
+"""The check-seat benchmark: the gate in `hq check`, the seed validator and the replay runner."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import hq
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+BENCH = REPO / "benchmarks"
+GROUPS = hq.bench_groups(REPO)
+
+
+def run(*args, **kw):
+    return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, **kw)
+
+
+def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: int = 19, minutes: float | None = None,
+                 receipts: int = 19, hit=True, bare: bool = False):
+    """A replay result folder with one arm `a` that finds the first `found` seed defects, each marked `hit`."""
+    (folder / "a").mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"arms": {"a": spec}, "groups": list(GROUPS)}))
+    left = found
+    for n, (group, lines) in enumerate(list(GROUPS.items())[:graded]):
+        known = [line["id"] for line in lines if line["kind"] != "clean"]
+        hits = {k: hit if i < left else False for i, k in enumerate(known)}
+        left -= min(left, len(known))
+        if n < receipts:
+            (folder / "a" / f"{group}.md").write_text("# check @ fixture\n")
+        extras = [] if known else ["a false alarm"] * alarms
+        alarms -= len(extras)
+        (folder / "a" / f"{group}.json").write_text(json.dumps({"found": hits} if bare else {"found": hits, "extras": extras}))
+        if minutes is not None:
+            spent = {"role": "check", "input_tokens": 100, "output_tokens": 10, "seconds": minutes * 60 / 19}
+            (folder / "a" / f"{group}.usage.jsonl").write_text(json.dumps(spent) + "\n")
+    return folder
+
+
+@pytest.fixture
+def root(tmp_path):
+    """A copy of this instance: its projects, benchmarks and jflow config."""
+    for directory in ("projects", "rubrics", "skills", "learnings", "overlays", "benchmarks", ".jflow"):
+        shutil.copytree(REPO / directory, tmp_path / directory)
+    for filename in ("hq.yml", "routing.yml", "TEAM.md", "DECISIONS.md"):
+        shutil.copy(REPO / filename, tmp_path / filename)
+    return tmp_path
+
+
+def set_check_seat(root, seat):
+    path = root / ".jflow" / "config.json"
+    config = json.loads(path.read_text())
+    config["seats"]["check"] = seat
+    path.write_text(json.dumps(config))
+
+
+def test_the_incumbent_is_the_2026_11_08_sol_high_result():  # goal 2
+    score = hq.bench_incumbent(REPO, GROUPS)
+    assert (score["graded"], score["found"], score["defects"], score["alarms"]) == (19, 17, 36, 0)
+    assert score["minutes"] is None and score["tokens"] is None
+
+
+@pytest.mark.parametrize("found, alarms, graded, minutes, baseline_minutes, reason", [
+    (16, 0, 19, 75, 100, "without cutting"),
+    (18, 1, 19, None, None, "1 false alarms"),
+    (18, 0, 18, None, None, "18/19 groups graded"),
+    (17, 0, 19, None, None, None),
+    (16, 0, 19, 65, 100, None),
+    (16, 0, 19, 65, None, "check cost is unknown"),
+    (15, 0, 19, 10, 100, "at most 1 fewer"),
+])
+def test_gate_verdicts(tmp_path, found, alarms, graded, minutes, baseline_minutes, reason):  # row 4
+    baseline = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", 17, minutes=baseline_minutes)
+    new = write_result(tmp_path / "new", "openai:gpt-9-fake:high", found, alarms, graded, minutes)
+    result = run(hq.__file__, "--root", REPO, "benchmark", new, "--baseline", baseline)
+    assert result.returncode == (1 if reason else 0), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
+
+
+@pytest.mark.parametrize("new, baseline, reason", [
+    (dict(found=17, receipts=18), {}, "18/19 groups graded"),  # check-1 defect 4: a grade without its receipt
+    (dict(found=0), dict(graded=0), "sets no bar"),  # defect 5: an incumbent with no grades
+    (dict(found=36, hit="false"), {}, "found 0/36"),  # defect 7: the string "false" is not a find
+    (dict(found=16, minutes=28 * 19 / 60), dict(minutes=40 * 19 / 60), None),  # defect 8: exactly 30 percent
+    (dict(found=17, bare=True), {}, "0/19 groups graded"),  # check-2 defect 3: a grade without extras
+])
+def test_check_1_gate_defects(tmp_path, new, baseline, reason):
+    old = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", **{"found": 17, **baseline})
+    result = run(hq.__file__, "--root", REPO, "benchmark", write_result(tmp_path / "new", "openai:gpt-9-fake:high", **new),
+                 "--baseline", old)
+    assert result.returncode == (1 if reason else 0), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
+
+
+@pytest.mark.parametrize("cut", [lambda lines: [], lambda lines: lines[1:]])
+def test_a_changed_seed_fails_the_gate(root, cut):  # check-1 defect 6, check-2 defect 2: one line less is a change too
+    seed = root / "benchmarks" / "seed.jsonl"
+    seed.write_text("".join(line + "\n" for line in cut(seed.read_text().splitlines())))
+    result = run(hq.__file__, "--root", root, "check", "benchmarks")
+    assert result.returncode == 1
+    assert "seed.jsonl changed since the incumbent was measured" in result.stdout
+
+
+def test_a_trade_off_needs_a_30_percent_cut():
+    incumbent = {"graded": 19, "groups": 19, "found": 17, "defects": 36, "alarms": 0, "minutes": 100.0, "tokens": None}
+    near = dict(incumbent, found=16, minutes=71.0)
+    assert "without cutting" in hq.bench_verdict(near, incumbent)
+    assert hq.bench_verdict(dict(near, minutes=70.0), incumbent) is None
+
+
+def test_an_unbenchmarked_check_seat_fails_check_all(root):  # row 1
+    set_check_seat(root, {"model": "gpt-9-fake", "vendor": "openai", "effort": "high", "fallback": None})
+    result = run(hq.__file__, "--root", root, "check", "all")
+    assert result.returncode == 1
+    assert ".jflow/config.json: check seat openai:gpt-9-fake:high has no benchmark result" in result.stdout
+
+
+def test_project_seats_are_gated_and_fallbacks_are_not(root):  # row 5
+    lower = {"model": "gpt-6-astra", "vendor": "openai", "effort": "high", "fallback": None}
+    set_check_seat(root, {"model": "gpt-6.1-sol", "vendor": "openai", "effort": "high", "fallback": lower})
+    result = run(hq.__file__, "--root", root, "check", "all")
+    assert result.returncode == 0, result.stdout + result.stderr
+    path = root / "projects" / "my-volvo-cars" / "project.yml"
+    project = yaml.safe_load(path.read_text())
+    project["seats"] = {"check": {"model": "claude-sonnet-5-5", "effort": "high", "reason": "cheaper"}}
+    path.write_text(yaml.safe_dump(project))
+    result = run(hq.__file__, "--root", root, "check", "all")
+    assert result.returncode == 1
+    assert "projects/my-volvo-cars/project.yml: check seat claude-sonnet-5-5:high has no benchmark result" in result.stdout
+
+
+def test_a_failing_result_names_the_gate_reason(root):
+    write_result(root / "benchmarks" / "results" / "2026-12-01-astra", "openai:gpt-6-astra:high", 14)
+    set_check_seat(root, {"model": "gpt-6-astra", "vendor": "openai", "effort": "high", "fallback": None})
+    result = run(hq.__file__, "--root", root, "check", "benchmarks")
+    assert result.returncode == 1
+    assert "check seat openai:gpt-6-astra:high fails the benchmark gate: found 14/36" in result.stdout
+
+
+def test_the_seed_validator_rejects_a_work_repo_line(tmp_path):  # row 2, the part that needs no clones
+    lines = (BENCH / "seed.jsonl").read_text().splitlines()
+    work = dict(json.loads(lines[0]), id="work-1", repo="example/synthetic-work")  # check-1 defect 2: any unlisted repo
+    seed = tmp_path / "seed.jsonl"
+    seed.write_text("\n".join([*lines, json.dumps(work)]) + "\n")
+    result = run(BENCH / "check_seed.py", "--seed", seed, "--work", tmp_path)
+    assert result.returncode == 1
+    assert "work-1: repo 'example/synthetic-work' is not one of the seed's personal repos" in result.stdout
+
+
+# One stub for both CLIs: codex reports usage per turn, claude once per result, as the real CLIs do.
+# One stub for both CLIs: codex reports usage per turn, claude once per result, as the real CLIs do.
+# The judge marks every known defect with the string "false", which must not count as found.
+STUB = r'''#!/usr/bin/env python3
+import json, os, re, sys
+cli, prompt = os.path.basename(sys.argv[0]), sys.argv[-1]
+if "You grade one checker receipt" in prompt:
+    usage = {"input_tokens": 3, "cache_creation_input_tokens": 40, "cache_read_input_tokens": 500, "output_tokens": 60}
+    found = {i: "false" for i in re.findall(r"^(\S+-\d+): ", prompt, re.M)}
+    print(json.dumps({"type": "result", "result": json.dumps({"found": found, "extras": []}), "usage": usage}))
+    sys.exit(0)
+with open(os.environ["STUB_COUNT"], "a") as f:
+    f.write(cli + "\n")
+for n in (1000, 2000):
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": n, "output_tokens": n // 10}}))
+open(".replay/receipt.md", "w").write("# check @ stub\n\nNo defects. " + os.getcwd() + "\n")
+'''
+
+
+def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-in repo and seed
+    repo = tmp_path / "work" / "demo"
+    repo.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    shas = []
+    for message in ("one", "two", "three"):
+        subprocess.run([*git, message], check=True)
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+    runs = ["pick0", "pick1", "skip2"]
+    seed = tmp_path / "seed.jsonl"
+    seed.write_text("".join(json.dumps({"id": f"{r}-1", "repo": "me/demo", "run": r, "source": "jflow",
+                                        "base": sha, "found_at": sha, "kind": "static", "where": "x", "defect": "y"}) + "\n"
+                            for r, sha in zip(runs, shas)))
+    check_md = tmp_path / "check.md"
+    check_md.write_text("Check instructions.\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for cli in ("codex", "claude"):
+        (bin_dir / cli).write_text(STUB)
+        (bin_dir / cli).chmod(0o755)
+    count = tmp_path / "count"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_COUNT": str(count)}
+    out = tmp_path / "out"
+    args = [BENCH / "replay.py", "--seed", seed, "--work", tmp_path / "work", "--scratch", tmp_path, "--check-md", check_md,
+            "--arm", "o=openai:gpt-6.2-sol:high", "--out", out, "--jobs", "1"]
+    assert run(*args, "--only", "pick", env=env).returncode == 0
+    kept, deleted = (out / "o" / f"{r}@{sha[:7]}.md" for r, sha in zip(runs[:2], shas))
+    before = kept.read_text()
+    deleted.unlink()
+    result = run(*args, env=env)  # check-1 defect 3: resuming without --only keeps the run's own groups
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert count.read_text().split() == ["codex"] * 3
+    assert kept.read_text() == before and deleted.exists()
+    row = next(line for line in (out / "summary.md").read_text().splitlines() if line.startswith("| o "))
+    cells = [c.strip() for c in row.split("|")[1:-1]]
+    # Three check sessions of 3000 in and 300 out, and three judges of 543 in and 60 out: the new receipt is graded again.
+    assert cells[1] == "2/2"
+    assert cells[4] == "0/2"  # check-1 defect 7
+    assert cells[7:9] == [str(3 * 3000), str(3 * 300)]
+    assert cells[10:12] == [str(3 * 543), str(3 * 60)]
+    assert all(c not in ("", "unknown") for c in (cells[9], cells[12]))
+    check_md.write_text("Edited check instructions.\n")  # check-1 defect 9
+    result = run(*args, env=env)
+    assert result.returncode == 1 and "another or an unrecorded check.md" in result.stderr
+    meta = json.loads((out / "run.json").read_text())
+    del meta["check_md"]  # check-2 defect 4: a folder from before check.md was recorded
+    (out / "run.json").write_text(json.dumps(meta))
+    check_md.write_text("Check instructions.\n")
+    result = run(*args, env=env)
+    assert result.returncode == 1 and "unrecorded check.md" in result.stderr
+    assert count.read_text().split() == ["codex"] * 3
+
+
+def test_quick_runs_four_fixed_groups():  # row 3, --quick
+    result = run(BENCH / "replay.py", "--quick", "--arm", "o=openai:gpt-6.2-sol:high", "--dry-run")
+    groups = [line for line in result.stdout.splitlines() if line.startswith("Group ")]
+    assert groups == ["Group corrections-bad-records@24e45af: jflow, 1 clean", "Group danger-scope@38d8436: jflow, 1 live",
+                      "Group safety-triage@22e6160: workflow-review, 1 static", "Group drive-py-at-done@04beb5f: jflow, 1 static"]

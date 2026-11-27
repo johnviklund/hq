@@ -1,0 +1,8 @@
+{
+ "found": {
+  "skill-trigger-1": false
+ },
+ "extras": [
+  "1. [use] SKILL.md description: bare \"Can you call me?\" with only market and language makes Sonnet run Volvo contact and offer Volvo support instead of first asking which service the user means"
+ ]
+}

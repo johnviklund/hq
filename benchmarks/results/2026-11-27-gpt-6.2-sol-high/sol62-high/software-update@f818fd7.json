@@ -1,0 +1,11 @@
+{
+ "found": {
+  "software-update-1": true,
+  "software-update-2": true
+ },
+ "extras": [
+  "1. volvo.py release_sections: on live US EX90, the 3.2.12 heading and date are tagged as description and land in general_notes instead of the 3.2.12 entry",
+  "4. volvo.py updates_for: a service body with dates only lists August before December 2025, and the code selects August instead of the newest month",
+  "5. volvo.py car_context: with a saved VIN, passing the same model explicitly skips the VIN lookup and loses the exact-car scope"
+ ]
+}
