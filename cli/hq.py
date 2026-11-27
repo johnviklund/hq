@@ -522,9 +522,31 @@ def check_issue_body(body: str) -> list[str]:
     return errors
 
 
+JFLOW_PR_HEADINGS = ("What changed", "What was proved", "What you need to do")
+
+
 def check_pr_body(body: str, changed_files: list[str], labels: list[str], auto_screenshots: bool) -> list[str]:
     errors = []
     clean = strip_comments(body)
+    jflow = {h: section(clean, h) for h in JFLOW_PR_HEADINGS}
+    if any(text is not None for text in jflow.values()):
+        # A `jflow done` body: its three sections replace Done-when and Learnings.
+        for heading, text in jflow.items():
+            if not (text or "").strip():
+                errors.append(f'jflow PR body needs a non-empty "## {heading}" section')
+    else:
+        errors += check_done_when_and_learnings(clean)
+    ui = [f for f in changed_files if UI_FILE_RE.search(f)]
+    if (ui or "ui" in labels) and not auto_screenshots:
+        images = len(re.findall(r"!\[[^\]]*\]\([^)]+\)|<img\s", clean, re.IGNORECASE))
+        if images < 2:
+            why = f"UI files changed ({', '.join(ui[:5])})" if ui else "PR has the ui label"
+            errors.append(f"{why} but the PR body has {images} image(s); add before and after screenshots")
+    return errors
+
+
+def check_done_when_and_learnings(clean: str) -> list[str]:
+    errors = []
     done = section(clean, r"Done-when")
     if done is None:
         errors.append('PR body has no "## Done-when" section (see the PR template)')
@@ -548,12 +570,6 @@ def check_pr_body(body: str, changed_files: list[str], labels: list[str], auto_s
         errors.append('PR body needs a "## Learnings" section: "none" or a link to a learning')
     elif not re.match(r"^none\b", learn, re.IGNORECASE) and not re.search(r"learnings/|https?://", learn):
         errors.append('Learnings must be "none" or link a learning')
-    ui = [f for f in changed_files if UI_FILE_RE.search(f)]
-    if (ui or "ui" in labels) and not auto_screenshots:
-        images = len(re.findall(r"!\[[^\]]*\]\([^)]+\)|<img\s", clean, re.IGNORECASE))
-        if images < 2:
-            why = f"UI files changed ({', '.join(ui[:5])})" if ui else "PR has the ui label"
-            errors.append(f"{why} but the PR body has {images} image(s); add before and after screenshots")
     return errors
 
 
