@@ -22,9 +22,9 @@ def run(*args, cwd=None):
     return subprocess.run([sys.executable, str(HQ), *args], capture_output=True, text=True, cwd=cwd, env=env)
 
 
-def init(tmp_path, kind):
-    dest = tmp_path / kind
-    result = run("init", str(dest), "--kind", kind)
+def init(tmp_path, name="inst"):
+    dest = tmp_path / name
+    result = run("init", str(dest))
     assert result.returncode == 0, result.stderr
     return dest
 
@@ -35,19 +35,19 @@ def test_version_matches_pyproject():
     assert result.returncode == 0 and result.stdout.strip() == f"hq {want}"
 
 
-@pytest.mark.parametrize("kind, cfg, agents, rubrics", [
-    ("work", {"kind": "work", "jev": False, "hosted_agents": False}, {"copilot-anthropic", "copilot-openai", "copilot-google"}, False),
-    ("personal", {"kind": "personal", "jev": True, "hosted_agents": True}, {"claude", "codex", "antigravity"}, True),
-])
-def test_init_kinds(tmp_path, kind, cfg, agents, rubrics):
-    dest = init(tmp_path, kind)
+def test_repo_hq_yml_sets_each_behaviour_by_name():
+    cfg = yaml.safe_load((REPO / "hq.yml").read_text())
+    assert "kind" not in cfg and all(type(cfg[k]) is bool for k in ("jev", "hosted_agents", "env_paths"))
+
+
+def test_init(tmp_path):
+    dest = init(tmp_path)
     hq_yml = yaml.safe_load((dest / "hq.yml").read_text())
-    assert hq_yml == {"schema_version": 1, "name": kind, "gate_label": "needs-human",
-                      "gate_column": "Escalated", **cfg}
-    assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == agents
-    for part in ("projects", "learnings", "DECISIONS.md", "AGENTS.md", ".gitignore"):
+    assert hq_yml == {"schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
+                      "jev": False, "hosted_agents": False, "env_paths": False}
+    assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == {"claude", "codex", "antigravity"}
+    for part in ("projects", "learnings", "DECISIONS.md", "AGENTS.md", ".gitignore", "rubrics/code.md"):
         assert (dest / part).exists(), part
-    assert (dest / "rubrics").is_dir() == rubrics
     assert not (dest / "WORKFLOW.md").exists() and not (dest / "TEAM.md").exists()
     files = [f for f in dest.rglob("*") if f.is_file()]
     assert not [f for f in files if f.suffix == ".py"]
@@ -56,9 +56,14 @@ def test_init_kinds(tmp_path, kind, cfg, agents, rubrics):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_init_rejects_kind(tmp_path):
+    result = run("init", str(tmp_path / "old"), "--kind", "work")
+    assert result.returncode != 0 and "--kind" in result.stderr and not (tmp_path / "old").exists()
+
+
 def test_init_refuses_non_empty_dir(tmp_path):
     (tmp_path / "keep.txt").write_text("mine")
-    result = run("init", str(tmp_path), "--kind", "work")
+    result = run("init", str(tmp_path))
     assert result.returncode == 1 and "not empty" in result.stderr
     assert [p.name for p in tmp_path.iterdir()] == ["keep.txt"] and (tmp_path / "keep.txt").read_text() == "mine"
 
@@ -70,14 +75,14 @@ def test_no_instance_fails_cleanly(tmp_path, args):
 
 
 @pytest.mark.parametrize("where, flags, label, column", [
-    ("work", [], "needs-human", "Escalated"),
+    ("inst", [], "needs-human", "Escalated"),
     ("repo", [], "needs-human", "Escalated"),
     ("none", ["--gate-label", "gate-x", "--gate-column", "Column X"], "gate-x", "Column X"),
 ])
 def test_gate_settings(tmp_path, where, flags, label, column):
-    cwd = {"work": None, "repo": REPO, "none": tmp_path}[where]
-    if where == "work":
-        cwd = init(tmp_path, "work")
+    cwd = {"inst": None, "repo": REPO, "none": tmp_path}[where]
+    if where == "inst":
+        cwd = init(tmp_path)
     board = run("board", "--labels", f"status:review,{label}", *flags, cwd=cwd)
     assert json.loads(board.stdout)["Status"] == column, board.stderr
     gate = subprocess.run([sys.executable, str(HQ), "gate", "--event", "comment", "--actor", "me", "--owner", "me",
@@ -86,13 +91,20 @@ def test_gate_settings(tmp_path, where, flags, label, column):
     assert json.loads(gate.stdout)["remove"] == [label], gate.stderr
 
 
-def test_check_all_validates_hq_yml(tmp_path):
-    dest = init(tmp_path, "work")
-    good = (dest / "hq.yml").read_text()
-    (dest / "hq.yml").write_text(good.replace("kind: work", "kind: team"))
+@pytest.mark.parametrize("extra, messages", [
+    ("kind: work\n", ["hq.yml: kind is no longer used; remove it and set jev, hosted_agents, brain and env_paths"]),
+    ('env_paths: "yes"\nbrain: ""\n', ["hq.yml: env_paths must be true or false", "hq.yml: brain must be non-empty text"]),
+])
+def test_check_all_rejects_bad_hq_yml(tmp_path, extra, messages):
+    dest = init(tmp_path)
+    cfg = (dest / "hq.yml").read_text().replace("env_paths: false\n", "")
+    (dest / "hq.yml").write_text(cfg + extra)
     result = run("--root", str(dest), "check", "all")
-    assert result.returncode == 1 and "hq.yml: kind must be one of work, personal" in result.stdout
-    (dest / "hq.yml").write_text(good)
+    assert result.returncode == 1 and all(m in result.stdout for m in messages), result.stdout
+
+
+def test_check_all_validates_hq_yml(tmp_path):
+    dest = init(tmp_path)
     (dest / "projects" / "demo").mkdir()
     (dest / "projects" / "demo" / "project.yml").write_text(yaml.safe_dump(dict(
         name="demo", repos=["my-org/demo"], owners=["me"], models=["m"],
@@ -116,7 +128,7 @@ def test_packaged_files_are_clean():
     (lambda d: (d / "routing.yml").write_text("{}"), "routing.yml: must be a map"),
 ])
 def test_check_all_reports_broken_instance(tmp_path, change, message):
-    dest = init(tmp_path, "work")
+    dest = init(tmp_path)
     change(dest)
     result = run("--root", str(dest), "check", "all")
     assert result.returncode == 1 and message in result.stdout and "Traceback" not in result.stderr
@@ -124,13 +136,13 @@ def test_check_all_reports_broken_instance(tmp_path, change, message):
 
 @pytest.mark.parametrize("dirname, flags", [("x", ["--name", " "]), (" ", [])])
 def test_init_rejects_blank_name(tmp_path, dirname, flags):
-    result = run("init", dirname, "--kind", "work", *flags, cwd=tmp_path)
+    result = run("init", dirname, *flags, cwd=tmp_path)
     assert result.returncode == 1 and "blank" in result.stderr and not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("jev_line", ["jev: false\n", ""])
-def test_work_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
-    dest = init(tmp_path, "work")
+def test_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
+    dest = init(tmp_path)
     (dest / "hq.yml").write_text((dest / "hq.yml").read_text().replace("jev: false\n", jev_line))
     monkeypatch.setenv("TYPESAFE_API_KEY", "fixture")
     monkeypatch.setattr(hq, "urlopen", lambda *a, **k: pytest.fail("work data sent to Jev"))
@@ -138,17 +150,26 @@ def test_work_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
     assert hq.main(["--root", str(dest), "route", "--suggest", "--title", "t"]) == 1
 
 
-@pytest.mark.parametrize("kind_line", ["kind: work", "kind: works"])
-def test_work_instance_needs_its_own_brain(tmp_path, monkeypatch, kind_line):
-    (tmp_path / "hq-brain" / "raw").mkdir(parents=True)
+@pytest.mark.parametrize("settings, brain, code", [
+    ("env_paths: false\nbrain: ../inst-brain\n", "inst-brain", []),
+    ("env_paths: false\n", None, []),
+    ("", None, []),
+    ("env_paths: true\n", "hq-brain", ["code"]),
+])
+def test_brain_lookup_follows_hq_yml(tmp_path, monkeypatch, settings, brain, code):
+    for name in ("hq-brain", "inst-brain"):
+        (tmp_path / name / "raw").mkdir(parents=True)
     monkeypatch.setenv("HQ_BRAIN", str(tmp_path / "hq-brain"))
-    monkeypatch.setenv("HQ_CODE_DIRS", str(tmp_path))
-    work = init(tmp_path, "work")
-    (work / "hq.yml").write_text((work / "hq.yml").read_text().replace("kind: work", kind_line))
-    with pytest.raises(hq.HqError, match="work instance needs --brain"):
-        hq.find_brain(None, work)
-    assert hq.code_dirs(None, work) == []
-    assert hq.find_brain(None, init(tmp_path, "personal")) == (tmp_path / "hq-brain").resolve()
+    monkeypatch.setenv("HQ_CODE_DIRS", "code")
+    inst = init(tmp_path)
+    (inst / "hq.yml").write_text((inst / "hq.yml").read_text().replace("env_paths: false\n", "") + settings)
+    assert hq.code_dirs(None, inst) == code
+    if brain:
+        assert hq.find_brain(None, inst) == (tmp_path / brain).resolve()
+    else:
+        with pytest.raises(hq.HqError, match=r"pass --brain or set brain in hq\.yml \(env_paths") as e:
+            hq.find_brain(None, inst)
+        assert "work instance" not in str(e.value)
 
 
 def test_review_parse_needs_no_instance(tmp_path):
@@ -163,7 +184,7 @@ def test_gate_workflows_pass_this_repos_gate(workflow):
 
 
 def test_board_workflows_are_one_generic_file(tmp_path):
-    init(tmp_path, "work")
+    init(tmp_path, "work")  # the instance's folder name
     copies = [REPO / ".github/workflows/board.yml", REPO / "templates/business-repo/.github/workflows/board.yml",
               tmp_path / "work/.github/workflows/board.yml"]
     text = copies[0].read_text()

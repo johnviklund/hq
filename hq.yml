@@ -1,8 +1,8 @@
-# This repo is a personal hq instance as well as the engine's source. `hq` reads this file.
+# This repo is an hq instance as well as the engine's source. `hq` reads this file.
 schema_version: 1
 name: hq
-kind: personal
 gate_label: needs-human
 gate_column: Escalated
 jev: true
 hosted_agents: true
+env_paths: true  # hq brain may use $HQ_BRAIN, ../hq-brain and $HQ_CODE_DIRS

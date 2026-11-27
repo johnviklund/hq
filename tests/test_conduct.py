@@ -35,7 +35,7 @@ def ws(tmp_path, monkeypatch):
 def instance(ws, repos=None, projects=None):
     inst = ws / "work" / "inst"
     inst.mkdir(parents=True)
-    cfg = {"schema_version": 1, "name": "inst", "kind": "personal", "gate_label": "needs-human",
+    cfg = {"schema_version": 1, "name": "inst", "gate_label": "needs-human",
            "gate_column": "Escalated"}
     if repos is not None:
         cfg["repos"] = repos
