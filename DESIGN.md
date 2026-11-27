@@ -55,11 +55,14 @@ data or their ways of working:
   `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its own install. The
   engine's gate defaults are `needs-human` / `Escalated`.
 
-Two parts of this are not built yet. `hq.yml` still carries `kind: work|personal`, which sets
-defaults a reader cannot see in the file; instance-settings (#118) replaces it with named settings.
-Connected repos are still listed per project under `projects/`; instance-repos (#119) moves the
-list into the instance and removes that layer. This repository is also both the engine and its
-first instance, the factory that builds hq itself.
+`hq.yml` names each setting it controls, with no instance kind. `jev` and `hosted_agents` say what
+may leave the machine. `brain` names the instance's knowledge base, relative to the instance root.
+`env_paths` says whether `hq brain` may also read `$HQ_BRAIN`, `../hq-brain` and `$HQ_CODE_DIRS`.
+`hq init` copies one template and writes all three switches as `false`.
+
+One part of this is not built yet. Connected repos are still listed per project under `projects/`;
+instance-repos (#119) moves the list into the instance and removes that layer. This repository is
+also both the engine and its first instance, the factory that builds hq itself.
 
 ## Two jflow modes: file mode and GitHub issue/PR mode
 

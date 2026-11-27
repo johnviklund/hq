@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-28 — `hq.yml` names each setting instead of an instance kind
+- **By:** John
+- **What:** `hq.yml` drops `kind: work|personal` and replaces it with four explicit settings: `jev`, `hosted_agents`, `env_paths` (all booleans, defaulting to `false`) and an optional `brain` path relative to the instance root. `hq init <dir>` copies one template, rejects `--kind` and writes all three switches as `false`. `hq check all` rejects an `hq.yml` that still contains `kind` with a message naming the replacement settings.
+- **Why:** `kind` hid three behaviours a reader could not see in `hq.yml`: defaults for `jev` and `hosted_agents`, which init template ran, and whether `hq brain` read `$HQ_BRAIN`, `../hq-brain` and `$HQ_CODE_DIRS`. Any instance that did not fit `work` or `personal` had to pick one label and take its side effects.
+- **See:** #118 and [2026-11-27 — One instance is one factory with one purpose; no instance kinds](#2026-11-27--one-instance-is-one-factory-with-one-purpose-no-instance-kinds).
+
 ## 2026-11-28 — jflow seats: Gemini specs, Opus builds, Sol checks, in every repo
 - **By:** John
 - **What:** hq's `.jflow/config.json` and both `projects/*/project.yml` set the same seats: spec `gemini-4-neon` high; build `claude-opus-5-5` medium with fallback `gemini-4-neon` medium; check `gpt-6.1-sol` high with fallback `gpt-6-astra` high. `oma-space-launch` adds `gemini-4-neon` to its models. The check seat is meant to be `gpt-6.2-sol` but stays on 6.1-sol, because 6.2-sol high's replay (`benchmarks/results/2026-11-27-gpt-6.2-sol-high`) found 21 of 36 defects with 12 clean-run false alarms, and the gate needs 0. project.yml seats hold no vendor or fallback, and hq does not yet apply them to a repo's own config.
