@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>c2bc447</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>5dba2bd81b7e</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0331bfe</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>94854c86e34a</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -254,10 +254,12 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
 <li><strong>Factory as versioned, deterministic code.</strong> Flows, lanes, harnesses, seats, board rules and
   scorers are defined in code so runs behave deterministically and agents can propose diffs to
   improve the factory itself.</li>
-<li><strong>Review stays.</strong> Every change still passes review and three safety rules: anything public to
-  end users or paid waits for a human (normal git/PR workflow on your own public repos is
-  configurable per instance), a checker never edits the work it checks, and secrets never go into
-  config or records.</li>
+<li><strong>Review stays, scaled by risk.</strong> Every change passes automated review, security checks, CI
+  and three safety rules: anything public to end users or paid waits for a human, a checker never
+  edits the work it checks, and secrets never go into config or records. An instance may allow
+  zero-human merge on low-risk, reversible changes such as docs, copy or flagged additive work
+  from trusted authors once dual risk classifiers and all automated checks pass. Ordinary and
+  high-risk changes still wait for human approval.</li>
 <li><strong>Agents hold no state.</strong> State lives in git and GitHub, so an agent that stops loses nothing.</li>
 <li><strong>One definition, many repositories.</strong> A role is defined once in an instance, and its scores pool
   across that instance's repositories.</li>
@@ -622,21 +624,6 @@ Escaped defects come from defect-sweep (#102), not from this item.</div><div><sp
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
         <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
       </div>
-    </li><li class="item" id="item-101" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/101" target="_blank" rel="noopener">#101</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a replay benchmark gates every seat change</strong></div>
-        
-        <div class="item-problem">a seat or <code>check.md</code> change can lose defects that check used to find, and nothing catches it. The scorecard's only evidence on the checker seat is 2.9 defects per check for gpt-6.2-sol (6 runs) against 1.0 for gpt-6.1-sol (12 runs), on different runs, which cannot separate the checker from the work it was given.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> every seat change is gated on defect recall and cost on the same cases: no gate today → required, so a swap cannot drop defects <code>check</code> used to catch.</div><div><span class="meta-k">Solved when</span> a replay benchmark in <code>benchmarks/</code>, grown from replay-command, is required for any seat change.</div><div><span class="meta-k">Why now</span> new models arrive every few weeks, and replay-command (done 2026-11-26) already runs the replay on demand with token and minute columns.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> how many cases make a gate worth trusting, and what does one full run cost in tokens and minutes? What blocks a change: any lost defect, or a recall threshold? Does the gate cover the builder and spec seats, or check only? Where is "required" enforced: CI on <code>.jflow/config.json</code> and <code>check.md</code>, or a rule a person follows?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">replay-benchmark</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">replay-command (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #101" aria-label="Copy the message that starts #101">Copy message</button>
-      </div>
     </li><li class="item" id="item-102" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/102" target="_blank" rel="noopener">#102</a></div>
       <div class="item-body">
@@ -672,21 +659,6 @@ shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <code class="slug">project-evals</code>
         <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
         <button class="copy" type="button" data-msg="jflow spec #103" aria-label="Copy the message that starts #103">Copy message</button>
-      </div>
-    </li><li class="item" id="item-104" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/104" target="_blank" rel="noopener">#104</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>count corrections per change</strong></div>
-        
-        <div class="item-problem"><code>PRODUCT.md</code>'s first measure is corrections per change, the pull requests or queue items rejected or sent back, and nothing computes it. The 21 finished file-mode runs hold 47 <code>fix</code> and 5 <code>answer</code> records, but no number joins them, and no record says whether a defect came from the spec or from the build. So the human, who now approves specs faster, cannot tell whether that costs fix rounds.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> corrections per change per run, per project and in total: not computed today → on the scorecard. The nearest number today is a median of 3 fix rounds for the most-used builder seat (14 runs).</div><div><span class="meta-k">Solved when</span> the scoreboard shows corrections per change for each run, per project and in total.</div><div><span class="meta-k">Why now</span> it is the measure <code>PRODUCT.md</code> names for compounding learning, so until it exists no skill, seat or memory change can be shown to help.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> what counts as a correction: a fix round after check, a human "no" at a wait point, a pull request review that requests changes? Must queue-decisions (#86) ship first, or are the records and pull request reviews that exist today enough to start? Should check tag each defect as a spec gap or a build mistake, so the scorecard can show what fast spec approval costs? That tag would be a j-skills change and its own item.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">corrections-scorer</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-github-mode</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #104" aria-label="Copy the message that starts #104">Copy message</button>
       </div>
     </li><li class="item" id="item-105" data-repo="hq" data-status="blocked">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/105" target="_blank" rel="noopener">#105</a></div>
@@ -738,7 +710,7 @@ every agent comment on GitHub names the role that wrote it.</div><div><span clas
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">specialist-roles</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats</a><a class="dep" href="#item-84">lanes</a><a class="dep" href="#item-101">replay-benchmark</a></div>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats</a><a class="dep" href="#item-84">lanes</a><code class="dep">replay-benchmark</code></div>
         <button class="copy" type="button" data-msg="jflow spec #113" aria-label="Copy the message that starts #113">Copy message</button>
       </div>
     </li><li class="item" id="item-118" data-repo="hq" data-status="open">
@@ -986,7 +958,7 @@ lines, such as a Jev decision with the question, answer, confidence and who deci
 <tr>
 <td>Done: human checks, maybes and open items</td>
 <td>Chat</td>
-<td>Listed in the PR body. The merge is the yes</td>
+<td>Listed in the PR body. The merge is the yes, except on low-risk changes eligible for zero-human merge</td>
 </tr>
 </tbody>
 </table></div>
@@ -1005,7 +977,7 @@ cleared by a <code>Yes:</code> line in <code>notes.md</code>. A missing credenti
 <tr>
 <td>direct</td>
 <td>typo, config, dependency bump, docs</td>
-<td>one session, CI, merge</td>
+<td>one session, automated review, CI, merge</td>
 </tr>
 <tr>
 <td>design</td>
@@ -1031,7 +1003,20 @@ cleared by a <code>Yes:</code> line in <code>notes.md</code>. A missing credenti
 </table></div>
 <p>Jev picks the lane at triage. Below its confidence threshold, the work takes the heavier lane or goes
 to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
-work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.</p><h2 id="instance-and-repos">Instance and repos</h2><p>An instance is one factory: a group of repos with a common purpose. Its <code>PRODUCT.md</code> states the
+work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.</p>
+<p>An instance may enable zero-human merge for low-risk, reversible changes such as docs, copy or
+additive changes behind a feature flag. Five guards must hold before a PR merges without a human:</p>
+<ol>
+<li>Automated bug review, security review and CI are all green, with no unresolved findings.</li>
+<li>Two classifiers agree: a change-based risk classifier scores the diff low risk, and a second
+   check confirms no human is needed. Sensitive paths, including auth, billing, CI workflows and
+   release config, always require human approval.</li>
+<li>The prompting author is on the repo's trusted-author list. An agent's approval never fills a
+   human slot.</li>
+<li>Approvals bind to one commit SHA and reset on any unverified push.</li>
+<li>The change is fast to undo, through a merge queue, feature flags or one-step rollback, with
+   revert and incident rates tracked as the guardrail.</li>
+</ol><h2 id="instance-and-repos">Instance and repos</h2><p>An instance is one factory: a group of repos with a common purpose. Its <code>PRODUCT.md</code> states the
 purpose, and its config lists the repos.</p>
 <ul>
 <li>A repo belongs to the instance because it serves that purpose, not because of who owns it. A
@@ -1087,6 +1072,16 @@ default anywhere.</p>
 <p>Each finished run is a small benchmark: a base commit, a spec, and defects with the commit each was
 found at. A seat change, a new model, or a change to <code>check.md</code> replays check at those commits and
 counts what it finds. A change must not lose defects. Another instance's runs are never part of it.</p>
+<p>The seed, the runner and every kept result live in the instance's <code>benchmarks/</code>, and
+<code>benchmarks/README.md</code> holds the rule in full. <code>hq check all</code>, which CI runs on every push, gates
+each primary check seat in <code>.jflow/config.json</code> and <code>projects/*/project.yml</code>. The seat needs a
+complete replay result for its vendor, model and effort with 0 false alarms on the clean runs. It
+must find at least as many seed defects as the incumbent in <code>benchmarks/incumbent.json</code>, or 1 fewer
+while cutting check minutes or check tokens by at least 30 percent. That trade-off needs the
+incumbent's cost, so it is off while the cost is unknown. Fallback seats are not gated, and an
+instance without <code>benchmarks/</code> has no gate. An edit to <code>check.md</code> lives in j-skills, outside hq's
+CI, so it follows a manual rule: before it merges, the full replay runs on the current check seat
+with the edited file and must pass the same gate.</p>
 <p>Benchmarks spend the same subscription limits as real work, so:</p>
 <ul>
 <li><strong>On demand only.</strong> A replay runs before a seat change, a new model or a <code>check.md</code> change, never
@@ -1109,7 +1104,7 @@ counts what it finds. A change must not lose defects. Another instance's runs ar
   scores judge.</li>
 <li>Roles today: <code>verify</code> drives the app for check, <code>design</code> is its own lane, <code>retro</code> and
   <code>memory.compact</code> read run records, <code>memory.remember</code> runs at <code>done</code>, <code>evals</code> holds the reviewer exam
-  and will hold replay, <code>understand</code> writes pages a human reviews, <code>plain</code> shapes all text, and
+  while hq's <code>benchmarks/</code> holds the check replay, <code>understand</code> writes pages a human reviews, <code>plain</code> shapes all text, and
   <code>checkup</code> reports workspace health.</li>
 <li>Later, a scheduled hq agent reads <code>retro</code> output and the scores and opens PRs against skills and
   seats. A person merges.</li>
@@ -1521,8 +1516,9 @@ the pages pass a few thousand.</p>
   <code>scores.db</code>, so no new store has to be kept in sync.</li>
 <li><strong>The instance is the unit of data rules.</strong> Scores, benchmarks and the knowledge index stay inside
   the instance. Instances share nothing except j-skills and the hq engine.</li>
-<li><strong>Review stays.</strong> Every change still passes review and the three safety rules. The goal is fewer
-  tasks for the human, not fewer human decisions about what ships.</li>
+<li><strong>Review stays, scaled by risk.</strong> Every change passes automated review, security checks, CI and
+  the three safety rules. Low-risk, reversible changes may merge without a human when an instance
+  enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.</li>
 </ul>
 <h3 id="for-one-person-or-a-team">For one person or a team</h3>
 <p>The same instance serves one person or several:</p>
