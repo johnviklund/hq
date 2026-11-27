@@ -171,3 +171,12 @@ def test_ambiguous_name_creates_no_worktree(ws):
     for result in (run("context", "app#5", cwd=inst), conduct(ws, inst, "app#5")):
         assert result.returncode == 1 and "team-a/app" in result.stderr and "team-b/app" in result.stderr
     assert not (ws / "state").exists() and not stub_calls(ws)
+
+
+def test_unreadable_hq_yml_refuses_before_conductor(ws):
+    inst = instance(ws, projects={"p": ["org/outside"]})
+    target_repo(ws / "work" / "outside", "org/outside")
+    (inst / "hq.yml").write_text("schema_version: 1\nrepos: [org/allowed\n")
+    result = conduct(ws, inst, "org/outside#13")
+    assert result.returncode == 1 and "hq.yml" in result.stderr
+    assert not (ws / "state").exists() and not stub_calls(ws)
