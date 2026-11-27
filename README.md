@@ -18,11 +18,11 @@ Three small parts work together, each replaceable on its own:
 
 ```bash
 pipx install git+https://github.com/<owner>/hq    # or: pip install -e . inside a clone
-hq init my-hq --kind personal                     # or: --kind work
+hq init my-hq
 hq --root my-hq check all
 ```
 
-`hq` is the engine; your instance repo holds your projects, seats and data rules, marked by `hq.yml`. Use `--kind work` for a team setup so `hq` enforces work data isolation automatically.
+`hq` is the engine; your instance repo holds your projects, seats and data rules, marked by `hq.yml`. A new `hq.yml` turns every opt-in off: `jev` and `hosted_agents` are `false`, and `env_paths: false` keeps `hq brain` from reading `$HQ_BRAIN`, `../hq-brain` or `$HQ_CODE_DIRS`. Set `brain: <path>` to name the instance's brain checkout, relative to the instance root, or set `env_paths: true` to use those environment paths.
 
 ### 2. Set up the shared Kanban board
 
@@ -106,7 +106,7 @@ Any harness that can read an issue and push a branch can fill a seat:
 
 ```bash
 hq --help
-hq init <dir> --kind personal|work           # scaffold a new instance repo
+hq init <dir>                                # scaffold a new instance repo
 hq board --labels "ready-for-agent"          # preview which column a card maps to
 hq board --project OWNER/N --repo O/R --number 42  # sync one issue or PR to the board
 hq projects                                  # list configured projects
