@@ -505,3 +505,11 @@ def test_scores_open_fork_pull_request_does_not_displace_the_runs_own(github, ca
     assert hq.main(["scores", "owner/good"]) == 0
     assert [row[1:3] + row[-1:] for row in tables(capsys.readouterr().out)[0]] == [
         ("#7", "done", "3"), ("#9", "open", "")]
+
+
+def test_scores_repos_row_joins_a_checkout_and_its_github_origin(github, scores, capsys):
+    github.reviews[8] = [("me", "CHANGES_REQUESTED")]
+    git(scores.parent, "init", "-q", str(scores))
+    git(scores, "remote", "add", "origin", "git@github.com:Owner/Good.git")
+    assert hq.main(["scores", str(scores), "owner/good"]) == 0
+    assert repos_table(capsys.readouterr().out) == [("good", "5", "6", "1.2"), ("Total", "5", "6", "1.2")]
