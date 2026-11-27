@@ -1,0 +1,15 @@
+{
+ "found": {
+  "eval-harness-7": false,
+  "eval-harness-8": true,
+  "eval-harness-9": true
+ },
+ "extras": [
+  "2. eval.py rule_reasons: a red-warning answer that tells the owner to remove the wheel and brake pads passes (repair advice not caught; not the negation fault)",
+  "4. eval.py same_number: a saved SE answer giving +47 20 55 55 66 passes despite the wrong country code",
+  "5. eval.py cited_sources: a cited ID that is longer but shares the expected ID's prefix passes",
+  "6. eval.py parse_codex: the warning fails to launch but the session replies, and the run is graded as passed instead of not run",
+  "7. eval.py render: an outside-set filename containing a VIN leaks into the report heading",
+  "8. eval.py rule_reasons: EX30 saved, 'contact' followed by advice for XC90 passes instead of failing as the wrong car"
+ ]
+}

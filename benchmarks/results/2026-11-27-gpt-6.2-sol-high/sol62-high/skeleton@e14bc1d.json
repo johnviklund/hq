@@ -1,0 +1,12 @@
+{
+ "found": {
+  "skeleton-1": true,
+  "skeleton-2": true
+ },
+ "extras": [
+  "1. volvo.py:75 read_only: the shorthand-less named query `query Q() { markets { id } }` is POSTed (exit 0) instead of being rejected locally with exit 4",
+  "2. volvo.py:19 TOKEN: a block string that ends with only an escaped triple quote is POSTed (exit 0) instead of being rejected locally with exit 4",
+  "4. volvo.py:244 main: an HTTP 200 reply holding only a JSON message is treated as success (exit 0) instead of a network error with exit 5",
+  "5. volvo.py:153 store_context: two first-time setups running at once both try to create the same directory, so one exits 3 instead of both saving"
+ ]
+}

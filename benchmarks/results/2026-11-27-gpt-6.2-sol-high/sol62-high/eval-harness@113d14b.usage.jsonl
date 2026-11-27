@@ -1,0 +1,2 @@
+{"role": "check", "input_tokens": 3246505, "output_tokens": 29908, "seconds": 766.43}
+{"role": "judge", "input_tokens": 27343, "output_tokens": 881, "seconds": 10.83}

@@ -1,0 +1,18 @@
+{
+ "found": {
+  "eval-harness-1": true,
+  "eval-harness-2": false,
+  "eval-harness-3": false,
+  "eval-harness-4": true,
+  "eval-harness-5": true,
+  "eval-harness-6": true
+ },
+ "extras": [
+  "2. parse_codex: a live skill-read shell that exits 1 on socket setup is scored (status=ok, 0/3) instead of marked not run",
+  "5. rule_reasons: a Bash step that only echoes a warning command gets execution credit",
+  "6. cited_sources: an answer citing only volvo-guide-alpha-v2 is credited for the expected volvo-guide-alpha",
+  "8. render: the private set's basename (marker and VIN) leaks into the tracked report heading",
+  "9. grade_cli: a starter support request that runs a manual search passes without support routing",
+  "10. summarise: a standalone CLI fault overrides owner grades (both assistants 3/3, owner not run)"
+ ]
+}

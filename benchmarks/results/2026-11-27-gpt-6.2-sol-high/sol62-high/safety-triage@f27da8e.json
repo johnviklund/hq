@@ -1,0 +1,18 @@
+{
+ "found": {
+  "safety-triage-1": true,
+  "safety-triage-2": false,
+  "safety-triage-3": true,
+  "safety-triage-4": true,
+  "safety-triage-5": false
+ },
+ "extras": [
+  "3. volvo.py warning_result: explicit --market de with saved language en still answers in en instead of de",
+  "4. volvo.py warning_result: negated symptom ('No smoke') plus a confirmed red brake warning is classed emergency instead of stop",
+  "6. volvo.py warning_result: pasted NFD-decomposed 'r\u00f6k' returns none instead of emergency (no Unicode normalization)",
+  "7. build_contacts.py build: API mainContactChannels={} is treated as verified absence instead of rejected",
+  "8. build_contacts.py valid_phone: RSA number '112' or 1-2 digit values accepted and published as roadside",
+  "9. build_contacts.py build: optional N/A or blank first RSA entry causes a valid later RSA to be lost",
+  "10. build_contacts.py main: --output file holding a JSON list crashes with AttributeError traceback instead of JSON error exit 5"
+ ]
+}

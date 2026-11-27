@@ -1,0 +1,12 @@
+{
+ "found": {
+  "cited-answers-1": true,
+  "cited-answers-2": true,
+  "cited-answers-3": false,
+  "cited-answers-4": true
+ },
+ "extras": [
+  "3. volvo.py body_text: the text taken from a live i-Size table drops which seat column a footnote belongs to, so moving the footnote to another column leaves the text unchanged",
+  "4. volvo.py ask_context: --model \"a b\" with a 0640 context file exits 3 storage instead of 2 usage"
+ ]
+}

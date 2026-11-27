@@ -1,0 +1,10 @@
+{
+ "found": {
+  "receipt-evidence-cap-1": true
+ },
+ "extras": [
+  "1. check.md:61 evidence cap: a 278-char exact command or a 270-char decisive output line cannot fit the 240-character cap",
+  "3. check.md:64 rerun rule: the quoted parser command exits 1 on rerun once its temporary /tmp fixture is deleted, so a later reader cannot reproduce the evidence",
+  "4. check.md:61 evidence shape: a row blocked on a one-time token the human has not provided has no command output for the required command-plus-output cell"
+ ]
+}
