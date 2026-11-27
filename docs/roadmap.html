@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0331bfe</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>10014397cb96</code>, 2026-11-27.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>fd6e0b9</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>a3758d40c882</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-117"><code class="slug">#117 conductor-from-instance</code></a> <span>one conductor session drives work in every connected repo</span></li><li><a href="#item-118"><code class="slug">#118 instance-settings</code></a> <span>explicit settings replace the instance kind</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-118"><code class="slug">#118 instance-settings</code></a> <span>explicit settings replace the instance kind</span></li><li><a href="#item-119"><code class="slug">#119 instance-repos</code></a> <span>an instance lists its repos, and the projects layer goes</span></li><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,22 +307,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-117" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/117" target="_blank" rel="noopener">#117</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>one conductor session drives work in every connected repo</strong></div>
-        
-        <div class="item-problem"><code>conductor</code> and <code>jflow spec</code> run from inside the repo a change belongs to (conductor's <code>SKILL.md</code>: "From the target repo, run this unchanged"). This factory's board holds 74 open items in six repos, so the human opens a session in a different repo for each spec and each run, and nothing ranks the issues across repos in one place.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> repo and session switches per piece of work: one for every spec and every run today → none. The human talks to one conductor for the whole factory.</div><div><span class="meta-k">Solved when</span> from one session in the instance repo, the human writes the spec for an issue in any connected repo and the conductor drives that run to a ready pull request, without the human changing directory or session.</div><div><span class="meta-k">Why now</span> it is the daily way of working, and the cost grows with every connected repo and every run started.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> runs that start with nobody watching (hq-wake, #88) and a chat assistant as the interface (chat-cards, #80). Both build on this.</div><div><span class="meta-k">Open for spec</span> does conductor take a repo, or does hq start it in that repo's checkout or worktree? How does this call hq-run (#87, done)? Where does the list of connected repos and their local paths live? Does a spec grill for another repo read that repo's <code>AGENTS.md</code> and steering docs as well as the instance's? Does one ranked Next across repos belong here or in hq-feed (#78)?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">conductor-from-instance</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-119">instance-repos (#119)</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #117" aria-label="Copy the message that starts #117">Copy message</button>
-      </div>
-    </li><li class="item" id="item-118" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-118" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/118" target="_blank" rel="noopener">#118</a></div>
       <div class="item-body">
         <div class="item-text"><strong>explicit settings replace the instance kind</strong></div>
@@ -550,7 +535,7 @@ and what lease duration fits a <code>conductor</code> step?</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">hq-wake</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-117">conductor-from-instance (#117)</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">conductor-from-instance (#117)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #88" aria-label="Copy the message that starts #88">Copy message</button>
       </div>
     </li><li class="item" id="item-92" data-repo="hq" data-status="open">
@@ -755,9 +740,10 @@ such as 1.5 refer to the old plan; done items in <a href="https://github.com/joh
 <li><strong>conductor</strong> is the factory's foreman and the one agent you talk to. It starts work and moves it
   from step to step without someone watching each step. It stays in its own repo and runs with or
   without hq. Since item 1.5 it drives jflow: <code>conductor &lt;slug&gt;</code> runs each step headless in Claude
-  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. Today it
-  runs from inside the repo a change belongs to; running it from the instance, across every
-  connected repo, is conductor-from-instance (#117).</li>
+  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. From the
+  instance, <code>hq context &lt;repo&gt;#&lt;N&gt;</code> finds a connected repo's checkout and steering docs, and
+  <code>hq conduct &lt;repo&gt;#&lt;N&gt;</code> runs conductor in an isolated <code>jflow/&lt;N&gt;</code> worktree, so one session
+  reaches every connected repo (#117).</li>
 <li><strong>hq</strong> is the factory engine and definition. As a versioned engine it provides deterministic CLI
   rules for routing, lanes, Kanban board sync, PR proof receipts, scores and replays. Each
   <strong>instance repo</strong> holds only its own purpose, connected repos, harnesses, seats, scorers and data
@@ -1025,6 +1011,8 @@ purpose, and its config lists the repos.</p>
   seat only with a reason.</li>
 <li>A repo can also run jflow with no hq at all. Its settings then live in that repo's
   <code>.jflow/config.json</code>, and its run records are read only where they are.</li>
+<li>hq finds a repo's local checkout through the gitignored <code>.hq/repos.yml</code> map, then a folder beside
+  the instance whose <code>origin</code> is the repo. It never clones.</li>
 </ul>
 <p>Until instance-repos (#119) ships, repos are listed in one file per project under <code>projects/</code>,
 with hq-wide defaults above them.</p><h2 id="scoreboard">Scoreboard</h2><h3 id="storage">Storage</h3>
@@ -1252,7 +1240,7 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 <td>Conductor</td>
 <td>The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds</td>
 <td>the <code>conductor</code> skill and the hq CLI, in any harness</td>
-<td>conductor drives one run, from inside its repo; conductor-from-instance (#117)</td>
+<td><code>hq context</code> and <code>hq conduct</code> drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78)</td>
 </tr>
 <tr>
 <td>Roles</td>
