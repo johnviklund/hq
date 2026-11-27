@@ -1,51 +1,62 @@
-# hq: the software factory
+# hq: the factory template
 
-A code-defined, deterministic software factory for solo personal projects and multiplayer work teams
-across multiple repositories. Agents build, check and ship changes across products. Humans decide
-what to build and what ships, and spend no time moving work from step to step. Three parts make it:
-jflow takes one change from spec to proved and shipped, in either local file mode for solo repos or
-GitHub issue and PR mode for shared repos; conductor runs each project as its foreman; and hq
-defines the factory as versioned code and keeps its scores. A personal venture pipeline is one
-private instance use case on top of the same factory. How it is built is in [DESIGN.md](DESIGN.md);
-what comes next is in hq's [open issues](https://github.com/johnviklund/hq/issues).
+A code-defined, deterministic factory in which agents make, check and ship changes, and people
+decide what to make and what ships. One hq instance is one factory: a group of repositories that
+serve one purpose, which the instance's own `PRODUCT.md` states. What a factory produces depends on
+its configuration: software, knowledge articles, reports. The way of working is the same in each:
+every change goes from spec to proved and shipped, any model can fill any role, the factory keeps
+its own scores, and what it learns compounds. Deploy one instance for everything, or several where
+work must stay apart. Three parts make it: jflow takes one change from spec to proved and shipped;
+conductor runs the factory across its repositories; and hq defines the factory as versioned code
+and keeps its scores. This repository is the engine and also its first instance, the factory that
+builds hq itself. How it is built is in [DESIGN.md](DESIGN.md); what comes next is in hq's
+[open issues](https://github.com/johnviklund/hq/issues).
 
 ## The desired state
 
 ### One queue for what needs you
-In multiplayer and factory projects, work lives in GitHub Issues, pull requests and a shared GitHub
-Project Kanban across repositories, replacing a single roadmap file. Each person sees their own
-assigned queue and reviews work directly in GitHub with the spec, proof receipt, screenshots and
-short video. Solo repos can stay lightweight with local files.
+Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
+repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
+the spec, proof receipt, screenshots and short video. A single small repository can stay
+lightweight and run jflow alone from local files.
 
 ### Every change proved
-A change is done when a fresh agent, which did not build it, has proved it on the real app against
-a spec the builder did not write, and then attacked what the spec never asked. You read the spec,
-the proof and the open items, not the whole diff. Pull requests carry clean code, tests and durable
-docs, with the proof receipt attached and no agent scratch files in teammates' diffs. A bug found
-after shipping is traced back to the run that shipped it.
+A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
+as the running app, the rendered page or the finished report, against a spec the maker did not
+write, and then attacked what the spec never asked. You read the spec, the proof and the open
+items, not the whole diff. Pull requests carry clean work, tests and durable docs, with the proof
+receipt attached and no agent scratch files in teammates' diffs. A defect found after shipping is
+traced back to the run that shipped it.
 
-### A foreman per project
-Each project has a deterministic, code-configured foreman that takes its next ready issue, picks
-how heavy a process the task needs, runs it in an isolated worktree, and drives it to a ready pull
-request. Small work takes a short path; risky work gets extra review. Multiple humans and agents can
-work on the same repo and across repos without stepping on each other.
+### One conductor per factory
+You talk to one conductor for the whole factory, through whatever interface you use: a terminal, an
+editor or a chat assistant. From the instance it writes specs with you, ranks the issues across
+every connected repository, takes the next ready issue, picks how heavy a process the task needs,
+runs it in an isolated worktree in the right repository, and drives it to a ready pull request.
+Small work takes a short path; risky work gets extra review. You never change repository to move
+work forward. On a schedule, in a sandbox, the same conductor keeps the factory working when nobody
+is watching. Several people and agents can work in the same repositories without stepping on each
+other.
 
 ### Any harness, any model
-Any harness and any model vendor can fill any role: separate CLIs at home (Claude Code, Codex,
-Antigravity), multiple model vendors routed through Copilot CLI at work, or resident and webhook
-agents such as Grok Bot and Hermes Agent. A role changes hands only when a scored comparison on our
-own runs shows the newcomer is better for what it costs. No model is fixed by rule.
+Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
+several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
+a scored comparison on the factory's own runs shows the newcomer is better for what it costs. No
+model is fixed by rule.
 
 ### Learning that compounds
-What one session learns reaches every later session, in every project. Durable terms and
-architectural choices live in repo docs such as DECISIONS.md and GLOSSARY.md. Shared mistakes,
-quirks and preferences are written down once, reviewed, and found again when they matter.
+What one session learns reaches every later session, in every repository of the factory. Each
+instance has one knowledge base: research from outside, and lessons from its own runs. Durable
+terms and architectural choices live in repo docs such as DECISIONS.md and GLOSSARY.md. Shared
+mistakes, quirks and preferences are written down once, reviewed, and found again when they matter.
 
-### A team instance at work
-Work multiplayer is a first-class target, not a later phase. The factory engine installs cleanly
-separate from personal data and runs inside work's data rules and Python environment. Multiple
-humans share the same repositories and Project Kanban, each with their own assigned queue, while
-the board, PR proofs and scores are shared within the instance.
+### One template, many factories
+The engine installs as a versioned tool and holds no instance's data. A new factory starts from a
+template. What makes an instance its own is configuration: its purpose, its connected repositories,
+the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
+Access to the repositories decides who can see and do the work. One person or a team can run an
+instance: each person has their own assigned queue, while the board, proofs and scores are shared
+within it. Instances share the engine and the skills, and nothing else.
 
 ## How we know it works
 
@@ -61,22 +72,30 @@ the board, PR proofs and scores are shared within the instance.
   improve the factory itself.
 - **Review stays.** Every change still passes review and three safety rules: anything public to
   end users or paid waits for a human (normal git/PR workflow on your own public repos is
-  configurable per instance), a checker never edits product code, and secrets never go into config
-  or records.
+  configurable per instance), a checker never edits the work it checks, and secrets never go into
+  config or records.
 - **Agents hold no state.** State lives in git and GitHub, so an agent that stops loses nothing.
-- **One definition, many projects.** A role is defined once, and its scores pool across projects.
-- **The project is the unit of data rules.** A private project never enters shared scores,
-  benchmarks or knowledge, and work data never leaves the work machine.
+- **One definition, many repositories.** A role is defined once in an instance, and its scores pool
+  across that instance's repositories.
+- **The instance is the unit of data rules.** Scores, benchmarks and knowledge stay inside the
+  instance, and its configuration says what may leave the machine.
 - **Small and replaceable.** Every part has a size budget and works without the others where it
-  can: jflow runs standalone in file mode on small solo repos, or in GitHub issue and PR mode on
-  shared repos; conductor runs without hq.
+  can: jflow runs standalone in file mode on a single small repository, or in GitHub issue and PR
+  mode on shared ones; conductor runs without hq.
+- **The north star moves.** This document is the desired state as understood today. Evidence that
+  contradicts it is a reason to change it, on purpose and with a logged decision, and it never
+  stands in the way of a better architecture.
 
 ## Not building
 
-- A custom web portal where GitHub Issues, PRs and a GitHub Project Kanban already do the job.
+This list holds for now and changes as the factory does.
+
+- A custom web UI, until the factory flow works end to end. Until then GitHub Issues, PRs and a
+  GitHub Project Kanban do the job.
 - Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.
-- A general workflow engine.
+- A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
+  independent check, done. Configuration changes what is made and how it is judged, not the steps.
 - A second review on every change, only where the risk calls for it.
 - Automatic fixes or releases after shipping.
 - Cost in dollars per change: on subscriptions, sessions and time are what can be measured.
@@ -85,3 +104,7 @@ the board, PR proofs and scores are shared within the instance.
 
 - Whether git stays the home for the knowledge base as it grows. Today it does, with transcripts
   kept off git.
+- When the engine moves out of this repository, so that the first instance holds only its own
+  definition.
+- Whether one conductor should later talk to the conductors of several factories. Today each
+  factory has its own, and nothing sits above them.
