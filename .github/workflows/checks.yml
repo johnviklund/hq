@@ -13,7 +13,9 @@ jobs:
       - name: Markdown lint
         uses: DavidAnson/markdownlint-cli2-action@v16
         with:
-          globs: "**/*.md"
+          globs: |
+            **/*.md
+            !benchmarks/results/**/*.md
       - name: YAML lint
         run: pip install yamllint && yamllint -d relaxed .
   hq:
@@ -31,7 +33,7 @@ jobs:
         uses: lycheeverse/lychee-action@v2
         with:
           # Private team and product repos, the private pipeline project and private claude.ai and Cursor pages refuse an anonymous checker.
-          args: --no-progress --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
+          args: --no-progress --exclude-path benchmarks/results --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
           fail: true
   tests:
     # actions/setup-python does not publish Python 3.9 for Ubuntu 26.04.
