@@ -15,9 +15,10 @@ Three parts, each with one job, configured as versioned, deterministic code:
 - **conductor** is the factory's foreman and the one agent you talk to. It starts work and moves it
   from step to step without someone watching each step. It stays in its own repo and runs with or
   without hq. Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude
-  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. Today it
-  runs from inside the repo a change belongs to; running it from the instance, across every
-  connected repo, is conductor-from-instance (#117).
+  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. From the
+  instance, `hq context <repo>#<N>` finds a connected repo's checkout and steering docs, and
+  `hq conduct <repo>#<N>` runs conductor in an isolated `jflow/<N>` worktree, so one session
+  reaches every connected repo (#117).
 - **hq** is the factory engine and definition. As a versioned engine it provides deterministic CLI
   rules for routing, lanes, Kanban board sync, PR proof receipts, scores and replays. Each
   **instance repo** holds only its own purpose, connected repos, harnesses, seats, scorers and data
@@ -195,6 +196,8 @@ purpose, and its config lists the repos.
   seat only with a reason.
 - A repo can also run jflow with no hq at all. Its settings then live in that repo's
   `.jflow/config.json`, and its run records are read only where they are.
+- hq finds a repo's local checkout through the gitignored `.hq/repos.yml` map, then a folder beside
+  the instance whose `origin` is the repo. It never clones.
 
 Until instance-repos (#119) ships, repos are listed in one file per project under `projects/`,
 with hq-wide defaults above them.
@@ -369,7 +372,7 @@ kept in each repo:      code, AGENTS.md and steering docs, repo memory, run reco
 |---|---|---|---|
 | Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
 | Connected repos | The repos that serve the instance's purpose | the instance config | listed per project in `projects/`; instance-repos (#119) |
-| Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | conductor drives one run, from inside its repo; conductor-from-instance (#117) |
+| Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |
 | Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `routing.yml`, `SKILL.md` |
