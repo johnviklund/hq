@@ -175,3 +175,105 @@ def test_scores_keeps_route_and_scorecard_help(capsys):
     with pytest.raises(SystemExit) as result:
         hq.main(["scorecard", "--help"])
     assert result.value.code == 0
+
+
+def record(step, at, model="claude-opus-5-5", **extra):
+    body = json.dumps(dict(v=1, step=step, at=at, model=model, effort="medium", **extra))
+    return f"<!-- jflow:record v1 sha=abc -->\n```json\n{body}\n```"
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """A fake gh: owner/good holds one finished run (#7, PR 8) and one open run (#9, PR 10)."""
+    done = dict(summary=dict(sessions=3, checks=1, fix_rounds=0, defects=1, first_check_clean=False,
+                             hours_spec_to_end=0.5, net_code=10, tests=2))
+    comments = {"owner/good": [
+        (7, "me", record("spec", "2026-11-26T09:00:00Z", "gemini-4-neon")),
+        (8, "me", record("build", "2026-11-26T10:00:00Z")),
+        (8, "me", record("check", "2026-11-26T11:00:00Z", "gpt-6.2-sol")),
+        (8, "me", record("done", "2026-11-26T12:00:00Z", **done)),
+        (9, "me", record("spec", "2026-11-27T09:00:00Z")),
+        (10, "me", record("build", "2026-11-27T10:00:00Z", "gpt-6.2-sol")),
+        (10, "me", "not a record"),
+    ], "owner/bad": [
+        (7, "me", "<!-- jflow:record v1 -->\n```json\n{broken\n```"),
+        (7, "stranger", record("done", "2026-11-26T12:00:00Z", **done)),
+        (7, "me", record("build", "2026-11-26T10:00:00Z")),
+    ]}
+    calls = []
+
+    def gh_paged(path, *fields):
+        calls.append(path)
+        nwo = "/".join(path.split("/")[1:3])
+        if nwo == "owner/broken":
+            raise hq.HqError("gh api failed: HTTP 404")
+        if path.endswith("/pulls"):
+            return [{"number": 8, "head": {"ref": "jflow/7"}}, {"number": 10, "head": {"ref": "jflow/9"}}]
+        return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": who},
+                     issue_url=f"https://api.github.com/repos/{nwo}/issues/{n}")
+                for i, (n, who, body) in enumerate(comments[nwo])]
+
+    def gh(*args, parse_json=False):
+        if args[1].endswith("/stranger/permission"):
+            raise hq.HqError("gh api failed: HTTP 404")
+        return {"permission": "admin"}
+
+    monkeypatch.setattr(hq, "gh_paged", gh_paged)
+    monkeypatch.setattr(hq, "gh", gh)
+    return calls
+
+
+def test_scores_github_runs_join_issue_and_pr(github, capsys):
+    assert hq.main(["scores", "owner/good"]) == 0
+    output = capsys.readouterr().out
+    runs, seats = tables(output)
+    assert runs == [
+        ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "0", "1", "false",
+         "0.5", "10", "2"),
+        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 8),
+    ]
+    assert [row[:4] for row in seats] == [("builder", "claude-opus-5.5", "medium", "1"),
+                                          ("checker", "gpt-6.2-sol", "medium", "1")]
+    assert output.count("Median sessions: 3\n") == 2
+    assert hq.main(["scores", "--since", "2026-11-27", "owner/good"]) == 0
+    assert [row[1] for row in tables(capsys.readouterr().out)[0]] == ["#9"]
+
+
+def test_scores_github_failures_and_strangers_leave_healthy_runs(github, scores, capsys):
+    assert run_scores(scores) == 0
+    healthy = tables(capsys.readouterr().out)[0]
+    assert hq.main(["scores", "owner/broken", "owner/bad", str(scores)]) == 0
+    output = capsys.readouterr()
+    runs = tables(output.out)[0]
+    assert runs[1:] == healthy
+    assert runs[0][:3] == ("bad", "#7", "open")
+    assert "owner/broken: gh api failed" in output.err
+    assert "owner/bad#7 comment 0" in output.err
+
+
+def test_scores_list_overrides_projects_and_counts_repos_once(github, scores, tmp_path, capsys):
+    (tmp_path / "routing.yml").write_text("{}")
+    (tmp_path / "learnings").mkdir()
+    (tmp_path / "projects" / "other").mkdir(parents=True)
+    (tmp_path / "projects" / "other" / "project.yml").write_text("name: other\nrepos: [owner/bad]\n")
+    (tmp_path / ".hq").mkdir()
+    (tmp_path / ".hq" / "scores-repos.txt").write_text(f"{scores}\nowner/good\n{scores}\nOwner/Good\n")
+    assert hq.main(["--root", str(tmp_path), "scores"]) == 0
+    runs = tables(capsys.readouterr().out)[0]
+    assert sorted(row[1] for row in runs) == ["#7", "#9", "alpha", "beta", "delta", "gamma", "open"]
+    assert github.count("repos/owner/good/issues/comments") == 1
+
+
+def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys):
+    root = tmp_path / "hq"
+    (root / "learnings").mkdir(parents=True)
+    (root / "routing.yml").write_text("{}")
+    (root / "projects" / "good").mkdir(parents=True)
+    (root / "projects" / "good" / "project.yml").write_text("name: good\nrepos: [owner/good]\n")
+    write_run(root, "local", [dict(step="build", model="x", effort="high", at="2026-11-01")])
+    write_run(tmp_path / "good", "sibling", [dict(step="build", model="x", effort="high", at="2026-11-01")])
+    assert hq.main(["--root", str(root), "scores"]) == 0
+    output = capsys.readouterr()
+    assert [row[:2] for row in tables(output.out)[0]] == [
+        ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "sibling")]
+    assert output.err == ""
