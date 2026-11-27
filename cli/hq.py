@@ -695,11 +695,11 @@ def bench_score(folder: Path, arm: str, groups: dict[str, list[dict]]) -> dict:
         known = [line for line in lines if line["kind"] != "clean"]
         score["defects"] += len(known)
         graded = folder / arm / f"{group}.json"
-        if graded.is_file():
+        if graded.is_file() and (folder / arm / f"{group}.md").is_file():  # a grade without its receipt grades nothing
             result = json.loads(graded.read_text(encoding="utf-8"))
             score["graded"] += 1
             if known:
-                score["found"] += sum(bool(result["found"].get(line["id"])) for line in known)
+                score["found"] += sum(result["found"].get(line["id"]) is True for line in known)
             else:
                 score["alarms"] += len(result.get("extras", []))
         ledger = folder / arm / f"{group}.usage.jsonl"
@@ -719,6 +719,8 @@ def bench_score(folder: Path, arm: str, groups: dict[str, list[dict]]) -> dict:
 def bench_verdict(new: dict, incumbent: dict) -> str | None:
     """None when `new` passes the check-seat gate against `incumbent`, else the reason it fails."""
     found = f"found {new['found']}/{new['defects']} against the incumbent's {incumbent['found']}/{incumbent['defects']}"
+    if incumbent["graded"] < incumbent["groups"]:
+        return f"the incumbent has only {incumbent['graded']}/{incumbent['groups']} groups graded, so it sets no bar"
     if new["graded"] < new["groups"]:
         return f"{new['graded']}/{new['groups']} groups graded; the gate needs every group"
     if new["alarms"]:
@@ -730,14 +732,20 @@ def bench_verdict(new: dict, incumbent: dict) -> str | None:
         return f"{found}; the gate allows at most 1 fewer"
     if incumbent["minutes"] is None and incumbent["tokens"] is None:
         return f"{found}, and the incumbent's check cost is unknown, so no cost cut can make up the missing defect"
-    if any(new[k] is not None and incumbent[k] and new[k] * 10 <= incumbent[k] * 7 for k in ("minutes", "tokens")):
+    if any(new[k] is not None and incumbent[k] and new[k] * 10 <= incumbent[k] * 7 + 1e-9 for k in ("minutes", "tokens")):
         return None
     return f"{found}, 1 fewer without cutting check minutes or check tokens by at least 30 percent"
 
 
 def bench_incumbent(root: Path, groups: dict[str, list[dict]]) -> dict:
+    """The incumbent's score. Its run.json must list exactly the seed's groups: a cut seed lowers no bar."""
     ref = json.loads((root / "benchmarks" / "incumbent.json").read_text(encoding="utf-8"))
-    return bench_score(root / "benchmarks" / ref["result"], ref["arm"], groups)
+    folder = root / "benchmarks" / ref["result"]
+    measured = json.loads((folder / "run.json").read_text(encoding="utf-8"))["groups"]
+    if not groups or sorted(measured) != sorted(groups):
+        raise ValueError(f"benchmarks/seed.jsonl has {len(groups)} groups, but the incumbent was measured on "
+                         f"{len(measured)}; a seed change needs a new incumbent")
+    return bench_score(folder, ref["arm"], groups)
 
 
 def check_seats(root: Path) -> list[tuple[str, str | None, str, str]]:

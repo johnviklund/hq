@@ -21,15 +21,18 @@ def run(*args, **kw):
     return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, **kw)
 
 
-def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: int = 19, minutes: float | None = None):
-    """A replay result folder with one arm `a` that finds the first `found` seed defects."""
+def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: int = 19, minutes: float | None = None,
+                 receipts: int = 19, hit=True):
+    """A replay result folder with one arm `a` that finds the first `found` seed defects, each marked `hit`."""
     (folder / "a").mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"arms": {"a": spec}, "groups": list(GROUPS)}))
     left = found
-    for group, lines in list(GROUPS.items())[:graded]:
+    for n, (group, lines) in enumerate(list(GROUPS.items())[:graded]):
         known = [line["id"] for line in lines if line["kind"] != "clean"]
-        hits = {k: i < left for i, k in enumerate(known)}
-        left -= sum(hits.values())
+        hits = {k: hit if i < left else False for i, k in enumerate(known)}
+        left -= min(left, len(known))
+        if n < receipts:
+            (folder / "a" / f"{group}.md").write_text("# check @ fixture\n")
         extras = [] if known else ["a false alarm"] * alarms
         alarms -= len(extras)
         (folder / "a" / f"{group}.json").write_text(json.dumps({"found": hits, "extras": extras}))
@@ -79,6 +82,27 @@ def test_gate_verdicts(tmp_path, found, alarms, graded, minutes, baseline_minute
     assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
 
 
+@pytest.mark.parametrize("new, baseline, reason", [
+    (dict(found=17, receipts=18), {}, "18/19 groups graded"),  # check-1 defect 4: a grade without its receipt
+    (dict(found=0), dict(graded=0), "sets no bar"),  # defect 5: an incumbent with no grades
+    (dict(found=36, hit="false"), {}, "found 0/36"),  # defect 7: the string "false" is not a find
+    (dict(found=16, minutes=28 * 19 / 60), dict(minutes=40 * 19 / 60), None),  # defect 8: exactly 30 percent
+])
+def test_check_1_gate_defects(tmp_path, new, baseline, reason):
+    old = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", **{"found": 17, **baseline})
+    result = run(hq.__file__, "--root", REPO, "benchmark", write_result(tmp_path / "new", "openai:gpt-9-fake:high", **new),
+                 "--baseline", old)
+    assert result.returncode == (1 if reason else 0), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
+
+
+def test_a_cut_seed_fails_the_gate(root):  # check-1 defect 6
+    (root / "benchmarks" / "seed.jsonl").write_text("")
+    result = run(hq.__file__, "--root", root, "check", "benchmarks")
+    assert result.returncode == 1
+    assert "seed.jsonl has 0 groups, but the incumbent was measured on 19" in result.stdout
+
+
 def test_a_trade_off_needs_a_30_percent_cut():
     incumbent = {"graded": 19, "groups": 19, "found": 17, "defects": 36, "alarms": 0, "minutes": 100.0, "tokens": None}
     near = dict(incumbent, found=16, minutes=71.0)
@@ -117,21 +141,24 @@ def test_a_failing_result_names_the_gate_reason(root):
 
 def test_the_seed_validator_rejects_a_work_repo_line(tmp_path):  # row 2, the part that needs no clones
     lines = (BENCH / "seed.jsonl").read_text().splitlines()
-    work = dict(json.loads(lines[0]), id="work-1", repo="acme/cx-intelligence")
+    work = dict(json.loads(lines[0]), id="work-1", repo="example/synthetic-work")  # check-1 defect 2: any unlisted repo
     seed = tmp_path / "seed.jsonl"
     seed.write_text("\n".join([*lines, json.dumps(work)]) + "\n")
     result = run(BENCH / "check_seed.py", "--seed", seed, "--work", tmp_path)
     assert result.returncode == 1
-    assert "work-1: work repo or personal data in a line from 'acme/cx-intelligence'" in result.stdout
+    assert "work-1: repo 'example/synthetic-work' is not one of the seed's personal repos" in result.stdout
 
 
 # One stub for both CLIs: codex reports usage per turn, claude once per result, as the real CLIs do.
+# One stub for both CLIs: codex reports usage per turn, claude once per result, as the real CLIs do.
+# The judge marks every known defect with the string "false", which must not count as found.
 STUB = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 cli, prompt = os.path.basename(sys.argv[0]), sys.argv[-1]
 if "You grade one checker receipt" in prompt:
     usage = {"input_tokens": 3, "cache_creation_input_tokens": 40, "cache_read_input_tokens": 500, "output_tokens": 60}
-    print(json.dumps({"type": "result", "result": '{"found": {}, "extras": []}', "usage": usage}))
+    found = {i: "false" for i in re.findall(r"^(\S+-\d+): ", prompt, re.M)}
+    print(json.dumps({"type": "result", "result": json.dumps({"found": found, "extras": []}), "usage": usage}))
     sys.exit(0)
 with open(os.environ["STUB_COUNT"], "a") as f:
     f.write(cli + "\n")
@@ -147,13 +174,16 @@ def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-i
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m"]
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     shas = []
-    for message in ("one", "two"):
+    for message in ("one", "two", "three"):
         subprocess.run([*git, message], check=True)
         shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+    runs = ["pick0", "pick1", "skip2"]
     seed = tmp_path / "seed.jsonl"
-    seed.write_text("".join(json.dumps({"id": f"r{n}-1", "repo": "me/demo", "run": f"r{n}", "source": "jflow",
+    seed.write_text("".join(json.dumps({"id": f"{r}-1", "repo": "me/demo", "run": r, "source": "jflow",
                                         "base": sha, "found_at": sha, "kind": "static", "where": "x", "defect": "y"}) + "\n"
-                            for n, sha in enumerate(shas)))
+                            for r, sha in zip(runs, shas)))
+    check_md = tmp_path / "check.md"
+    check_md.write_text("Check instructions.\n")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for cli in ("codex", "claude"):
@@ -162,13 +192,13 @@ def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-i
     count = tmp_path / "count"
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_COUNT": str(count)}
     out = tmp_path / "out"
-    args = [BENCH / "replay.py", "--seed", seed, "--work", tmp_path / "work", "--scratch", tmp_path,
+    args = [BENCH / "replay.py", "--seed", seed, "--work", tmp_path / "work", "--scratch", tmp_path, "--check-md", check_md,
             "--arm", "o=openai:gpt-6.2-sol:high", "--out", out, "--jobs", "1"]
-    assert run(*args, env=env).returncode == 0
-    kept, deleted = (out / "o" / f"r{n}@{sha[:7]}.md" for n, sha in enumerate(shas))
+    assert run(*args, "--only", "pick", env=env).returncode == 0
+    kept, deleted = (out / "o" / f"{r}@{sha[:7]}.md" for r, sha in zip(runs[:2], shas))
     before = kept.read_text()
     deleted.unlink()
-    result = run(*args, env=env)
+    result = run(*args, env=env)  # check-1 defect 3: resuming without --only keeps the run's own groups
     assert result.returncode == 0, result.stdout + result.stderr
     assert count.read_text().split() == ["codex"] * 3
     assert kept.read_text() == before and deleted.exists()
@@ -176,9 +206,14 @@ def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-i
     cells = [c.strip() for c in row.split("|")[1:-1]]
     # Three check sessions of 3000 in and 300 out, and three judges of 543 in and 60 out: the new receipt is graded again.
     assert cells[1] == "2/2"
+    assert cells[4] == "0/2"  # check-1 defect 7
     assert cells[7:9] == [str(3 * 3000), str(3 * 300)]
     assert cells[10:12] == [str(3 * 543), str(3 * 60)]
     assert all(c not in ("", "unknown") for c in (cells[9], cells[12]))
+    check_md.write_text("Edited check instructions.\n")  # check-1 defect 9
+    result = run(*args, env=env)
+    assert result.returncode == 1 and "another check.md" in result.stderr
+    assert count.read_text().split() == ["codex"] * 3
 
 
 def test_quick_runs_four_fixed_groups():  # row 3, --quick

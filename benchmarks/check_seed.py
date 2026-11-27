@@ -23,6 +23,8 @@ FIELDS = ["id", "repo", "run", "source", "base", "found_at", "found_by", "kind",
           "defect", "cleared_at"]
 SOURCES = {"jflow", "workflow-review"}
 KINDS = {"static", "live", "clean"}
+# The personal repos the seed may draw from. Any other repo, a work repo above all, is refused.
+REPOS = {"johnviklund/my-volvo-cars", "johnviklund/j-skills", "johnviklund/oma-space-launch"}
 SEED_CUTOFF = "2026-11-08T12:39:51+01:00"  # when the seed was last written
 FORBIDDEN = re.compile(r"cx-intelligence|/home/|/Users/|~/|[\w.+-]+@[\w-]+\.\w+",
                        re.IGNORECASE)
@@ -70,7 +72,9 @@ def main():
             lines.append(line)
     for line in lines:
         # A work repo's line is refused before any clone is looked for: work data never enters the seed.
-        if FORBIDDEN.search(json.dumps(line)):
+        if line.get("repo") not in REPOS:
+            fail(8, line.get("id"), f"repo {line.get('repo')!r} is not one of the seed's personal repos")
+        elif FORBIDDEN.search(json.dumps(line)):
             fail(8, line.get("id"), f"work repo or personal data in a line from {line.get('repo')!r}")
         if list(line) != FIELDS:
             fail(1, line.get("id"), f"fields {list(line)}")
