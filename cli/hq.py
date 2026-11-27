@@ -1503,6 +1503,10 @@ def cmd_scores(a):
         # A run reads only its current pull request, as jflow does: the open one, else the newest.
         for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open", pr["number"])):
             m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
+            # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
+            fork = (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
+            if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
+                continue
             if m:
                 current[int(m[1])] = pr["number"]
         issue_of = {number: issue for issue, number in current.items()}
@@ -1537,7 +1541,7 @@ def cmd_scores(a):
 
     repos = a.repos
     if not repos:
-        root = find_root(a.root)
+        root = find_root(a.root).resolve()
         path = root / ".hq" / "scores-repos.txt"
         if path.exists():
             try:
@@ -1546,6 +1550,8 @@ def cmd_scores(a):
                 warn(path, e)
         else:
             def origin(path):
+                if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+                    return None
                 remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
                                         capture_output=True, text=True).stdout.strip()
                 m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)

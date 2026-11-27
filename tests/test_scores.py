@@ -213,7 +213,9 @@ def github(monkeypatch):
             raise hq.HqError("gh api failed: HTTP 404")
         if path.endswith("/pulls"):
             return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}}
-                    for n, state, issue in ((6, "closed", 7), (8, "closed", 7), (10, "open", 9))]
+                    for n, state, issue in ((6, "closed", 7), (8, "closed", 7), (10, "open", 9))] + [
+                {"number": 12, "state": "open", "head": {"ref": "jflow/7", "repo": {"full_name": "fork/good"}},
+                 "body": "Closes #6"}]
         return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": who},
                      issue_url=f"https://api.github.com/repos/{nwo}/issues/{n}")
                 for i, (n, who, body) in enumerate(comments.get(nwo, []))]
@@ -274,7 +276,9 @@ def test_scores_list_overrides_projects_and_counts_repos_once(github, scores, tm
     assert github.count("repos/owner/good/issues/comments") == 1
 
 
-def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys):
+def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "https://github.com/owner/bad"], check=True)
     root = tmp_path / "hq"
     (root / "learnings").mkdir(parents=True)
     (root / "routing.yml").write_text("{}")
@@ -287,7 +291,8 @@ def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys):
         write_run(tmp_path / name, name, [dict(step="build", model="x", effort="high", at="2026-11-01")])
         subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
         subprocess.run(["git", "-C", str(tmp_path / name), "remote", "add", "origin", origin], check=True)
-    assert hq.main(["--root", str(root), "scores"]) == 0
+    monkeypatch.chdir(root)
+    assert hq.main(["--root", ".", "scores"]) == 0
     output = capsys.readouterr()
     assert [row[:2] for row in tables(output.out)[0]] == [
         ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "good")]
