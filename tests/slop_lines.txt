@@ -25,3 +25,11 @@ src/web.ts	const doc = "vi.mock('./api')";	0
 src/app.py	number = cast (int, value)	1
 tests/test_app.py	with mock.patch ("app.os"):	1
 src/web.ts	const g = (h as unknown) as Widget;	1
+src/app.py	label = f"{cast(int, value)}"	1
+src/web.ts	const t = `${h as any}`;	1
+src/app.py	doc = """	0
+src/app.py	    x = cast(int, y)  # noqa	0
+src/app.py	"""	0
+src/web.ts	const example = `	0
+src/web.ts	  vi.mock("./api"); // @ts-ignore	0
+src/web.ts	`;	0
