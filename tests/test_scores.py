@@ -62,9 +62,14 @@ def run_scores(repo, *args):
 
 
 def tables(output):
-    sections = output.split("Seats\n")
+    sections = output.split("Repos\n")[0].split("Seats\n")
     return [[tuple(cell.strip() for cell in line.strip("|").split("|"))
              for line in part.splitlines() if line.startswith("| ")][1:] for part in sections]
+
+
+def repos_table(output):
+    return [tuple(cell.strip() for cell in line.strip("|").split("|"))
+            for line in output.split("Repos\n")[1].splitlines() if line.startswith("| ")][1:]
 
 
 def test_scores_run_summaries_and_open_seats(scores, capsys):
@@ -72,14 +77,14 @@ def test_scores_run_summaries_and_open_seats(scores, capsys):
     runs, _ = tables(capsys.readouterr().out)
     assert runs == [
         ("project", "alpha", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", ""),
+         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", "", "0"),
         ("project", "beta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "3", "2", "1", "2", "false", "2", "-4", "0", ""),
+         "3", "2", "1", "2", "false", "2", "-4", "0", "", "1"),
         ("project", "delta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "6", "1", "0", "0", "true", "4", "12", "2", ""),
+         "6", "1", "0", "0", "true", "4", "12", "2", "", "0"),
         ("project", "gamma", "done", "gpt-6.1-sol high", "claude-opus-5.5 high",
-         "4", "4", "2", "1", "false", "3", "0", "-1", ""),
-        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 9),
+         "4", "4", "2", "1", "false", "3", "0", "-1", "", "2"),
+        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 10),
     ]
 
 
@@ -204,7 +209,7 @@ def record(step, at, model="claude-opus-5-5", **extra):
 @pytest.fixture
 def github(monkeypatch):
     """A fake gh: owner/good holds one finished run (#7, PR 8, replacing PR 6) and one open run (#9, PR 10)."""
-    done = dict(summary=dict(sessions=3, checks=1, fix_rounds=0, defects=1, first_check_clean=False,
+    done = dict(summary=dict(sessions=3, checks=1, fix_rounds=2, defects=1, first_check_clean=False,
                              hours_spec_to_end=0.5, net_code=10, tests=2), sha="done7")
     comments = {"owner/good": [
         (7, "me", "<!-- jflow:spec v1 sha=abc -->\n# a spec\nBase: base7\n"),
@@ -226,6 +231,7 @@ def github(monkeypatch):
     # The spec's Base and the done commit are scored, whatever base the pull request is retargeted to
     # and whatever is pushed to it after done.
     files = files_of(SLOP)
+    reviews = {}  # pull request number -> its reviews
     calls, diffs = [], {"repos/owner/good/compare/base7...done7": as_diff(files),
                         **{f"repos/owner/good/contents/{path}?ref=done7": text for path, text in files.items()}}
 
@@ -234,6 +240,11 @@ def github(monkeypatch):
         nwo = "/".join(path.split("/")[1:3])
         if nwo == "owner/broken":
             raise hq.HqError("gh api failed: HTTP 404")
+        if path.endswith("/reviews"):
+            found = reviews.get(int(path.split("/")[-2]), [])
+            if isinstance(found, Exception):
+                raise found
+            return [dict(state=state, user={"login": who}) for who, state in found]
         if path.endswith("/pulls"):
             return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}, "base": {"sha": f"base{n}"}}
                     for n, state, issue in ((6, "closed", 7), (8, "closed", 7), (10, "open", 9))] + [
@@ -256,7 +267,7 @@ def github(monkeypatch):
 
     monkeypatch.setattr(hq, "gh_paged", gh_paged)
     monkeypatch.setattr(hq, "gh", gh)
-    return SimpleNamespace(calls=calls, diffs=diffs)
+    return SimpleNamespace(calls=calls, diffs=diffs, reviews=reviews)
 
 
 def test_scores_github_runs_join_issue_and_pr(github, capsys):
@@ -264,9 +275,9 @@ def test_scores_github_runs_join_issue_and_pr(github, capsys):
     output = capsys.readouterr().out
     runs, seats = tables(output)
     assert runs == [
-        ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "0", "1", "false",
-         "0.5", "10", "2", str(SLOP_COUNT)),
-        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 9),
+        ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "2", "1", "false",
+         "0.5", "10", "2", str(SLOP_COUNT), "2"),
+        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 10),
     ]
     assert [row[:4] for row in seats] == [("builder", "claude-opus-5.5", "medium", "1"),
                                           ("checker", "gpt-6.2-sol", "medium", "1")]
@@ -362,7 +373,7 @@ def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
     assert run_scores(repo) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
-    assert [(row[1], row[-1]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
+    assert [(row[1], row[-2]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
                                                    ("c-broken", ""), ("d-open", "")]
     assert seats == [("builder", "claude-opus-5.5", "medium", "3", "", "", "", "", f"{SLOP_COUNT / 2:g}")]
     assert "warning: project c-broken: no Slop, diff unreadable: fatal:" in output.err
@@ -381,7 +392,7 @@ def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatc
     assert hq.main(["scores", "owner/good"]) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
-    assert [(row[1], row[-1]) for row in runs] == [("#7", ""), ("#9", "")]
+    assert [(row[1], row[-2]) for row in runs] == [("#7", ""), ("#9", "")]
     assert [row[-1] for row in seats] == ["", ""]
     assert "warning: good #7: no Slop, diff unreadable: " in output.err
 
@@ -409,7 +420,7 @@ def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
     write_run(repo, "run", [dict(step="done", sha=done, model="m", effort="high", at="2026-11-27", summary={})])
     refs = git(repo, "for-each-ref")
     assert run_scores(repo) == 0
-    assert tables(capsys.readouterr().out)[0][0][-1] == "2"
+    assert tables(capsys.readouterr().out)[0][0][-2] == "2"
     assert git(repo, "for-each-ref") == refs
 
 
@@ -420,3 +431,48 @@ def test_count_slop_will_not_score_a_binary_code_file():
                  "diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\n"
                  "Binary files a/src/gone.py and /dev/null differ\n"):
         assert hq.count_slop(diff, None) == 0
+
+
+def test_scores_corrections_add_writers_change_requests(github, scores, capsys):
+    github.reviews[8] = [("me", "CHANGES_REQUESTED"), ("me", "APPROVED"), ("me", "COMMENTED"),
+                         ("stranger", "CHANGES_REQUESTED"), ("me", "CHANGES_REQUESTED")]
+    github.reviews[6] = [("me", "CHANGES_REQUESTED")]  # a replaced pull request is not the run's
+    assert hq.main(["scores", "owner/good", str(scores)]) == 0
+    output = capsys.readouterr().out
+    assert [(row[1], row[-1]) for row in tables(output)[0]] == [
+        ("#7", "4"), ("#9", ""), ("alpha", "0"), ("beta", "1"), ("delta", "0"), ("gamma", "2"), ("open", "")]
+    assert repos_table(output) == [("good", "1", "4", "4"), ("project", "4", "3", "0.75"), ("Total", "5", "7", "1.4")]
+    assert hq.main(["scores", "--since", "2026-11-01", "owner/good", str(scores)]) == 0
+    assert repos_table(capsys.readouterr().out)[-1] == ("Total", "4", "7", "1.75")
+
+
+@pytest.mark.parametrize("fix_rounds, cells, total", [
+    (["open", None, "missing", 1, 3], ["", "", "", "1", "3"], ("Total", "2", "4", "2")),
+    (["open"], [""], ("Total", "0", "0", "")),
+    ([], [], ("Total", "0", "0", "")),
+])
+def test_scores_corrections_skip_unscored_runs(tmp_path, capsys, fix_rounds, cells, total):
+    repo = tmp_path / "project"
+    repo.mkdir()
+    for n, value in enumerate(fix_rounds):
+        records = [dict(step="build", model="m", effort="high", at="2026-11-27")]
+        if value != "open":
+            records.append(dict(step="done", model="m", effort="high", at="2026-11-27",
+                                summary={} if value == "missing" else dict(fix_rounds=value)))
+        write_run(repo, f"run{n}", records)
+    assert run_scores(repo) == 0
+    output = capsys.readouterr().out
+    assert [row[-1] for row in tables(output)[0]] == cells
+    assert repos_table(output)[-1] == total
+
+
+@pytest.mark.parametrize("reviews", [hq.HqError("gh api failed: HTTP 502"), [("flaky", "CHANGES_REQUESTED")]])
+def test_scores_unreadable_reviews_leave_corrections_blank(github, tmp_path, capsys, reviews):
+    github.reviews[8] = reviews
+    repo = tmp_path / "project"
+    write_run(repo, "healthy", [dict(step="done", model="m", effort="high", at="2026-11-27", summary=dict(fix_rounds=2))])
+    assert hq.main(["scores", "owner/good", str(repo)]) == 0
+    output = capsys.readouterr()
+    assert [(row[1], row[-1]) for row in tables(output.out)[0]] == [("#7", ""), ("#9", ""), ("healthy", "2")]
+    assert repos_table(output.out) == [("good", "0", "0", ""), ("project", "1", "2", "2"), ("Total", "1", "2", "2")]
+    assert "warning: good #7: no Corrections, pull request reviews unreadable: " in output.err
