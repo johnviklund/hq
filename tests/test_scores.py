@@ -476,3 +476,32 @@ def test_scores_unreadable_reviews_leave_corrections_blank(github, tmp_path, cap
     assert [(row[1], row[-1]) for row in tables(output.out)[0]] == [("#7", ""), ("#9", ""), ("healthy", "2")]
     assert repos_table(output.out) == [("good", "0", "0", ""), ("project", "1", "2", "2"), ("Total", "1", "2", "2")]
     assert "warning: good #7: no Corrections, pull request reviews unreadable: " in output.err
+
+
+def test_scores_repos_rows_split_same_names_and_keep_empty_repos(tmp_path, capsys):
+    a, b, empty = tmp_path / "team-a" / "service", tmp_path / "team-b" / "service", tmp_path / "new"
+    empty.mkdir()
+    for repo, fix_rounds in ((a, 1), (b, 5)):
+        write_run(repo, "run", [dict(step="done", model="m", effort="high", at="2026-11-27",
+                                     summary=dict(fix_rounds=fix_rounds))])
+    assert hq.main(["scores", str(a), str(b), str(empty)]) == 0
+    assert repos_table(capsys.readouterr().out) == [
+        (str(a), "1", "1", "1"), (str(b), "1", "5", "5"), ("new", "0", "0", ""), ("Total", "2", "6", "3")]
+
+
+def test_scores_open_fork_pull_request_does_not_displace_the_runs_own(github, capsys, monkeypatch):
+    paged = hq.gh_paged
+
+    def gh_paged(path, *fields):
+        found = paged(path, *fields)
+        if path.endswith("/pulls"):
+            found = [dict(pr, state="open") if pr["number"] == 8 else pr for pr in found] + [
+                {"number": 14, "state": "open", "head": {"ref": "jflow/7", "repo": {"full_name": "fork/good"}},
+                 "body": "Closes #7"}]
+        return found
+
+    monkeypatch.setattr(hq, "gh_paged", gh_paged)
+    github.reviews[8] = [("me", "CHANGES_REQUESTED")]
+    assert hq.main(["scores", "owner/good"]) == 0
+    assert [row[1:3] + row[-1:] for row in tables(capsys.readouterr().out)[0]] == [
+        ("#7", "done", "3"), ("#9", "open", "")]
