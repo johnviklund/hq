@@ -44,34 +44,111 @@ SUSPICIOUS_RE = re.compile("|".join([
 ]), re.IGNORECASE)
 
 
-# Added lines that silence a check, cast unsafely or mock a module, by the file types they apply to:
-# (file pattern, one-line string literals, blanked before matching, slop pattern).
-SLOP_RE = (
-    (re.compile(r"\.pyi?$"), re.compile(r"""[rRbBuUfF]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""),
-     re.compile(r"#\s*(?:(?i:noqa)\b|type:\s*ignore\b)|\bcast\s*\(|\bmock\s*\.\s*patch(?:\s*\.\s*\w+)?\s*\(")),
-    (re.compile(r"\.[cm]?[jt]sx?$"), re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""),
-     re.compile(r"\b(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error|nocheck)\b|\bas\s+any\b"
-                r"|\bas\s+unknown\s*\)*\s*as\b|\b(?:vi|jest)\s*\.\s*mock\s*\(")),
-)
+# Slop is an added line that silences a check, casts unsafely or mocks a module. Per language: the files it
+# applies to, then the patterns for comments and for code. String contents never count; expressions
+# interpolated into f-strings and template literals are code.
+SLOP_RULES = {
+    "py": (re.compile(r"\.pyi?$"), re.compile(r"#\s*(?:(?i:noqa)\b|type:\s*ignore\b)"),
+           re.compile(r"\bcast\s*\(|\bmock\s*\.\s*patch(?:\s*\.\s*\w+)?\s*\(")),
+    "js": (re.compile(r"\.[cm]?[jt]sx?$"), re.compile(r"\b(?:eslint|oxlint)-disable|@ts-(?:ignore|expect-error|nocheck)\b"),
+           re.compile(r"\bas\s+any\b|\bas\s+unknown\s*\)*\s*as\b|\b(?:vi|jest)\s*\.\s*mock\s*\(")),
+}
+PY_QUOTE_RE = re.compile(r"""(?<!\w)([rRbBuUfF]{0,2})('''|\"\"\"|'|")""")
+JS_REGEX_RE = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
 
 
-def count_slop(diff: str) -> int:
-    """Added lines in a unified diff's Python and JS/TS files, outside .jflow/, that match SLOP_RE.
+def split_code(text: str, js: bool) -> list[tuple[str, str]]:
+    """Each line of a Python or JS/TS file as (code, comment), with string contents left out.
 
-    Raises ValueError when such a file's lines are left out as binary, rather than scoring it zero."""
-    count, header, path, rule = 0, False, "", None
+    A small lexer, not a parser: it tracks strings across lines, f-string and template interpolation,
+    comments and, in JS/TS, regex literals after an operator."""
+    lines, code, note, stack, i = [], [], [], [["code", 0]], 0  # code frames count their open braces
+    while i < len(text):
+        c, top = text[i], stack[-1]
+        if c == "\n":
+            lines.append(("".join(code), "".join(note)))
+            code, note = [], []
+            if top[0] == "str" and len(top[1]) == 1 and top[1] != "`":  # an unclosed one-line string ends here
+                stack.pop()
+            i += 1
+        elif top[0] == "/*":
+            end = text.startswith("*/", i)
+            note.append(text[i:i + 1 + end])
+            i += 1 + end
+            if end:
+                stack.pop()
+        elif top[0] == "str":
+            if c == "\\":
+                i += 1 if text[i + 1:i + 2] == "\n" else 2
+            elif text.startswith(top[1], i):
+                stack.pop()
+                i += len(top[1])
+            elif top[2] and not js and text.startswith("{{", i):
+                i += 2
+            elif top[2] and text.startswith("${" if js else "{", i):
+                stack.append(["code", 0])
+                i += 2 if js else 1
+            else:
+                i += 1
+        elif text.startswith("//" if js else "#", i):
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            note.append(text[i:end])
+            i = end
+        elif js and text.startswith("/*", i):
+            stack.append(["/*"])
+            note.append("/*")
+            i += 2
+        elif js and c == "/" and "".join(code).rstrip()[-1:] in ("", *"(,=:[!&|?{};+-*%~^") and JS_REGEX_RE.match(text, i):
+            i = JS_REGEX_RE.match(text, i).end()
+        elif js and c in "'\"`":
+            stack.append(["str", c, c == "`"])
+            i += 1
+        elif not js and c in "rRbBuUfF'\"" and PY_QUOTE_RE.match(text, i):
+            m = PY_QUOTE_RE.match(text, i)
+            stack.append(["str", m[2], "f" in m[1].lower()])
+            i = m.end()
+        elif c == "}" and top[1] == 0 and len(stack) > 1:  # closes an interpolation
+            stack.pop()
+            i += 1
+        else:
+            top[1] += (c == "{") - (c == "}")
+            code.append(c)
+            i += 1
+    return [*lines, ("".join(code), "".join(note))]
+
+
+def count_slop(diff: str, read) -> int:
+    """Slop lines a unified diff adds to Python and JS/TS files outside .jflow/.
+
+    read(path) returns the file as the diff leaves it, so strings and comments are told apart across lines.
+    Raises ValueError for a code file the diff shows only as binary, rather than scoring it zero."""
+    def rule_for(path):
+        return None if path.startswith(".jflow/") else next((k for k, r in SLOP_RULES.items() if r[0].search(path)), None)
+
+    added, header, path, at = defaultdict(list), False, None, 0
     for line in diff.splitlines():
-        if line.startswith(("diff --git ", "+++ ")) and (header or line.startswith("diff")):
-            header = True
-            path = (line.rsplit(" b/", 1)[-1] if line.startswith("diff") else line[4:]).strip().strip('"')
-            path = path[2:] if path.startswith("b/") else path
-            rule = None if path.startswith(".jflow/") else next((r for r in SLOP_RE if r[0].search(path)), None)
-        elif header and rule and line.startswith(("Binary files ", "GIT binary patch")):
-            raise ValueError(f"{path} is binary in the diff")
+        if line.startswith("diff --git "):
+            header, path = True, None
+        elif header and line.startswith("+++ "):
+            path = re.sub(r"^b/", "", line[4:].strip().strip('"'))
+            path = path if rule_for(path) else None
+        elif header and line.startswith("Binary files ") and not line.endswith(" and /dev/null differ"):
+            name = re.sub(r"^b/", "", line.rsplit(" and ", 1)[-1][:-len(" differ")].strip('"'))
+            if rule_for(name):
+                raise ValueError(f"{name} is binary in the diff")
         elif line.startswith("@@"):
-            header = False
-        elif not header and rule and line.startswith("+") and rule[2].search(rule[1].sub('""', line)):
-            count += 1
+            header, at = False, int(re.match(r"@@ -\S+ \+(\d+)", line)[1])
+        elif not header and path and line[:1] in ("+", " ", ""):
+            if line.startswith("+"):
+                added[path].append(at)
+            at += 1
+    count = 0
+    for path, numbers in added.items():
+        _, comment, code = SLOP_RULES[rule_for(path)]
+        lines = split_code(read(path), rule_for(path) == "js")
+        count += sum(1 for n in numbers if n <= len(lines)
+                     and (comment.search(lines[n - 1][1]) or code.search(lines[n - 1][0])))
     return count
 
 
@@ -1530,10 +1607,13 @@ def cmd_scores(a):
                 if not base or not done.get("sha"):
                     raise ValueError("spec.md has no Base line or the done record has no sha")
                 # Fixed options, so the repo's diff config can neither change the lines nor write a textconv cache.
-                return subprocess.run(["git", "-C", str(repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-                                       "--text", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/",
-                                       f"{base[1]}..{done['sha']}"], check=True, capture_output=True,
-                                      text=True, errors="replace").stdout
+                def git(*args):
+                    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                                          text=True, errors="replace").stdout
+
+                return (git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--find-renames",
+                            "-l0", "--src-prefix=a/", "--dst-prefix=b/", f"{base[1]}..{done['sha']}"),
+                        lambda name: git("cat-file", "blob", f"{done['sha']}:{name}"))
 
             yield repo.name, run.name, [r for n, line in enumerate(lines, 1) if line.strip()
                                         for r in parse(line, f"{path}:{n}")], diff
@@ -1549,14 +1629,14 @@ def cmd_scores(a):
             if m and fork and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
                 continue
             if m:
-                current[int(m[1])] = pr
-        issue_of = {pr["number"]: issue for issue, pr in current.items()}
+                current[int(m[1])] = pr["number"]
+        issue_of = {number: issue for issue, number in current.items()}
         pull_numbers = {pr["number"] for pr in pulls}
         comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
-        runs, trust = defaultdict(list), {}
+        runs, trust, bases = defaultdict(list), {}, {}
         for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
             body = (c.get("body") or "").replace("\r\n", "\n")
-            if not body.startswith("<!-- jflow:record"):
+            if not body.startswith(("<!-- jflow:record", "<!-- jflow:spec")):
                 continue
             number = int(c["issue_url"].rsplit("/", 1)[1])
             issue = issue_of.get(number, None if number in pull_numbers else number)
@@ -1573,16 +1653,22 @@ def cmd_scores(a):
                         warn(f"{nwo} permission for {login}", e)
             if not trust[login]:
                 continue
+            if body.startswith("<!-- jflow:spec"):
+                base = re.search(r"^Base:\s*(\S+)", body, re.M)
+                bases[issue] = base[1] if base else None
+                continue
             where = f"{nwo}#{number} comment {c['id']}"
             mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
             block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
             runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
         def diff(issue, done):
-            """The pull request's base against the recorded done commit, not whatever was pushed after it."""
-            if issue not in current or not done.get("sha"):
-                raise ValueError(f"no jflow/{issue} pull request or the done record has no sha")
-            return gh("api", f"repos/{nwo}/compare/{current[issue]['base']['sha']}...{done['sha']}",
-                      "-H", "Accept: application/vnd.github.diff")
+            """The spec's Base against the recorded done commit, as in file mode, whatever the pull request says."""
+            if not bases.get(issue) or not done.get("sha"):
+                raise ValueError("the spec has no Base line or the done record has no sha")
+            return (gh("api", f"repos/{nwo}/compare/{bases[issue]}...{done['sha']}", "-H",
+                       "Accept: application/vnd.github.diff"),
+                    lambda path: gh("api", f"repos/{nwo}/contents/{quote(path)}?ref={done['sha']}", "-H",
+                                    "Accept: application/vnd.github.raw"))
 
         for issue in sorted(runs):
             yield nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done)
@@ -1647,7 +1733,7 @@ def cmd_scores(a):
             if done:
                 s = dict(s, slop=None)  # only this scorer sets slop, never the run's own record
                 try:
-                    s["slop"] = count_slop(diff(done))
+                    s["slop"] = count_slop(*diff(done))
                 except (OSError, UnicodeError, KeyError, TypeError, ValueError, HqError, subprocess.CalledProcessError) as e:
                     warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
             rows.append([repo_name, run_name, "done" if done else "open",

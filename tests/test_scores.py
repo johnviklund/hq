@@ -12,8 +12,18 @@ SLOP = [tuple(line.split("\t")) for line in (REPO / "tests" / "slop_lines.txt").
 SLOP_COUNT = sum(int(counts) for _, _, counts in SLOP)
 
 
-def as_diff(entries):
-    return "".join(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,0 +2 @@\n+{line}\n" for p, line, _ in entries)
+def files_of(entries):
+    files = {}
+    for path, line, _ in entries:
+        files[path] = files.get(path, "") + line + "\n"
+    return files
+
+
+def as_diff(files):
+    """New files as a unified diff."""
+    return "".join(f"diff --git a/{p} b/{p}\nnew file mode 100644\n--- /dev/null\n+++ b/{p}\n"
+                   f"@@ -0,0 +1,{text.count(chr(10))} @@\n" + "".join("+" + line + "\n" for line in text.splitlines())
+                   for p, text in files.items())
 
 
 def write_run(repo, slug, records):
@@ -197,6 +207,7 @@ def github(monkeypatch):
     done = dict(summary=dict(sessions=3, checks=1, fix_rounds=0, defects=1, first_check_clean=False,
                              hours_spec_to_end=0.5, net_code=10, tests=2), sha="done7")
     comments = {"owner/good": [
+        (7, "me", "<!-- jflow:spec v1 sha=abc -->\n# a spec\nBase: base7\n"),
         (7, "me", record("spec", "2026-11-26T09:00:00Z", "gemini-4-neon")),
         (8, "me", record("build", "2026-11-26T10:00:00Z")),
         (8, "me", record("check", "2026-11-26T11:00:00Z", "gpt-6.2-sol")),
@@ -212,8 +223,11 @@ def github(monkeypatch):
         (7, "me", record("done", "2026-11-26T12:00:00Z", **done).replace(" -->", "")),
         (7, "flaky", record("done", "2026-11-26T12:00:00Z", **done)),
     ]}
-    # The run's pull request is 8; its done commit is scored, not anything pushed after it.
-    calls, diffs = [], {"repos/owner/good/compare/base8...done7": as_diff(SLOP)}
+    # The spec's Base and the done commit are scored, whatever base the pull request is retargeted to
+    # and whatever is pushed to it after done.
+    files = files_of(SLOP)
+    calls, diffs = [], {"repos/owner/good/compare/base7...done7": as_diff(files),
+                        **{f"repos/owner/good/contents/{path}?ref=done7": text for path, text in files.items()}}
 
     def gh_paged(path, *fields):
         calls.append(path)
@@ -230,7 +244,7 @@ def github(monkeypatch):
                 for i, (n, who, body) in enumerate(comments.get(nwo, []))]
 
     def gh(*args, parse_json=False):
-        if "/compare/" in args[1]:
+        if "/compare/" in args[1] or "/contents/" in args[1]:
             if args[1] not in diffs:
                 raise hq.HqError("gh api failed: HTTP 406")
             return diffs[args[1]]
@@ -331,9 +345,7 @@ def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
     old = {"src/old.py": [line for p, line, c in SLOP if p == "src/app.py"],
            "src/old.ts": [line for p, line, c in SLOP if p == "src/web.ts" and c == "1"]}
     base = commit(repo, {path: "\n".join(lines) + "\n" for path, lines in old.items()})
-    added = {}
-    for path, line, _ in SLOP:
-        added[path] = added.get(path, "") + line + "\n"
+    added = files_of(SLOP)
     slop = commit(repo, added)
     # Edits files that already hold slop, deletes a type-ignore line, and adds nothing that counts.
     clean = commit(repo, {"src/old.py": "\n".join([*(line for line in old["src/old.py"] if "type:" not in line), "z = 3"]),
@@ -362,10 +374,10 @@ def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
 def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatch, break_it):
     if break_it == "diffs":
         github.diffs.clear()
-    else:  # a pull request without its base fails that run alone
+    else:  # a run whose spec comment is missing fails alone
         paged = hq.gh_paged
-        monkeypatch.setattr(hq, "gh_paged", lambda path, *f: [{k: v for k, v in pr.items() if k != "base"}
-                                                                for pr in paged(path, *f)])
+        monkeypatch.setattr(hq, "gh_paged", lambda path, *f: [c for c in paged(path, *f)
+                                                                if "jflow:spec" not in c.get("body", "")])
     assert hq.main(["scores", "owner/good"]) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
@@ -375,16 +387,23 @@ def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatc
 
 
 def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
-    """Rename detection off, a -diff Python file and a cached textconv neither change Slop nor write to the repo."""
+    """Rename detection off or limited, a -diff Python file and a cached textconv neither change Slop nor write to
+    the repo."""
     repo = tmp_path / "project"
     git(tmp_path, "init", "-q", str(repo))
     line = next(line for path, line, counts in SLOP if path == "src/app.py" and counts == "1")
-    for key, value in (("diff.renames", "false"), ("diff.hide.textconv", "tr -d '#'"), ("diff.hide.cachetextconv", "true")):
+    for key, value in (("diff.renames", "false"), ("diff.renameLimit", "1"), ("diff.hide.textconv", "tr -d '#'"),
+                       ("diff.hide.cachetextconv", "true")):
         git(repo, "config", key, value)
+    body = "".join(f"a{n} = {n}\n" for n in range(20))
     base = commit(repo, {".gitattributes": "src/bin.py -diff\nsrc/conv.py diff=hide\n", "src/old.py": line + "\n",
+                         "src/one.py": line + "\n" + body, "src/two.py": line + "\n" + body,
                          "src/bin.py": "a = 1\n", "src/conv.py": "a = 1\n"})
-    git(repo, "mv", "src/old.py", "src/moved.py")
-    done = commit(repo, {"src/bin.py": "a = 1\n" + line + "\n", "src/conv.py": "a = 1\n" + line + "\n"})
+    for name in ("old", "one", "two"):
+        git(repo, "mv", f"src/{name}.py", f"src/{name}-moved.py")
+    done = commit(repo, {"src/bin.py": "a = 1\n" + line + "\n", "src/conv.py": "a = 1\n" + line + "\n",
+                         "src/one-moved.py": line + "\n" + body + "b = 1\n",
+                         "src/two-moved.py": line + "\n" + body + "b = 1\n"})
     (repo / ".jflow" / "run").mkdir(parents=True)
     (repo / ".jflow" / "run" / "spec.md").write_text(f"Base: {base}\n")
     write_run(repo, "run", [dict(step="done", sha=done, model="m", effort="high", at="2026-11-27", summary={})])
@@ -396,5 +415,8 @@ def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
 
 def test_count_slop_will_not_score_a_binary_code_file():
     with pytest.raises(ValueError, match=r"src/app\.py is binary"):
-        hq.count_slop("diff --git a/src/app.py b/src/app.py\nBinary files a/src/app.py and b/src/app.py differ\n")
-    assert hq.count_slop("diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n") == 0
+        hq.count_slop("diff --git a/src/app.py b/src/app.py\nBinary files a/src/app.py and b/src/app.py differ\n", None)
+    for diff in ("diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
+                 "diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\n"
+                 "Binary files a/src/gone.py and /dev/null differ\n"):
+        assert hq.count_slop(diff, None) == 0
