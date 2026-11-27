@@ -148,7 +148,7 @@ lines, such as a Jev decision with the question, answer, confidence and who deci
 | Rows BLOCKED or UNREACHABLE | Card to the human | Blocker |
 | Check cap reached | Stop | Blocker |
 | Live gate, the first step that cannot be undone | Builder asks | Blocker, plus `needs-human` when public or paid |
-| Done: human checks, maybes and open items | Chat | Listed in the PR body. The merge is the yes |
+| Done: human checks, maybes and open items | Chat | Listed in the PR body. The merge is the yes, except on low-risk changes eligible for zero-human merge |
 
 Since 1.2, `next --json` returns the BLOCKED or UNREACHABLE stop and the check cap as blockers.
 Item 1.4 added the rest: the live gate, the Ask-first approach and done's Human checks and Maybes, each
@@ -160,7 +160,7 @@ Not all work goes through jflow. Lane definitions live in hq and conductor confi
 
 | Lane | For | Steps |
 |---|---|---|
-| direct | typo, config, dependency bump, docs | one session, CI, merge |
+| direct | typo, config, dependency bump, docs | one session, automated review, CI, merge |
 | design | a UI change to an existing screen | `design`, then `design check` |
 | jflow | a behaviour change | spec, build, check, done |
 | jflow plus review | changes to auth, secrets, money, migrations or concurrency | jflow, plus a second review by the other vendor |
@@ -169,6 +169,19 @@ Not all work goes through jflow. Lane definitions live in hq and conductor confi
 Jev picks the lane at triage. Below its confidence threshold, the work takes the heavier lane or goes
 to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
 work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.
+
+An instance may enable zero-human merge for low-risk, reversible changes such as docs, copy or
+additive changes behind a feature flag. Five guards must hold before a PR merges without a human:
+
+1. Automated bug review, security review and CI are all green, with no unresolved findings.
+2. Two classifiers agree: a change-based risk classifier scores the diff low risk, and a second
+   check confirms no human is needed. Sensitive paths, including auth, billing, CI workflows and
+   release config, always require human approval.
+3. The prompting author is on the repo's trusted-author list. An agent's approval never fills a
+   human slot.
+4. Approvals bind to one commit SHA and reset on any unverified push.
+5. The change is fast to undo, through a merge queue, feature flags or one-step rollback, with
+   revert and incident rates tracked as the guardrail.
 
 ## Instance and repos
 
@@ -516,8 +529,9 @@ the pages pass a few thousand.
   `scores.db`, so no new store has to be kept in sync.
 - **The instance is the unit of data rules.** Scores, benchmarks and the knowledge index stay inside
   the instance. Instances share nothing except j-skills and the hq engine.
-- **Review stays.** Every change still passes review and the three safety rules. The goal is fewer
-  tasks for the human, not fewer human decisions about what ships.
+- **Review stays, scaled by risk.** Every change passes automated review, security checks, CI and
+  the three safety rules. Low-risk, reversible changes may merge without a human when an instance
+  enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.
 
 ### For one person or a team
 

@@ -70,10 +70,12 @@ within it. Instances share the engine and the skills, and nothing else.
 - **Factory as versioned, deterministic code.** Flows, lanes, harnesses, seats, board rules and
   scorers are defined in code so runs behave deterministically and agents can propose diffs to
   improve the factory itself.
-- **Review stays.** Every change still passes review and three safety rules: anything public to
-  end users or paid waits for a human (normal git/PR workflow on your own public repos is
-  configurable per instance), a checker never edits the work it checks, and secrets never go into
-  config or records.
+- **Review stays, scaled by risk.** Every change passes automated review, security checks, CI
+  and three safety rules: anything public to end users or paid waits for a human, a checker never
+  edits the work it checks, and secrets never go into config or records. An instance may allow
+  zero-human merge on low-risk, reversible changes such as docs, copy or flagged additive work
+  from trusted authors once dual risk classifiers and all automated checks pass. Ordinary and
+  high-risk changes still wait for human approval.
 - **Agents hold no state.** State lives in git and GitHub, so an agent that stops loses nothing.
 - **One definition, many repositories.** A role is defined once in an instance, and its scores pool
   across that instance's repositories.
