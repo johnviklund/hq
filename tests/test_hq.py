@@ -190,6 +190,7 @@ SHOTS = "\n![before](https://x/b.png) ![after](https://x/a.png)\n"
     (JFLOW_PR, ["src/app.css"], False, "0 image"),
     (JFLOW_PR + SHOTS, ["src/app.css"], False, None),
     (JFLOW_PR, ["src/app.css"], True, None),
+    ("## What changed\nA summary.\n" + GOOD_PR, [], False, None),  # check-1 defect 1
 ])
 def test_pr_jflow_body(body, files, auto, expected):
     errors = hq.check_pr_body(body, files, [], auto)

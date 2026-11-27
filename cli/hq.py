@@ -529,7 +529,7 @@ def check_pr_body(body: str, changed_files: list[str], labels: list[str], auto_s
     errors = []
     clean = strip_comments(body)
     jflow = {h: section(clean, h) for h in JFLOW_PR_HEADINGS}
-    if any(text is not None for text in jflow.values()):
+    if any(text is not None for text in jflow.values()) and section(clean, r"Done-when") is None:
         # A `jflow done` body: its three sections replace Done-when and Learnings.
         for heading, text in jflow.items():
             if not (text or "").strip():
