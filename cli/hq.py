@@ -1464,6 +1464,10 @@ SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
 def connected_repos(root: Path) -> tuple[list[str], bool]:
     """(connected owner/name repos, strict): hq.yml `repos` when set, else every project's repos.
     Strict means an owner/name outside the list is refused; the projects fallback accepts it (#119)."""
+    if (root / "hq.yml").is_file():
+        errors = check_instance(root)  # an unreadable hq.yml must not open the projects/ fallback
+        if errors:
+            raise HqError("\n".join(errors))
     cfg = load_instance(root)
     if "repos" in cfg:
         repos = cfg["repos"]
