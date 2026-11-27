@@ -24,7 +24,7 @@ seat: `seats.check` in `.jflow/config.json` and `seats.check` in each `projects/
 Each one needs a result in `results/` for the same vendor, model and effort. A project seat names
 no vendor, so its model and effort must match. A result passes when all of these hold:
 
-1. All 19 groups are graded.
+1. All 19 groups have a receipt and a grade.
 2. The 3 clean runs have 0 false alarms.
 3. It finds at least as many of the 36 defects as the incumbent, or exactly 1 fewer while cutting
    check minutes or check tokens by at least 30 percent. The 1-defect trade-off needs the
@@ -35,7 +35,8 @@ gate and holds no benchmark data. `hq benchmark results/<folder>` prints one res
 against the incumbent; `--baseline FOLDER` compares it with another result instead.
 
 To change the check seat, run the full replay on the new seat, commit its result folder, then change
-the seat. When the new seat finds at least as many defects as the incumbent, point `incumbent.json`
+the seat. A seed change needs a new incumbent measured on the new seed: until then the gate fails.
+When the new seat finds at least as many defects as the incumbent, point `incumbent.json`
 at its result, so later candidates meet the new bar and the cost is known.
 
 ## Changing `check.md` in j-skills
@@ -58,8 +59,9 @@ adds an arm, with vendor `openai` (codex) or `anthropic` (claude). Each check cl
 at the group's `found_at` and runs one fresh checker that follows jflow's `check.md`. A fixed judge,
 Opus 5.5 · high, then marks which seed defects each receipt names.
 
-Output goes to `results/<date>-<label>/`. The same label again resumes: it keeps every receipt and
-checks again only the groups whose receipt is missing. `summary.md` shows tokens and minutes for the
+Output goes to `results/<date>-<label>/`. The same label again resumes: it keeps the groups and the
+`check.md` the run started with, keeps every receipt, and checks again only the groups whose receipt
+is missing. A run with another `check.md` needs a new label. `summary.md` shows tokens and minutes for the
 checks and the judge apart, and `unknown` where a CLI reported no usage. `--dry-run` prints the
 groups and commands, and `--score-only --label L` prints a folder's summary.
 
@@ -67,7 +69,7 @@ groups and commands, and `--score-only --label L` prints a folder's summary.
 
 `python3 benchmarks/check_seed.py` checks the fields, the commits, the answer key at `found_at`,
 the jflow receipt headers, the clean lines and that no work data entered. It rejects any line from a
-work repo. It looks for the source repos in the home folder's `Work` folder, then in the home folder,
+repo outside the seed's three personal repos, so no work repo enters. It looks for the source repos in the home folder's `Work` folder, then in the home folder,
 or in `--work DIR`; `--seed FILE` checks another seed file.
 
 The seed holds every P0 to P2 defect from the jflow runs in my-volvo-cars, j-skills and
