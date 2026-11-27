@@ -1499,16 +1499,22 @@ def cmd_scores(a):
 
     def github_runs(nwo):
         """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
-        heads = {p["number"]: p["head"]["ref"] for p in gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100")}
+        pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
+        # A run reads only its current pull request, as jflow does: the open one, else the newest.
+        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open", pr["number"])):
+            m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
+            if m:
+                current[int(m[1])] = pr["number"]
+        issue_of = {number: issue for issue, number in current.items()}
+        pull_numbers = {pr["number"] for pr in pulls}
         comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
         runs, trust = defaultdict(list), {}
         for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
             body = (c.get("body") or "").replace("\r\n", "\n")
-            if not body.startswith("<!-- jflow:record v1"):
+            if not body.startswith("<!-- jflow:record"):
                 continue
             number = int(c["issue_url"].rsplit("/", 1)[1])
-            m = re.fullmatch(r"jflow/(\d+)", heads.get(number, ""))
-            issue = int(m[1]) if m else number if number not in heads else None
+            issue = issue_of.get(number, None if number in pull_numbers else number)
             login = (c.get("user") or {}).get("login", "")
             if issue is None or not login:
                 continue
@@ -1516,12 +1522,16 @@ def cmd_scores(a):
                 try:
                     perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
                     trust[login] = perm.get("permission") in ("admin", "maintain", "write")
-                except HqError:
+                except HqError as e:
                     trust[login] = False
+                    if "HTTP 404" not in str(e):
+                        warn(f"{nwo} permission for {login}", e)
             if not trust[login]:
                 continue
-            block = re.search(r"```json\n(.*?)\n```", body, re.S)
-            runs[issue] += parse(block[1] if block else "", f"{nwo}#{number} comment {c['id']}")
+            where = f"{nwo}#{number} comment {c['id']}"
+            mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
+            block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
+            runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
         for issue in sorted(runs):
             yield nwo.split("/")[1], f"#{issue}", runs[issue]
 
@@ -1535,13 +1545,21 @@ def cmd_scores(a):
             except (OSError, UnicodeError) as e:
                 warn(path, e)
         else:
-            remote = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
-                                    capture_output=True, text=True).stdout.strip()
-            m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
-            repos = [str(root), *([m[1]] if m else [])]
-            for nwo in (r for p in load_projects(root)[0] for r in p.get("repos") or []):
-                sibling = root.parent / nwo.split("/")[1]
-                repos += [nwo, *([str(sibling)] if sibling.is_dir() else [])]
+            def origin(path):
+                remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                                        capture_output=True, text=True).stdout.strip()
+                m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
+                return m[1].casefold() if m else None
+
+            repos = [str(root), *filter(None, [origin(root)])]
+            for project in load_projects(root)[0]:
+                for nwo in project.get("repos") if isinstance(project.get("repos"), list) else []:
+                    if not isinstance(nwo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", nwo):
+                        warn(f"projects/{project.get('name')}", f"repo {nwo!r} must be owner/name")
+                        continue
+                    # A sibling checkout counts only when its origin is this repo, not a same-named fork.
+                    sibling = root.parent / nwo.split("/")[1]
+                    repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
     rows, finished, groups, skipped = [], [], defaultdict(list), 0
     seen = set()
     for name in repos:
