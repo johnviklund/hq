@@ -1,11 +1,29 @@
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import hq
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
+# (path, added line, "1" when it counts as Slop). Kept in a text file so this repo's own Slop stays honest.
+SLOP = [tuple(line.split("\t")) for line in (REPO / "tests" / "slop_lines.txt").read_text().splitlines()[1:]]
+SLOP_COUNT = sum(int(counts) for _, _, counts in SLOP)
+
+
+def files_of(entries):
+    files = {}
+    for path, line, _ in entries:
+        files[path] = files.get(path, "") + line + "\n"
+    return files
+
+
+def as_diff(files):
+    """New files as a unified diff."""
+    return "".join(f"diff --git a/{p} b/{p}\nnew file mode 100644\n--- /dev/null\n+++ b/{p}\n"
+                   f"@@ -0,0 +1,{text.count(chr(10))} @@\n" + "".join("+" + line + "\n" for line in text.splitlines())
+                   for p, text in files.items())
 
 
 def write_run(repo, slug, records):
@@ -54,14 +72,14 @@ def test_scores_run_summaries_and_open_seats(scores, capsys):
     runs, _ = tables(capsys.readouterr().out)
     assert runs == [
         ("project", "alpha", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5"),
+         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", ""),
         ("project", "beta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "3", "2", "1", "2", "false", "2", "-4", "0"),
+         "3", "2", "1", "2", "false", "2", "-4", "0", ""),
         ("project", "delta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "6", "1", "0", "0", "true", "4", "12", "2"),
+         "6", "1", "0", "0", "true", "4", "12", "2", ""),
         ("project", "gamma", "done", "gpt-6.1-sol high", "claude-opus-5.5 high",
-         "4", "4", "2", "1", "false", "3", "0", "-1"),
-        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 8),
+         "4", "4", "2", "1", "false", "3", "0", "-1", ""),
+        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 9),
     ]
 
 
@@ -69,10 +87,10 @@ def test_scores_seat_metrics(scores, capsys):
     assert run_scores(scores) == 0
     _, seats = tables(capsys.readouterr().out)
     assert seats == [
-        ("builder", "claude-opus-5.5", "high", "3", "3", "0", "", ""),
-        ("builder", "gpt-6.1-sol", "high", "1", "4", "2", "", ""),
-        ("checker", "claude-opus-5.5", "high", "1", "4", "2", "0.25", "0"),
-        ("checker", "gpt-6.1-sol", "high", "3", "3", "0", "0.5", "0.6666666666666666"),
+        ("builder", "claude-opus-5.5", "high", "3", "3", "0", "", "", ""),
+        ("builder", "gpt-6.1-sol", "high", "1", "4", "2", "", "", ""),
+        ("checker", "claude-opus-5.5", "high", "1", "4", "2", "0.25", "0", ""),
+        ("checker", "gpt-6.1-sol", "high", "3", "3", "0", "0.5", "0.6666666666666666", ""),
     ]
 
 
@@ -187,8 +205,9 @@ def record(step, at, model="claude-opus-5-5", **extra):
 def github(monkeypatch):
     """A fake gh: owner/good holds one finished run (#7, PR 8, replacing PR 6) and one open run (#9, PR 10)."""
     done = dict(summary=dict(sessions=3, checks=1, fix_rounds=0, defects=1, first_check_clean=False,
-                             hours_spec_to_end=0.5, net_code=10, tests=2))
+                             hours_spec_to_end=0.5, net_code=10, tests=2), sha="done7")
     comments = {"owner/good": [
+        (7, "me", "<!-- jflow:spec v1 sha=abc -->\n# a spec\nBase: base7\n"),
         (7, "me", record("spec", "2026-11-26T09:00:00Z", "gemini-4-neon")),
         (8, "me", record("build", "2026-11-26T10:00:00Z")),
         (8, "me", record("check", "2026-11-26T11:00:00Z", "gpt-6.2-sol")),
@@ -204,7 +223,11 @@ def github(monkeypatch):
         (7, "me", record("done", "2026-11-26T12:00:00Z", **done).replace(" -->", "")),
         (7, "flaky", record("done", "2026-11-26T12:00:00Z", **done)),
     ]}
-    calls = []
+    # The spec's Base and the done commit are scored, whatever base the pull request is retargeted to
+    # and whatever is pushed to it after done.
+    files = files_of(SLOP)
+    calls, diffs = [], {"repos/owner/good/compare/base7...done7": as_diff(files),
+                        **{f"repos/owner/good/contents/{path}?ref=done7": text for path, text in files.items()}}
 
     def gh_paged(path, *fields):
         calls.append(path)
@@ -212,7 +235,7 @@ def github(monkeypatch):
         if nwo == "owner/broken":
             raise hq.HqError("gh api failed: HTTP 404")
         if path.endswith("/pulls"):
-            return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}}
+            return [{"number": n, "state": state, "head": {"ref": f"jflow/{issue}"}, "base": {"sha": f"base{n}"}}
                     for n, state, issue in ((6, "closed", 7), (8, "closed", 7), (10, "open", 9))] + [
                 {"number": 12, "state": "open", "head": {"ref": "jflow/7", "repo": {"full_name": "fork/good"}},
                  "body": "Closes #6"}]
@@ -221,6 +244,10 @@ def github(monkeypatch):
                 for i, (n, who, body) in enumerate(comments.get(nwo, []))]
 
     def gh(*args, parse_json=False):
+        if "/compare/" in args[1] or "/contents/" in args[1]:
+            if args[1] not in diffs:
+                raise hq.HqError("gh api failed: HTTP 406")
+            return diffs[args[1]]
         if args[1].endswith("/stranger/permission"):
             raise hq.HqError("gh api failed: Not Found (HTTP 404)")
         if args[1].endswith("/flaky/permission"):
@@ -229,7 +256,7 @@ def github(monkeypatch):
 
     monkeypatch.setattr(hq, "gh_paged", gh_paged)
     monkeypatch.setattr(hq, "gh", gh)
-    return calls
+    return SimpleNamespace(calls=calls, diffs=diffs)
 
 
 def test_scores_github_runs_join_issue_and_pr(github, capsys):
@@ -238,8 +265,8 @@ def test_scores_github_runs_join_issue_and_pr(github, capsys):
     runs, seats = tables(output)
     assert runs == [
         ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "0", "1", "false",
-         "0.5", "10", "2"),
-        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 8),
+         "0.5", "10", "2", str(SLOP_COUNT)),
+        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 9),
     ]
     assert [row[:4] for row in seats] == [("builder", "claude-opus-5.5", "medium", "1"),
                                           ("checker", "gpt-6.2-sol", "medium", "1")]
@@ -273,7 +300,7 @@ def test_scores_list_overrides_projects_and_counts_repos_once(github, scores, tm
     assert hq.main(["--root", str(tmp_path), "scores"]) == 0
     runs = tables(capsys.readouterr().out)[0]
     assert sorted(row[1] for row in runs) == ["#7", "#9", "alpha", "beta", "delta", "gamma", "open"]
-    assert github.count("repos/owner/good/issues/comments") == 1
+    assert github.calls.count("repos/owner/good/issues/comments") == 1
 
 
 def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys, monkeypatch):
@@ -297,3 +324,99 @@ def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys, mo
     assert [row[:2] for row in tables(output.out)[0]] == [
         ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "good")]
     assert output.err == "warning: projects/good: repo 'typo' must be owner/name\n"
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(repo, files):
+    for path, text in files.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "change")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
+    repo = tmp_path / "project"
+    git(tmp_path, "init", "-q", str(repo))
+    old = {"src/old.py": [line for p, line, c in SLOP if p == "src/app.py"],
+           "src/old.ts": [line for p, line, c in SLOP if p == "src/web.ts" and c == "1"]}
+    base = commit(repo, {path: "\n".join(lines) + "\n" for path, lines in old.items()})
+    added = files_of(SLOP)
+    slop = commit(repo, added)
+    # Edits files that already hold slop, deletes a type-ignore line, and adds nothing that counts.
+    clean = commit(repo, {"src/old.py": "\n".join([*(line for line in old["src/old.py"] if "type:" not in line), "z = 3"]),
+                          "src/old.ts": "\n".join([*old["src/old.ts"], "const z = 3;"]),
+                          "README.md": added["README.md"] * 2, ".jflow/run/notes.md": added[".jflow/run/notes.md"] * 2})
+    for slug, start, end in (("a-slop", base, slop), ("b-clean", slop, clean), ("c-broken", "0000000", clean),
+                             ("d-open", base, None)):
+        (repo / ".jflow" / slug).mkdir(parents=True)
+        (repo / ".jflow" / slug / "spec.md").write_text(f"# {slug}\nBase: {start}\n")
+        records = [dict(step="build", model="claude-opus-5-5", effort="medium", at="2026-11-27")]
+        write_run(repo, slug, records + [dict(step="done", sha=end, model="claude-opus-5-5", effort="medium",
+                                             at="2026-11-27", summary={})] * bool(end))
+    before = git(repo, "status", "--porcelain")
+    assert run_scores(repo) == 0
+    output = capsys.readouterr()
+    runs, seats = tables(output.out)
+    assert [(row[1], row[-1]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
+                                                   ("c-broken", ""), ("d-open", "")]
+    assert seats == [("builder", "claude-opus-5.5", "medium", "3", "", "", "", "", f"{SLOP_COUNT / 2:g}")]
+    assert "warning: project c-broken: no Slop, diff unreadable: fatal:" in output.err
+    assert "a-slop" not in output.err and "d-open" not in output.err
+    assert git(repo, "status", "--porcelain") == before
+
+
+@pytest.mark.parametrize("break_it", ["diffs", "base"])
+def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatch, break_it):
+    if break_it == "diffs":
+        github.diffs.clear()
+    else:  # a run whose spec comment is missing fails alone
+        paged = hq.gh_paged
+        monkeypatch.setattr(hq, "gh_paged", lambda path, *f: [c for c in paged(path, *f)
+                                                                if "jflow:spec" not in c.get("body", "")])
+    assert hq.main(["scores", "owner/good"]) == 0
+    output = capsys.readouterr()
+    runs, seats = tables(output.out)
+    assert [(row[1], row[-1]) for row in runs] == [("#7", ""), ("#9", "")]
+    assert [row[-1] for row in seats] == ["", ""]
+    assert "warning: good #7: no Slop, diff unreadable: " in output.err
+
+
+def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
+    """Rename detection off or limited, a -diff Python file and a cached textconv neither change Slop nor write to
+    the repo."""
+    repo = tmp_path / "project"
+    git(tmp_path, "init", "-q", str(repo))
+    line = next(line for path, line, counts in SLOP if path == "src/app.py" and counts == "1")
+    for key, value in (("diff.renames", "false"), ("diff.renameLimit", "1"), ("diff.hide.textconv", "tr -d '#'"),
+                       ("diff.hide.cachetextconv", "true")):
+        git(repo, "config", key, value)
+    body = "".join(f"a{n} = {n}\n" for n in range(20))
+    base = commit(repo, {".gitattributes": "src/bin.py -diff\nsrc/conv.py diff=hide\n", "src/old.py": line + "\n",
+                         "src/one.py": line + "\n" + body, "src/two.py": line + "\n" + body,
+                         "src/bin.py": "a = 1\n", "src/conv.py": "a = 1\n"})
+    for name in ("old", "one", "two"):
+        git(repo, "mv", f"src/{name}.py", f"src/{name}-moved.py")
+    done = commit(repo, {"src/bin.py": "a = 1\n" + line + "\n", "src/conv.py": "a = 1\n" + line + "\n",
+                         "src/one-moved.py": line + "\n" + body + "b = 1\n",
+                         "src/two-moved.py": line + "\n" + body + "b = 1\n"})
+    (repo / ".jflow" / "run").mkdir(parents=True)
+    (repo / ".jflow" / "run" / "spec.md").write_text(f"Base: {base}\n")
+    write_run(repo, "run", [dict(step="done", sha=done, model="m", effort="high", at="2026-11-27", summary={})])
+    refs = git(repo, "for-each-ref")
+    assert run_scores(repo) == 0
+    assert tables(capsys.readouterr().out)[0][0][-1] == "2"
+    assert git(repo, "for-each-ref") == refs
+
+
+def test_count_slop_will_not_score_a_binary_code_file():
+    with pytest.raises(ValueError, match=r"src/app\.py is binary"):
+        hq.count_slop("diff --git a/src/app.py b/src/app.py\nBinary files a/src/app.py and b/src/app.py differ\n", None)
+    for diff in ("diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
+                 "diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\n"
+                 "Binary files a/src/gone.py and /dev/null differ\n"):
+        assert hq.count_slop(diff, None) == 0
