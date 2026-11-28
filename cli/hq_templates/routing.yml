@@ -1,5 +1,5 @@
 # Who makes and who reviews each task type. `hq check routing` validates it; `hq route <type>`
-# looks a type up. A reviewer comes from another model family than the maker. Set the model names
+# looks a type up. It warns when a maker and reviewer share a model family. Set the model names
 # to the ones you use.
 
 agents:

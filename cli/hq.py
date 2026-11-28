@@ -741,29 +741,67 @@ def load_routing(root: Path) -> dict:
     return routing
 
 
+LOCKED_RULES = ("public_paid_needs_human", "checker_read_only", "no_secrets")
+
+
+def check_locked_rules(where: str, rules) -> list[str]:
+    """A config may repeat the locked safety rules, only as true; it can never turn one off or add one."""
+    if not isinstance(rules, dict):
+        return [f"{where}: rules must be a map"]
+    return [f"{where}: rules.{k} is locked to true" if k in LOCKED_RULES else f"{where}: unknown rule '{k}'"
+            for k, v in rules.items() if k not in LOCKED_RULES or v is not True]
+
+
+def check_secrets(root: Path, paths: list[Path]) -> list[str]:
+    """Names each file and line that looks like it holds a secret, never the secret itself."""
+    errors = []
+    for path in paths:
+        if path.is_file():
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
+                          for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
+    return errors
+
+
+def check_jflow_config(root: Path) -> tuple[list[str], list[str]]:
+    """Locked rules and build/check vendor independence in .jflow/config.json. Returns (errors, warnings)."""
+    path = root / ".jflow" / "config.json"
+    if not path.is_file():
+        return [], []
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeError) as e:
+        return [f".jflow/config.json: cannot read: {e}"], []
+    if not isinstance(config, dict):
+        return [".jflow/config.json: must be an object"], []
+    errors = check_locked_rules(".jflow/config.json", config["rules"]) if "rules" in config else []
+    seats = config.get("seats") if isinstance(config.get("seats"), dict) else {}
+    build, check = (seats.get(k) if isinstance(seats.get(k), dict) else {} for k in ("build", "check"))
+    vendor = build.get("vendor")
+    warnings = [f".jflow/config.json: build and check seats are both {vendor}; "
+                "a checker from another vendor catches different mistakes"] if vendor and vendor == check.get("vendor") else []
+    return errors, warnings
+
+
 def check_routing(root: Path) -> tuple[list[str], list[str]]:
     """Returns (errors, warnings)."""
-    errors, warnings = [], []
+    errors = check_secrets(root, [root / "routing.yml", root / ".jflow" / "config.json"])
     try:
         routing = load_routing(root)
     except HqError as e:
-        return [str(e)], []
+        return [*errors, str(e)], []
+    e, warnings = check_jflow_config(root)
+    errors += e
+    if "model_policy" in routing:
+        errors.append("routing.yml: model_policy is no longer used; seats change through scored comparisons, "
+                      "so delete the model_policy block")
+    if "rules" in routing:
+        errors += check_locked_rules("routing.yml", routing["rules"])
     agents = routing.get("agents") or {}
-    policy = routing.get("model_policy") or {}
-    deny = [d.lower() for d in policy.get("deny") or []]
-    build_only = [d.lower() for d in policy.get("build_only") or []]
     for key, a in agents.items():
-        if a.get("family") == "human":
-            continue
-        errors.extend(f"routing.yml {key}: missing {field} model" for field in ("build", "plan_review")
-                      if not a.get(field))
-        for m in [a.get("build") or "", a.get("plan_review") or "", *(a.get("helpers") or [])]:
-            hit = next((d for d in deny if d in m.lower()), None)
-            if hit:
-                errors.append(f"routing.yml {key}: model '{m}' is denied by model_policy ('{hit}')")
-        hit = next((d for d in build_only if d in (a.get("plan_review") or "").lower()), None)
-        if hit:
-            errors.append(f"routing.yml {key}: '{a['plan_review']}' is build-only and can't plan or review")
+        if a.get("family") != "human":
+            errors.extend(f"routing.yml {key}: missing {field} model" for field in ("build", "plan_review")
+                          if not a.get(field))
     for key, t in (routing.get("task_types") or {}).items():
         maker, reviewer = t.get("maker"), t.get("reviewer")
         for role, who in (("maker", maker), ("reviewer", reviewer)):
@@ -775,12 +813,13 @@ def check_routing(root: Path) -> tuple[list[str], list[str]]:
                       if not (root / "rubrics" / f"{r}.md").exists())
         errors.extend(f"routing.yml {key}: unknown evidence type '{e}'" for e in t.get("evidence") or []
                       if e not in EVIDENCE_TYPES)
-        if maker in agents and reviewer in agents:
+        if maker in agents and reviewer in agents and maker != reviewer:
             fm, fr = agents[maker].get("family"), agents[reviewer].get("family")
             if "TODO" in (fm, fr):
                 warnings.append(f"{key}: model family unknown for {maker} or {reviewer}")
             elif fm == fr:
-                errors.append(f"routing.yml {key}: maker {maker} and reviewer {reviewer} are both {fm}; review must cross model families")
+                warnings.append(f"routing.yml {key}: maker {maker} and reviewer {reviewer} are both {fm}; "
+                                "a reviewer from another family catches different mistakes")
     return errors, warnings
 
 
@@ -1611,6 +1650,8 @@ def cmd_check(a):
         errors, warnings = [], []
         if a.what == "all" and (root / "hq.yml").exists():
             errors += check_instance(root)
+        if a.what == "all":
+            errors += check_secrets(root, [root / "hq.yml", *sorted(root.glob(".jflow/*/run.jsonl"))])
         if a.what == "all" and any((root / "projects").glob("*/project.yml")):
             errors.append("projects/ is no longer used; list the connected repos as owner/name under hq.yml repos "
                           "and delete projects/")

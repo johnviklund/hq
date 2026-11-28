@@ -3,8 +3,8 @@
 > **Scope:** This file describes the personal **venture pipeline** roster and the tables generated
 > from [routing.yml](routing.yml) (`hq docs`). For the **software factory** (Claude Code, Codex,
 > Antigravity, Copilot CLI at work, plus Grok Bot and Hermes Agent), seats live in
-> `.jflow/config.json` and the connected repos in [hq.yml](hq.yml) `repos`; see [DESIGN.md](DESIGN.md). `seat-rules` and
-> `project-seats` will replace `model_policy` and `routing.yml` here.
+> `.jflow/config.json` and the connected repos in [hq.yml](hq.yml) `repos`; see [DESIGN.md](DESIGN.md). `project-seats` will
+> replace `routing.yml` here.
 
 Each agent is three layers:
 
@@ -44,11 +44,7 @@ Which models each member runs, where it runs and what pays for it. Members build
 
 **Usage limits are shared.** Every Claude Code session draws from one Max pool (5-hour window plus a weekly cap), on whichever machine it runs. Codex, Hermes and OpenClaw share the ChatGPT Pro pool. Claude Code reviews all OpenAI-built code, so watch its weekly limit; if it runs out, the fix is a bigger Max plan, not an API.
 
-**Rules `hq check routing` enforces** (from `model_policy` in routing.yml):
-
-- OpenAI models are GPT-6.x only.
-- Sol builds; it never plans or reviews.
-- Maker and reviewer are always different model families.
+**Rules `hq check` enforces.** Seats and models change only through scored comparisons, so no model is banned in config. Three safety rules stay fixed: public or paid actions wait for a human, checkers never edit product code, and no secrets go in config. A `rules` block in `routing.yml` or `.jflow/config.json` may repeat these rules only as `true`. `hq check` also rejects secret-like values in `hq.yml`, `routing.yml`, `.jflow/config.json` and `.jflow/*/run.jsonl`, and a task type whose maker and reviewer are the same agent.
 
 **Jev is not a member.** It answers narrow typed questions inside `hq` (for example `hq route --suggest`). It never makes or reviews work and never sees `hq-evals-private`.
 
@@ -91,7 +87,7 @@ The source of truth is [routing.yml](routing.yml). Edit that file and run `hq do
 | Process and skill improvements (hq, j-skills overlays) | `improve` | Claude Code | Codex | — | test, output |
 <!-- routing:end -->
 
-**Model-family check:** `hq check routing` fails when a maker/reviewer pair shares a model family, and warns when a family is unknown.
+**Model-family check:** `hq check routing` warns when a maker and reviewer share a model family or a family is unknown, and when `.jflow/config.json` gives the build and check seats the same vendor.
 
 ## Joining and changing the team
 - **New models and assistants** join only through the eval ladder in [evals/README.md](evals/README.md): candidate → shadow → probation → member. Open a *Candidate* issue to start.
