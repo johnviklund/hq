@@ -14,6 +14,12 @@ SLOP = [tuple(line.split("\t")) for line in (REPO / "tests" / "slop_lines.txt").
 SLOP_COUNT = sum(int(counts) for _, _, counts in SLOP)
 
 
+@pytest.fixture(autouse=True)
+def fixed_now(monkeypatch):
+    """The Sweep column reads the clock; these runs' fixed dates need a fixed one."""
+    monkeypatch.setattr(hq, "utc_now", lambda: hq.parse_time("2026-11-28T00:00:00Z"))
+
+
 def files_of(entries):
     files = {}
     for path, line, _ in entries:
@@ -79,14 +85,14 @@ def test_scores_run_summaries_and_open_seats(scores, capsys):
     runs, _ = tables(capsys.readouterr().out)
     assert runs == [
         ("project", "alpha", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", "", "", "", "0"),
+         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", "", "", "", "0", "0", "due"),
         ("project", "beta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "3", "2", "1", "2", "false", "2", "-4", "0", "", "", "", "1"),
+         "3", "2", "1", "2", "false", "2", "-4", "0", "", "", "", "1", "0", "due"),
         ("project", "delta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "6", "1", "0", "0", "true", "4", "12", "2", "", "", "", "0"),
+         "6", "1", "0", "0", "true", "4", "12", "2", "", "", "", "0", "0", "due"),
         ("project", "gamma", "done", "gpt-6.1-sol high", "claude-opus-5.5 high",
-         "4", "4", "2", "1", "false", "3", "0", "-1", "", "", "", "2"),
-        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 12),
+         "4", "4", "2", "1", "false", "3", "0", "-1", "", "", "", "2", "0", "due"),
+        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 14),
     ]
 
 
@@ -278,8 +284,8 @@ def test_scores_github_runs_join_issue_and_pr(github, capsys):
     runs, seats = tables(output)
     assert runs == [
         ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "2", "1", "false",
-         "0.5", "10", "2", "", "", str(SLOP_COUNT), "2"),
-        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 12),
+         "0.5", "10", "2", "", "", str(SLOP_COUNT), "2", "0", "open"),
+        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 14),
     ]
     assert [row[:4] for row in seats] == [("builder", "claude-opus-5.5", "medium", "1"),
                                           ("checker", "gpt-6.2-sol", "medium", "1")]
@@ -375,7 +381,7 @@ def test_scores_counts_slop_added_by_finished_runs(tmp_path, capsys):
     assert run_scores(repo) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
-    assert [(row[1], row[-2]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
+    assert [(row[1], row[-4]) for row in runs] == [("a-slop", str(SLOP_COUNT)), ("b-clean", "0"),
                                                    ("c-broken", ""), ("d-open", "")]
     assert seats == [("builder", "claude-opus-5.5", "medium", "3", "", "", "", "", f"{SLOP_COUNT / 2:g}")]
     assert "warning: project c-broken: no Slop, diff unreadable: fatal:" in output.err
@@ -394,7 +400,7 @@ def test_scores_github_diff_failure_leaves_slop_blank(github, capsys, monkeypatc
     assert hq.main(["scores", "owner/good"]) == 0
     output = capsys.readouterr()
     runs, seats = tables(output.out)
-    assert [(row[1], row[-2]) for row in runs] == [("#7", ""), ("#9", "")]
+    assert [(row[1], row[-4]) for row in runs] == [("#7", ""), ("#9", "")]
     assert [row[-1] for row in seats] == ["", ""]
     assert "warning: good #7: no Slop, diff unreadable: " in output.err
 
@@ -422,7 +428,7 @@ def test_scores_slop_ignores_the_repos_diff_settings(tmp_path, capsys):
     write_run(repo, "run", [dict(step="done", sha=done, model="m", effort="high", at="2026-11-27", summary={})])
     refs = git(repo, "for-each-ref")
     assert run_scores(repo) == 0
-    assert tables(capsys.readouterr().out)[0][0][-2] == "2"
+    assert tables(capsys.readouterr().out)[0][0][-4] == "2"
     assert git(repo, "for-each-ref") == refs
 
 
@@ -441,7 +447,7 @@ def test_scores_corrections_add_writers_change_requests(github, scores, capsys):
     github.reviews[6] = [("me", "CHANGES_REQUESTED")]  # a replaced pull request is not the run's
     assert hq.main(["scores", "owner/good", str(scores)]) == 0
     output = capsys.readouterr().out
-    assert [(row[1], row[-1]) for row in tables(output)[0]] == [
+    assert [(row[1], row[-3]) for row in tables(output)[0]] == [
         ("#7", "4"), ("#9", ""), ("alpha", "0"), ("beta", "1"), ("delta", "0"), ("gamma", "2"), ("open", "")]
     assert repos_table(output) == [("good", "1", "4", "4"), ("project", "4", "3", "0.75"), ("Total", "5", "7", "1.4")]
     assert hq.main(["scores", "--since", "2026-11-01", "owner/good", str(scores)]) == 0
@@ -464,7 +470,7 @@ def test_scores_corrections_skip_unscored_runs(tmp_path, capsys, fix_rounds, cel
         write_run(repo, f"run{n}", records)
     assert run_scores(repo) == 0
     output = capsys.readouterr().out
-    assert [row[-1] for row in tables(output)[0]] == cells
+    assert [row[-3] for row in tables(output)[0]] == cells
     assert repos_table(output)[-1] == total
 
 
@@ -475,7 +481,7 @@ def test_scores_unreadable_reviews_leave_corrections_blank(github, tmp_path, cap
     write_run(repo, "healthy", [dict(step="done", model="m", effort="high", at="2026-11-27", summary=dict(fix_rounds=2))])
     assert hq.main(["scores", "owner/good", str(repo)]) == 0
     output = capsys.readouterr()
-    assert [(row[1], row[-1]) for row in tables(output.out)[0]] == [("#7", ""), ("#9", ""), ("healthy", "2")]
+    assert [(row[1], row[-3]) for row in tables(output.out)[0]] == [("#7", ""), ("#9", ""), ("healthy", "2")]
     assert repos_table(output.out) == [("good", "0", "0", ""), ("project", "1", "2", "2"), ("Total", "1", "2", "2")]
     assert "warning: good #7: no Corrections, pull request reviews unreadable: " in output.err
 
@@ -505,7 +511,7 @@ def test_scores_open_fork_pull_request_does_not_displace_the_runs_own(github, ca
     monkeypatch.setattr(hq, "gh_paged", gh_paged)
     github.reviews[8] = [("me", "CHANGES_REQUESTED")]
     assert hq.main(["scores", "owner/good"]) == 0
-    assert [row[1:3] + row[-1:] for row in tables(capsys.readouterr().out)[0]] == [
+    assert [row[1:3] + row[-3:-2] for row in tables(capsys.readouterr().out)[0]] == [
         ("#7", "done", "3"), ("#9", "open", "")]
 
 
@@ -680,7 +686,7 @@ def test_scores_flags_broken_runs_and_leaves_them_out_of_seats(scores, capsys):
     assert run_scores(scores) == 0
     runs, seats = tables(capsys.readouterr().out)
     assert [row[2] for row in runs] == ["done"] * 4 + ["open", "done (unhealthy: build model unknown)"]
-    assert all(len(row) == 17 for row in runs)
+    assert all(len(row) == 19 for row in runs)
     assert sum(int(row[3]) for row in seats if row[0] == "checker") == 4
 
 

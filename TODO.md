@@ -1,5 +1,7 @@
 # To do
 
+- `hq sweep` GitHub mode: when `main` moves between the commits list and the branch-head read, `github_commits` walks nothing and marks the runs swept and clean. Read the head first and list commits up to it, or leave a run unswept when the head is missing from the list (check-3 defect 1 of #102, accepted).
+- `hq sweep` false hits from follow-up commits such as "Refresh scorecard and roadmap page after merging #100": they name `#N` and touch generated pages every run changes (`docs/scorecard.md`, `docs/roadmap.html`). Check the first logged ones after 2026-12-04, then decide whether to skip generated pages or "after merging #N" subjects; that needs a spec (#102).
 - Move this repo's personal files (`routing.yml`, `TEAM.md`, `WORKFLOW.md`, `rubrics/`, `overlays/`, `cli/roadmap_page.py`) into a separate personal instance repo before open-source publication; left out of engine-split.
 - `hq learn new` tags that start with `-`, such as `--tags=ci,--force`: brain.py's `--tags` list reads them as flags, so `--force` slips through and skips the duplicate check. Reject such tags in hq, or give `brain.py learn new` a repeatable `--tag` (check-2 defect 1 of #134).
 - `install` verb: build a wheel from HEAD, install it in a fresh venv and run `hq` there; the driver is `.jflow/engine-split/drive.py` in commit ae0478e (`Proof.__init__`). Add it through `verify.maintain` to the repo's `control` CLI; `hq-py39` drove the same path on Python 3.9 in `.jflow/hq-py39/drive.py`, commit 4f485cb.
