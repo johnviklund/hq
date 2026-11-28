@@ -54,6 +54,10 @@ data or their ways of working:
 - An instance repo is marked by `hq.yml` (`name`, `gate_label`, `gate_column` and its settings).
   `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its own install. The
   engine's gate defaults are `needs-human` / `Escalated`.
+- From a connected repo, `hq instance` prints the instance that owns it, for `hq --root`. It tries
+  `--root`, `$HQ_ROOT`, the repo's `git config hq.root`, the repo and its parents, then folders with
+  `hq.yml` beside the repo's main checkout. The owner must be the repo itself or list the repo's
+  origin in `hq.yml` `repos`, and two sibling owners are an error, never a guess.
 
 `hq.yml` names each setting it controls, with no instance kind. `jev` and `hosted_agents` say what
 may leave the machine. `brain` names the instance's knowledge base, relative to the instance root.
