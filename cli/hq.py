@@ -2192,17 +2192,186 @@ def cmd_scorecard(a):
         print(f"| {r['maker']} | {r['rubric']} | {r['reviews']} | {pct} | {r['avg_rounds']} | {r['repeats']} |")
 
 
+SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clean",
+                "hours_spec_to_end", "net_code", "tests")
+RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
+RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
+               "checker_effort", *SCORE_FIELDS, "slop", "corrections", *RUN_HEALTH)
+JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
+
+
+class IndexStop(HqError):
+    """A source an index build could not fetch."""
+
+
+def scores_warn(where, error):
+    print(f"warning: {where}: {error}", file=sys.stderr)
+
+
+def git_origin(path: Path) -> str | None:
+    if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+        return None
+    remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                            capture_output=True, text=True).stdout.strip()
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
+    return m[1].casefold() if m else None
+
+
+def started_since(r: dict, since: dt.date, where: str) -> bool:
+    try:
+        return dt.date.fromisoformat(str(r.get("start_at", r.get("at", "")))[:10]) >= since
+    except ValueError as e:
+        scores_warn(where, f"no start date, left out by --since: {e}")
+        return False
+
+
+def run_health(records: list[dict], done: bool) -> dict:
+    """RUN_HEALTH for one run, from its step and conductor records."""
+    def number(r, key):
+        return type(r.get(key)) in (int, float)
+
+    def scalar(v):
+        return v if v is None or isinstance(v, (int, float, str)) else json.dumps(v)
+
+    counts = {k: sum(r[k] for r in records if number(r, k)) if any(number(r, k) for r in records) else None
+              for k in ("turns", "tool_calls", "tokens")}
+    steps = [r for r in records if r["step"] != "conductor"]
+    ends = [i for i, r in enumerate(records) if r["step"] == "conductor" and r.get("event") in ("end", "stop")]
+    last = records[ends[-1]] if ends else {}
+    exits = [r.get("exit", r.get("exit_code")) for r in records if r is last or r["step"] != "conductor"]
+    reason, code, error = None, next((v for v in reversed(exits) if v is not None), None), None
+    failed = next((r for r in steps if r.get("error") or any(r.get(k) not in (None, 0) for k in ("exit", "exit_code"))),
+                  None)
+    if failed:
+        code = next((failed[k] for k in ("exit", "exit_code") if failed.get(k) not in (None, 0)), None)
+        reason, error = f"{failed['step']} failed", failed.get("error")
+    elif (last and code not in (None, 0) and (last["event"], code) != ("stop", 2)
+          and not any(r["step"] == "done" for r in records[ends[-1] + 1:])):
+        reason, error = f"conductor {last['event']} exit {code}", last.get("error") or last.get("reason")
+    elif done:
+        for r in steps:
+            if r.get("model", "") in ("", "unknown"):
+                reason = f"{r['step']} model {r.get('model') or 'empty'}"
+            elif any(number(r, k) and r[k] == 0 for k in ("turns", "tokens")):
+                reason = f"{r['step']} has zero turns or tokens"
+            if reason:
+                break
+    return dict(healthy=reason is None, health_reason=reason, exit_code=scalar(code), error=scalar(error), **counts)
+
+
+def judge_rows(root: Path):
+    """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
+    for path in sorted((root / "scores").glob("*.jsonl")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as e:
+            scores_warn(path, e)
+            continue
+        for n, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+                if not isinstance(r, dict):
+                    raise ValueError("expected a JSON object")
+                missing = [k for k in JUDGE_FIELDS if k != "score" and (not isinstance(r.get(k), str) or not r[k])]
+                if missing:
+                    raise ValueError(f"missing or empty {', '.join(missing)}")
+                if type(r.get("score")) not in (int, float) or not math.isfinite(r["score"]):
+                    raise ValueError("score must be a finite number")
+            except ValueError as e:
+                scores_warn(f"{path}:{n}", e)
+                continue
+            yield (*[r[k] for k in JUDGE_FIELDS], json.dumps(r["details"]) if "details" in r else None)
+
+
+def scores_repos(root: Path) -> list[str]:
+    """`.hq/scores-repos.txt`, else this repo and each hq.yml repo with its local checkout, when it has one."""
+    path = root / ".hq" / "scores-repos.txt"
+    if path.exists():
+        try:
+            return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, UnicodeError) as e:
+            scores_warn(path, e)
+            return []
+    repos = [str(root), *filter(None, [git_origin(root)])]
+    for nwo in connected_repos(root):
+        try:  # .hq/repos.yml first, then a sibling whose origin is this repo, not a same-named fork
+            repos += [nwo, str(find_checkout(root, nwo))]
+        except HqError:  # noqa: PERF203 - a repo with no local checkout still has its GitHub runs read
+            repos.append(nwo)
+    return repos
+
+
 def cmd_scores(a):
-    fields = ("sessions", "checks", "fix_rounds", "defects", "first_check_clean",
-              "hours_spec_to_end", "net_code", "tests")
+    repos, index = a.repos, a.repos[:1] == ["index"]
+    if index:
+        repos = repos[1:]
+        if a.since:
+            raise HqError("`hq scores index` stores every run; pass --since to `hq scores` instead")
+    root = find_root(a.root).resolve() if index or not repos else None
+    if not repos and not index and not a.live:
+        db = root / ".hq" / "scores.db"
+        if db.exists():
+            scores_report(*scores_read(db), a.since)
+            return
+        print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
+              file=sys.stderr)
+    collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index)
+    if index:
+        scores_write(root, *collected)
+    else:
+        scores_report(*collected, a.since)
 
-    def warn(path, error):
-        print(f"warning: {path}: {error}", file=sys.stderr)
 
-    def seat(record):
-        model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
-        return model, record.get("effort", "")
+def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int):
+    """Build .hq/scores.db in a temporary file and swap it in, so a failed build leaves the old one."""
+    db = root / ".hq" / "scores.db"
+    db.parent.mkdir(exist_ok=True)
+    tmp = db.with_name("scores.db.tmp")
+    tmp.unlink(missing_ok=True)
+    con = sqlite3.connect(tmp)
+    try:
+        with con:
+            con.execute(f"CREATE TABLE runs ({', '.join(RUN_COLUMNS)})")
+            con.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * len(RUN_COLUMNS))})",
+                            [[r[c] for c in RUN_COLUMNS] for r in rows])
+            con.execute("CREATE TABLE repos (key, short, name)")
+            con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
+            con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
+            con.execute("INSERT INTO meta VALUES ('skipped', ?)", (skipped,))
+            # One row per judged run: scores are compared only within one judge_model and scorer_version.
+            con.execute("CREATE TABLE judge_scores (repo TEXT, slug TEXT, scorer TEXT, scorer_version TEXT, "
+                        "judge_model TEXT, score REAL, at TEXT, details TEXT)")
+            con.executemany("INSERT INTO judge_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?)", judge_rows(root))
+            judged = con.execute("SELECT count(*) FROM judge_scores").fetchone()[0]
+        con.close()
+        tmp.replace(db)
+    finally:
+        con.close()
+        tmp.unlink(missing_ok=True)
+    print(f"indexed {len(rows)} runs from {len(repo_rows)} repos and {judged} judge scores into {db}")
 
+
+def scores_read(db: Path):
+    try:
+        con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+        try:
+            con.row_factory = sqlite3.Row
+            rows = [dict(r) for r in con.execute("SELECT * FROM runs ORDER BY rowid")]
+            repo_rows = [dict(r) for r in con.execute("SELECT * FROM repos ORDER BY rowid")]
+            skipped = con.execute("SELECT value FROM meta WHERE key = 'skipped'").fetchone()[0]
+        finally:
+            con.close()
+    except (sqlite3.Error, TypeError) as e:
+        raise HqError(f"{db} is unreadable ({e}); rebuild it with `hq scores index` or pass --live") from e
+    for r in rows:
+        if r["first_check_clean"] is not None:
+            r["first_check_clean"] = bool(r["first_check_clean"])
+    return rows, repo_rows, skipped
+
+
+def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None):
     def mid(summaries, key):
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
@@ -2215,9 +2384,72 @@ def cmd_scores(a):
                      else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in row]
             print("| " + " | ".join(cells) + " |")
 
+    out, finished, groups = [], [], defaultdict(list)
+    corrected = {r["key"]: [] for r in repo_rows}
+    for r in rows:
+        if since and not started_since(r, since, f"{r['repo']} {r['slug']}"):
+            continue
+        s = {k: r[k] for k in (*SCORE_FIELDS, "slop")}
+        if r["corrections"] is not None:
+            corrected[r["grp"]].append(r["corrections"])
+        status = r["status"] + ("" if r["healthy"] else f" (unhealthy: {r['health_reason']})")
+        out.append([r["repo"], r["slug"], status, f"{r['builder_model']} {r['builder_effort']}".strip(),
+                    f"{r['checker_model']} {r['checker_effort']}".strip(), *s.values(), r["corrections"]])
+        if r["status"] == "done":
+            finished.append(s)
+            for role in ("builder", "checker"):
+                if r["healthy"] and r[f"{role}_model"]:  # a broken run says nothing about its seats
+                    groups[(role, r[f"{role}_model"], r[f"{role}_effort"])].append(s)
+    print("Runs")
+    table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
+           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop", "Corrections"], out)
+    overall = mid(finished, "sessions")
+    footer = f"Median sessions: {overall if overall is not None else ''}"
+    print(footer + "\n")
+    seats = []
+    for (role, model, effort), summaries in sorted(groups.items()):
+        checks = sum(s.get("checks") or 0 for s in summaries)
+        clean = [s["first_check_clean"] for s in summaries if s.get("first_check_clean") is not None]
+        slop = [s["slop"] for s in summaries if s["slop"] is not None]  # runs whose diff could be read
+        seats.append([role, model, effort, len(summaries), mid(summaries, "sessions"),
+                      mid(summaries, "fix_rounds"),
+                      sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
+                      sum(clean) / len(clean) if role == "checker" and clean else None,
+                      round(mean(slop), 2) if slop else None])
+    print("Seats")
+    table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
+           "Defects per check", "First check clean share", "Slop per run"], seats)
+    print(footer + "\n")
+    everything = [c for values in corrected.values() for c in values]
+    shorts = [r["short"] for r in repo_rows]
+    # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
+    labelled = [(r["name"] if shorts.count(r["short"]) > 1 else r["short"], corrected[r["key"]]) for r in repo_rows]
+    print("Repos")
+    table(["Repo", "Scored runs", "Corrections", "Corrections per change"],
+          [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
+           for name, values in [*labelled, ("Total", everything)]])
+    print(f"Skipped {skipped} runs with no run.jsonl")
+
+
+def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False):
+    """Every run in the repos as a dict of RUN_COLUMNS, each repo read, and the count of runs with no run.jsonl.
+    Strict, for an index build: a repo, diff or permission that cannot be fetched stops it, not a warning."""
+    warn = scores_warn
+
+    def lost(where, e):
+        if strict:
+            raise IndexStop(f"{where}: {e}; .hq/scores.db is unchanged") from e
+        warn(where, e)
+
+    def seat(record):
+        model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
+        return model, record.get("effort", "")
+
     def check(r):
         if not isinstance(r, dict):
             raise ValueError("expected a JSON object")
+        if r.get("step") == "conductor":  # read only for run health
+            return r
         if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done"):
             return None
         if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at")):
@@ -2226,10 +2458,8 @@ def cmd_scores(a):
             s = r.get("summary", {})
             if not isinstance(s, dict) or any(s.get(k) is not None and
                     (not isinstance(s[k], (int, float)) or
-                     (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in fields):
+                     (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in SCORE_FIELDS):
                 raise ValueError("summary must contain numeric metrics or null")
-        if a.since:
-            dt.date.fromisoformat(r.get("at", "")[:10])
         return r
 
     def parse(text, where):
@@ -2301,7 +2531,7 @@ def cmd_scores(a):
                 except HqError as e:
                     trust[login] = False if "HTTP 404" in str(e) else None
                     if trust[login] is None:
-                        warn(f"{nwo} permission for {login}", e)
+                        lost(f"{nwo} permission for {login}", e)
             return trust[login]
 
         for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
@@ -2351,32 +2581,7 @@ def cmd_scores(a):
             yield (nwo.split("/")[1], f"#{issue}", runs[issue], lambda done, issue=issue: diff(issue, done),
                    lambda issue=issue: requested(issue))
 
-    def origin(path):
-        if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
-            return None
-        remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                                capture_output=True, text=True).stdout.strip()
-        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
-        return m[1].casefold() if m else None
-
-    repos = a.repos
-    if not repos:
-        root = find_root(a.root).resolve()
-        path = root / ".hq" / "scores-repos.txt"
-        if path.exists():
-            try:
-                repos = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            except (OSError, UnicodeError) as e:
-                warn(path, e)
-        else:
-            repos = [str(root), *filter(None, [origin(root)])]
-            for nwo in connected_repos(root):
-                # A sibling checkout counts only when its origin is this repo, not a same-named fork.
-                sibling = root.parent / nwo.split("/")[1]
-                repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
-    rows, finished, groups, skipped = [], [], defaultdict(list), 0
-    corrected = {}  # repo key -> (short name, full name, the Corrections of its scored runs)
-    seen = set()
+    rows, repo_rows, skipped, seen = [], [], 0, set()
     for name in repos:
         slug = re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).expanduser().exists()
         try:
@@ -2391,76 +2596,48 @@ def cmd_scores(a):
                 continue
             seen.add(key)
             runs = list(github_runs(name) if slug else file_runs(repo))
+        except IndexStop:
+            raise
         except (OSError, HqError, KeyError, TypeError, ValueError) as e:
-            warn(name, e)
+            lost(name, e)
             continue
         # Every repo read gets a Repos row, even with no runs to score.
         # A checkout shares its GitHub origin's row, so one repository's file-mode and GitHub runs add up.
-        nwo = name if slug else origin(repo)
-        group = nwo.casefold() if nwo else key
-        corrected.setdefault(group, (nwo.split("/")[1], nwo, []) if nwo else (repo.name, str(repo), []))
+        nwo = name if slug else git_origin(repo)
+        group = str(nwo.casefold() if nwo else key)
+        if all(r["key"] != group for r in repo_rows):
+            repo_rows.append(dict(key=group, short=nwo.split("/")[1], name=nwo) if nwo else
+                             dict(key=group, short=repo.name, name=str(repo)))
         for repo_name, run_name, records, diff, requested in runs:
-            if not records:
+            steps = [r for r in records if r["step"] != "conductor"]
+            if not steps:
                 continue
-            start = next((r for r in records if r["step"] == "spec"), records[0])
-            if a.since and dt.date.fromisoformat(start["at"][:10]) < a.since:
+            start = next((r for r in steps if r["step"] == "spec"), steps[0])
+            if since and not started_since(start, since, f"{repo_name} {run_name}"):
                 continue
-            builder = next((r for r in records if r["step"] == "build"),
-                           next((r for r in records if r["step"] in ("fix", "live", "done")), {}))
-            checker = next((r for r in records if r["step"] == "check"), {})
-            done = next((r for r in reversed(records) if r["step"] == "done"), None)
+            builder = next((r for r in steps if r["step"] == "build"),
+                           next((r for r in steps if r["step"] in ("fix", "live", "done")), {}))
+            checker = next((r for r in steps if r["step"] == "check"), {})
+            done = next((r for r in reversed(steps) if r["step"] == "done"), None)
             s = done.get("summary", {}) if done else {}
             if done:
                 s = dict(s, slop=None)  # only this scorer sets slop, never the run's own record
                 try:
                     s["slop"] = count_slop(*diff(done))
                 except (OSError, UnicodeError, KeyError, TypeError, ValueError, HqError, subprocess.CalledProcessError) as e:
-                    warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
+                    (lost if isinstance(e, HqError) else warn)(
+                        f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
             corrections = None
             if done and s.get("fix_rounds") is not None:
                 try:
                     corrections = s["fix_rounds"] + requested()
                 except (KeyError, TypeError, ValueError, HqError) as e:
-                    warn(f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
-            if corrections is not None:
-                corrected[group][2].append(corrections)
-            rows.append([repo_name, run_name, "done" if done else "open",
-                         " ".join(seat(builder)).strip(), " ".join(seat(checker)).strip(),
-                         *[s.get(k) for k in (*fields, "slop")], corrections])
-            if done:
-                finished.append(s)
-                for role, record in (("builder", builder), ("checker", checker)):
-                    if record.get("model"):
-                        groups[(role, *seat(record))].append(s)
-    print("Runs")
-    table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
-           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop", "Corrections"], rows)
-    overall = mid(finished, "sessions")
-    footer = f"Median sessions: {overall if overall is not None else ''}"
-    print(footer + "\n")
-    seats = []
-    for (role, model, effort), summaries in sorted(groups.items()):
-        checks = sum(s.get("checks") or 0 for s in summaries)
-        clean = [s["first_check_clean"] for s in summaries if s.get("first_check_clean") is not None]
-        slop = [s["slop"] for s in summaries if s["slop"] is not None]  # runs whose diff could be read
-        seats.append([role, model, effort, len(summaries), mid(summaries, "sessions"),
-                      mid(summaries, "fix_rounds"),
-                      sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
-                      sum(clean) / len(clean) if role == "checker" and clean else None,
-                      round(mean(slop), 2) if slop else None])
-    print("Seats")
-    table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
-           "Defects per check", "First check clean share", "Slop per run"], seats)
-    print(footer + "\n")
-    everything = [c for _, _, values in corrected.values() for c in values]
-    shorts = [short for short, _, _ in corrected.values()]
-    # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
-    labelled = [(full if shorts.count(short) > 1 else short, values) for short, full, values in corrected.values()]
-    print("Repos")
-    table(["Repo", "Scored runs", "Corrections", "Corrections per change"],
-          [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
-           for name, values in [*labelled, ("Total", everything)]])
-    print(f"Skipped {skipped} runs with no run.jsonl")
+                    (lost if isinstance(e, HqError) else warn)(
+                        f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
+            values = [group, repo_name, run_name, "done" if done else "open", start.get("at", ""), *seat(builder),
+                      *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections]
+            rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
+    return rows, repo_rows, skipped
 
 
 def cmd_learn(a):
@@ -2691,7 +2868,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_scorecard)
 
     sp = sub.add_parser("scores", help="summarize jflow run records by run and seat")
-    sp.add_argument("repos", nargs="*", metavar="REPO", help="a path or owner/name; default: .hq/scores-repos.txt, else this repo and hq.yml repos")
+    sp.add_argument("repos", nargs="*", metavar="REPO",
+                    help="a path or owner/name; default: .hq/scores.db, else live from .hq/scores-repos.txt or this "
+                         "repo and hq.yml repos; `index [REPO...]` builds .hq/scores.db")
+    sp.add_argument("--live", action="store_true", help="read the repos live, not .hq/scores.db")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
 
