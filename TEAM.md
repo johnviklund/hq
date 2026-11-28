@@ -3,8 +3,9 @@
 > **Scope:** This file describes the personal **venture pipeline** roster and the tables generated
 > from [routing.yml](routing.yml) (`hq docs`). For the **software factory** (Claude Code, Codex,
 > Antigravity, Copilot CLI at work, plus Grok Bot and Hermes Agent), seats live in
-> `.jflow/config.json` and the connected repos in [hq.yml](hq.yml) `repos`; see [DESIGN.md](DESIGN.md). `project-seats` will
-> replace `routing.yml` here.
+> [roster.yml](roster.yml), roles in [agents/](agents) and harnesses in [harnesses/](harnesses); `hq seats sync`
+> writes each connected repo's `.jflow/config.json` from the roster. The connected repos are in [hq.yml](hq.yml)
+> `repos`; see [DESIGN.md](DESIGN.md).
 
 Each agent is three layers:
 
@@ -44,7 +45,7 @@ Which models each member runs, where it runs and what pays for it. Members build
 
 **Usage limits are shared.** Every Claude Code session draws from one Max pool (5-hour window plus a weekly cap), on whichever machine it runs. Codex, Hermes and OpenClaw share the ChatGPT Pro pool. Claude Code reviews all OpenAI-built code, so watch its weekly limit; if it runs out, the fix is a bigger Max plan, not an API.
 
-**Rules `hq check` enforces.** Seats and models change only through scored comparisons, so no model is banned in config. Three safety rules stay fixed: public or paid actions wait for a human, checkers never edit product code, and no secrets go in config. A `rules` block in `routing.yml` or `.jflow/config.json` may repeat these rules only as `true`. `hq check` also rejects secret-like values in `hq.yml`, `routing.yml`, `.jflow/config.json` and `.jflow/*/run.jsonl`, and a task type whose maker and reviewer are the same agent.
+**Rules `hq check` enforces.** Seats and models change only through scored comparisons, so no model is banned in config. Three safety rules stay fixed: public or paid actions wait for a human, checkers never edit product code, and no secrets go in config. A `rules` block in `routing.yml` or `.jflow/config.json` may repeat these rules only as `true`. `hq check` also rejects secret-like values in `hq.yml`, `routing.yml`, `roster.yml`, `agents/*.yml`, `harnesses/*.yml`, `.jflow/config.json` and `.jflow/*/run.jsonl`, and a task type whose maker and reviewer are the same agent.
 
 **Jev is not a member.** It answers narrow typed questions inside `hq` (for example `hq route --suggest`). It never makes or reviews work and never sees `hq-evals-private`.
 

@@ -1,0 +1,4 @@
+# A role says what the job is and which skill does it. roster.yml fills a role with a harness, a model and an effort.
+job: Writes the spec, builds the change, fixes what the checker finds and ships it at done
+skill: jflow
+steps: [spec, build, done]  # the jflow seats this role may fill; fix, live and accept use the build seat
