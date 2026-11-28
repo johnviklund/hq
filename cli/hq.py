@@ -1489,10 +1489,11 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
         return {"root": str(root), "name": load_instance(root).get("name") or root.name,
                 "repo": repo, "learnings": str(root / "learnings")}
 
-    configured = git_out("config", "--get", "hq.root")
-    for name, value in (("--root", explicit), ("HQ_ROOT", os.environ.get("HQ_ROOT")), ("git config hq.root", configured)):
+    # --root and $HQ_ROOT are relative to the cwd, as for every hq command; hq.root to the repo that sets it.
+    for name, value, base in (("--root", explicit, Path.cwd()), ("HQ_ROOT", os.environ.get("HQ_ROOT"), Path.cwd()),
+                              ("git config hq.root", git_out("config", "--get", "hq.root"), top)):
         if value:
-            root = (top / Path(value).expanduser()).resolve()
+            root = (base / Path(value).expanduser()).resolve()
             if not is_instance(root):
                 raise HqError(f"no hq instance found at {name} {value} (no hq.yml)")
             if not owns(root):
@@ -1500,17 +1501,21 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
                               f"add it to that instance's hq.yml repos")
             return result(root)
     seen = []
+
+    def searched(root: Path) -> bool:
+        """An instance found by the search owns the repo; a broken hq.yml owns nothing and does not stop it."""
+        seen.append(str(root))
+        try:
+            return owns(root)
+        except HqError:
+            seen[-1] += " (invalid hq.yml)"
+            return False
+
     for p in [top, *top.parents]:
-        if is_instance(p):
-            seen.append(p)
-            if owns(p):
-                return result(p)
-    hits = []
-    for sibling in sorted(main.parent.iterdir()):
-        if sibling != main and (sibling / "hq.yml").is_file():
-            seen.append(sibling.resolve())
-            if owns(sibling.resolve()):
-                hits.append(sibling.resolve())
+        if is_instance(p) and searched(p):
+            return result(p)
+    siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
+    hits = [s for s in sorted(siblings) if searched(s)]
     if len(hits) > 1:
         raise HqError(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
                       f"pick one with `git config hq.root <path>` in the repo or set HQ_ROOT")
