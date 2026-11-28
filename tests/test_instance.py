@@ -236,3 +236,104 @@ def test_tests_import_the_installed_hq_when_there_is_one(tmp_path):
                            text=True, capture_output=True)
     want = Path(where.stdout.strip() if where.returncode == 0 else SOURCE).resolve()
     assert Path(hq.__file__).resolve() == HQ.resolve() == want
+
+
+# ---- hq instance: which instance owns the repo I am in
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+
+def instance_with(tmp_path, name, *repos):
+    dest = init(tmp_path, name)
+    cfg = yaml.safe_load((dest / "hq.yml").read_text())
+    (dest / "hq.yml").write_text(yaml.safe_dump({**cfg, "repos": list(repos)}))
+    return dest
+
+
+def repo_at(path, nwo):
+    path.mkdir(parents=True)
+    git(path, "init", "-q")
+    git(path, "remote", "add", "origin", f"git@github.com:{nwo}.git")
+    git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+    return path
+
+
+def hq_instance(*args, cwd, hq_root=None):
+    env = {k: v for k, v in os.environ.items() if k != "HQ_ROOT"}
+    if hq_root:
+        env["HQ_ROOT"] = str(hq_root)
+    return subprocess.run([sys.executable, str(HQ), *args], capture_output=True, text=True, cwd=cwd, env=env)
+
+
+def test_instance_finds_a_sibling_instance(tmp_path):  # row 1
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
+    assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
+
+
+def test_instance_precedence_and_json(tmp_path):  # row 2
+    a = instance_with(tmp_path / "x", "a", "owner/app")
+    b = instance_with(tmp_path / "y", "b", "owner/app")
+    app = repo_at(tmp_path / "z" / "app", "owner/app")
+    git(app, "config", "hq.root", str(a))
+
+    def found(*flags, hq_root=None):
+        result = hq_instance(*flags, "instance", "--json", cwd=app, hq_root=hq_root)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert found() == {"root": str(a.resolve()), "name": "a", "repo": "owner/app", "learnings": str(a.resolve() / "learnings")}
+    assert found(hq_root=b)["root"] == str(b.resolve())
+    assert found("--root", str(a), hq_root=b)["name"] == "a"
+
+
+def test_instance_from_a_subdirectory_and_a_linked_worktree(tmp_path):  # row 3
+    inst = instance_with(tmp_path / "home", "inst", "owner/app")
+    app = repo_at(tmp_path / "home" / "app", "owner/app")
+    tree = tmp_path / "elsewhere" / "app-wt"
+    git(app, "worktree", "add", "-q", "-b", "wt", str(tree))
+    (tree / "a" / "b").mkdir(parents=True)
+    for cwd in (tree, tree / "a" / "b"):
+        result = hq_instance("instance", cwd=cwd)
+        assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
+
+
+@pytest.mark.parametrize("use_env", [False, True])
+def test_instance_rejects_an_unconnected_repo(tmp_path, use_env):  # row 4
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    other = repo_at(tmp_path / "other", "owner/other")
+    result = hq_instance("instance", cwd=other, hq_root=inst if use_env else None)
+    assert result.returncode != 0 and result.stdout == "" and "owner/other is not connected" in result.stderr
+
+
+def test_instance_refuses_to_pick_between_two_owners(tmp_path):  # row 5
+    one, two = instance_with(tmp_path, "one", "owner/app"), instance_with(tmp_path, "two", "owner/app")
+    result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
+    assert result.returncode != 0 and result.stdout == ""
+    assert str(one.resolve()) in result.stderr and str(two.resolve()) in result.stderr and "hq.root" in result.stderr
+
+
+def test_instance_root_feeds_learn_without_committing(tmp_path):  # row 6
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    git(inst, "init", "-q")
+    git(inst, "add", "-A")
+    git(inst, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    head = subprocess.run(["git", "-C", str(inst), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    app = repo_at(tmp_path / "app", "owner/app")
+    root = hq_instance("instance", cwd=app).stdout.strip()
+    new = ["--root", root, "learn", "new", "--title", "Sibling lookup misses worktrees", "--tags", "git,worktree",
+           "--source", "https://github.com/owner/app/issues/1", "--symptom", "s", "--cause", "c", "--fix", "f"]
+    made = hq_instance(*new, cwd=app)
+    assert made.returncode == 0, made.stderr
+    name = made.stdout.strip().split("/")[-1]
+    dupe = hq_instance(*new, cwd=app)
+    assert dupe.returncode != 0 and name in dupe.stderr
+    confirm = hq_instance("--root", root, "learn", "confirm", name, "--source", "https://github.com/owner/app/pull/2", cwd=app)
+    assert confirm.returncode == 0, confirm.stderr
+    assert "pull/2" in (inst / "learnings" / name).read_text()
+    assert len([p for p in (inst / "learnings").glob("*.md") if p.name != "README.md"]) == 1
+    assert hq_instance("--root", root, "check", "knowledge", cwd=app).returncode == 0
+    assert subprocess.run(["git", "-C", str(inst), "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
+    status = subprocess.run(["git", "-C", str(inst), "status", "--porcelain"], capture_output=True, text=True).stdout
+    assert f"learnings/{name}" in status

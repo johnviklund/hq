@@ -110,6 +110,7 @@ hq init <dir>                                # scaffold a new instance repo
 hq board --labels "ready-for-agent"          # preview which column a card maps to
 hq board --project OWNER/N --repo O/R --number 42  # sync one issue or PR to the board
 hq repos                                     # list the connected repos in hq.yml
+hq instance [--repo PATH] [--json]           # the instance that owns this repo, for `hq --root`
 hq check all                                 # validate the instance config
 hq brain search <query>                      # search shared research, lessons and code
 ```
