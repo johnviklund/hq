@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0dc97b0</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>a8e4ed10ea71</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0dc97b0</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>0afd80ee38ce</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -650,6 +650,21 @@ and reopen in the new instance?</div></div>
         <code class="slug">business-factory-instance</code>
         
         <button class="copy" type="button" data-msg="jflow spec #135" aria-label="Copy the message that starts #135">Copy message</button>
+      </div>
+    </li><li class="item" id="item-140" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/140" target="_blank" rel="noopener">#140</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>exclude docs/archive and slow Lychee to avoid GitHub 503s</strong></div>
+        
+        <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml</code> still fails with GitHub HTTP <code>503 Service Unavailable</code> on <code>j-skills</code> URLs (2 consecutive failures on PR #139 jobs <code>141091515634</code> and <code>141092557495</code>, blocking merge even after PR #133 throttled Lychee to <code>--max-concurrency 2 --host-request-interval 500ms</code>). Five of the six failing links sit in <code>docs/archive/</code>.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> Eliminates recurring 503 link-check flakes that block PR merges on <code>hq</code>.</div><div><span class="meta-k">Solved when</span> <code>.github/workflows/checks.yml</code> excludes <code>docs/archive</code> from Lychee and throttles requests to <code>--max-concurrency 1 --host-request-interval 1s</code> (with <code>test_link_check_throttles_retries_and_keeps_its_exclusions</code> updated to cover it), and <code>links</code> passes on its first CI attempt without manual reruns.</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">ci-links-503</code>
+        
+        <button class="copy" type="button" data-msg="jflow spec #140" aria-label="Copy the message that starts #140">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
