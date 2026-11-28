@@ -188,7 +188,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-10-13 — Team knowledge lives in hq git, not in harness memory
 - **By:** John
 - **Why:** each harness's memory is private and unreviewed. Learnings, decisions and skills in `hq` are shared, reviewed and versioned.
-- **See:** [learnings/README.md](learnings/README.md), WORKFLOW.md §11
+- **See:** [hq-brain `wiki/lessons/`](https://github.com/johnviklund/hq-brain/tree/main/wiki/lessons), which replaced `learnings/` on 2026-11-26, WORKFLOW.md §11
 
 ## 2026-10-13 — Shared baseline skills plus one primary role per agent
 - **By:** John

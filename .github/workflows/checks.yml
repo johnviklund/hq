@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check learnings, skills, rubrics, routing and TEAM.md
+      - name: Check knowledge, skills, rubrics, routing and TEAM.md
         run: |
           if [ -f cli/hq.py ]; then pip install pyyaml && python3 cli/hq.py check all; else echo "no hq CLI in this repo"; fi
   links:

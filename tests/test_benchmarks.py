@@ -44,7 +44,7 @@ def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: i
 @pytest.fixture
 def root(tmp_path):
     """A copy of this instance: its benchmarks and jflow config."""
-    for directory in ("rubrics", "skills", "learnings", "overlays", "benchmarks", ".jflow"):
+    for directory in ("rubrics", "skills", "overlays", "benchmarks", ".jflow"):
         shutil.copytree(REPO / directory, tmp_path / directory)
     for filename in ("hq.yml", "routing.yml", "TEAM.md", "DECISIONS.md"):
         shutil.copy(REPO / filename, tmp_path / filename)
