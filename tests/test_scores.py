@@ -79,14 +79,14 @@ def test_scores_run_summaries_and_open_seats(scores, capsys):
     runs, _ = tables(capsys.readouterr().out)
     assert runs == [
         ("project", "alpha", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", "", "0"),
+         "2", "1", "0", "0", "true", "1.23456789", "1234567", "5", "", "", "", "0"),
         ("project", "beta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "3", "2", "1", "2", "false", "2", "-4", "0", "", "1"),
+         "3", "2", "1", "2", "false", "2", "-4", "0", "", "", "", "1"),
         ("project", "delta", "done", "claude-opus-5.5 high", "gpt-6.1-sol high",
-         "6", "1", "0", "0", "true", "4", "12", "2", "", "0"),
+         "6", "1", "0", "0", "true", "4", "12", "2", "", "", "", "0"),
         ("project", "gamma", "done", "gpt-6.1-sol high", "claude-opus-5.5 high",
-         "4", "4", "2", "1", "false", "3", "0", "-1", "", "2"),
-        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 10),
+         "4", "4", "2", "1", "false", "3", "0", "-1", "", "", "", "2"),
+        ("project", "open", "open", "gpt-6.1-sol high", "", *[""] * 12),
     ]
 
 
@@ -278,8 +278,8 @@ def test_scores_github_runs_join_issue_and_pr(github, capsys):
     runs, seats = tables(output)
     assert runs == [
         ("good", "#7", "done", "claude-opus-5.5 medium", "gpt-6.2-sol medium", "3", "1", "2", "1", "false",
-         "0.5", "10", "2", str(SLOP_COUNT), "2"),
-        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 10),
+         "0.5", "10", "2", "", "", str(SLOP_COUNT), "2"),
+        ("good", "#9", "open", "gpt-6.2-sol medium", "", *[""] * 12),
     ]
     assert [row[:4] for row in seats] == [("builder", "claude-opus-5.5", "medium", "1"),
                                           ("checker", "gpt-6.2-sol", "medium", "1")]
@@ -680,7 +680,7 @@ def test_scores_flags_broken_runs_and_leaves_them_out_of_seats(scores, capsys):
     assert run_scores(scores) == 0
     runs, seats = tables(capsys.readouterr().out)
     assert [row[2] for row in runs] == ["done"] * 4 + ["open", "done (unhealthy: build model unknown)"]
-    assert all(len(row) == 15 for row in runs)
+    assert all(len(row) == 17 for row in runs)
     assert sum(int(row[3]) for row in seats if row[0] == "checker") == 4
 
 
@@ -688,3 +688,112 @@ def test_real_hq_runs_are_healthy():
     for path in sorted(REPO.glob(".jflow/*/run.jsonl")):
         records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         assert hq.run_health(records, any(r["step"] == "done" for r in records))["healthy"], path
+
+
+def scorecard(root, *args):
+    return hq.main(["--root", str(root), "scores", "scorecard", *args])
+
+
+def no_gh(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("gh called")
+
+    monkeypatch.setattr(hq, "gh", refuse)
+    monkeypatch.setattr(hq, "gh_paged", refuse)
+
+
+def test_scorecard_is_the_index_tables_and_judges_apart(instance, scores, monkeypatch, capsys):
+    write_run(scores, "zbroken", [step("build", model="unknown"), step("check", model="broke-model"), DONE])
+    (instance / "scores" / "taste.jsonl").write_text(judge() + "\n" + judge(judge_model="gpt", score=9.5) + "\n")
+    assert index(instance) == 0
+    no_gh(monkeypatch)
+    page = instance / "docs" / "scorecard.md"
+    assert scorecard(instance) == 0
+    first = page.read_bytes()
+    assert scorecard(instance) == 0 and page.read_bytes() == first
+    text = first.decode()
+    assert text.startswith(hq.SCORECARD_NOTICE)
+    assert "REVIEW" not in text and "Knowledge health" not in text and "Routing changes" not in text
+    capsys.readouterr()
+    assert hq.main(["--root", str(instance), "scores"]) == 0
+    report = capsys.readouterr().out
+    for title in ("Seats", "Repos", "Runs"):
+        section = text.split(f"## {title}\n\n")[1].split("\n\n")[0]
+        assert section in report
+    assert "| project | zbroken | done (unhealthy: build model unknown) |" in text
+    assert "broke-model" not in text.split("## Seats")[1].split("## Repos")[0]
+    judges = text.split("## Judge scores\n\n")[1]
+    assert "| taste | 1 | gpt | 1 | 9.5 |" in judges and "| taste | 1 | opus | 1 | 7.5 |" in judges
+    assert "8.5" not in judges
+
+
+def test_scorecard_docs_and_tests_per_row(instance, scores, capsys):
+    summary = dict(sessions=1, tests=10, docs=4)
+    for slug, extra in [("rzero", dict(rows=0)), ("rnone", {}), ("tnull", dict(rows=5, tests=None)),
+                        ("third", dict(rows=3))]:
+        write_run(scores, slug, [step("build"), step("done", summary={**summary, **extra})])
+    assert hq.main(["--root", str(instance), "scores", "index", str(scores), str(REPO)]) == 0
+    con = sqlite3.connect(instance / ".hq" / "scores.db")
+    assert con.execute("SELECT docs, rows FROM runs WHERE slug = 'rzero'").fetchone() == (4, 0)
+    capsys.readouterr()
+    assert hq.main(["--root", str(instance), "scores"]) == 0 and scorecard(instance) == 0
+    report = capsys.readouterr().out
+    page = (instance / "docs" / "scorecard.md").read_text()
+    for out in (report, page):
+        section = out.split("Runs\n")[-1].split("Judge scores")[0]
+        runs = {row[1]: (row[13], row[14]) for row in tables(section)[0]}
+        assert [runs[s] for s in ("rzero", "rnone", "tnull", "third")] == [("4", "")] * 3 + [("4", "3.33")]
+        assert [runs[s] for s in ("engine-split", "hq-py39", "kanban-queue", "project-files", "scores-v0")] == [
+            ("103", "18.11"), ("0", "5.8"), ("0", "3.43"), ("1", "15"), ("30", "18.6")]
+
+
+def test_scorecard_check_writes_nothing(instance, scores, capsys):
+    assert index(instance) == 0
+    page = instance / "docs" / "scorecard.md"
+    assert scorecard(instance, "--check") == 1 and not page.exists()
+    assert "`hq scores scorecard`" in capsys.readouterr().err
+    assert scorecard(instance) == 0 and scorecard(instance, "--check") == 0
+    page.write_text(page.read_text() + "hand edit\n")
+    edited = page.read_bytes()
+    assert scorecard(instance, "--check") == 1 and page.read_bytes() == edited
+    assert scorecard(instance) == 0
+    write_run(scores, "alpha", [step("build"), step("done", summary=dict(sessions=9))])
+    assert index(instance) == 0
+    stale = page.read_bytes()
+    assert scorecard(instance, "--check") == 1 and page.read_bytes() == stale
+    assert "`hq scores scorecard`" in capsys.readouterr().err
+    assert scorecard(instance, "--since", "2026-11-02") == 0
+    assert scorecard(instance, "--check", "--since", "2026-11-02") == 0
+    assert scorecard(instance, "--check") == 1
+
+
+@pytest.mark.parametrize("args", [["--live"], ["extra-repo"], ["--check", "--live"]])
+def test_scorecard_refuses_live_and_repos(instance, args, capsys):
+    assert index(instance) == 0
+    page = instance / "docs" / "scorecard.md"
+    page.parent.mkdir()
+    page.write_text("sentinel\n")
+    assert scorecard(instance, *args) == 1
+    assert "takes no REPO and no --live" in capsys.readouterr().err
+    assert page.read_text() == "sentinel\n"
+
+
+def test_scorecard_needs_a_current_index(instance, capsys):
+    page = instance / "docs" / "scorecard.md"
+    page.parent.mkdir()
+    page.write_text("sentinel\n")
+    assert scorecard(instance) == 1
+    assert "`hq scores index`" in capsys.readouterr().err
+    assert index(instance) == 0
+    con = sqlite3.connect(instance / ".hq" / "scores.db")
+    with con:  # an index built before Docs and Tests per row
+        old = [c for c in hq.RUN_COLUMNS if c not in ("docs", "rows")]
+        con.execute(f"CREATE TABLE old AS SELECT {', '.join(old)} FROM runs")
+        con.execute("DROP TABLE runs")
+        con.execute("ALTER TABLE old RENAME TO runs")
+    con.close()
+    for args in ([], ["--check"]):
+        assert scorecard(instance, *args) == 1
+        assert "`hq scores index`" in capsys.readouterr().err
+    assert hq.main(["--root", str(instance), "scores"]) == 1
+    assert page.read_text() == "sentinel\n"
