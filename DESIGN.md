@@ -60,9 +60,9 @@ may leave the machine. `brain` names the instance's knowledge base, relative to 
 `env_paths` says whether `hq brain` may also read `$HQ_BRAIN`, `../hq-brain` and `$HQ_CODE_DIRS`.
 `hq init` copies one template and writes all three switches as `false`.
 
-One part of this is not built yet. Connected repos are still listed per project under `projects/`;
-instance-repos (#119) moves the list into the instance and removes that layer. This repository is
-also both the engine and its first instance, the factory that builds hq itself.
+`repos` lists the instance's connected repos as `owner/name`, and `hq repos` prints them. `hq init`
+writes `repos: []`, and `hq check all` rejects a leftover `projects/` folder. This repository is
+both the engine and its first instance, the factory that builds hq itself.
 
 ## Two jflow modes: file mode and GitHub issue/PR mode
 
@@ -202,9 +202,6 @@ purpose, and its config lists the repos.
 - hq finds a repo's local checkout through the gitignored `.hq/repos.yml` map, then a folder beside
   the instance whose `origin` is the repo. It never clones.
 
-Until instance-repos (#119) ships, repos are listed in one file per project under `projects/`,
-with hq-wide defaults above them.
-
 ## Scoreboard
 
 ### Storage
@@ -262,7 +259,7 @@ counts what it finds. A change must not lose defects. Another instance's runs ar
 
 The seed, the runner and every kept result live in the instance's `benchmarks/`, and
 `benchmarks/README.md` holds the rule in full. `hq check all`, which CI runs on every push, gates
-each primary check seat in `.jflow/config.json` and `projects/*/project.yml`. The seat needs a
+the primary check seat in `.jflow/config.json`. The seat needs a
 complete replay result for its vendor, model and effort with 0 false alarms on the clean runs. It
 must find at least as many seed defects as the incumbent in `benchmarks/incumbent.json`, or 1 fewer
 while cutting check minutes or check tokens by at least 30 percent. That trade-off needs the
@@ -374,7 +371,7 @@ kept in each repo:      code, AGENTS.md and steering docs, repo memory, run reco
 | Part | What it is | Lives in | Today |
 |---|---|---|---|
 | Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
-| Connected repos | The repos that serve the instance's purpose | the instance config | listed per project in `projects/`; instance-repos (#119) |
+| Connected repos | The repos that serve the instance's purpose | the instance config | `hq.yml` `repos` (#119) |
 | Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `TEAM.md` roles |
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `TEAM.md` members, `routing.yml` |

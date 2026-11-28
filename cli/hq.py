@@ -207,7 +207,7 @@ def optional_root(explicit: str | None) -> Path | None:
 
 DEFAULT_GATE_LABEL = "needs-human"
 DEFAULT_GATE_COLUMN = "Escalated"
-REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
+REPO_RE = re.compile(r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+")
 
 
 def load_instance(root: Path | None) -> dict:
