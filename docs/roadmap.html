@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b9f5e1f</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>27d876946810</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b9f5e1f</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>6d2b836fb1f2</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -322,7 +322,7 @@ Escaped defects come from defect-sweep (#102), not from this item.</div><div><sp
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">code-scorers</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-index</code></div>
         <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
       </div>
     </li><li class="item" id="item-102" data-repo="hq" data-status="open">
@@ -505,24 +505,6 @@ hq-brain's research and lessons, and a person merges.</div><div><span class="met
         
         <button class="copy" type="button" data-msg="jflow spec #96" aria-label="Copy the message that starts #96">Copy message</button>
       </div>
-    </li><li class="item" id="item-97" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq scores builds a local index</strong></div>
-        
-        <div class="item-problem"><code>hq scores</code> reads local <code>run.jsonl</code> files and GitHub <code>jflow:record</code> comments
-(#115) across <code>hq.yml</code> <code>repos</code> (#119) on every invocation, and judge scores have nowhere to go.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> builds <code>.hq/scores.db</code> from local <code>run.jsonl</code>, GitHub <code>jflow:record</code> comments and
-<code>scores/</code> so <code>code-scorers</code>, <code>project-evals</code> and <code>corrections-scorer</code> share one index.</div><div><span class="meta-k">Solved when</span> <code>hq scores index</code> reads local <code>run.jsonl</code> and GitHub <code>jflow:record</code> comments
-across <code>hq.yml</code> <code>repos</code> plus judge scores from <code>scores/</code>, and builds <code>.hq/scores.db</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">scores-index</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code><code class="dep">scores-github-mode (#115</code><code class="dep">done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
-      </div>
     </li><li class="item" id="item-103" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/103" target="_blank" rel="noopener">#103</a></div>
       <div class="item-body">
@@ -537,7 +519,7 @@ shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">project-evals</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-index</code></div>
         <button class="copy" type="button" data-msg="jflow spec #103" aria-label="Copy the message that starts #103">Copy message</button>
       </div>
     </li><li class="item" id="item-105" data-repo="hq" data-status="open">
