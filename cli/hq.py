@@ -2193,7 +2193,7 @@ def cmd_scorecard(a):
 
 
 SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clean",
-                "hours_spec_to_end", "net_code", "tests")
+                "hours_spec_to_end", "net_code", "tests", "docs", "rows")
 RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
 RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
                "checker_effort", *SCORE_FIELDS, "slop", "corrections", *RUN_HEALTH)
@@ -2305,6 +2305,12 @@ def scores_repos(root: Path) -> list[str]:
 
 def cmd_scores(a):
     repos, index = a.repos, a.repos[:1] == ["index"]
+    if a.repos[:1] == ["scorecard"]:
+        if a.repos[1:] or a.live:
+            raise HqError("`hq scores scorecard` reads only .hq/scores.db: it takes no REPO and no --live")
+        return cmd_scores_scorecard(find_root(a.root).resolve(), a)
+    if a.check:
+        raise HqError("--check is only for `hq scores scorecard`")
     if index:
         repos = repos[1:]
         if a.since:
@@ -2358,6 +2364,9 @@ def scores_read(db: Path):
         con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
         try:
             con.row_factory = sqlite3.Row
+            missing = set(RUN_COLUMNS) - {c["name"] for c in con.execute("PRAGMA table_info(runs)")}
+            if missing:
+                raise HqError(f"{db} has no {', '.join(sorted(missing))} column; rebuild it with `hq scores index`")
             rows = [dict(r) for r in con.execute("SELECT * FROM runs ORDER BY rowid")]
             repo_rows = [dict(r) for r in con.execute("SELECT * FROM repos ORDER BY rowid")]
             skipped = con.execute("SELECT value FROM meta WHERE key = 'skipped'").fetchone()[0]
@@ -2371,18 +2380,11 @@ def scores_read(db: Path):
     return rows, repo_rows, skipped
 
 
-def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None):
+def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None) -> dict:
+    """The Runs, Seats and Repos tables as {title: (headers, rows)}, plus the median sessions."""
     def mid(summaries, key):
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
-
-    def table(headers, rows):
-        print("| " + " | ".join(headers) + " |")
-        print("|" + "---|" * len(headers))
-        for row in rows:
-            cells = ["" if v is None else str(v).lower() if isinstance(v, bool)
-                     else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in row]
-            print("| " + " | ".join(cells) + " |")
 
     out, finished, groups = [], [], defaultdict(list)
     corrected = {r["key"]: [] for r in repo_rows}
@@ -2393,19 +2395,15 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
         if r["corrections"] is not None:
             corrected[r["grp"]].append(r["corrections"])
         status = r["status"] + ("" if r["healthy"] else f" (unhealthy: {r['health_reason']})")
+        per_row = round(s["tests"] / s["rows"], 2) if s["tests"] is not None and s["rows"] else None
         out.append([r["repo"], r["slug"], status, f"{r['builder_model']} {r['builder_effort']}".strip(),
-                    f"{r['checker_model']} {r['checker_effort']}".strip(), *s.values(), r["corrections"]])
+                    f"{r['checker_model']} {r['checker_effort']}".strip(),
+                    *[s[k] for k in SCORE_FIELDS[:-1]], per_row, s["slop"], r["corrections"]])
         if r["status"] == "done":
             finished.append(s)
             for role in ("builder", "checker"):
                 if r["healthy"] and r[f"{role}_model"]:  # a broken run says nothing about its seats
                     groups[(role, r[f"{role}_model"], r[f"{role}_effort"])].append(s)
-    print("Runs")
-    table(["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks",
-           "Fix rounds", "Defects", "First check clean", "Hours", "Net code", "Tests", "Slop", "Corrections"], out)
-    overall = mid(finished, "sessions")
-    footer = f"Median sessions: {overall if overall is not None else ''}"
-    print(footer + "\n")
     seats = []
     for (role, model, effort), summaries in sorted(groups.items()):
         checks = sum(s.get("checks") or 0 for s in summaries)
@@ -2416,19 +2414,93 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
                       sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
                       sum(clean) / len(clean) if role == "checker" and clean else None,
                       round(mean(slop), 2) if slop else None])
-    print("Seats")
-    table(["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
-           "Defects per check", "First check clean share", "Slop per run"], seats)
-    print(footer + "\n")
     everything = [c for values in corrected.values() for c in values]
     shorts = [r["short"] for r in repo_rows]
     # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
     labelled = [(r["name"] if shorts.count(r["short"]) > 1 else r["short"], corrected[r["key"]]) for r in repo_rows]
-    print("Repos")
-    table(["Repo", "Scored runs", "Corrections", "Corrections per change"],
-          [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
-           for name, values in [*labelled, ("Total", everything)]])
+    overall = mid(finished, "sessions")
+    return {
+        "Runs": (["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks", "Fix rounds",
+                  "Defects", "First check clean", "Hours", "Net code", "Tests", "Docs", "Tests per row", "Slop",
+                  "Corrections"], out),
+        "Seats": (["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
+                   "Defects per check", "First check clean share", "Slop per run"], seats),
+        "Repos": (["Repo", "Scored runs", "Corrections", "Corrections per change"],
+                  [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
+                   for name, values in [*labelled, ("Total", everything)]]),
+        "footer": f"Median sessions: {overall if overall is not None else ''}",
+    }
+
+
+def md_table(headers, rows) -> list[str]:
+    def cell(v):
+        text = ("" if v is None else str(v).lower() if isinstance(v, bool)
+                else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v))
+        return text.replace("|", "\\|").replace("\n", " ")
+
+    return ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers),
+            *["| " + " | ".join(map(cell, row)) + " |" for row in rows]]
+
+
+def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None):
+    t = scores_tables(rows, repo_rows, since)
+    for title in ("Runs", "Seats"):
+        print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
+    print("\n".join(["Repos", *md_table(*t["Repos"])]))
     print(f"Skipped {skipped} runs with no run.jsonl")
+
+
+SCORECARD_NOTICE = ("<!-- Generated by `hq scores scorecard` from .hq/scores.db. Do not edit: "
+                    "run `hq scores index`, then `hq scores scorecard`. -->")
+
+
+def scorecard_page(db: Path, since: dt.date | None) -> str:
+    """docs/scorecard.md from the scores index alone: the same tables as `hq scores`, then the judge scores."""
+    rows, repo_rows, skipped = scores_read(db)
+    try:
+        con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+        try:
+            judged = con.execute("SELECT scorer, scorer_version, judge_model, score, at FROM judge_scores").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise HqError(f"{db} is unreadable ({e}); rebuild it with `hq scores index`") from e
+    t = scores_tables(rows, repo_rows, since)
+    lines = [SCORECARD_NOTICE, "", "# Scorecard", "",
+             "Each finished jflow run's code scores, from its `run.jsonl` records"
+             + (f", for runs started on or after {since}." if since else "."),
+             "Unhealthy runs are flagged in Runs and left out of Seats.", ""]
+    for title in ("Seats", "Repos", "Runs"):
+        lines += [f"## {title}", "", *md_table(*t[title]), ""]
+        if title != "Repos":
+            lines += [t["footer"], ""]
+    lines += [f"Skipped {skipped} runs with no run.jsonl.", ""]
+    groups = defaultdict(list)
+    for scorer, version, model, score, at in judged:
+        if not since or str(at)[:10] >= since.isoformat():
+            groups[(scorer, version, model)].append(score)
+    if groups:
+        # Each scorer version and judge model is its own row: scores from different judges are never averaged.
+        lines += ["## Judge scores", "",
+                  *md_table(["Scorer", "Scorer version", "Judge model", "Scored runs", "Mean score"],
+                            [[*key, len(v), round(mean(v), 2)] for key, v in sorted(groups.items())]), ""]
+    return "\n".join(lines)
+
+
+def cmd_scores_scorecard(root: Path, a):
+    db, page = root / ".hq" / "scores.db", root / "docs" / "scorecard.md"
+    if not db.exists():
+        raise HqError(f"{db} is missing; run `hq scores index` first")
+    text = scorecard_page(db, a.since)
+    if a.check:
+        if not page.exists() or page.read_text(encoding="utf-8") != text:
+            raise HqError(f"{page} is {'missing' if not page.exists() else 'out of date'}; "
+                          f"run `hq scores scorecard{f' --since {a.since}' if a.since else ''}`")
+        print(f"{page} is up to date")
+        return
+    page.parent.mkdir(exist_ok=True)
+    page.write_text(text, encoding="utf-8")
+    print(f"wrote {page}")
 
 
 def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False):
@@ -2870,8 +2942,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("scores", help="summarize jflow run records by run and seat")
     sp.add_argument("repos", nargs="*", metavar="REPO",
                     help="a path or owner/name; default: .hq/scores.db, else live from .hq/scores-repos.txt or this "
-                         "repo and hq.yml repos; `index [REPO...]` builds .hq/scores.db")
+                         "repo and hq.yml repos; `index [REPO...]` builds .hq/scores.db; `scorecard` writes "
+                         "docs/scorecard.md from it")
     sp.add_argument("--live", action="store_true", help="read the repos live, not .hq/scores.db")
+    sp.add_argument("--check", action="store_true",
+                    help="with `scorecard`: exit 1 when docs/scorecard.md is missing or out of date, writing nothing")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
 
