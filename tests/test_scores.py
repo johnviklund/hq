@@ -1,4 +1,6 @@
 import json
+import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,7 +335,8 @@ def test_scores_default_reads_instance_and_hq_yml_repos(github, tmp_path, capsys
     output = capsys.readouterr()
     assert [row[:2] for row in tables(output.out)[0]] == [
         ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "good")]
-    assert output.err == "" and "owner/demo" not in github.calls[0] and "demo" not in output.out
+    assert output.err.startswith("hint: ") and output.err.count("\n") == 1
+    assert "owner/demo" not in github.calls[0] and "demo" not in output.out
 
 
 def git(repo, *args):
@@ -512,3 +515,176 @@ def test_scores_repos_row_joins_a_checkout_and_its_github_origin(github, scores,
     git(scores, "remote", "add", "origin", "git@github.com:Owner/Good.git")
     assert hq.main(["scores", str(scores), "owner/good"]) == 0
     assert repos_table(capsys.readouterr().out) == [("good", "5", "6", "1.2"), ("Total", "5", "6", "1.2")]
+
+
+def judge(**fields):
+    return json.dumps({"repo": "owner/good", "slug": "#7", "scorer": "taste", "scorer_version": "1",
+                       "judge_model": "opus", "score": 7.5, "at": "2026-11-27", **fields})
+
+
+@pytest.fixture
+def instance(github, scores, tmp_path):
+    """An instance connected to owner/good (GitHub runs), owner/mapped (a checkout far from it) and owner/absent."""
+    root = tmp_path / "far" / "inst"
+    root.mkdir(parents=True)
+    (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\n"
+                                 "repos: [owner/good, owner/mapped, owner/absent]\n")
+    git(tmp_path, "init", "-q", str(scores))
+    git(scores, "remote", "add", "origin", "https://github.com/owner/mapped")
+    (root / ".hq").mkdir()
+    (root / ".hq" / "repos.yml").write_text(f"owner/mapped: {scores}\n")
+    (root / "scores").mkdir()
+    (root / "scores" / "taste.jsonl").write_text(judge(details={"why": "x"}) + "\n" + judge(judge_model="gpt") + "\n")
+    return root
+
+
+def index(root):
+    return hq.main(["--root", str(root), "scores", "index"])
+
+
+def test_scores_index_matches_live_without_gh(instance, scores, monkeypatch, capsys):
+    write_run(scores, "noat", [dict(step="spec", model="x", effort="high", at="2026-11-05"),
+                               dict(step="build", model="y", effort="high"), DONE])
+    assert hq.main(["--root", str(instance), "scores"]) == 0
+    first = capsys.readouterr()
+    assert "hint: " in first.err and "`hq scores index`" in first.err
+    assert not (instance / ".hq" / "scores.db").exists()
+    live = {args: (hq.main(["--root", str(instance), "scores", "--live", *args]), capsys.readouterr().out)[1]
+            for args in ((), ("--since", "2026-11-02"))}
+    assert live[()] == first.out
+    assert {"#7", "#9", "alpha", "open"} <= {row[1] for row in tables(live[()])[0]}
+    assert "| noat | done | y high |" in live[("--since", "2026-11-02")]
+    assert index(instance) == 0
+    assert "indexed 8 runs from 4 repos and 2 judge scores" in capsys.readouterr().out
+    assert sorted(p.name for p in (instance / ".hq").iterdir()) == ["repos.yml", "scores.db"]
+
+    def no_gh(*args, **kwargs):
+        raise AssertionError("gh called")
+
+    monkeypatch.setattr(hq, "gh", no_gh)
+    monkeypatch.setattr(hq, "gh_paged", no_gh)
+    for args, expected in live.items():
+        assert hq.main(["--root", str(instance), "scores", *args]) == 0
+        output = capsys.readouterr()
+        assert (output.out, output.err) == (expected, "")
+
+
+def test_scores_index_stores_runs_and_judges(instance, capsys):
+    assert index(instance) == 0
+    con = sqlite3.connect(instance / ".hq" / "scores.db")
+    runs = {r[0]: r[1:] for r in con.execute("SELECT slug, repo, slop, corrections, healthy FROM runs")}
+    assert runs["#7"] == ("good", SLOP_COUNT, 2, 1) and runs["alpha"][0] == "project"
+    assert con.execute("SELECT * FROM judge_scores").fetchall() == [
+        ("owner/good", "#7", "taste", "1", "opus", 7.5, "2026-11-27", '{"why": "x"}'),
+        ("owner/good", "#7", "taste", "1", "gpt", 7.5, "2026-11-27", None)]
+
+
+def test_scores_live_and_repo_args_leave_the_index(instance, capsys):
+    assert index(instance) == 0
+    db = instance / ".hq" / "scores.db"
+    before = (db.read_bytes(), db.stat().st_mtime_ns)
+    assert hq.main(["--root", str(instance), "scores", "--live"]) == 0
+    assert hq.main(["--root", str(instance), "scores", "owner/good"]) == 0
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+
+
+def test_scores_index_rebuilds_and_survives_a_failed_build(instance, monkeypatch, capsys):
+    assert index(instance) == 0
+    write_run(instance, "gone", [dict(step="build", model="x", effort="high", at="2026-11-01")])
+    assert index(instance) == 0
+    db = instance / ".hq" / "scores.db"
+    shutil.rmtree(instance / ".jflow" / "gone")
+    assert index(instance) == 0
+    slugs = [r[0] for r in sqlite3.connect(db).execute("SELECT slug FROM runs")]
+    assert "gone" not in slugs and "alpha" in slugs
+    before = db.read_bytes()
+
+    def broken(root):
+        yield from ()
+        raise RuntimeError("disk full")
+
+    paged = hq.gh_paged
+
+    def offline(path, *fields):
+        if "/issues/comments" in path:
+            raise hq.HqError("gh api failed: HTTP 502")
+        return paged(path, *fields)
+
+    monkeypatch.setattr(hq, "gh_paged", offline)
+    assert index(instance) == 1
+    assert "HTTP 502" in capsys.readouterr().err
+    assert db.read_bytes() == before and not (instance / ".hq" / "scores.db.tmp").exists()
+    monkeypatch.setattr(hq, "gh_paged", paged)
+    monkeypatch.setattr(hq, "judge_rows", broken)
+    with pytest.raises(RuntimeError):
+        index(instance)
+    assert db.read_bytes() == before and not (instance / ".hq" / "scores.db.tmp").exists()
+
+
+def test_scores_judge_lines_need_judge_model_and_scorer_version(instance, capsys):
+    path = instance / "scores" / "taste.jsonl"
+    path.write_text(path.read_text() + judge(judge_model=None) + "\n" + judge(scorer_version="") + "\n{bad\n"
+                    + judge(score=float("nan")) + "\n")
+    assert index(instance) == 0
+    err = capsys.readouterr().err
+    assert all(f"{path}:{n}" in err for n in (3, 4, 5, 6)) and f"{path}:1" not in err and f"{path}:2" not in err
+    assert "judge_model" in err and "scorer_version" in err and "finite" in err
+    rows = sqlite3.connect(instance / ".hq" / "scores.db").execute("SELECT judge_model FROM judge_scores").fetchall()
+    assert rows == [("opus",), ("gpt",)]
+
+
+def step(name, **extra):
+    return {"step": name, "model": "m", "effort": "high", "at": "2026-11-01", **extra}
+
+
+def conductor(event, code, **extra):
+    return dict(step="conductor", event=event, exit=code, at="2026-11-01", **extra)
+
+
+DONE = step("done", summary=dict(sessions=1))
+
+
+@pytest.mark.parametrize("records, reason", [
+    ([step("build"), conductor("stop", 2), step("check", turns=3, tokens=10)], None),
+    ([step("build"), conductor("stop", 1), DONE], None),
+    ([step("build"), conductor("end", 0), conductor("stop", 0), DONE], None),
+    ([step("build", model="unknown"), DONE], "build model unknown"),
+    ([step("build", model=""), DONE], "build model empty"),
+    ([step("build", model="unknown")], None),
+    ([step("build", tokens=0), DONE], "build has zero turns or tokens"),
+    ([step("build", turns=0), DONE], "build has zero turns or tokens"),
+    ([step("build"), step("check", error="boom", exit=1)], "check failed"),
+    ([step("build", exit_code=3), DONE], "build failed"),
+    ([step("build"), conductor("end", 1)], "conductor end exit 1"),
+    ([step("build"), conductor("stop", 1), conductor("stop", 2)], None),
+    ([step("build"), DONE, conductor("stop", 1)], "conductor stop exit 1"),
+])
+def test_run_health(records, reason):
+    health = hq.run_health(records, any(r["step"] == "done" for r in records))
+    assert (health["healthy"], health["health_reason"]) == (reason is None, reason)
+
+
+def test_run_health_keeps_a_clean_exit_code():
+    assert hq.run_health([step("build", exit_code=0), DONE], True)["exit_code"] == 0
+
+
+def test_run_health_counts():
+    health = hq.run_health([step("build", turns=2, tokens=5), step("check", turns=3, tool_calls=1, error="x", exit=4)],
+                           False)
+    assert health == dict(healthy=False, health_reason="check failed", exit_code=4, error="x",
+                          turns=5, tool_calls=1, tokens=5)
+
+
+def test_scores_flags_broken_runs_and_leaves_them_out_of_seats(scores, capsys):
+    write_run(scores, "zbroken", [step("build", model="unknown"), step("check", model="claude-opus-5-5"), DONE])
+    assert run_scores(scores) == 0
+    runs, seats = tables(capsys.readouterr().out)
+    assert [row[2] for row in runs] == ["done"] * 4 + ["open", "done (unhealthy: build model unknown)"]
+    assert all(len(row) == 15 for row in runs)
+    assert sum(int(row[3]) for row in seats if row[0] == "checker") == 4
+
+
+def test_real_hq_runs_are_healthy():
+    for path in sorted(REPO.glob(".jflow/*/run.jsonl")):
+        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        assert hq.run_health(records, any(r["step"] == "done" for r in records))["healthy"], path
