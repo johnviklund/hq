@@ -2235,10 +2235,10 @@ def run_health(records: list[dict], done: bool) -> dict:
 
     counts = {k: sum(r[k] for r in records if number(r, k)) if any(number(r, k) for r in records) else None
               for k in ("turns", "tool_calls", "tokens")}
-    steps = [r for r in records if r["step"] != "conductor"]
+    steps = [r for r in records if r["step"] not in ("conductor", "escaped")]
     ends = [i for i, r in enumerate(records) if r["step"] == "conductor" and r.get("event") in ("end", "stop")]
     last = records[ends[-1]] if ends else {}
-    exits = [r.get("exit", r.get("exit_code")) for r in records if r is last or r["step"] != "conductor"]
+    exits = [r.get("exit", r.get("exit_code")) for r in records if r is last or r["step"] not in ("conductor", "escaped")]
     reason, code, error = None, next((v for v in reversed(exits) if v is not None), None), None
     failed = next((r for r in steps if r.get("error") or any(r.get(k) not in (None, 0) for k in ("exit", "exit_code"))),
                   None)
@@ -2745,8 +2745,8 @@ SWEEP_STATE = Path("scores") / "sweeps.jsonl"
 # A fix word in the subject line, whole: "Fixes", not "prefix" or a slug such as fix-session-replay.
 FIX_WORD_RE = re.compile(r"(?<![\w-])(?:fix(?:e[sd])?|bug(?:fix)?s?|revert(?:s|ed)?|hotfix(?:es)?|regressions?)(?![\w-])",
                          re.I)
-# In-run check fixes and `jflow fix` commits belong to the run that was checked.
-CHECK_FIX_RE = re.compile(r"(?:^jflow fix\b|\bcheck-\d+\b)", re.I)
+# In-run check fixes and jflow step commits belong to the run that made them.
+CHECK_FIX_RE = re.compile(r"(?:^jflow (?:spec|build|check|fix|live|accept|done)\b|\bcheck-\d+\b)", re.I)
 SWEEP_ERRORS = (HqError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError)
 
 

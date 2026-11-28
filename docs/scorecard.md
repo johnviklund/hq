@@ -93,19 +93,19 @@ Median sessions: 4
 | j-skills | #24 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 4 | false | 0.4 | 128 | 133 | 3 | 19 | 0 | 1 | 0 | open |
 | j-skills | #27 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 2 | 1 | false | 0.4 | 0 | 0 | 34 | 0 | 0 | 2 | 0 | open |
 | j-skills | #28 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 0.6 | 97 | 126 | 47 | 14 | 0 | 2 | 0 | open |
-| j-skills | check-reach | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 5 | false | 1.8 | -14 | 21 | 5 | 3 | 0 | 2 | 1 | swept |
-| j-skills | check-scope | done | claude-opus-5.5 medium | gpt-6.2-sol high | 9 | 5 | 5 | 10 | false | 12.2 | 48 | 83 | 13 | 10.38 | 0 | 5 | 1 | swept |
+| j-skills | check-reach | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 5 | false | 1.8 | -14 | 21 | 5 | 3 | 0 | 2 | 0 | swept |
+| j-skills | check-scope | done | claude-opus-5.5 medium | gpt-6.2-sol high | 9 | 5 | 5 | 10 | false | 12.2 | 48 | 83 | 13 | 10.38 | 0 | 5 | 0 | swept |
 | j-skills | delete-workflow | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 3 | false | 11.9 | -1632 | -1839 | -2485 | -262.71 |  | 2 | 0 | open |
 | j-skills | drive-py-at-done | done | claude-opus-5.5 high | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 7.9 | 0 | 0 | 10 | 0 | 0 | 1 | 0 | swept |
 | j-skills | headless-done-wait-point | done | claude-opus-5.5 medium | gpt-6.2-sol high | 6 | 4 | 3 | 9 | false | 2.3 | 5 | 86 | 9 | 14.33 | 0 | 3 | 0 | open |
-| j-skills | jflow-config | done | gpt-6.1-sol high | claude-opus-5.5 high | 7 | 5 | 4 | 4 | false | 1.5 | 83 | 101 | 11 | 10.1 | 0 | 4 | 1 | swept |
+| j-skills | jflow-config | done | gpt-6.1-sol high | claude-opus-5.5 high | 7 | 5 | 4 | 4 | false | 1.5 | 83 | 101 | 11 | 10.1 | 0 | 4 | 0 | swept |
 | j-skills | jflow-issue-pr-mode | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 9 | false | 3.1 | 294 | 458 | 115 | 50.89 | 0 | 3 | 0 | open |
-| j-skills | jflow-next | done | claude-opus-5.5 medium | gpt-6.1-sol high | 7 | 5 | 4 | 5 | false | 6.7 | 111 | 95 | -5 | 8.64 | 0 | 4 | 1 | swept |
+| j-skills | jflow-next | done | claude-opus-5.5 medium | gpt-6.1-sol high | 7 | 5 | 4 | 5 | false | 6.7 | 111 | 95 | -5 | 8.64 | 0 | 4 | 0 | swept |
 | j-skills | jflow-next-properties | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 9 | false | 2.8 | 0 | 184 | 0 | 26.29 | 1 | 2 | 0 | open |
 | j-skills | jflow-size-room | done | gpt-6.1-sol high | gpt-6.2-sol high | 4 | 1 | 1 | 0 | true | 0.7 | 0 | 6 | 4 | 1.2 | 0 | 1 | 0 | swept |
-| j-skills | jflow-validate | done | gpt-6.1-sol high | claude-opus-5.5 high | 5 | 3 | 2 | 2 | false | 1.8 | 106 | 236 | 4 | 23.6 | 0 | 2 | 1 | swept |
+| j-skills | jflow-validate | done | gpt-6.1-sol high | claude-opus-5.5 high | 5 | 3 | 2 | 2 | false | 1.8 | 106 | 236 | 4 | 23.6 | 0 | 2 | 0 | swept |
 | j-skills | receipt-evidence-cap | done | gpt-6.1-sol high | claude-opus-5.5 high | 4 | 2 | 1 | 1 | false | 0.5 | 0 | 0 | 6 | 0 | 0 | 1 | 0 | swept |
-| j-skills | spec-why | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 7 | false | 9.3 | 8 | 34 | 1 | 6.8 | 0 | 3 | 1 | swept |
+| j-skills | spec-why | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 7 | false | 9.3 | 8 | 34 | 1 | 6.8 | 0 | 3 | 0 | swept |
 | j-skills | wait-points | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.6 | 27 | 27 | 9 | 3 | 0 | 1 | 0 | swept |
 | j-skills-evals | #1 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 4 | 3 | false | 10.2 | 173 | 230 | 102 | 28.75 | 2 | 4 | 0 | open |
 | j-skills-evals | #2 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 4 | false | 0.7 | 348 | 300 | 26 | 37.5 | 2 | 2 | 0 | open |
