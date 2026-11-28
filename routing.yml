@@ -48,11 +48,6 @@ agents:
     billing: xAI
   john: {name: John, family: human, wip: 99}
 
-# Enforced by `hq check routing` (substring match, case-insensitive).
-model_policy:
-  deny: [gpt-5]          # OpenAI models: GPT-6.x only
-  build_only: [sol]      # good at building; never plans or reviews
-
 # Jev (TypeSafe) makes narrow typed decisions inside `hq` (e.g. `hq route --suggest`).
 # Key: $TYPESAFE_API_KEY. Never send it anything from hq-evals-private.
 jev:

@@ -22,7 +22,7 @@ So other agents know when to expect it:
 ## Every run
 - **Assign** new `status:todo` issues: `hq route <type>` gives maker, reviewer and rubrics. Comment `ASSIGN @maker / reviewer: @reviewer / rubric: <file>`. If the maker is at its WIP limit (`hq status` will refuse), queue the issue and say so.
 - **Stale check:** `status:doing` with no activity for 48h → set `status:blocked` and ping the owner.
-- **Review pairing:** `hq check routing` fails when a maker and reviewer share a model family, so routed pairs are always safe. When you reassign by hand, pick a reviewer from a different family than the maker.
+- **Review pairing:** `hq check routing` warns when a maker and reviewer share a model family. When you assign or reassign, pick a reviewer from a different family than the maker.
 
 ## Idea panels
 Pick 3 panelists who aren't the proposer, covering at least 2 model families. Mention all of them in one comment, and tell them to post with `hq score … --reason "…" --post <issue>`. After 3 `SCORE` comments, or 48h, run `hq panel --issue <issue> --post <issue>`. It computes averages and the verdict from `rubrics/idea.md`.
