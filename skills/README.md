@@ -15,7 +15,7 @@ A reviewer loads the maker's pack too. Otherwise it can't judge the work.
 
 ## j-skills
 
-hq also uses six skills from [j-skills](https://github.com/johnviklund/j-skills), John's open-source pack, at the release pinned in [j-skills.yml](j-skills.yml): `verify`, `design`, `workflow` (on trial for `backend` and `payments`), `plain`, `retro` and `understand`. Every maker and reviewer installs them. hq never edits them. hq-specific rules live in [overlays/j-skills/](../overlays/j-skills/README.md) and are appended at install time.
+hq also uses six skills from [j-skills](https://github.com/johnviklund/j-skills), John's open-source pack, at the release pinned in [j-skills.yml](j-skills.yml): `verify`, `design`, `jflow`, `plain`, `retro` and `understand`. Every maker and reviewer installs them. hq never edits them. hq-specific rules live in [overlays/j-skills/](../overlays/j-skills/README.md) and are appended at install time.
 
 ```bash
 hq skills install --dest <harness skills folder>   # pinned copy plus hq overlays
