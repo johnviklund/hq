@@ -600,6 +600,9 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
     (dest / "workflow").mkdir(parents=True)  # an earlier pin's skill, retired by this one
     (dest / "workflow" / hq.INSTALL_MARKER).write_text('{"repo": "o/j-skills", "version": "0.9.0"}')
     (dest / "own").mkdir()  # the user's own folder
+    for bad_name, content in (("bad-json", "{"), ("bad-list", "[]")):
+        (dest / bad_name).mkdir()
+        (dest / bad_name / hq.INSTALL_MARKER).write_text(content)
     for _ in range(2):  # the second run replaces its own install
         assert hq.install_skills(root, dest, cache, url=str(up)) == ["design", "jflow"]
         design = (dest / "design" / "SKILL.md").read_text()
@@ -607,7 +610,7 @@ def test_install_appends_overlays_and_guards_dest(root, tmp_path):
         assert design.count("## hq overlay") == 1 and "### Design in hq" in design and "upstream: none" not in design
         assert "## hq overlay" not in (dest / "jflow" / "SKILL.md").read_text()
         assert json.loads((dest / "jflow" / hq.INSTALL_MARKER).read_text())["overlays"] == []
-        assert sorted(p.name for p in dest.iterdir()) == ["design", "jflow", "own"]
+        assert sorted(p.name for p in dest.iterdir()) == ["bad-json", "bad-list", "design", "jflow", "own"]
 
     mine = tmp_path / "mine"
     (mine / "design").mkdir(parents=True)
