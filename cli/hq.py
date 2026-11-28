@@ -211,6 +211,25 @@ def optional_root(explicit: str | None) -> Path | None:
 DEFAULT_GATE_LABEL = "needs-human"
 DEFAULT_GATE_COLUMN = "Escalated"
 REPO_RE = re.compile(r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+")
+LANE_EFFORTS = ("low", "medium", "high")  # xhigh is never a lane default
+DEFAULT_LANES = {
+    "direct": {"description": "A typo, config edit, dependency bump or docs fix that one session can make",
+               "steps": ["one session", "automated review", "CI", "merge"], "effort": "low"},
+    "design": {"description": "A UI or UX change to an existing screen, with no new data or logic",
+               "steps": ["design", "design check"], "effort": "medium"},
+    "jflow": {"description": "A change to how the code behaves",
+              "steps": ["spec", "build", "check", "done"], "effort": "medium"},
+    "jflow-plus-review": {"description": "A change to auth, secrets, money, migrations or concurrency",
+                          "steps": ["spec", "build", "check", "review by the other vendor", "done"],
+                          "effort": "high"},
+    "non-code": {"description": "Copy, research or outreach with no code change",
+                 "steps": ["make", "rubric review"], "effort": "low"},
+    "answer": {"description": "A question that a reply on the issue answers, with no branch or pull request",
+               "steps": ["reply on the issue"]},
+    "clarify": {"description": "A request too unclear to start; it needs the human first",
+                "steps": ["gate label", "ask the human"]},
+}
+DEFAULT_LANE = "jflow"
 
 
 def load_instance(root: Path | None) -> dict:
@@ -225,7 +244,8 @@ def load_instance(root: Path | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def check_instance(root: Path) -> list[str]:
+def check_instance(root: Path, lanes: bool = False) -> list[str]:
+    """hq.yml errors; lanes only for `hq check all`, so commands that read repos work before lanes exist."""
     path = root / "hq.yml"
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -256,6 +276,25 @@ def check_instance(root: Path) -> list[str]:
             errors.append(f"hq.yml: repos lists {repo!r} twice")
         else:
             seen.add(repo.casefold())
+    return errors + (check_lanes(data) if lanes else [])
+
+
+def check_lanes(data: dict) -> list[str]:
+    lanes = data.get("lanes")
+    if not isinstance(lanes, dict) or not lanes:
+        return ["hq.yml: lanes must be a non-empty map of lane name to description, steps and optional effort"]
+    errors = []
+    for name, lane in lanes.items():
+        lane = lane if isinstance(lane, dict) else {}
+        if not isinstance(lane.get("description"), str) or not lane["description"].strip():
+            errors.append(f"hq.yml: lanes {name}: description must be non-empty text")
+        steps = lane.get("steps")
+        if not isinstance(steps, list) or not steps or not all(isinstance(x, str) and x.strip() for x in steps):
+            errors.append(f"hq.yml: lanes {name}: steps must be a non-empty list of text")
+        if "effort" in lane and lane["effort"] not in LANE_EFFORTS:
+            errors.append(f"hq.yml: lanes {name}: effort must be low, medium or high, not {lane['effort']!r}")
+    if data.get("default_lane") not in lanes:
+        errors.append(f"hq.yml: default_lane must name one of lanes, not {data.get('default_lane')!r}")
     return errors
 
 
@@ -293,7 +332,8 @@ def init_instance(dest: Path, name: str | None = None) -> list[str]:
     files = [(f, f.relative_to(TEMPLATES)) for f in sorted(TEMPLATES.rglob("*")) if f.is_file()]
     dest.mkdir(parents=True, exist_ok=True)
     cfg = {"schema_version": 1, "name": name, "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN,
-           "jev": False, "hosted_agents": False, "env_paths": False, "repos": []}
+           "jev": False, "hosted_agents": False, "env_paths": False, "repos": [],
+           "lanes": DEFAULT_LANES, "default_lane": DEFAULT_LANE}
     (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     written = ["hq.yml"]
     for src, rel in files:
@@ -1147,25 +1187,27 @@ def jev_ask(state, questions: dict, model: str) -> dict:
 
 
 def suggest_route(root: Path, title: str, body: str) -> dict:
-    """Ask Jev which task type an issue is. Asked twice with options in opposite order
+    """Ask Jev which lane in hq.yml an issue takes. Asked twice with options in opposite order
     (Jev's known order sensitivity); acts only when both agree with enough confidence."""
-    routing = load_routing(root)
-    jev = routing.get("jev") or {}
-    types = {k: t["label"] for k, t in routing["task_types"].items()}
-    instructions = "Which kind of work does this GitHub issue ask for? Pick the closest task type."
+    cfg = load_instance(root)
+    if check_lanes(cfg):
+        raise HqError("hq.yml: lanes or default_lane is missing or invalid; run `hq check all`")
+    jev = load_routing(root).get("jev") or {}
+    lanes = {k: lane["description"] for k, lane in cfg["lanes"].items()}
+    instructions = "Which lane should this GitHub issue take? Pick the closest lane."
     questions = {
-        "forward": {"type": "choice", "instructions": instructions, "criteria": dict(types)},
-        "reverse": {"type": "choice", "instructions": instructions, "criteria": dict(reversed(types.items()))},
+        "forward": {"type": "choice", "instructions": instructions, "criteria": dict(lanes)},
+        "reverse": {"type": "choice", "instructions": instructions, "criteria": dict(reversed(lanes.items()))},
     }
     answers = jev_ask({"title": title, "body": body[:20000]}, questions, jev.get("model", "jev-latest"))
     f, r = answers["forward"], answers["reverse"]
     confidence = min(f["confidence"], r["confidence"])
     agreed = f["choice"] == r["choice"]
     decided = agreed and confidence >= float(jev.get("act_above", 0.7))
-    probs = {k: round((f["probabilities"].get(k, 0) + r["probabilities"].get(k, 0)) / 2, 3) for k in types}
+    probs = {k: round((f["probabilities"].get(k, 0) + r["probabilities"].get(k, 0)) / 2, 3) for k in lanes}
     top = sorted(probs, key=probs.get, reverse=True)[:3]
-    return {"type": f["choice"] if decided else None, "decided": decided, "agreed": agreed,
-            "confidence": round(confidence, 3), "top": {k: probs[k] for k in top}}
+    return {"lane": f["choice"] if decided else None, "default_lane": cfg["default_lane"], "decided": decided,
+            "agreed": agreed, "confidence": round(confidence, 3), "top": {k: probs[k] for k in top}}
 
 
 def slugify(title: str) -> str:
@@ -1872,12 +1914,13 @@ def cmd_route(a):
     root = find_root(a.root)
     if a.suggest:
         if (root / "hq.yml").is_file() and load_instance(root).get("jev") is not True:
-            raise HqError("Jev is off for this instance (hq.yml has no jev: true); pick the type yourself (`hq route --list`)")
+            raise HqError("Jev is off for this instance (hq.yml has no jev: true); pick a lane from hq.yml lanes yourself")
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
         print(json.dumps(result, indent=2))
         if not result["decided"]:
-            print("hq: Jev is not confident; pick the type yourself (`hq route --list`)", file=sys.stderr)
+            print(f"hq: Jev is not confident; pick a lane yourself (default_lane is {result['default_lane']})",
+                  file=sys.stderr)
             raise SystemExit(3)
         return
     routing = load_routing(root)
@@ -1918,7 +1961,7 @@ def cmd_check(a):
         root = find_root(a.root)
         errors, warnings = [], []
         if a.what == "all" and (root / "hq.yml").exists():
-            errors += check_instance(root)
+            errors += check_instance(root, lanes=True)
         if a.what == "all":
             errors += check_secrets(root, [root / "hq.yml", *sorted(root.glob(".jflow/*/run.jsonl"))])
         if a.what == "seats" or (a.what == "all" and (root / "roster.yml").exists()):
@@ -2534,7 +2577,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("type", nargs="?")
     sp.add_argument("--list", action="store_true")
     sp.add_argument("--suggest", action="store_true",
-                    help="ask Jev for the type of an issue (exit 3 if not confident)")
+                    help="ask Jev for the hq.yml lane of an issue (exit 3 if not confident)")
     sp.add_argument("--title", help="issue title (--suggest)")
     sp.add_argument("--body-file", default="-", help="issue body file, or - for stdin (--suggest)")
     sp.set_defaults(fn=cmd_route)
