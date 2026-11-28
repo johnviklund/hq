@@ -1466,6 +1466,66 @@ def find_checkout(root: Path, repo: str) -> Path:
                   f"or map an existing checkout in {mapping}:\n  {repo}: /path/to/checkout")
 
 
+def find_instance(path: Path, explicit: str | None = None) -> dict:
+    """The instance that owns the git repo at `path`: --root, $HQ_ROOT, the repo's `git config hq.root`,
+    the repo and its parents, then folders with hq.yml beside the repo's main checkout. The owner is
+    the repo itself or an instance whose hq.yml `repos` lists the repo's origin."""
+    def git_out(*args):
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True).stdout.strip()
+
+    top = git_out("rev-parse", "--show-toplevel")
+    if not top:
+        raise HqError(f"{path} is not inside a git repo")
+    top = Path(top).resolve()
+    main = Path(git_out("rev-parse", "--path-format=absolute", "--git-common-dir")).parent.resolve()
+    m = ORIGIN_RE.search(git_out("remote", "get-url", "origin"))
+    repo = m.group(1) if m else None
+    label = repo or str(top)
+
+    def owns(root: Path) -> bool:
+        return root in (top, main) or (bool(repo) and repo.casefold() in (r.casefold() for r in connected_repos(root)))
+
+    def result(root: Path) -> dict:
+        return {"root": str(root), "name": load_instance(root).get("name") or root.name,
+                "repo": repo, "learnings": str(root / "learnings")}
+
+    # --root and $HQ_ROOT are relative to the cwd, as for every hq command; hq.root to the repo that sets it.
+    for name, value, base in (("--root", explicit, Path.cwd()), ("HQ_ROOT", os.environ.get("HQ_ROOT"), Path.cwd()),
+                              ("git config hq.root", git_out("config", "--get", "hq.root"), top)):
+        if value:
+            root = (base / Path(value).expanduser()).resolve()
+            if not is_instance(root):
+                raise HqError(f"no hq instance found at {name} {value} (no hq.yml)")
+            if not owns(root):
+                raise HqError(f"{label} is not connected to the hq instance at {root} ({name}); "
+                              f"add it to that instance's hq.yml repos")
+            return result(root)
+    seen = []
+
+    def searched(root: Path) -> bool:
+        """An instance found by the search owns the repo; a broken hq.yml owns nothing and does not stop it."""
+        seen.append(str(root))
+        try:
+            return owns(root)
+        except HqError:
+            seen[-1] += " (invalid hq.yml)"
+            return False
+
+    for p in [top, *top.parents]:
+        if is_instance(p) and searched(p):
+            return result(p)
+    siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
+    hits = [s for s in sorted(siblings) if searched(s)]
+    if len(hits) > 1:
+        raise HqError(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
+                      f"pick one with `git config hq.root <path>` in the repo or set HQ_ROOT")
+    if hits:
+        return result(hits[0])
+    where = f"; checked {', '.join(map(str, seen))}" if seen else ""
+    raise HqError(f"{label} is not connected to any hq instance{where}. Add it to an instance's hq.yml "
+                  f"repos, or point at one with `git config hq.root <path>` or HQ_ROOT")
+
+
 def worktree_home() -> Path:
     """Where hq puts run worktrees: outside every repo, so no parent folder's AGENTS.md reaches the run."""
     state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
@@ -1531,6 +1591,11 @@ def find_conductor(explicit: str | None) -> Path:
 def cmd_repos(a):
     for repo in connected_repos(find_root(a.root)):
         print(repo)
+
+
+def cmd_instance(a):
+    found = find_instance(Path(a.repo or "."), a.root)
+    print(json.dumps(found, indent=2) if a.json else found["root"])
 
 
 def cmd_context(a):
@@ -2248,6 +2313,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("repos", help="list the instance's connected repos from hq.yml repos, one per line")
     sp.set_defaults(fn=cmd_repos)
+
+    sp = sub.add_parser("instance", help="print the root of the hq instance that owns a git repo")
+    sp.add_argument("--repo", help="path inside the repo (default: the current directory)")
+    sp.add_argument("--json", action="store_true", help="print root, name, repo and learnings as JSON")
+    sp.set_defaults(fn=cmd_instance)
 
     sp = sub.add_parser("context", help="resolve a connected repo's issue: checkout, issue URL, jflow --repo and steering docs")
     sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
