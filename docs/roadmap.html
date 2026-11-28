@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>cd2314d</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>90ea163fca23</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>90ea163fca23</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -743,6 +743,10 @@ data or their ways of working:</p>
 <li>An instance repo is marked by <code>hq.yml</code> (<code>name</code>, <code>gate_label</code>, <code>gate_column</code> and its settings).
   <code>hq</code> finds it from <code>--root</code>, <code>$HQ_ROOT</code> or the current directory, never from its own install. The
   engine's gate defaults are <code>needs-human</code> / <code>Escalated</code>.</li>
+<li>From a connected repo, <code>hq instance</code> prints the instance that owns it, for <code>hq --root</code>. It tries
+  <code>--root</code>, <code>$HQ_ROOT</code>, the repo's <code>git config hq.root</code>, the repo and its parents, then folders with
+  <code>hq.yml</code> beside the repo's main checkout. The owner must be the repo itself or list the repo's
+  origin in <code>hq.yml</code> <code>repos</code>, and two sibling owners are an error, never a guess.</li>
 </ul>
 <p><code>hq.yml</code> names each setting it controls, with no instance kind. <code>jev</code> and <code>hosted_agents</code> say what
 may leave the machine. <code>brain</code> names the instance's knowledge base, relative to the instance root.
