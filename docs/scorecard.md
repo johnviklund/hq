@@ -11,24 +11,24 @@ Unhealthy runs are flagged in Runs and left out of Seats.
 |---|---|---|---|---|---|---|---|---|
 | builder | claude-opus-5.5 | high | 2 | 4 | 1 |  |  | 0 |
 | builder | claude-opus-5.5 | low | 1 | 3 | 0 |  |  | 0 |
-| builder | claude-opus-5.5 | medium | 64 | 4 | 1 |  |  | 0.27 |
+| builder | claude-opus-5.5 | medium | 65 | 4 | 1 |  |  | 0.27 |
 | builder | gpt-6.1-sol | high | 6 | 4.5 | 1.5 |  |  | 0 |
 | checker | claude-opus-5.5 | high | 5 | 5 | 2 | 0.5714285714285714 | 0.2 | 0 |
-| checker | gpt-6.1-sol | high | 51 | 4 | 1 | 1.0695652173913044 | 0.17647058823529413 | 0.2 |
+| checker | gpt-6.1-sol | high | 52 | 4 | 1 | 1.0603448275862069 | 0.19230769230769232 | 0.2 |
 | checker | gpt-6.2-sol | high | 17 | 5 | 2 | 2.6 | 0.11764705882352941 | 0.41 |
 
-Median sessions: 4
+Median sessions: 4.0
 
 ## Repos
 
 | Repo | Scored runs | Corrections | Corrections per change |
 |---|---|---|---|
-| hq | 24 | 38 | 1.58 |
+| hq | 25 | 39 | 1.56 |
 | conductor | 9 | 12 | 1.33 |
 | hq-brain | 10 | 12 | 1.2 |
 | j-skills | 27 | 50 | 1.85 |
 | j-skills-evals | 3 | 7 | 2.33 |
-| Total | 73 | 119 | 1.63 |
+| Total | 74 | 120 | 1.62 |
 
 ## Runs
 
@@ -45,7 +45,7 @@ Median sessions: 4
 | hq | #93 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 3 | 1 | 0 | 1 | false | 0.5 | 0 | 0 | 0 | 0 | 0 | 0 |
 | hq | #94 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.3 | 5 | 3 | -32 | 0.43 | 0 | 1 |
 | hq | #97 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 6 | false | 0.4 | 180 | 176 | 0 | 19.56 | 1 | 1 |
-| hq | #100 | open |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| hq | #100 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 1 | 0 | true | 0.3 | 75 | 109 | 100 | 13.62 | 0 | 1 |
 | hq | #101 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 3 | 16 | false | 4 | 740 | 232 | 1144 | 25.78 | 0 | 3 |
 | hq | #104 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 6 | false | 2.6 | 49 | 93 | 0 | 13.29 | 0 | 2 |
 | hq | #108 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 3 | false | 0.4 | -8 | 29 | 2 | 3.62 | 4 | 2 |
@@ -109,6 +109,6 @@ Median sessions: 4
 | j-skills-evals | #2 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 4 | false | 0.7 | 348 | 300 | 26 | 37.5 | 2 | 2 |
 | j-skills-evals | replay-seed | done | claude-opus-5.5 high | gpt-6.1-sol high | 4 | 2 | 1 | 0 | false | 1 | 151 | 0 | 34 | 0 | 0 | 1 |
 
-Median sessions: 4
+Median sessions: 4.0
 
 Skipped 1 runs with no run.jsonl.

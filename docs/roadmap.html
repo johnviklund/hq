@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b9f5e1f</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>6d2b836fb1f2</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>aeca7f2</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>8cc5fc16fe40</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,25 +307,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-100" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/100" target="_blank" rel="noopener">#100</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>code scorers and a generated scorecard</strong></div>
-        
-        <div class="item-problem"><code>hq scores</code> already prints sessions, checks, fix rounds, defects, slop and
-corrections (#104) for each run, but <code>docs/scorecard.md</code> is still filled by hand each month from
-<code>hq scorecard</code>'s REVIEW comments (WORKFLOW.md:105), so the page and the run scores can disagree.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> the scorecard page: written by hand each month → generated from the run scores.
-Escaped defects come from defect-sweep (#102), not from this item.</div><div><span class="meta-k">Solved when</span> the scorecard page is generated from the scores index, with no hand edits.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">code-scorers</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-index</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
-      </div>
-    </li><li class="item" id="item-102" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-102" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/102" target="_blank" rel="noopener">#102</a></div>
       <div class="item-body">
         <div class="item-text"><strong>a scheduled sweep for escaped defects</strong></div>
@@ -487,7 +469,7 @@ hq-brain's research and lessons, and a person merges.</div><div><span class="met
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">improve-agent</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-100">code-scorers</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">code-scorers</code></div>
         <button class="copy" type="button" data-msg="jflow spec #92" aria-label="Copy the message that starts #92">Copy message</button>
       </div>
     </li><li class="item" id="item-96" data-repo="each machine" data-status="open">
@@ -941,12 +923,18 @@ machine that can be rebuilt at any time.</p>
 <li><strong>Judge scores</strong> cost money and vary between runs, so they are stored as JSON lines in hq under
   <code>scores/</code>, with the scorer's version and the judge model.</li>
 <li><strong><code>hq scores index</code></strong> builds <code>.hq/scores.db</code>. A later web UI reads that file.</li>
+<li><strong><code>hq scores scorecard</code></strong> writes <code>docs/scorecard.md</code> from <code>.hq/scores.db</code> alone, with no GitHub
+  call: the same Seats, Repos and Runs tables as <code>hq scores</code>, then judge scores, one row for each
+  scorer, scorer version and judge model. <code>--check</code> exits 1 when the page is missing or out of
+  date and writes nothing. <code>hq check all</code> does not run it, because the index is local to a machine.</li>
 </ul>
 <p>SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.</p>
 <h3 id="scorers">Scorers</h3>
-<p>Each scorer is one small file in hq's <code>scorers/</code>: what it measures, what it reads, how it scores, by
-code or by a judge model, which judge, and how often it samples.</p>
+<p>hq has no <code>scorers/</code> folder yet. The code scorers below live in <code>hq scores</code>, and a judge scorer's
+lines in <code>scores/</code> name the scorer, its version and the judge model. A scorer gets its own file,
+saying what it measures, what it reads, how it scores, which judge and how often it samples, when
+the first judge scorer is built.</p>
 <p>Start with scorers code computes exactly:</p>
 <ul>
 <li>sessions, checks, fix rounds and whether the first check was clean;</li>
