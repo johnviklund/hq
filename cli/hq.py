@@ -1340,6 +1340,14 @@ def git(*args: str) -> str:
         raise HqError(f"git {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
 
 
+def _installed_repo(marker: Path) -> str | None:
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data.get("repo") if isinstance(data, dict) else None
+
+
 def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) -> list[str]:
     """Copy the pinned j-skills into dest/<name>, each SKILL.md followed by hq's overlays for it."""
     pin = load_pin(root)
@@ -1377,8 +1385,8 @@ def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) 
              "overlays": [p.name for p in overlays[name]]}, indent=2) + "\n", encoding="utf-8")
     for old in dest.iterdir():  # retire skills an earlier pin installed, never a folder of the user's own
         marker = old / INSTALL_MARKER
-        if (old.name not in pin["skills"] and not old.is_symlink() and marker.exists()
-                and json.loads(marker.read_text(encoding="utf-8")).get("repo") == pin["repo"]):
+        if (old.name not in pin["skills"] and old.is_dir() and not old.is_symlink()
+                and marker.is_file() and _installed_repo(marker) == pin["repo"]):
             shutil.rmtree(old)
     return list(pin["skills"])
 

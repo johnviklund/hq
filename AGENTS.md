@@ -33,7 +33,7 @@ in the gitignored `.hq/repos.yml` (`owner/repo: /path`), else a folder beside th
 ## Verifying your work
 
 ```sh
-uv run -q --no-project --with markdown==3.7 --with pytest --with pyyaml python -m pytest -q
+uv run -q --isolated --no-project --with markdown==3.7 --with pytest --with pyyaml python -m pytest -q
 uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
 ```
 
