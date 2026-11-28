@@ -1001,7 +1001,7 @@ def check_roster(root: Path) -> tuple[list[str], list[str]]:
         errors.append("roster.yml: repos must map owner/name to per-repo seats")
         repos = {}
     connected = {r.casefold() for r in load_instance(root).get("repos") or [] if isinstance(r, str)}
-    merged = {"": seats}  # each repo's seats after its overrides, for the vendor warning
+    merged = {"": seats}  # each repo's seats after its overrides, for the vendor independence check
     for repo, entry in repos.items():
         where = f"roster.yml repos.{repo}"
         if str(repo).casefold() not in connected:
@@ -1016,11 +1016,20 @@ def check_roster(root: Path) -> tuple[list[str], list[str]]:
             else:
                 errors += check_seat(f"{where}.seats.{step}", seat, step, roles, harnesses, override=True)
     warnings = []
+    other = roster.get("other_vendor") if isinstance(roster.get("other_vendor"), dict) else {}
     for repo, steps in merged.items():
         build, check = (steps.get(k) if isinstance(steps.get(k), dict) else {} for k in ("build", "check"))
-        if build.get("vendor") and build.get("vendor") == check.get("vendor"):
-            warnings.append(f"roster.yml{' repos.' + repo if repo else ''}: build and check seats are both "
-                            f"{build['vendor']}; a checker from another vendor catches different mistakes")
+        vendor, where = build.get("vendor"), f"roster.yml{' repos.' + repo if repo else ''}"
+        if not vendor or vendor != check.get("vendor"):
+            continue
+        if roster.get("different_vendors") is False:
+            warnings.append(f"{where}: build and check seats are both {vendor}; "
+                            "a checker from another vendor catches different mistakes")
+        elif other.get("vendor") in (None, vendor):
+            # jflow swaps check to other_vendor here and refuses one on the builder's vendor; an unset
+            # other_vendor would be jflow's own default, which hq cannot see.
+            errors.append(f"{where}: build and check seats are both {vendor}, so jflow checks with other_vendor; "
+                          f"set roster.yml other_vendor to a seat on another vendor than {vendor}")
     return errors, warnings
 
 

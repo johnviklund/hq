@@ -93,6 +93,11 @@ def test_sync_check_names_drift_and_writes_nothing(root):  # row 3
     (lambda r: r["seats"]["check"]["fallback"].update(vendor="google"), "harness 'codex' offers no vendor 'google'"),
     (lambda r: r["seats"]["check"].update(role="builder"), "role 'builder' does not fill the check step"),
     (lambda r: r["seats"]["spec"].pop("harness"), "seats.spec: harness must be non-empty text"),
+    (lambda r: r.update(other_vendor={**r["seats"]["check"], "fallback": None}) or r["repos"]["one/b"]["seats"].update(
+        build={**OVERRIDE, "harness": "codex", "model": "gpt-6.1-sol", "vendor": "openai"}),  # check-1 defect 1
+     "repos.one/b: build and check seats are both openai, so jflow checks with other_vendor"),
+    (lambda r: r["repos"]["one/b"]["seats"].update(build={**OVERRIDE, "harness": "codex", "model": "gpt-6.1-sol",
+                                                          "vendor": "openai"}), "set roster.yml other_vendor"),
 ])
 def test_check_seats_rejects_bad_seats(root, change, message):
     edit_roster(root, change)
