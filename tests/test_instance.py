@@ -126,6 +126,8 @@ def test_lane_efforts_stay_at_or_below_high():
     (lambda c: c["lanes"]["design"].pop("description"), "hq.yml: lanes design: description must be non-empty text"),
     (lambda c: c["lanes"]["jflow"].pop("steps"), "hq.yml: lanes jflow: steps must be a non-empty list"),
     (lambda c: c.update(default_lane="missing"), "hq.yml: default_lane must name one of lanes, not 'missing'"),
+    (lambda c: c.update(default_lane=["careful"]), "hq.yml: default_lane must name one of lanes, not ['careful']"),
+    (lambda c: c.update(default_lane={"name": "jflow"}), "hq.yml: default_lane must name one of lanes"),
 ])
 def test_check_all_rejects_bad_lanes(tmp_path, change, message):
     dest = init(tmp_path)

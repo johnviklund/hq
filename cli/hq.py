@@ -293,8 +293,9 @@ def check_lanes(data: dict) -> list[str]:
             errors.append(f"hq.yml: lanes {name}: steps must be a non-empty list of text")
         if "effort" in lane and lane["effort"] not in LANE_EFFORTS:
             errors.append(f"hq.yml: lanes {name}: effort must be low, medium or high, not {lane['effort']!r}")
-    if data.get("default_lane") not in lanes:
-        errors.append(f"hq.yml: default_lane must name one of lanes, not {data.get('default_lane')!r}")
+    default = data.get("default_lane")
+    if not isinstance(default, str) or default not in lanes:
+        errors.append(f"hq.yml: default_lane must name one of lanes, not {default!r}")
     return errors
 
 
