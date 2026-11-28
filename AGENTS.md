@@ -7,7 +7,8 @@ CLI. Start with the steering docs below, then [README.md](README.md) for the lay
 
 `PRODUCT.md` is the north star, `DESIGN.md` says how it is built, hq's open GitHub issues are the
 roadmap, with the `next` label first, and `TODO.md` holds undecided ideas. Specs live in the issues;
-a change to `PRODUCT.md` or `DESIGN.md` waits for the human's yes.
+a change to `PRODUCT.md` or `DESIGN.md` waits for the human's yes, and in a pull request the edit goes
+in the diff so merging is the yes.
 
 Decisions and their reasons are logged in [DECISIONS.md](DECISIONS.md), newest first; a changed
 decision is a new entry that links the old one. Commit and push straight to `main`; this repo uses
