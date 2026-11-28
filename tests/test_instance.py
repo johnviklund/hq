@@ -48,14 +48,19 @@ def test_init(tmp_path):
     assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == {"claude", "codex", "antigravity"}
     assert not (dest / "projects").exists()
     assert run("--root", str(dest), "repos").stdout == ""
-    for part in ("learnings", "DECISIONS.md", "AGENTS.md", ".gitignore", "rubrics/code.md"):
+    for part in ("DECISIONS.md", "AGENTS.md", ".gitignore", "rubrics/code.md"):
         assert (dest / part).exists(), part
+    assert not (dest / "learnings").exists()
     assert not (dest / "WORKFLOW.md").exists() and not (dest / "TEAM.md").exists()
     files = [f for f in dest.rglob("*") if f.is_file()]
     assert not [f for f in files if f.suffix == ".py"]
     assert not [f for f in files if PERSONAL_TERMS.search(f.as_posix().replace(str(tmp_path), "") + f.read_text())]
     result = run("--root", str(dest), "check", "all")
     assert result.returncode == 0, result.stdout + result.stderr
+    (dest / "learnings").mkdir()
+    (dest / "learnings" / "old.md").write_text("# old\n")
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 1 and "learnings/ is no longer used" in result.stdout
 
 
 def test_init_rejects_kind(tmp_path):
@@ -283,7 +288,10 @@ def test_instance_precedence_and_json(tmp_path):  # row 2
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    assert found() == {"root": str(a.resolve()), "name": "a", "repo": "owner/app", "learnings": str(a.resolve() / "learnings")}
+    assert found() == {"root": str(a.resolve()), "name": "a", "repo": "owner/app", "brain": None}
+    (tmp_path / "x" / "b" / "raw").mkdir(parents=True)
+    (a / "hq.yml").write_text((a / "hq.yml").read_text() + "brain: ../b\n")
+    assert found()["brain"] == str((tmp_path / "x" / "b").resolve())
     assert found(hq_root=b)["root"] == str(b.resolve())
     assert found("--root", str(a), hq_root=b)["name"] == "a"
 
@@ -312,31 +320,6 @@ def test_instance_refuses_to_pick_between_two_owners(tmp_path):  # row 5
     result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
     assert result.returncode != 0 and result.stdout == ""
     assert str(one.resolve()) in result.stderr and str(two.resolve()) in result.stderr and "hq.root" in result.stderr
-
-
-def test_instance_root_feeds_learn_without_committing(tmp_path):  # row 6
-    inst = instance_with(tmp_path, "inst", "owner/app")
-    git(inst, "init", "-q")
-    git(inst, "add", "-A")
-    git(inst, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
-    head = subprocess.run(["git", "-C", str(inst), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
-    app = repo_at(tmp_path / "app", "owner/app")
-    root = hq_instance("instance", cwd=app).stdout.strip()
-    new = ["--root", root, "learn", "new", "--title", "Sibling lookup misses worktrees", "--tags", "git,worktree",
-           "--source", "https://github.com/owner/app/issues/1", "--symptom", "s", "--cause", "c", "--fix", "f"]
-    made = hq_instance(*new, cwd=app)
-    assert made.returncode == 0, made.stderr
-    name = made.stdout.strip().split("/")[-1]
-    dupe = hq_instance(*new, cwd=app)
-    assert dupe.returncode != 0 and name in dupe.stderr
-    confirm = hq_instance("--root", root, "learn", "confirm", name, "--source", "https://github.com/owner/app/pull/2", cwd=app)
-    assert confirm.returncode == 0, confirm.stderr
-    assert "pull/2" in (inst / "learnings" / name).read_text()
-    assert len([p for p in (inst / "learnings").glob("*.md") if p.name != "README.md"]) == 1
-    assert hq_instance("--root", root, "check", "knowledge", cwd=app).returncode == 0
-    assert subprocess.run(["git", "-C", str(inst), "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
-    status = subprocess.run(["git", "-C", str(inst), "status", "--porcelain"], capture_output=True, text=True).stdout
-    assert f"learnings/{name}" in status
 
 
 @pytest.mark.parametrize("how", ["flag", "env"])

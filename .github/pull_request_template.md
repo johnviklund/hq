@@ -18,7 +18,7 @@ Closes #
 - [ ] Every Done-when item above has real evidence
 
 ## Learnings
-<!-- "none", or a link to the learning you added or updated (hq/learnings). Required if this PR fixes a failed review. -->
+<!-- "none", or a link to the learning you added or updated (hq-brain wiki/lessons). Required if this PR fixes a failed review. -->
 
 ## Review
 - [ ] CI green (tests, lint, links, evidence)

@@ -2,12 +2,12 @@
 
 This is an hq instance repo. It holds the factory's data, not its code: `hq.yml` names the
 instance and lists its connected repos under `repos`, `routing.yml` says who builds and who reviews
-each kind of task, and `learnings/` keeps the team's mistakes and fixes. The `hq` command
-reads all of it.
+each kind of task, and the brain set by `hq.yml` `brain` keeps the team's lessons in `wiki/lessons/`.
+The `hq` command reads all of it.
 
 ## Working here
 
-- Search learnings before a task: `hq learn search <keywords>`.
+- Search lessons before a task: `hq learn search <keywords>`.
 - Before a pull request: `hq check all` must pass.
 - Changes that are public or paid wait for a human: they carry the gate label in `hq.yml`, and only
   a human removes it.

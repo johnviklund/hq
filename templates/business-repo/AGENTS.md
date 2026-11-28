@@ -40,8 +40,8 @@ See [METRICS.md](METRICS.md). Current stage: <validate | mvp | mkt | onb | grow>
 <3 adjectives, words we use, words we avoid>
 
 ## Known pitfalls
-The most relevant learnings for this business, newest first. Keep this to about 10 links. The rest are found by searching `hq/learnings`.
-- <link to hq/learnings/…> — <one line>
+The most relevant learnings for this business, newest first. Keep this to about 10 links. The rest are found by `hq learn search`.
+- <link to hq-brain/wiki/lessons/…> — <one line>
 
 ## Decisions
 Non-obvious choices go in [DECISIONS.md](DECISIONS.md).
