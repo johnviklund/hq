@@ -119,7 +119,8 @@ def test_sweep_dry_run_writes_nothing(project, capsys):
 @pytest.fixture
 def github(tmp_path, monkeypatch):
     """owner/r: #10 (pull request 20, merged as m1) and #11 (no pull request) changed a.py, #12 changed z.py; all
-    done 10 days ago. A fix to a.py naming pull request 20 landed 5 days ago, and merge m2 brought in an older one."""
+    done 10 days ago. A fix to a.py naming pull request 20 landed 5 days ago, merge m2 brought in an older one,
+    and merge m3, a day ago and after the window, brought in one dated inside it."""
     root = tmp_path / "inst"
     root.mkdir()
     (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/r]\n")
@@ -129,6 +130,8 @@ def github(tmp_path, monkeypatch):
         comments += [(issue, f"<!-- jflow:spec v1 sha=x -->\n# s\nBase: b{issue}\n"),
                      (target, f"<!-- jflow:record v1 sha=x -->\n```json\n{done}\n```")]
     posts = []
+    late = {"sha": "late", "parents": [{"sha": "m1"}],
+            "commit": {"message": "Fix a.py late", "committer": {"date": ago(5)}}}
 
     def gh_paged(path, *fields):
         if path.endswith("/pulls"):
@@ -138,9 +141,10 @@ def github(tmp_path, monkeypatch):
                          issue_url=f"https://api.github.com/repos/owner/r/issues/{n}")
                     for i, (n, body) in enumerate(comments)]
         assert path == "repos/owner/r/commits" and "sha=main" in fields
-        return [commit("f1", "Fix regression introduced in #20", 5),
-                commit("m1", "Merge pull request #20 (fix)", 9, parents=["p1", "c10"]),
-                commit("m2", "Merge branch edge", 4, parents=["p2", "old"])]
+        return [commit("m3", "Merge branch late", 1, parents=["m2", "late"]), late,
+                commit("m2", "Merge branch edge", 4, parents=["f1", "old"]),
+                commit("f1", "Fix regression introduced in #20", 5, parents=["m1"]),
+                commit("m1", "Merge pull request #20 (fix)", 9, parents=["p1", "c10"])]
 
     def commit(sha, message, days, parents=("p",)):
         return {"sha": sha, "parents": [{"sha": p} for p in parents],
@@ -157,10 +161,14 @@ def github(tmp_path, monkeypatch):
             return {"permission": "write"}
         if path == "repos/owner/r":
             return {"default_branch": "main"}
-        if "/compare/p1..." in path:
+        if path == "repos/owner/r/branches/main":
+            return {"commit": {"sha": "m3"}}
+        if path.endswith("...m1"):
             return {"commits": [commit("c10", "Build the run", 11)]}
-        if "/compare/p2..." in path:
+        if path.endswith("...m2"):
             return {"commits": [commit("old", "Fix an a.py edge", 12)]}
+        if path.endswith("...m3"):
+            return {"commits": [late]}
         if "/compare/" in path:
             issue = path.split("/compare/b")[1].split("...")[0]
             return {"files": [{"filename": "z.py" if issue == "12" else "a.py"}], "commits": [{"sha": f"c{issue}"}]}
@@ -180,16 +188,17 @@ def test_sweep_github_runs_post_on_the_pull_request_or_issue(github, capsys):
     out = capsys.readouterr().out
     assert out.count("would log hq sweep: Fix regression introduced in #20 (f1)") == 2
     assert out.count("would log hq sweep: Fix an a.py edge (old)") == 2
+    assert "Fix a.py late" not in out  # dated inside the window, merged after it
     for _ in range(2):
         assert hq.main(["--root", str(root), "sweep"]) == 0
     assert [n for n, _ in posts] == [20, 20, 11, 11]
-    for (_, body), sha in zip(posts, ["f1", "old"] * 2):
+    for (_, body), sha in zip(posts, ["old", "f1"] * 2):
         assert body.startswith(f"<!-- jflow:record v1 sha={sha} -->\n```json\n")
         record = json.loads(body.split("```json\n")[1].split("\n```")[0])
         assert (record["step"], record["sha"], record["ref"]) == ("escaped", sha,
                                                                   f"https://github.com/owner/r/commit/{sha}")
     assert [(e["repo"], e["slug"], e["escaped"]) for e in lines(state)] == [
-        ("owner/r", "#10", ["f1", "old"]), ("owner/r", "#11", ["f1", "old"]), ("owner/r", "#12", [])]
+        ("owner/r", "#10", ["old", "f1"]), ("owner/r", "#11", ["old", "f1"]), ("owner/r", "#12", [])]
 
 
 def test_scores_show_escaped_and_sweep_status(project, capsys):
