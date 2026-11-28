@@ -44,7 +44,9 @@ def test_init(tmp_path):
     dest = init(tmp_path)
     hq_yml = yaml.safe_load((dest / "hq.yml").read_text())
     assert hq_yml == {"schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
-                      "jev": False, "hosted_agents": False, "env_paths": False, "repos": []}
+                      "jev": False, "hosted_agents": False, "env_paths": False, "repos": [],
+                      "lanes": hq.DEFAULT_LANES, "default_lane": "jflow"}
+    assert len(hq.DEFAULT_LANES) == 7 and yaml.safe_load((REPO / "hq.yml").read_text())["lanes"] == hq.DEFAULT_LANES
     assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == {"claude", "codex", "antigravity"}
     assert not (dest / "projects").exists()
     assert run("--root", str(dest), "repos").stdout == ""
@@ -108,6 +110,30 @@ def test_check_all_rejects_bad_hq_yml(tmp_path, extra, messages):
     (dest / "hq.yml").write_text(cfg + extra)
     result = run("--root", str(dest), "check", "all")
     assert result.returncode == 1 and all(m in result.stdout for m in messages), result.stdout
+
+
+def test_lane_efforts_stay_at_or_below_high():
+    lanes = yaml.safe_load((REPO / "hq.yml").read_text())["lanes"]
+    assert {k: v.get("effort") for k, v in lanes.items()} == {
+        "direct": "low", "design": "medium", "jflow": "medium", "jflow-plus-review": "high", "non-code": "low",
+        "answer": None, "clarify": None}
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda c: c["lanes"]["direct"].update(effort="xhigh"), "hq.yml: lanes direct: effort must be low, medium or high"),
+    (lambda c: c.update(lanes={}), "hq.yml: lanes must be a non-empty map"),
+    (lambda c: c.pop("lanes"), "hq.yml: lanes must be a non-empty map"),
+    (lambda c: c["lanes"]["design"].pop("description"), "hq.yml: lanes design: description must be non-empty text"),
+    (lambda c: c["lanes"]["jflow"].pop("steps"), "hq.yml: lanes jflow: steps must be a non-empty list"),
+    (lambda c: c.update(default_lane="missing"), "hq.yml: default_lane must name one of lanes, not 'missing'"),
+])
+def test_check_all_rejects_bad_lanes(tmp_path, change, message):
+    dest = init(tmp_path)
+    cfg = yaml.safe_load((dest / "hq.yml").read_text())
+    change(cfg)
+    (dest / "hq.yml").write_text(yaml.safe_dump(cfg))
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 1 and message in result.stdout and "Traceback" not in result.stderr, result.stdout
 
 
 FACTORY = ["johnviklund/hq", "johnviklund/conductor", "johnviklund/hq-brain", "johnviklund/j-skills",
