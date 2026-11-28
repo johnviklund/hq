@@ -2199,6 +2199,10 @@ RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "bu
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
 
+class IndexStop(HqError):
+    """A source an index build could not fetch."""
+
+
 def scores_warn(where, error):
     print(f"warning: {where}: {error}", file=sys.stderr)
 
@@ -2210,6 +2214,14 @@ def git_origin(path: Path) -> str | None:
                             capture_output=True, text=True).stdout.strip()
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
     return m[1].casefold() if m else None
+
+
+def started_since(r: dict, since: dt.date, where: str) -> bool:
+    try:
+        return dt.date.fromisoformat(str(r.get("start_at", r.get("at", "")))[:10]) >= since
+    except ValueError as e:
+        scores_warn(where, f"no start date, left out by --since: {e}")
+        return False
 
 
 def run_health(records: list[dict], done: bool) -> dict:
@@ -2225,7 +2237,8 @@ def run_health(records: list[dict], done: bool) -> dict:
     steps = [r for r in records if r["step"] != "conductor"]
     ends = [i for i, r in enumerate(records) if r["step"] == "conductor" and r.get("event") in ("end", "stop")]
     last = records[ends[-1]] if ends else {}
-    reason, code, error = None, last.get("exit"), None
+    exits = [r.get("exit", r.get("exit_code")) for r in records if r is last or r["step"] != "conductor"]
+    reason, code, error = None, next((v for v in reversed(exits) if v is not None), None), None
     failed = next((r for r in steps if r.get("error") or any(r.get(k) not in (None, 0) for k in ("exit", "exit_code"))),
                   None)
     if failed:
@@ -2263,8 +2276,8 @@ def judge_rows(root: Path):
                 missing = [k for k in JUDGE_FIELDS if k != "score" and (not isinstance(r.get(k), str) or not r[k])]
                 if missing:
                     raise ValueError(f"missing or empty {', '.join(missing)}")
-                if type(r.get("score")) not in (int, float):
-                    raise ValueError("score must be a number")
+                if type(r.get("score")) not in (int, float) or not math.isfinite(r["score"]):
+                    raise ValueError("score must be a finite number")
             except ValueError as e:
                 scores_warn(f"{path}:{n}", e)
                 continue
@@ -2303,7 +2316,7 @@ def cmd_scores(a):
             return
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
-    collected = scores_collect(repos or scores_repos(root), None if index else a.since)
+    collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index)
     if index:
         scores_write(root, *collected)
     else:
@@ -2370,17 +2383,10 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
                      else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in row]
             print("| " + " | ".join(cells) + " |")
 
-    def started(r):
-        try:
-            return dt.date.fromisoformat(r["start_at"][:10]) >= since
-        except ValueError as e:
-            scores_warn(f"{r['repo']} {r['slug']}", e)
-            return False
-
     out, finished, groups = [], [], defaultdict(list)
     corrected = {r["key"]: [] for r in repo_rows}
     for r in rows:
-        if since and not started(r):
+        if since and not started_since(r, since, f"{r['repo']} {r['slug']}"):
             continue
         s = {k: r[k] for k in (*SCORE_FIELDS, "slop")}
         if r["corrections"] is not None:
@@ -2424,9 +2430,15 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
     print(f"Skipped {skipped} runs with no run.jsonl")
 
 
-def scores_collect(repos: list[str], since: dt.date | None):
-    """Every run in the repos as a dict of RUN_COLUMNS, each repo read, and the count of runs with no run.jsonl."""
+def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False):
+    """Every run in the repos as a dict of RUN_COLUMNS, each repo read, and the count of runs with no run.jsonl.
+    Strict, for an index build: a repo, diff or permission that cannot be fetched stops it, not a warning."""
     warn = scores_warn
+
+    def lost(where, e):
+        if strict:
+            raise IndexStop(f"{where}: {e}; .hq/scores.db is unchanged") from e
+        warn(where, e)
 
     def seat(record):
         model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
@@ -2447,8 +2459,6 @@ def scores_collect(repos: list[str], since: dt.date | None):
                     (not isinstance(s[k], (int, float)) or
                      (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in SCORE_FIELDS):
                 raise ValueError("summary must contain numeric metrics or null")
-        if since:
-            dt.date.fromisoformat(r.get("at", "")[:10])
         return r
 
     def parse(text, where):
@@ -2520,7 +2530,7 @@ def scores_collect(repos: list[str], since: dt.date | None):
                 except HqError as e:
                     trust[login] = False if "HTTP 404" in str(e) else None
                     if trust[login] is None:
-                        warn(f"{nwo} permission for {login}", e)
+                        lost(f"{nwo} permission for {login}", e)
             return trust[login]
 
         for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
@@ -2585,8 +2595,10 @@ def scores_collect(repos: list[str], since: dt.date | None):
                 continue
             seen.add(key)
             runs = list(github_runs(name) if slug else file_runs(repo))
+        except IndexStop:
+            raise
         except (OSError, HqError, KeyError, TypeError, ValueError) as e:
-            warn(name, e)
+            lost(name, e)
             continue
         # Every repo read gets a Repos row, even with no runs to score.
         # A checkout shares its GitHub origin's row, so one repository's file-mode and GitHub runs add up.
@@ -2600,7 +2612,7 @@ def scores_collect(repos: list[str], since: dt.date | None):
             if not steps:
                 continue
             start = next((r for r in steps if r["step"] == "spec"), steps[0])
-            if since and dt.date.fromisoformat(start["at"][:10]) < since:
+            if since and not started_since(start, since, f"{repo_name} {run_name}"):
                 continue
             builder = next((r for r in steps if r["step"] == "build"),
                            next((r for r in steps if r["step"] in ("fix", "live", "done")), {}))
@@ -2612,13 +2624,15 @@ def scores_collect(repos: list[str], since: dt.date | None):
                 try:
                     s["slop"] = count_slop(*diff(done))
                 except (OSError, UnicodeError, KeyError, TypeError, ValueError, HqError, subprocess.CalledProcessError) as e:
-                    warn(f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
+                    (lost if isinstance(e, HqError) else warn)(
+                        f"{repo_name} {run_name}", f"no Slop, diff unreadable: {getattr(e, 'stderr', '') or e}")
             corrections = None
             if done and s.get("fix_rounds") is not None:
                 try:
                     corrections = s["fix_rounds"] + requested()
                 except (KeyError, TypeError, ValueError, HqError) as e:
-                    warn(f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
+                    (lost if isinstance(e, HqError) else warn)(
+                        f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
             values = [group, repo_name, run_name, "done" if done else "open", start.get("at", ""), *seat(builder),
                       *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections]
             rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})

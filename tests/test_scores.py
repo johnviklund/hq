@@ -542,7 +542,9 @@ def index(root):
     return hq.main(["--root", str(root), "scores", "index"])
 
 
-def test_scores_index_matches_live_without_gh(instance, monkeypatch, capsys):
+def test_scores_index_matches_live_without_gh(instance, scores, monkeypatch, capsys):
+    write_run(scores, "noat", [dict(step="spec", model="x", effort="high", at="2026-11-05"),
+                               dict(step="build", model="y", effort="high"), DONE])
     assert hq.main(["--root", str(instance), "scores"]) == 0
     first = capsys.readouterr()
     assert "hint: " in first.err and "`hq scores index`" in first.err
@@ -551,8 +553,9 @@ def test_scores_index_matches_live_without_gh(instance, monkeypatch, capsys):
             for args in ((), ("--since", "2026-11-02"))}
     assert live[()] == first.out
     assert {"#7", "#9", "alpha", "open"} <= {row[1] for row in tables(live[()])[0]}
+    assert "| noat | done | y high |" in live[("--since", "2026-11-02")]
     assert index(instance) == 0
-    assert "indexed 7 runs from 4 repos and 2 judge scores" in capsys.readouterr().out
+    assert "indexed 8 runs from 4 repos and 2 judge scores" in capsys.readouterr().out
     assert sorted(p.name for p in (instance / ".hq").iterdir()) == ["repos.yml", "scores.db"]
 
     def no_gh(*args, **kwargs):
@@ -600,6 +603,18 @@ def test_scores_index_rebuilds_and_survives_a_failed_build(instance, monkeypatch
         yield from ()
         raise RuntimeError("disk full")
 
+    paged = hq.gh_paged
+
+    def offline(path, *fields):
+        if "/issues/comments" in path:
+            raise hq.HqError("gh api failed: HTTP 502")
+        return paged(path, *fields)
+
+    monkeypatch.setattr(hq, "gh_paged", offline)
+    assert index(instance) == 1
+    assert "HTTP 502" in capsys.readouterr().err
+    assert db.read_bytes() == before and not (instance / ".hq" / "scores.db.tmp").exists()
+    monkeypatch.setattr(hq, "gh_paged", paged)
     monkeypatch.setattr(hq, "judge_rows", broken)
     with pytest.raises(RuntimeError):
         index(instance)
@@ -608,11 +623,12 @@ def test_scores_index_rebuilds_and_survives_a_failed_build(instance, monkeypatch
 
 def test_scores_judge_lines_need_judge_model_and_scorer_version(instance, capsys):
     path = instance / "scores" / "taste.jsonl"
-    path.write_text(path.read_text() + judge(judge_model=None) + "\n" + judge(scorer_version="") + "\n{bad\n")
+    path.write_text(path.read_text() + judge(judge_model=None) + "\n" + judge(scorer_version="") + "\n{bad\n"
+                    + judge(score=float("nan")) + "\n")
     assert index(instance) == 0
     err = capsys.readouterr().err
-    assert all(f"{path}:{n}" in err for n in (3, 4, 5)) and f"{path}:1" not in err and f"{path}:2" not in err
-    assert "judge_model" in err and "scorer_version" in err
+    assert all(f"{path}:{n}" in err for n in (3, 4, 5, 6)) and f"{path}:1" not in err and f"{path}:2" not in err
+    assert "judge_model" in err and "scorer_version" in err and "finite" in err
     rows = sqlite3.connect(instance / ".hq" / "scores.db").execute("SELECT judge_model FROM judge_scores").fetchall()
     assert rows == [("opus",), ("gpt",)]
 
@@ -646,6 +662,10 @@ DONE = step("done", summary=dict(sessions=1))
 def test_run_health(records, reason):
     health = hq.run_health(records, any(r["step"] == "done" for r in records))
     assert (health["healthy"], health["health_reason"]) == (reason is None, reason)
+
+
+def test_run_health_keeps_a_clean_exit_code():
+    assert hq.run_health([step("build", exit_code=0), DONE], True)["exit_code"] == 0
 
 
 def test_run_health_counts():
