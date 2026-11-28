@@ -163,6 +163,11 @@ SECRET_RE = re.compile("|".join([
 ]), re.IGNORECASE)
 
 
+def redact(text: str) -> str:
+    """Hides anything SECRET_RE matches, so no diagnostic repeats a secret it found."""
+    return SECRET_RE.sub("[redacted]", text)
+
+
 class HqError(Exception):
     """A user-facing error: printed without a traceback, exit code 1."""
 
@@ -1664,7 +1669,7 @@ def cmd_check(a):
             e, w = check_routing(root)
             errors += e
             warnings += w
-            if (root / "TEAM.md").exists() and (root / "routing.yml").is_file():
+            if not e and (root / "TEAM.md").exists():  # TEAM.md renders from a routing.yml that passed
                 old, new = render_team(root)
                 if old != new:
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
@@ -1679,9 +1684,9 @@ def cmd_check(a):
                 except HqError as e:  # noqa: PERF203 - each rubric's error is collected, so the try stays per rubric
                     errors.append(str(e))
         for w in warnings:
-            print(f"warning: {w}")
+            print(redact(f"warning: {w}"))
     if errors:
-        print("\n".join(errors))
+        print(redact("\n".join(errors)))
         raise SystemExit(1)
     print(f"{a.what} check passed")
 
@@ -2421,7 +2426,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.fn(args)
     except HqError as e:
-        print(f"hq: {e}", file=sys.stderr)
+        print(redact(f"hq: {e}"), file=sys.stderr)
         return 1
     except SystemExit as e:
         return int(e.code or 0)
