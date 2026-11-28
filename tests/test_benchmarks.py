@@ -10,7 +10,6 @@ from pathlib import Path
 
 import hq
 import pytest
-import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 BENCH = REPO / "benchmarks"
@@ -44,8 +43,8 @@ def write_result(folder: Path, spec: str, found: int, alarms: int = 0, graded: i
 
 @pytest.fixture
 def root(tmp_path):
-    """A copy of this instance: its projects, benchmarks and jflow config."""
-    for directory in ("projects", "rubrics", "skills", "learnings", "overlays", "benchmarks", ".jflow"):
+    """A copy of this instance: its benchmarks and jflow config."""
+    for directory in ("rubrics", "skills", "learnings", "overlays", "benchmarks", ".jflow"):
         shutil.copytree(REPO / directory, tmp_path / directory)
     for filename in ("hq.yml", "routing.yml", "TEAM.md", "DECISIONS.md"):
         shutil.copy(REPO / filename, tmp_path / filename)
@@ -120,18 +119,11 @@ def test_an_unbenchmarked_check_seat_fails_check_all(root):  # row 1
     assert ".jflow/config.json: check seat openai:gpt-9-fake:high has no benchmark result" in result.stdout
 
 
-def test_project_seats_are_gated_and_fallbacks_are_not(root):  # row 5
+def test_fallback_seats_are_not_gated(root):  # row 5
     lower = {"model": "gpt-6-astra", "vendor": "openai", "effort": "high", "fallback": None}
     set_check_seat(root, {"model": "gpt-6.1-sol", "vendor": "openai", "effort": "high", "fallback": lower})
     result = run(hq.__file__, "--root", root, "check", "all")
     assert result.returncode == 0, result.stdout + result.stderr
-    path = root / "projects" / "my-volvo-cars" / "project.yml"
-    project = yaml.safe_load(path.read_text())
-    project["seats"] = {"check": {"model": "claude-sonnet-5-5", "effort": "high", "reason": "cheaper"}}
-    path.write_text(yaml.safe_dump(project))
-    result = run(hq.__file__, "--root", root, "check", "all")
-    assert result.returncode == 1
-    assert "projects/my-volvo-cars/project.yml: check seat claude-sonnet-5-5:high has no benchmark result" in result.stdout
 
 
 def test_a_failing_result_names_the_gate_reason(root):
