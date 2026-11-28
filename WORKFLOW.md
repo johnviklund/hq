@@ -102,7 +102,7 @@ Required for anything **public** (publishing, posting, emailing customers, launc
 - **Weekly report (Grok Bot, Mondays)**, as a comment on the pinned `hq` issue *Portfolio*:
   - one row per business: stage, north-star value and its change, revenue, spend (including API and token cost), blockers
   - a continue / pivot / kill suggestion for any business past a kill-criteria date
-- **Scorecard:** the monthly `maintenance` workflow runs `hq scorecard` and opens an issue; Hermes adds the table to [docs/scorecard.md](docs/scorecard.md), and Grok Bot proposes routing changes from it.
+- **Scorecard:** [docs/scorecard.md](docs/scorecard.md) is generated, never edited by hand. Run `hq scores index`, then `hq scores scorecard`, and commit the page; `hq scores scorecard --check` says whether it is out of date. It shows each jflow seat's and repo's code scores, each run, and judge scores kept apart by scorer version and judge model. The monthly `maintenance` workflow still runs `hq scorecard` on `REVIEW` comments and opens an issue, and Grok Bot proposes routing changes from both.
 
 ## 11. Shared knowledge
 The team learns once and uses it everywhere. Team knowledge lives in `hq`, reviewed in PRs. A harness's private memory is for that agent's personal habits only.
