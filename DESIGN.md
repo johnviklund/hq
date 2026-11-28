@@ -226,6 +226,18 @@ machine that can be rebuilt at any time.
   call: the same Seats, Repos and Runs tables as `hq scores`, then judge scores, one row for each
   scorer, scorer version and judge model. `--check` exits 1 when the page is missing or out of
   date and writes nothing. `hq check all` does not run it, because the index is local to a machine.
+- **`hq sweep`** logs escaped defects. Seven days after a run's `done`, it reads the commits that
+  reached the default branch in those days. A commit counts when it touches a file the run changed
+  and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
+  or the run's `#N` or slug anywhere in its message. Merge commits, the run's own commits, `jflow ...`
+  commits and `check-N` fixes do not count. Each counted commit is written once, by SHA, in the run's
+  own home: an `"step": "escaped"` line in a file-mode run's `run.jsonl`, or a `jflow:record`
+  comment on a GitHub-mode run's pull request, else its issue. A clean run gets no comment. Each
+  swept run gets a line in `scores/sweeps.jsonl`, tracked in hq, so a rerun skips it. `--dry-run`
+  writes and posts nothing. `.github/workflows/defect-sweep.yml` runs it daily over `hq.yml` `repos`
+  with the `HQ_SWEEP_TOKEN` secret, skips when the secret is missing, and commits the state file and
+  any `run.jsonl` it appended to. `hq scores` and `docs/scorecard.md` show each finished run's
+  Escaped count and its Sweep status: `swept`, `open` while the seven days run, or `due` after them.
 
 SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.

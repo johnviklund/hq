@@ -2196,7 +2196,7 @@ SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clea
                 "hours_spec_to_end", "net_code", "tests", "docs", "rows")
 RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
 RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
-               "checker_effort", *SCORE_FIELDS, "slop", "corrections", *RUN_HEALTH)
+               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", *RUN_HEALTH)
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
 
@@ -2262,6 +2262,8 @@ def run_health(records: list[dict], done: bool) -> dict:
 def judge_rows(root: Path):
     """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
     for path in sorted((root / "scores").glob("*.jsonl")):
+        if path.name == SWEEP_STATE.name:  # hq sweep's state, not judge scores
+            continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError) as e:
@@ -2323,7 +2325,8 @@ def cmd_scores(a):
             return
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
-    collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index)
+    swept = set(sweep_state(root or optional_root(a.root)))
+    collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index, swept=swept)
     if index:
         scores_write(root, *collected)
     else:
@@ -2398,7 +2401,8 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         per_row = round(s["tests"] / s["rows"], 2) if s["tests"] is not None and s["rows"] else None
         out.append([r["repo"], r["slug"], status, f"{r['builder_model']} {r['builder_effort']}".strip(),
                     f"{r['checker_model']} {r['checker_effort']}".strip(),
-                    *[s[k] for k in SCORE_FIELDS[:-1]], per_row, s["slop"], r["corrections"]])
+                    *[s[k] for k in SCORE_FIELDS[:-1]], per_row, s["slop"], r["corrections"], r["escaped"],
+                    r["sweep"]])
         if r["status"] == "done":
             finished.append(s)
             for role in ("builder", "checker"):
@@ -2422,7 +2426,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
     return {
         "Runs": (["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks", "Fix rounds",
                   "Defects", "First check clean", "Hours", "Net code", "Tests", "Docs", "Tests per row", "Slop",
-                  "Corrections"], out),
+                  "Corrections", "Escaped", "Sweep"], out),
         "Seats": (["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
                    "Defects per check", "First check clean share", "Slop per run"], seats),
         "Repos": (["Repo", "Scored runs", "Corrections", "Corrections per change"],
@@ -2469,7 +2473,9 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
     lines = [SCORECARD_NOTICE, "", "# Scorecard", "",
              "Each finished jflow run's code scores, from its `run.jsonl` records"
              + (f", for runs started on or after {since}." if since else "."),
-             "Unhealthy runs are flagged in Runs and left out of Seats.", ""]
+             "Unhealthy runs are flagged in Runs and left out of Seats.",
+             f"Escaped counts the bugs logged against a finished run after done. Sweep is `swept` once `hq sweep` "
+             f"has checked the {SWEEP_DAYS} days after done, `open` while those days run and `due` after them.", ""]
     for title in ("Seats", "Repos", "Runs"):
         lines += [f"## {title}", "", *md_table(*t[title]), ""]
         if title != "Repos":
@@ -2503,10 +2509,95 @@ def cmd_scores_scorecard(root: Path, a):
     print(f"wrote {page}")
 
 
-def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False):
+def run_record(r):
+    """One run.jsonl record as scores and the sweep read it, None for a step neither reads."""
+    if not isinstance(r, dict):
+        raise ValueError("expected a JSON object")
+    if r.get("step") == "conductor":  # read only for run health
+        return r
+    if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done", "escaped"):
+        return None
+    if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at", "sha", "ref")):
+        raise ValueError("model, effort, at, sha and ref must be strings")
+    if r["step"] == "done":
+        s = r.get("summary", {})
+        if not isinstance(s, dict) or any(s.get(k) is not None and
+                (not isinstance(s[k], (int, float)) or
+                 (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in SCORE_FIELDS):
+            raise ValueError("summary must contain numeric metrics or null")
+    return r
+
+
+def parse_record(text, where, warn) -> list[dict]:
+    try:
+        return [r for r in [run_record(json.loads(text))] if r]
+    except (ValueError, UnicodeError) as e:
+        warn(where, e)
+        return []
+
+
+def github_records(nwo: str, parse, lost):
+    """A repo's GitHub-mode runs from writers' jflow:record comments on each issue and its jflow/<issue> pull
+    request: records by issue, each spec's Base, each issue's current pull request, and the writer lookup."""
+    pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
+
+    def fork(pr):
+        return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
+
+    # A run reads only its current pull request, as jflow does: an open one from this repo, else any open one,
+    # else the newest.
+    for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open" and not fork(pr), pr.get("state") == "open",
+                                            pr["number"])):
+        m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
+        # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
+        if m and fork(pr) and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
+            continue
+        if m:
+            current[int(m[1])] = pr["number"]
+    issue_of = {number: issue for issue, number in current.items()}
+    pull_numbers = {pr["number"] for pr in pulls}
+    comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
+    runs, trust, bases = defaultdict(list), {}, {}
+
+    def writer(login):
+        """True or False for a repo writer, None when the permission lookup failed."""
+        if login not in trust:
+            try:
+                perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
+                trust[login] = perm.get("permission") in ("admin", "maintain", "write")
+            except HqError as e:
+                trust[login] = False if "HTTP 404" in str(e) else None
+                if trust[login] is None:
+                    lost(f"{nwo} permission for {login}", e)
+        return trust[login]
+
+    for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
+        body = (c.get("body") or "").replace("\r\n", "\n")
+        if not body.startswith(("<!-- jflow:record", "<!-- jflow:spec")):
+            continue
+        number = int(c["issue_url"].rsplit("/", 1)[1])
+        issue = issue_of.get(number, None if number in pull_numbers else number)
+        login = (c.get("user") or {}).get("login", "")
+        if issue is None or not login:
+            continue
+        if not writer(login):
+            continue
+        if body.startswith("<!-- jflow:spec"):
+            base = re.search(r"^Base:\s*(\S+)", body, re.M)
+            bases[issue] = base[1] if base else None
+            continue
+        where = f"{nwo}#{number} comment {c['id']}"
+        mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
+        block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
+        runs[issue] += parse(block[1], where) if block else scores_warn(where, "holds no marked JSON record") or []
+    return runs, bases, current, writer
+
+
+def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False, swept=frozenset()):
     """Every run in the repos as a dict of RUN_COLUMNS, each repo read, and the count of runs with no run.jsonl.
-    Strict, for an index build: a repo, diff or permission that cannot be fetched stops it, not a warning."""
-    warn = scores_warn
+    Strict, for an index build: a repo, diff or permission that cannot be fetched stops it, not a warning.
+    `swept` holds the (repo, slug) keys `hq sweep` has finished, for the Sweep column."""
+    warn, now = scores_warn, utc_now()
 
     def lost(where, e):
         if strict:
@@ -2517,29 +2608,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
         model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
         return model, record.get("effort", "")
 
-    def check(r):
-        if not isinstance(r, dict):
-            raise ValueError("expected a JSON object")
-        if r.get("step") == "conductor":  # read only for run health
-            return r
-        if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done"):
-            return None
-        if any(not isinstance(r.get(k, ""), str) for k in ("model", "effort", "at")):
-            raise ValueError("model, effort and at must be strings")
-        if r["step"] == "done":
-            s = r.get("summary", {})
-            if not isinstance(s, dict) or any(s.get(k) is not None and
-                    (not isinstance(s[k], (int, float)) or
-                     (isinstance(s[k], float) and not math.isfinite(s[k]))) for k in SCORE_FIELDS):
-                raise ValueError("summary must contain numeric metrics or null")
-        return r
-
     def parse(text, where):
-        try:
-            return [r for r in [check(json.loads(text))] if r]
-        except (ValueError, UnicodeError) as e:
-            warn(where, e)
-            return []
+        return parse_record(text, where, warn)
 
     def file_runs(repo):
         nonlocal skipped
@@ -2573,58 +2643,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                                         for r in parse(line, f"{path}:{n}")], diff, lambda: 0
 
     def github_runs(nwo):
-        """jflow:record comments on each issue and its jflow/<issue> pull request, from writers only."""
-        pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
+        runs, bases, current, writer = github_records(nwo, parse, lost)
 
-        def fork(pr):
-            return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
-
-        # A run reads only its current pull request, as jflow does: an open one from this repo, else any open one,
-        # else the newest.
-        for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open" and not fork(pr), pr.get("state") == "open",
-                                                pr["number"])):
-            m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
-            # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
-            if m and fork(pr) and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
-                continue
-            if m:
-                current[int(m[1])] = pr["number"]
-        issue_of = {number: issue for issue, number in current.items()}
-        pull_numbers = {pr["number"] for pr in pulls}
-        comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
-        runs, trust, bases = defaultdict(list), {}, {}
-
-        def writer(login):
-            """True or False for a repo writer, None when the permission lookup failed."""
-            if login not in trust:
-                try:
-                    perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
-                    trust[login] = perm.get("permission") in ("admin", "maintain", "write")
-                except HqError as e:
-                    trust[login] = False if "HTTP 404" in str(e) else None
-                    if trust[login] is None:
-                        lost(f"{nwo} permission for {login}", e)
-            return trust[login]
-
-        for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
-            body = (c.get("body") or "").replace("\r\n", "\n")
-            if not body.startswith(("<!-- jflow:record", "<!-- jflow:spec")):
-                continue
-            number = int(c["issue_url"].rsplit("/", 1)[1])
-            issue = issue_of.get(number, None if number in pull_numbers else number)
-            login = (c.get("user") or {}).get("login", "")
-            if issue is None or not login:
-                continue
-            if not writer(login):
-                continue
-            if body.startswith("<!-- jflow:spec"):
-                base = re.search(r"^Base:\s*(\S+)", body, re.M)
-                bases[issue] = base[1] if base else None
-                continue
-            where = f"{nwo}#{number} comment {c['id']}"
-            mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
-            block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
-            runs[issue] += parse(block[1], where) if block else warn(where, "holds no marked JSON record") or []
         def diff(issue, done):
             """The spec's Base against the recorded done commit, as in file mode, whatever the pull request says."""
             if not bases.get(issue) or not done.get("sha"):
@@ -2681,6 +2701,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
             repo_rows.append(dict(key=group, short=nwo.split("/")[1], name=nwo) if nwo else
                              dict(key=group, short=repo.name, name=str(repo)))
         for repo_name, run_name, records, diff, requested in runs:
+            escaped = [r for r in records if r["step"] == "escaped"]
+            records = [r for r in records if r["step"] != "escaped"]
             steps = [r for r in records if r["step"] != "conductor"]
             if not steps:
                 continue
@@ -2707,9 +2729,263 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                     (lost if isinstance(e, HqError) else warn)(
                         f"{repo_name} {run_name}", f"no Corrections, pull request reviews unreadable: {e}")
             values = [group, repo_name, run_name, "done" if done else "open", start.get("at", ""), *seat(builder),
-                      *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections]
+                      *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections,
+                      len(escaped) if done else None,
+                      done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now)]
             rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
     return rows, repo_rows, skipped
+
+
+# ---------------------------------------------------------------- defect sweep
+
+SWEEP_DAYS = 7
+SWEEP_STATE = Path("scores") / "sweeps.jsonl"
+# A fix word in the subject line, whole: "Fixes", not "prefix" or a slug such as fix-session-replay.
+FIX_WORD_RE = re.compile(r"(?<![\w-])(?:fix(?:e[sd])?|bug(?:fix)?s?|revert(?:s|ed)?|hotfix(?:es)?|regressions?)(?![\w-])",
+                         re.I)
+# jflow's own commits (jflow done, jflow fix, jflow accept) and in-run check fixes belong to the run.
+IN_RUN_RE = re.compile(r"^jflow \w+|\bcheck-\d+\b", re.I)
+SWEEP_ERRORS = (HqError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError)
+
+
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_time(text) -> dt.datetime:
+    """An ISO date or time, UTC when it names no zone. Python 3.9's fromisoformat takes no Z."""
+    t = dt.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def sweep_state(root: Path | None) -> dict:
+    """scores/sweeps.jsonl as {(repo, slug): entry}; a bad line warns and is skipped."""
+    path = root / SWEEP_STATE if root else None
+    if not path or not path.exists():
+        return {}
+    state = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+            state[(e["repo"], e["slug"])] = e
+        except (ValueError, TypeError, KeyError) as err:
+            scores_warn(f"{path}:{n}", err)
+    return state
+
+
+def sweep_status(done: dict, key: tuple, swept, now: dt.datetime) -> str | None:
+    """swept, open while the days after done run, due after them; None when done has no readable time."""
+    if key in swept:
+        return "swept"
+    try:
+        return "open" if parse_time(done.get("at", "")) + dt.timedelta(days=SWEEP_DAYS) > now else "due"
+    except ValueError:
+        return None
+
+
+def sweep_matches(run: dict, commits) -> list[dict]:
+    """The commits in the days after done that touch a file the run changed and carry a fix signal: a fix
+    word in the subject, or the run's #N or slug anywhere in the message.
+    `commits` yields dicts with sha, at, message and a files() callable, read only for a signalled commit."""
+    done_at = run["done_at"]
+    ref = re.compile(rf"(?<![\w/.-])#{run['number']}(?!\d)" if run.get("number")
+                     else rf"(?<![\w-]){re.escape(run['slug'])}(?![\w-])")
+    own_pr = run.get("pr") and re.compile(rf"(?<![\w/.-])#{run['pr']}(?!\d)")
+    out = []
+    for c in commits:
+        message = c["message"]
+        if c["sha"] in run["own"] or not done_at < c["at"] <= done_at + dt.timedelta(days=SWEEP_DAYS):
+            continue
+        # The run's own merge or squash names its pull request; in-run check fixes name their check.
+        subject = message.split("\n", 1)[0]
+        if IN_RUN_RE.search(subject) or (own_pr and own_pr.search(message)):
+            continue
+        if (FIX_WORD_RE.search(subject) or ref.search(message)) and c["files"]() & run["files"]:
+            out.append(c)
+    return out
+
+
+def run_files(names) -> set:
+    """The files a run changed, without its own .jflow/ run folder."""
+    return {n for n in names if n and not n.startswith(".jflow/")}
+
+
+def local_git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                          errors="replace").stdout
+
+
+def local_commits(repo: Path, since: dt.datetime, until: dt.datetime):
+    """Non-merge commits on the checkout's default branch, origin/HEAD else HEAD, committed in the window."""
+    ref = "origin/HEAD" if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "origin/HEAD"],
+                                          capture_output=True).returncode == 0 else "HEAD"
+    out = local_git(repo, "log", "--no-merges", f"--since={since.isoformat()}", f"--until={until.isoformat()}",
+                    "--format=%x1e%H%x1f%cI%x1f%B%x1f", "--name-only", "--no-renames", ref)
+    for chunk in out.split("\x1e")[1:]:
+        sha, at, message, names = chunk.split("\x1f")
+        yield dict(sha=sha, at=parse_time(at), message=message.strip(),
+                   files=lambda names=names: set(names.split()))
+
+
+def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime):
+    """Non-merge commits on the repo's default branch in the window; files are fetched one commit at a time."""
+    for c in gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
+                      f"until={until.isoformat()}", "per_page=100"):
+        if len(c.get("parents") or []) > 1:
+            continue
+
+        def files(sha=c["sha"]):
+            detail = gh("api", f"repos/{nwo}/commits/{sha}", parse_json=True)
+            return {n for f in detail.get("files") or [] for n in (f.get("filename"), f.get("previous_filename")) if n}
+
+        yield dict(sha=c["sha"], at=parse_time(c["commit"]["committer"]["date"]),
+                   message=(c["commit"].get("message") or "").strip(), files=files)
+
+
+def escaped_record(c: dict, nwo: str | None, now: dt.datetime) -> dict:
+    """The run.jsonl line `jflow.py escaped` writes: v, step, at, sha, text and ref, secrets redacted."""
+    subject = redact(c["message"].splitlines()[0] if c["message"] else "")
+    return {"v": 1, "step": "escaped", "at": now.isoformat(timespec="seconds"), "sha": c["sha"],
+            "text": f"hq sweep: {subject} ({c['sha'][:7]})",
+            "ref": f"https://github.com/{nwo}/commit/{c['sha']}" if nwo else c["sha"]}
+
+
+def sweep_file_runs(checkout: Path):
+    """The checkout's finished .jflow/<slug>/ runs, as sweep dicts."""
+    nwo = git_origin(checkout)
+    for run in sorted((checkout / ".jflow").iterdir()) if (checkout / ".jflow").is_dir() else []:
+        log = run / "run.jsonl"
+        if not log.is_file():
+            continue
+        records = [r for n, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1) if line.strip()
+                   for r in parse_record(line, f"{log}:{n}", scores_warn)]
+        done = next((r for r in reversed(records) if r["step"] == "done"), None)
+        if not done:
+            continue
+        base = re.search(r"^Base:\s*(\S+)", (run / "spec.md").read_text(encoding="utf-8"), re.M) \
+            if (run / "spec.md").is_file() else None
+
+        def write(record, log=log):
+            text = log.read_text(encoding="utf-8")
+            with log.open("a", encoding="utf-8") as f:
+                f.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(record) + "\n")
+
+        def detail(base=base, done=done):
+            if not base or not done.get("sha"):
+                raise ValueError("spec.md has no Base line or the done record has no sha")
+            span = f"{base[1]}..{done['sha']}"
+            return (run_files(local_git(checkout, "diff", "--no-renames", "--name-only", span).split()),
+                    set(local_git(checkout, "rev-list", span).split()) | {done["sha"]})
+
+        yield dict(repo=nwo or checkout.name, slug=run.name, records=records, done=done, nwo=nwo, detail=detail,
+                   commits=lambda since, until: local_commits(checkout, since, until), write=write,
+                   where=f"{nwo or checkout.name} {run.name}")
+
+
+def sweep_github_runs(nwo: str):
+    """The repo's finished GitHub-mode #N runs, as sweep dicts. A record goes to the run's pull request,
+    else its issue."""
+    def lost(where, e):
+        raise HqError(f"{where}: {e}")
+
+    runs, bases, current, _ = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn), lost)
+    branch = None
+    for issue in sorted(runs):
+        done = next((r for r in reversed(runs[issue]) if r["step"] == "done"), None)
+        if not done:
+            continue
+        branch = branch or gh("api", f"repos/{nwo}", parse_json=True)["default_branch"]
+        target = current.get(issue, issue)
+
+        def write(record, target=target):
+            body = f"<!-- jflow:record v1 sha={record['sha']} -->\n```json\n{json.dumps(record)}\n```\n"
+            gh("api", f"repos/{nwo}/issues/{target}/comments", "-f", f"body={body}")
+
+        def detail(issue=issue, done=done):
+            if not bases.get(issue) or not done.get("sha"):
+                raise ValueError("the spec has no Base line or the done record has no sha")
+            cmp = gh("api", f"repos/{nwo}/compare/{bases[issue]}...{done['sha']}", parse_json=True)
+            return (run_files(n for f in cmp.get("files") or [] for n in (f.get("filename"), f.get("previous_filename"))),
+                    {c["sha"] for c in cmp.get("commits") or []} | {done["sha"]})
+
+        yield dict(repo=nwo.casefold(), slug=f"#{issue}", number=issue, pr=current.get(issue), records=runs[issue],
+                   done=done, nwo=nwo, detail=detail, write=write, where=f"{nwo}#{issue}",
+                   commits=lambda since, until, branch=branch: github_commits(nwo, branch, since, until))
+
+
+def sweep_targets(root: Path, targets: list[str]):
+    """(label, runs) per target: a path sweeps its checkout's file-mode runs; owner/name sweeps the repo's
+    GitHub-mode runs and, when it has a local checkout, its file-mode runs too."""
+    for target in targets or connected_repos(root):
+        if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+            checkout = root if git_origin(root) == target.casefold() else None
+            if not checkout:
+                try:
+                    checkout = find_checkout(root, target)
+                except HqError:  # a repo with no local checkout still has its GitHub runs swept
+                    checkout = None
+            yield target, lambda target=target, checkout=checkout: [
+                *(sweep_file_runs(checkout) if checkout else []), *sweep_github_runs(target)]
+        else:
+            path = Path(target).expanduser().resolve()
+            if not path.is_dir():
+                raise HqError(f"{target} is not a directory or an owner/name repo")
+            yield target, lambda path=path: list(sweep_file_runs(path))
+
+
+def cmd_sweep(a):
+    root = find_root(a.root).resolve()
+    now = parse_time(a.now) if a.now else utc_now()
+    state, state_path = sweep_state(root), root / SWEEP_STATE
+    counts, failed = defaultdict(int), False
+    for label, runs in sweep_targets(root, a.targets):
+        try:
+            found = runs()
+        except SWEEP_ERRORS as e:
+            print(redact(f"warning: {label}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
+            failed = True
+            continue
+        for run in found:
+            key = (run["repo"], run["slug"])
+            if key in state:
+                counts["already swept"] += 1
+                continue
+            try:
+                done_at = parse_time(run["done"].get("at", ""))
+                if done_at + dt.timedelta(days=SWEEP_DAYS) > now:
+                    counts["still open"] += 1
+                    continue
+                files, own = run["detail"]()
+                matches = sweep_matches(dict(run, done_at=done_at, files=files, own=own),
+                                        run["commits"](done_at, done_at + dt.timedelta(days=SWEEP_DAYS)))
+                logged = {v for r in run["records"] if r["step"] == "escaped" for v in (r.get("sha"), r.get("ref"))}
+                new = [c for c in matches if not any(isinstance(v, str) and c["sha"] in v for v in logged)]
+                for c in new:
+                    record = escaped_record(c, run["nwo"], now)
+                    print(f"{run['where']}: {'would log' if a.dry_run else 'logged'} {record['text']}")
+                    if not a.dry_run:
+                        run["write"](record)
+            except SWEEP_ERRORS as e:
+                print(redact(f"warning: {run['where']}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
+                failed = True
+                continue
+            counts["swept"] += 1
+            counts["escaped"] += len(new)
+            entry = {"v": 1, "repo": run["repo"], "slug": run["slug"], "done_at": run["done"]["at"],
+                     "swept_at": now.isoformat(timespec="seconds"), "escaped": [c["sha"] for c in matches]}
+            state[key] = entry
+            if not a.dry_run:
+                state_path.parent.mkdir(exist_ok=True)
+                with state_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry) + "\n")
+    verb = "would sweep" if a.dry_run else "swept"
+    print(f"{verb} {counts['swept']} runs and {'would log' if a.dry_run else 'logged'} {counts['escaped']} escaped "
+          f"defects; {counts['still open']} still inside {SWEEP_DAYS} days of done, "
+          f"{counts['already swept']} already swept")
+    if failed:
+        raise SystemExit(1)
 
 
 def cmd_learn(a):
@@ -2949,6 +3225,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with `scorecard`: exit 1 when docs/scorecard.md is missing or out of date, writing nothing")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
+
+    sp = sub.add_parser("sweep", help=f"log escaped defects: fix commits in the {SWEEP_DAYS} days after a run's done "
+                                      "that touch its files")
+    sp.add_argument("targets", nargs="*", metavar="REPO",
+                    help="a checkout path (its .jflow/ runs) or owner/name (its #N runs, plus its checkout's .jflow/ "
+                         "runs); default: hq.yml repos")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be logged; write and post nothing")
+    sp.add_argument("--now", metavar="TIME", help="the ISO time to sweep as of; default: now")
+    sp.set_defaults(fn=cmd_sweep)
 
     sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check lessons in hq-brain wiki/lessons/")
     sp.add_argument("--brain", help="path to the hq-brain checkout (default: hq.yml brain, then $HQ_BRAIN or ../hq-brain when hq.yml has env_paths: true)")
