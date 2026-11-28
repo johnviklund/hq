@@ -1,6 +1,6 @@
 # AGENTS.md
 
-hq is the software factory: the definition of its projects, roles, seats and scores, plus the `hq`
+hq is the software factory: the definition of its connected repos, roles, seats and scores, plus the `hq`
 CLI. Start with the steering docs below, then [README.md](README.md) for the layout.
 
 ## Steering docs
@@ -26,7 +26,7 @@ Spec and run an issue in any connected repo from a session here, without changin
    (exit 2); it reuses the worktree and returns conductor's exit code. Start it in the background
    with `< /dev/null`, as conductor's skill says.
 
-Connected repos are `hq.yml` `repos`, else the repos in `projects/`. A checkout is the path mapped
+Connected repos are the `owner/name` entries in `hq.yml` `repos`, and `hq repos` lists them. A checkout is the path mapped
 in the gitignored `.hq/repos.yml` (`owner/repo: /path`), else a folder beside this repo whose
 `origin` is the repo. hq never clones: a missing checkout fails with the command to run.
 

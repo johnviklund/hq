@@ -22,7 +22,7 @@ hq init my-hq
 hq --root my-hq check all
 ```
 
-`hq` is the engine; your instance repo holds your projects, seats and data rules, marked by `hq.yml`. A new `hq.yml` turns every opt-in off: `jev` and `hosted_agents` are `false`, and `env_paths: false` keeps `hq brain` from reading `$HQ_BRAIN`, `../hq-brain` or `$HQ_CODE_DIRS`. Set `brain: <path>` to name the instance's brain checkout, relative to the instance root, or set `env_paths: true` to use those environment paths.
+`hq` is the engine; your instance repo holds your connected repos, seats and data rules, marked by `hq.yml`. Its `repos` list names the repos the instance works in as `owner/name`, and `hq repos` prints them. A new `hq.yml` has `repos: []` and turns every opt-in off: `jev` and `hosted_agents` are `false`, and `env_paths: false` keeps `hq brain` from reading `$HQ_BRAIN`, `../hq-brain` or `$HQ_CODE_DIRS`. Set `brain: <path>` to name the instance's brain checkout, relative to the instance root, or set `env_paths: true` to use those environment paths.
 
 ### 2. Set up the shared Kanban board
 
@@ -109,8 +109,8 @@ hq --help
 hq init <dir>                                # scaffold a new instance repo
 hq board --labels "ready-for-agent"          # preview which column a card maps to
 hq board --project OWNER/N --repo O/R --number 42  # sync one issue or PR to the board
-hq projects                                  # list configured projects
-hq check all                                 # validate instance config and projects
+hq repos                                     # list the connected repos in hq.yml
+hq check all                                 # validate the instance config
 hq brain search <query>                      # search shared research, lessons and code
 ```
 

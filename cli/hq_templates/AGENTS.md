@@ -1,8 +1,8 @@
 # AGENTS.md
 
 This is an hq instance repo. It holds the factory's data, not its code: `hq.yml` names the
-instance, `routing.yml` says who builds and who reviews each kind of task, `projects/` records each
-project's repos and rules, and `learnings/` keeps the team's mistakes and fixes. The `hq` command
+instance and lists its connected repos under `repos`, `routing.yml` says who builds and who reviews
+each kind of task, and `learnings/` keeps the team's mistakes and fixes. The `hq` command
 reads all of it.
 
 ## Working here
@@ -26,6 +26,6 @@ Spec and run an issue in any connected repo from a session here, without changin
    (exit 2); it reuses the worktree and returns conductor's exit code. Start it in the background
    with `< /dev/null`, as conductor's skill says.
 
-Connected repos are `hq.yml` `repos`, else the repos in `projects/`. A checkout is the path mapped
+Connected repos are the `owner/name` entries in `hq.yml` `repos`, and `hq repos` lists them. A checkout is the path mapped
 in the gitignored `.hq/repos.yml` (`owner/repo: /path`), else a folder beside this repo whose
 `origin` is the repo. hq never clones: a missing checkout fails with the command to run.
