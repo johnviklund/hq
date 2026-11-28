@@ -40,15 +40,16 @@ def lines(path):
 
 @pytest.fixture
 def project(tmp_path):
-    """An instance that is also a checkout: alpha (done 10 days ago, one in-window revert and one slug reference
-    on its file), clean (done 10 days ago, no later fix) and fresh (done 3 days ago)."""
+    """An instance that is also a checkout: alpha (done 10 days ago; a revert, another run's jflow fix, a slug
+    reference and a fix merged in from an older branch all reach its file in the window), clean (done 10 days
+    ago; a fix touches only a file whose name shares its words) and fresh (done 3 days ago)."""
     repo = tmp_path / "project"
     repo.mkdir()
     git(repo, "init", "-q")
     (repo / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: []\n")
-    commit(repo, "start", 20, "src/app.py", "src/other.py", "src/clean.py", "src/fresh.py")
+    commit(repo, "start", 20, "src/app.py", "src/other.py", "src/clean file.py", "src/fresh.py")
     shas = {}
-    for slug, days, path in (("alpha", 10, "src/app.py"), ("clean", 10, "src/clean.py"), ("fresh", 3, "src/fresh.py")):
+    for slug, days, path in (("alpha", 10, "src/app.py"), ("clean", 10, "src/clean file.py"), ("fresh", 3, "src/fresh.py")):
         base = git(repo, "rev-parse", "HEAD")
         done = commit(repo, f"build {slug}", days + 0.5, path)
         run = repo / ".jflow" / slug
@@ -60,8 +61,16 @@ def project(tmp_path):
     shas["check"] = commit(repo, "Fix check-1 defects in app", 9, "src/app.py")
     shas["unrelated"] = commit(repo, "Fix the other module", 9, "src/other.py")
     shas["plain"] = commit(repo, "Tidy app", 8.5, "src/app.py")
+    shas["spaced"] = commit(repo, "Fix the clean other module", 8.5, "src/clean other.py")
     shas["revert"] = commit(repo, "Revert the cache tweak in app", 8, "src/app.py")
+    shas["beta"] = commit(repo, "jflow fix beta", 7, "src/app.py")
     shas["slug"] = commit(repo, f"Tidy app for alpha, token {TOKEN}", 6, "src/app.py")
+    main = git(repo, "branch", "--show-current")
+    git(repo, "checkout", "-qb", "hotfix")
+    shas["merged"] = commit(repo, "Fix an app crash", 12, "src/app.py")  # written before done, merged after
+    git(repo, "checkout", "-q", main)
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "Merge hotfix", "hotfix",
+        at=ago(5))
     shas["late"] = commit(repo, "Fix app after the window", 2, "src/app.py")
     return repo, shas
 
@@ -81,10 +90,11 @@ def test_sweep_logs_in_window_fixes_on_the_runs_files_once(project, capsys, manu
     assert sweep(repo) == 0
     out = capsys.readouterr()
     escaped = lines(log)[len(before):]
-    assert [r["sha"] for r in escaped] == [shas["slug"]] if manual else [shas["slug"], shas["revert"]]
+    found = [shas[k] for k in ("merged", "slug", "beta", "revert")]
+    assert [r["sha"] for r in escaped] == found[:-1] if manual else found
     assert all(set(r) == {"v", "step", "at", "sha", "text", "ref"} and r["step"] == "escaped" for r in escaped)
     assert {(e["slug"], tuple(e["escaped"])) for e in lines(state)} == {
-        ("alpha", (shas["slug"], shas["revert"])), ("clean", ())}
+        ("alpha", tuple(found)), ("clean", ())}
     assert lines(repo / ".jflow" / "clean" / "run.jsonl")[1:] == []
     assert "swept 2 runs" in out.out and "1 still inside 7 days" in out.out
     for text in (log.read_text(), state.read_text(), out.out, out.err):
@@ -108,8 +118,8 @@ def test_sweep_dry_run_writes_nothing(project, capsys):
 
 @pytest.fixture
 def github(tmp_path, monkeypatch):
-    """owner/r: #10 (pull request 20) and #11 (no pull request) changed a.py, #12 changed z.py; all done 10 days
-    ago, and one fix to a.py landed 5 days ago."""
+    """owner/r: #10 (pull request 20, merged as m1) and #11 (no pull request) changed a.py, #12 changed z.py; all
+    done 10 days ago. A fix to a.py naming pull request 20 landed 5 days ago, and merge m2 brought in an older one."""
     root = tmp_path / "inst"
     root.mkdir()
     (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/r]\n")
@@ -122,16 +132,19 @@ def github(tmp_path, monkeypatch):
 
     def gh_paged(path, *fields):
         if path.endswith("/pulls"):
-            return [{"number": 20, "state": "closed", "head": {"ref": "jflow/10"}}]
+            return [{"number": 20, "state": "closed", "head": {"ref": "jflow/10"}, "merge_commit_sha": "m1"}]
         if path.endswith("/issues/comments"):
             return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": "me"},
                          issue_url=f"https://api.github.com/repos/owner/r/issues/{n}")
                     for i, (n, body) in enumerate(comments)]
         assert path == "repos/owner/r/commits" and "sha=main" in fields
-        return [{"sha": "f1", "parents": [{}], "commit": {"message": "Fix a crash in a.py",
-                                                          "committer": {"date": ago(5)}}},
-                {"sha": "m1", "parents": [{}, {}], "commit": {"message": "Merge pull request #20 (fix)",
-                                                              "committer": {"date": ago(9)}}}]
+        return [commit("f1", "Fix regression introduced in #20", 5),
+                commit("m1", "Merge pull request #20 (fix)", 9, parents=["p1", "c10"]),
+                commit("m2", "Merge branch edge", 4, parents=["p2", "old"])]
+
+    def commit(sha, message, days, parents=("p",)):
+        return {"sha": sha, "parents": [{"sha": p} for p in parents],
+                "commit": {"message": message, "committer": {"date": ago(days)}}}
 
     def gh(*args, parse_json=False):
         path = args[1]
@@ -144,10 +157,14 @@ def github(tmp_path, monkeypatch):
             return {"permission": "write"}
         if path == "repos/owner/r":
             return {"default_branch": "main"}
+        if "/compare/p1..." in path:
+            return {"commits": [commit("c10", "Build the run", 11)]}
+        if "/compare/p2..." in path:
+            return {"commits": [commit("old", "Fix an a.py edge", 12)]}
         if "/compare/" in path:
             issue = path.split("/compare/b")[1].split("...")[0]
             return {"files": [{"filename": "z.py" if issue == "12" else "a.py"}], "commits": [{"sha": f"c{issue}"}]}
-        assert path == "repos/owner/r/commits/f1"
+        assert path in ("repos/owner/r/commits/f1", "repos/owner/r/commits/old")
         return {"files": [{"filename": "a.py"}]}
 
     monkeypatch.setattr(hq, "gh_paged", gh_paged)
@@ -160,17 +177,19 @@ def test_sweep_github_runs_post_on_the_pull_request_or_issue(github, capsys):
     state = root / "scores" / "sweeps.jsonl"
     assert hq.main(["--root", str(root), "sweep", "--dry-run"]) == 0
     assert posts == [] and not state.exists()
-    assert capsys.readouterr().out.count("would log hq sweep: Fix a crash in a.py (f1)") == 2
+    out = capsys.readouterr().out
+    assert out.count("would log hq sweep: Fix regression introduced in #20 (f1)") == 2
+    assert out.count("would log hq sweep: Fix an a.py edge (old)") == 2
     for _ in range(2):
         assert hq.main(["--root", str(root), "sweep"]) == 0
-    assert [n for n, _ in posts] == [20, 11]
-    for _, body in posts:
-        assert body.startswith("<!-- jflow:record v1 sha=f1 -->\n```json\n")
+    assert [n for n, _ in posts] == [20, 20, 11, 11]
+    for (_, body), sha in zip(posts, ["f1", "old"] * 2):
+        assert body.startswith(f"<!-- jflow:record v1 sha={sha} -->\n```json\n")
         record = json.loads(body.split("```json\n")[1].split("\n```")[0])
-        assert (record["step"], record["sha"], record["ref"]) == ("escaped", "f1",
-                                                                  "https://github.com/owner/r/commit/f1")
+        assert (record["step"], record["sha"], record["ref"]) == ("escaped", sha,
+                                                                  f"https://github.com/owner/r/commit/{sha}")
     assert [(e["repo"], e["slug"], e["escaped"]) for e in lines(state)] == [
-        ("owner/r", "#10", ["f1"]), ("owner/r", "#11", ["f1"]), ("owner/r", "#12", [])]
+        ("owner/r", "#10", ["f1", "old"]), ("owner/r", "#11", ["f1", "old"]), ("owner/r", "#12", [])]
 
 
 def test_scores_show_escaped_and_sweep_status(project, capsys):
@@ -184,7 +203,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     assert "1 judge scores" in capsys.readouterr().out
     con = sqlite3.connect(repo / ".hq" / "scores.db")
     assert sorted(con.execute("SELECT slug, escaped, sweep FROM runs")) == [
-        ("alpha", 2, "swept"), ("clean", 0, "swept"), ("fresh", 0, "open")]
+        ("alpha", 4, "swept"), ("clean", 0, "swept"), ("fresh", 0, "open")]
     assert hq.main(["--root", str(repo), "scores"]) == 0
     assert hq.main(["--root", str(repo), "scores", "scorecard"]) == 0
     out = capsys.readouterr()
@@ -192,7 +211,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     page = (repo / "docs" / "scorecard.md").read_text()
     for text in (out.out, page):
         assert "| Corrections | Escaped | Sweep |" in text
-        assert "|  | 2 | swept |" in text and "|  | 0 | open |" in text
+        assert "|  | 4 | swept |" in text and "|  | 0 | open |" in text
 
 
 def test_defect_sweep_workflow_runs_daily_and_skips_without_its_token():

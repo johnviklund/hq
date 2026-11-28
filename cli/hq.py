@@ -2538,8 +2538,9 @@ def parse_record(text, where, warn) -> list[dict]:
 
 def github_records(nwo: str, parse, lost):
     """A repo's GitHub-mode runs from writers' jflow:record comments on each issue and its jflow/<issue> pull
-    request: records by issue, each spec's Base, each issue's current pull request, and the writer lookup."""
-    pulls, current = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}
+    request: records by issue, each spec's Base, each issue's current pull request, each pull request's merge
+    commit, and the writer lookup."""
+    pulls, current, merged = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}, {}
 
     def fork(pr):
         return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
@@ -2554,6 +2555,7 @@ def github_records(nwo: str, parse, lost):
             continue
         if m:
             current[int(m[1])] = pr["number"]
+            merged[pr["number"]] = pr.get("merge_commit_sha")
     issue_of = {number: issue for issue, number in current.items()}
     pull_numbers = {pr["number"] for pr in pulls}
     comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
@@ -2590,7 +2592,7 @@ def github_records(nwo: str, parse, lost):
         mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
         block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
         runs[issue] += parse(block[1], where) if block else scores_warn(where, "holds no marked JSON record") or []
-    return runs, bases, current, writer
+    return runs, bases, current, merged, writer
 
 
 def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False, swept=frozenset()):
@@ -2643,7 +2645,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                                         for r in parse(line, f"{path}:{n}")], diff, lambda: 0
 
     def github_runs(nwo):
-        runs, bases, current, writer = github_records(nwo, parse, lost)
+        runs, bases, current, _, writer = github_records(nwo, parse, lost)
 
         def diff(issue, done):
             """The spec's Base against the recorded done commit, as in file mode, whatever the pull request says."""
@@ -2743,8 +2745,8 @@ SWEEP_STATE = Path("scores") / "sweeps.jsonl"
 # A fix word in the subject line, whole: "Fixes", not "prefix" or a slug such as fix-session-replay.
 FIX_WORD_RE = re.compile(r"(?<![\w-])(?:fix(?:e[sd])?|bug(?:fix)?s?|revert(?:s|ed)?|hotfix(?:es)?|regressions?)(?![\w-])",
                          re.I)
-# jflow's own commits (jflow done, jflow fix, jflow accept) and in-run check fixes belong to the run.
-IN_RUN_RE = re.compile(r"^jflow \w+|\bcheck-\d+\b", re.I)
+# In-run check fixes belong to the run that was checked.
+CHECK_FIX_RE = re.compile(r"\bcheck-\d+\b", re.I)
 SWEEP_ERRORS = (HqError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError)
 
 
@@ -2788,19 +2790,20 @@ def sweep_status(done: dict, key: tuple, swept, now: dt.datetime) -> str | None:
 def sweep_matches(run: dict, commits) -> list[dict]:
     """The commits in the days after done that touch a file the run changed and carry a fix signal: a fix
     word in the subject, or the run's #N or slug anywhere in the message.
-    `commits` yields dicts with sha, at, message and a files() callable, read only for a signalled commit."""
+    `commits` yields dicts with sha, at (when the commit reached the default branch), message and a files()
+    callable, read only for a signalled commit. `own` holds the run's commits, and its merge or squash commit."""
     done_at = run["done_at"]
     ref = re.compile(rf"(?<![\w/.-])#{run['number']}(?!\d)" if run.get("number")
                      else rf"(?<![\w-]){re.escape(run['slug'])}(?![\w-])")
-    own_pr = run.get("pr") and re.compile(rf"(?<![\w/.-])#{run['pr']}(?!\d)")
+    # This run's own jflow commits, such as `jflow done <slug>` after the done record.
+    own_jflow = re.compile(rf"^jflow \w+ {re.escape(run['slug'])}(?![\w-])", re.I)
     out = []
     for c in commits:
         message = c["message"]
         if c["sha"] in run["own"] or not done_at < c["at"] <= done_at + dt.timedelta(days=SWEEP_DAYS):
             continue
-        # The run's own merge or squash names its pull request; in-run check fixes name their check.
         subject = message.split("\n", 1)[0]
-        if IN_RUN_RE.search(subject) or (own_pr and own_pr.search(message)):
+        if own_jflow.search(subject) or CHECK_FIX_RE.search(subject):
             continue
         if (FIX_WORD_RE.search(subject) or ref.search(message)) and c["files"]() & run["files"]:
             out.append(c)
@@ -2817,31 +2820,56 @@ def local_git(repo: Path, *args: str) -> str:
                           errors="replace").stdout
 
 
+def local_names(text: str) -> set:
+    """`--name-only` output as whole paths; the git calls set core.quotePath=false, so a path keeps its spaces."""
+    return set(filter(None, text.splitlines()))
+
+
 def local_commits(repo: Path, since: dt.datetime, until: dt.datetime):
-    """Non-merge commits on the checkout's default branch, origin/HEAD else HEAD, committed in the window."""
+    """Commits that reached the checkout's default branch, origin/HEAD else HEAD, in the window: each
+    first-parent commit, and for a merge each commit it brought in, all dated by their arrival."""
     ref = "origin/HEAD" if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "origin/HEAD"],
                                           capture_output=True).returncode == 0 else "HEAD"
-    out = local_git(repo, "log", "--no-merges", f"--since={since.isoformat()}", f"--until={until.isoformat()}",
-                    "--format=%x1e%H%x1f%cI%x1f%B%x1f", "--name-only", "--no-renames", ref)
-    for chunk in out.split("\x1e")[1:]:
-        sha, at, message, names = chunk.split("\x1f")
-        yield dict(sha=sha, at=parse_time(at), message=message.strip(),
-                   files=lambda names=names: set(names.split()))
+
+    def log(*revs):
+        out = local_git(repo, "-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--name-only",
+                        "--format=%x1e%H%x1f%B%x1f", *revs)
+        for chunk in out.split("\x1e")[1:]:
+            sha, message, names = chunk.split("\x1f")
+            yield dict(sha=sha, message=message.strip(), files=lambda names=names: local_names(names))
+
+    for line in local_git(repo, "log", "--first-parent", f"--since={since.isoformat()}",
+                          f"--until={until.isoformat()}", "--format=%H %cI %P", ref).splitlines():
+        sha, at, *parents = line.split()
+        for c in log(f"{parents[0]}..{sha}" if len(parents) > 1 else f"{sha}^!" if parents else sha):
+            yield dict(c, at=parse_time(at))
 
 
 def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime):
-    """Non-merge commits on the repo's default branch in the window; files are fetched one commit at a time."""
-    for c in gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
-                      f"until={until.isoformat()}", "per_page=100"):
-        if len(c.get("parents") or []) > 1:
+    """Commits on the repo's default branch in the window: each non-merge commit by its date, and for a merge
+    each commit it brought in, dated by the merge. Files are fetched one commit at a time."""
+    def files(sha):
+        detail = gh("api", f"repos/{nwo}/commits/{sha}", parse_json=True)
+        return {n for f in detail.get("files") or [] for n in (f.get("filename"), f.get("previous_filename")) if n}
+
+    def commit(c, at):
+        return dict(sha=c["sha"], at=at, message=(c["commit"].get("message") or "").strip(),
+                    files=lambda sha=c["sha"]: files(sha))
+
+    listed = gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
+                      f"until={until.isoformat()}", "per_page=100")
+    seen = {c["sha"] for c in listed}
+    for c in listed:
+        at = parse_time(c["commit"]["committer"]["date"])
+        parents = c.get("parents") or []
+        if len(parents) < 2:
+            yield commit(c, at)
             continue
-
-        def files(sha=c["sha"]):
-            detail = gh("api", f"repos/{nwo}/commits/{sha}", parse_json=True)
-            return {n for f in detail.get("files") or [] for n in (f.get("filename"), f.get("previous_filename")) if n}
-
-        yield dict(sha=c["sha"], at=parse_time(c["commit"]["committer"]["date"]),
-                   message=(c["commit"].get("message") or "").strip(), files=files)
+        brought = gh("api", f"repos/{nwo}/compare/{parents[0]['sha']}...{c['sha']}", parse_json=True)
+        for b in brought.get("commits") or []:
+            if b["sha"] not in seen and len(b.get("parents") or []) < 2:
+                seen.add(b["sha"])
+                yield commit(b, at)
 
 
 def escaped_record(c: dict, nwo: str | None, now: dt.datetime) -> dict:
@@ -2876,7 +2904,8 @@ def sweep_file_runs(checkout: Path):
             if not base or not done.get("sha"):
                 raise ValueError("spec.md has no Base line or the done record has no sha")
             span = f"{base[1]}..{done['sha']}"
-            return (run_files(local_git(checkout, "diff", "--no-renames", "--name-only", span).split()),
+            return (run_files(local_names(local_git(checkout, "-c", "core.quotePath=false", "diff", "--no-renames",
+                                                    "--name-only", span))),
                     set(local_git(checkout, "rev-list", span).split()) | {done["sha"]})
 
         yield dict(repo=nwo or checkout.name, slug=run.name, records=records, done=done, nwo=nwo, detail=detail,
@@ -2890,7 +2919,8 @@ def sweep_github_runs(nwo: str):
     def lost(where, e):
         raise HqError(f"{where}: {e}")
 
-    runs, bases, current, _ = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn), lost)
+    runs, bases, current, merged, _ = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn),
+                                                     lost)
     branch = None
     for issue in sorted(runs):
         done = next((r for r in reversed(runs[issue]) if r["step"] == "done"), None)
@@ -2908,9 +2938,9 @@ def sweep_github_runs(nwo: str):
                 raise ValueError("the spec has no Base line or the done record has no sha")
             cmp = gh("api", f"repos/{nwo}/compare/{bases[issue]}...{done['sha']}", parse_json=True)
             return (run_files(n for f in cmp.get("files") or [] for n in (f.get("filename"), f.get("previous_filename"))),
-                    {c["sha"] for c in cmp.get("commits") or []} | {done["sha"]})
+                    {c["sha"] for c in cmp.get("commits") or []} | {done["sha"], merged.get(current.get(issue))} - {None})
 
-        yield dict(repo=nwo.casefold(), slug=f"#{issue}", number=issue, pr=current.get(issue), records=runs[issue],
+        yield dict(repo=nwo.casefold(), slug=f"#{issue}", number=issue, records=runs[issue],
                    done=done, nwo=nwo, detail=detail, write=write, where=f"{nwo}#{issue}",
                    commits=lambda since, until, branch=branch: github_commits(nwo, branch, since, until))
 
