@@ -513,6 +513,20 @@ def test_secrets_are_rejected_without_echo(root, capsys, rel, routing):
         assert rel in out and FAKE_TOKEN not in out + err
 
 
+@pytest.mark.parametrize(("rel", "old", "new", "what"), [  # check-1 defect 1
+    ("routing.yml", "maker: codex, reviewer: claude", f"maker: codex, reviewer: {FAKE_TOKEN}", "routing"),
+    ("routing.yml", "task_types:", f"probe: *{FAKE_TOKEN}\ntask_types:", "routing"),
+    ("hq.yml", "schema_version: 1", f"schema_version: 1\nrepos: [{FAKE_TOKEN}]", "all"),
+])
+def test_other_diagnostics_never_echo_a_secret(root, capsys, rel, old, new, what):
+    path = root / rel
+    path.write_text(path.read_text().replace(old, new, 1))
+    write_config(root, {"schema_version": 1, "seats": {"check": {"model": FAKE_TOKEN}}})
+    assert run(root, "check", what) == 1
+    out, err = capsys.readouterr()
+    assert FAKE_TOKEN not in out + err
+
+
 # ---- the human gate (engine default label)
 
 OWNER = "johnviklund"
