@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0dc97b0</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>0afd80ee38ce</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b9f5e1f</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>27d876946810</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,45 +307,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-84" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/84" target="_blank" rel="noopener">#84</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq suggests a lane for each task</strong></div>
-        
-        <div class="item-problem">every task goes through jflow, though typos, config and docs need only one session
-and CI. <code>projects/*/project.yml</code> was deleted in <code>instance-repos</code> (#119, commit <code>21c2b67</code>), so
-lanes now belong in instance config (<code>hq.yml</code>), and nothing picks a lane yet:
-<code>hq route --suggest</code> returns a task type, not a lane (<code>suggest_route</code> in <code>cli/hq.py</code>).</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> gives <code>hq route --suggest</code> all five lanes so small work can take the direct lane
-instead of full <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> lanes live in hq instance config (<code>hq.yml</code>), and <code>hq route --suggest</code> returns a
-lane for a task.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">lanes</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files (done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #84" aria-label="Copy the message that starts #84">Copy message</button>
-      </div>
-    </li><li class="item" id="item-97" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq scores builds a local index</strong></div>
-        
-        <div class="item-problem"><code>hq scores</code> reads local <code>run.jsonl</code> files and GitHub <code>jflow:record</code> comments
-(#115) across <code>hq.yml</code> <code>repos</code> (#119) on every invocation, and judge scores have nowhere to go.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> builds <code>.hq/scores.db</code> from local <code>run.jsonl</code>, GitHub <code>jflow:record</code> comments and
-<code>scores/</code> so <code>code-scorers</code>, <code>project-evals</code> and <code>corrections-scorer</code> share one index.</div><div><span class="meta-k">Solved when</span> <code>hq scores index</code> reads local <code>run.jsonl</code> and GitHub <code>jflow:record</code> comments
-across <code>hq.yml</code> <code>repos</code> plus judge scores from <code>scores/</code>, and builds <code>.hq/scores.db</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">scores-index</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code><code class="dep">scores-github-mode (#115</code><code class="dep">done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
-      </div>
-    </li><li class="item" id="item-100" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-100" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/100" target="_blank" rel="noopener">#100</a></div>
       <div class="item-body">
         <div class="item-text"><strong>code scorers and a generated scorecard</strong></div>
@@ -452,7 +414,7 @@ threshold, and below it the task takes the heavier lane or goes to the human.</d
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">jev-triage</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-84">lanes (#84)</a><a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq runs with no
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">lanes (#84)</code><a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq runs with no
 escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #79" aria-label="Copy the message that starts #79">Copy message</button>
       </div>
@@ -543,6 +505,24 @@ hq-brain's research and lessons, and a person merges.</div><div><span class="met
         
         <button class="copy" type="button" data-msg="jflow spec #96" aria-label="Copy the message that starts #96">Copy message</button>
       </div>
+    </li><li class="item" id="item-97" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>hq scores builds a local index</strong></div>
+        
+        <div class="item-problem"><code>hq scores</code> reads local <code>run.jsonl</code> files and GitHub <code>jflow:record</code> comments
+(#115) across <code>hq.yml</code> <code>repos</code> (#119) on every invocation, and judge scores have nowhere to go.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> builds <code>.hq/scores.db</code> from local <code>run.jsonl</code>, GitHub <code>jflow:record</code> comments and
+<code>scores/</code> so <code>code-scorers</code>, <code>project-evals</code> and <code>corrections-scorer</code> share one index.</div><div><span class="meta-k">Solved when</span> <code>hq scores index</code> reads local <code>run.jsonl</code> and GitHub <code>jflow:record</code> comments
+across <code>hq.yml</code> <code>repos</code> plus judge scores from <code>scores/</code>, and builds <code>.hq/scores.db</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">scores-index</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code><code class="dep">scores-github-mode (#115</code><code class="dep">done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
+      </div>
     </li><li class="item" id="item-103" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/103" target="_blank" rel="noopener">#103</a></div>
       <div class="item-body">
@@ -612,7 +592,7 @@ user per agent; changing who the Assignee is.</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">specialist-roles</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-seats (#85)</code><a class="dep" href="#item-84">lanes (#84)</a><code class="dep">replay-benchmark (#101</code><code class="dep">done)</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-seats (#85)</code><code class="dep">lanes (#84)</code><code class="dep">replay-benchmark (#101</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #113" aria-label="Copy the message that starts #113">Copy message</button>
       </div>
     </li><li class="item" id="item-127" data-repo="hq" data-status="open">
@@ -627,7 +607,7 @@ user per agent; changing who the Assignee is.</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">zero-human-low-risk-merge</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-84">lanes (#84)</a><a class="dep" href="#item-79">jev-triage (#79)</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">lanes (#84)</code><a class="dep" href="#item-79">jev-triage (#79)</a></div>
         <button class="copy" type="button" data-msg="jflow spec #127" aria-label="Copy the message that starts #127">Copy message</button>
       </div>
     </li><li class="item" id="item-135" data-repo="hq" data-status="open">
@@ -894,7 +874,9 @@ lines, such as a Jev decision with the question, answer, confidence and who deci
 </table></div>
 <p>Since 1.2, <code>next --json</code> returns the BLOCKED or UNREACHABLE stop and the check cap as blockers.
 Item 1.4 added the rest: the live gate, the Ask-first approach and done's Human checks and Maybes, each
-cleared by a <code>Yes:</code> line in <code>notes.md</code>. A missing credential stays a BLOCKED row, which <code>next</code> already stops on.</p><h2 id="lanes">Lanes</h2><p>Not all work goes through jflow. Lane definitions live in hq and conductor config, not in jflow.</p>
+cleared by a <code>Yes:</code> line in <code>notes.md</code>. A missing credential stays a BLOCKED row, which <code>next</code> already stops on.</p><h2 id="lanes">Lanes</h2><p>Not all work goes through jflow. Lanes live in the instance's <code>hq.yml</code> under <code>lanes</code>, not in jflow.
+Each lane has a description, its steps and an optional effort of <code>low</code>, <code>medium</code> or <code>high</code>, never
+<code>xhigh</code>. <code>default_lane</code> names the lane to fall back on.</p>
 <div class="tw"><table>
 <thead>
 <tr>
@@ -929,10 +911,20 @@ cleared by a <code>Yes:</code> line in <code>notes.md</code>. A missing credenti
 <td>copy, research, outreach</td>
 <td>hq rubric review</td>
 </tr>
+<tr>
+<td>answer</td>
+<td>a question a reply on the issue settles</td>
+<td>reply, no branch or pull request</td>
+</tr>
+<tr>
+<td>clarify</td>
+<td>a request too unclear to start</td>
+<td>gate label, ask the human</td>
+</tr>
 </tbody>
 </table></div>
-<p>Jev picks the lane at triage. Below its confidence threshold, the work takes the heavier lane or goes
-to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
+<p>Jev picks the lane at triage, through <code>hq route --suggest</code>. Below its confidence threshold, the
+work takes the heavier lane or goes to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
 work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.</p>
 <p>An instance may enable zero-human merge for low-risk, reversible changes such as docs, copy or
 additive changes behind a feature flag. Five guards must hold before a PR merges without a human:</p>
