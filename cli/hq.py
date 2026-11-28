@@ -2745,8 +2745,8 @@ SWEEP_STATE = Path("scores") / "sweeps.jsonl"
 # A fix word in the subject line, whole: "Fixes", not "prefix" or a slug such as fix-session-replay.
 FIX_WORD_RE = re.compile(r"(?<![\w-])(?:fix(?:e[sd])?|bug(?:fix)?s?|revert(?:s|ed)?|hotfix(?:es)?|regressions?)(?![\w-])",
                          re.I)
-# In-run check fixes belong to the run that was checked.
-CHECK_FIX_RE = re.compile(r"\bcheck-\d+\b", re.I)
+# In-run check fixes and `jflow fix` commits belong to the run that was checked.
+CHECK_FIX_RE = re.compile(r"(?:^jflow fix\b|\bcheck-\d+\b)", re.I)
 SWEEP_ERRORS = (HqError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError)
 
 

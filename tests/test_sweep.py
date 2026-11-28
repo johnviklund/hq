@@ -40,9 +40,10 @@ def lines(path):
 
 @pytest.fixture
 def project(tmp_path):
-    """An instance that is also a checkout: alpha (done 10 days ago; a revert, another run's jflow fix, a slug
-    reference and a fix merged in from an older branch all reach its file in the window), clean (done 10 days
-    ago; a fix touches only a file whose name shares its words) and fresh (done 3 days ago)."""
+    """An instance that is also a checkout: alpha (done 10 days ago; a revert, a slug reference and a fix
+    merged in from an older branch reach its file in the window, while another run's jflow fix is skipped),
+    clean (done 10 days ago; a fix touches only a file whose name shares its words) and fresh (done 3 days
+    ago)."""
     repo = tmp_path / "project"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -90,7 +91,7 @@ def test_sweep_logs_in_window_fixes_on_the_runs_files_once(project, capsys, manu
     assert sweep(repo) == 0
     out = capsys.readouterr()
     escaped = lines(log)[len(before):]
-    found = [shas[k] for k in ("merged", "slug", "beta", "revert")]
+    found = [shas[k] for k in ("merged", "slug", "revert")]
     assert [r["sha"] for r in escaped] == found[:-1] if manual else found
     assert all(set(r) == {"v", "step", "at", "sha", "text", "ref"} and r["step"] == "escaped" for r in escaped)
     assert {(e["slug"], tuple(e["escaped"])) for e in lines(state)} == {
@@ -212,7 +213,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     assert "1 judge scores" in capsys.readouterr().out
     con = sqlite3.connect(repo / ".hq" / "scores.db")
     assert sorted(con.execute("SELECT slug, escaped, sweep FROM runs")) == [
-        ("alpha", 4, "swept"), ("clean", 0, "swept"), ("fresh", 0, "open")]
+        ("alpha", 3, "swept"), ("clean", 0, "swept"), ("fresh", 0, "open")]
     assert hq.main(["--root", str(repo), "scores"]) == 0
     assert hq.main(["--root", str(repo), "scores", "scorecard"]) == 0
     out = capsys.readouterr()
@@ -220,7 +221,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     page = (repo / "docs" / "scorecard.md").read_text()
     for text in (out.out, page):
         assert "| Corrections | Escaped | Sweep |" in text
-        assert "|  | 4 | swept |" in text and "|  | 0 | open |" in text
+        assert "|  | 3 | swept |" in text and "|  | 0 | open |" in text
 
 
 def test_defect_sweep_workflow_runs_daily_and_skips_without_its_token():
