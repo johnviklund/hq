@@ -118,6 +118,9 @@ def test_this_instance_lists_its_factory_repos():
 @pytest.mark.parametrize("repos, message", [
     ('"owner/repo"', "hq.yml: repos must be a list of owner/name"),
     ("[bad-repo]", "hq.yml: repos entry 'bad-repo' must be owner/name"),
+    ('["../.."]', "hq.yml: repos entry '../..' must be owner/name"),
+    ('["owner/.."]', "hq.yml: repos entry 'owner/..' must be owner/name"),
+    ('["./repo"]', "hq.yml: repos entry './repo' must be owner/name"),
     ("[owner/repo, OWNER/REPO]", "hq.yml: repos lists 'OWNER/REPO' twice"),
 ])
 def test_check_all_rejects_bad_repos(tmp_path, repos, message):
