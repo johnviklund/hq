@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>90ea163fca23</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>0e06b49ad61e</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-121"><code class="slug">#121 ci-links-retries</code></a> <span>cap Lychee concurrency and add retries in checks.yml</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-83"><code class="slug">#83 seat-rules</code></a> <span>three safety rules replace model_policy</span></li><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-85"><code class="slug">#85 project-seats</code></a> <span>a project's roster sets its seats, and hq writes jflow's config from it</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,20 +307,100 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-121" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/121" target="_blank" rel="noopener">#121</a></div>
+      <ol class="items"><li class="item" id="item-83" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/83" target="_blank" rel="noopener">#83</a></div>
       <div class="item-body">
-        <div class="item-text"><strong>cap Lychee concurrency and add retries in checks.yml</strong></div>
+        <div class="item-text"><strong>three safety rules replace model_policy</strong></div>
         
-        <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml:34</code> runs Lychee with default concurrency and no retries. On PR #116 (commit <code>2d1223f</code>, run <code>45978926163</code>), GitHub returned HTTP 503 for <code>github.com/johnviklund/j-skills/blob/...</code> links on 3 consecutive runs (jobs <code>140437584274</code>, <code>140453901670</code>, <code>140475518828</code>) before passing on attempt 4, costing 3 manual reruns and about 60 minutes.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Solved when</span> the <code>links</code> job in <code>.github/workflows/checks.yml</code> runs Lychee with bounded concurrency and retries and passes on <code>j-skills</code> links without manual reruns.</div></div>
+        <div class="item-problem"><code>model_policy</code> in <code>routing.yml</code> and <code>cli/hq.py</code> fixes model rules, while decision 1
+says only three safety rules stay fixed and seats change only through a scored comparison.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> removes fixed <code>model_policy</code> rules, and a same-vendor builder and checker raise a
+warning. Check seats already need a replay result (replay-benchmark, #101).</div><div><span class="meta-k">Solved when</span> <code>model_policy</code> is gone, the three safety rules are in place, <code>hq check routing</code>
+warns on a same-vendor builder and checker.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">ci-links-retries</code>
+        <code class="slug">seat-rules</code>
         
-        <button class="copy" type="button" data-msg="jflow spec #121" aria-label="Copy the message that starts #121">Copy message</button>
+        <button class="copy" type="button" data-msg="jflow spec #83" aria-label="Copy the message that starts #83">Copy message</button>
+      </div>
+    </li><li class="item" id="item-84" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/84" target="_blank" rel="noopener">#84</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>hq suggests a lane for each task</strong></div>
+        
+        <div class="item-problem">every task goes through jflow, though typos, config and docs need only one session
+and CI. <code>projects/*/project.yml</code> was deleted in <code>instance-repos</code> (#119, commit <code>21c2b67</code>), so
+lanes now belong in instance config (<code>hq.yml</code>), and nothing picks a lane yet:
+<code>hq route --suggest</code> returns a task type, not a lane (<code>suggest_route</code> in <code>cli/hq.py</code>).</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> gives <code>hq route --suggest</code> all five lanes so small work can take the direct lane
+instead of full <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> lanes live in hq instance config (<code>hq.yml</code>), and <code>hq route --suggest</code> returns a
+lane for a task.</div><div><span class="meta-k">Budget</span> not set</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">lanes</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files (done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #84" aria-label="Copy the message that starts #84">Copy message</button>
+      </div>
+    </li><li class="item" id="item-85" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/85" target="_blank" rel="noopener">#85</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>a project's roster sets its seats, and hq writes jflow's config from it</strong></div>
+        
+        <div class="item-problem">seats would come from four places: jflow's <code>config.json</code>, the seat overrides in
+<code>project.yml</code>, a per-project install step and a roster. Roles and harnesses also sit in
+<code>routing.yml</code> and <code>TEAM.md</code>.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> collapses four seat config sources into one project roster and rejects secret values
+in <code>hq check</code>.</div><div><span class="meta-k">Solved when</span> roles live in hq <code>agents/</code> and harnesses in <code>harnesses/</code>; each project's roster
+fills roles with seats, gives a reason for each change from the defaults, and lists its tools and
+secret names; <code>hq skills install</code> writes jflow's <code>config.json</code> per project from it; <code>hq check</code>
+rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">project-seats</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><a class="dep" href="#item-83">seat-rules (#83)</a></div>
+        <button class="copy" type="button" data-msg="jflow spec #85" aria-label="Copy the message that starts #85">Copy message</button>
+      </div>
+    </li><li class="item" id="item-97" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>hq scores builds a local index</strong></div>
+        
+        <div class="item-problem"><code>hq scores</code> reads local <code>run.jsonl</code> files and GitHub <code>jflow:record</code> comments
+(#115) across <code>hq.yml</code> <code>repos</code> (#119) on every invocation, and judge scores have nowhere to go.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> builds <code>.hq/scores.db</code> from local <code>run.jsonl</code>, GitHub <code>jflow:record</code> comments and
+<code>scores/</code> so <code>code-scorers</code>, <code>project-evals</code> and <code>corrections-scorer</code> share one index.</div><div><span class="meta-k">Solved when</span> <code>hq scores index</code> reads local <code>run.jsonl</code> and GitHub <code>jflow:record</code> comments
+across <code>hq.yml</code> <code>repos</code> plus judge scores from <code>scores/</code>, and builds <code>.hq/scores.db</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">scores-index</code>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code><code class="dep">scores-github-mode (#115</code><code class="dep">done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
+        <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
+      </div>
+    </li><li class="item" id="item-100" data-repo="hq" data-status="open">
+      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/100" target="_blank" rel="noopener">#100</a></div>
+      <div class="item-body">
+        <div class="item-text"><strong>code scorers and a generated scorecard</strong></div>
+        
+        <div class="item-problem"><code>hq scores</code> already prints sessions, checks, fix rounds, defects, slop and
+corrections (#104) for each run, but <code>docs/scorecard.md</code> is still filled by hand each month from
+<code>hq scorecard</code>'s REVIEW comments (WORKFLOW.md:105), so the page and the run scores can disagree.</div>
+        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> the scorecard page: written by hand each month → generated from the run scores.
+Escaped defects come from defect-sweep (#102), not from this item.</div><div><span class="meta-k">Solved when</span> the scorecard page is generated from the scores index, with no hand edits.</div><div><span class="meta-k">Budget</span> not set</div></div>
+      </div>
+      <div class="item-side">
+        <span class="pill open">open</span>
+        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
+        <code class="slug">code-scorers</code>
+        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
+        <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
@@ -335,8 +415,8 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
 the same repos.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> separates queues and ownership per teammate so a team shares one instance and Kanban
 without collisions.</div><div><span class="meta-k">Solved when</span> each person sees their own queue by assignee, each project names its owners, and
-CODEOWNERS covers each project folder.</div><div><span class="meta-k">Why now</span> multiplayer work is now first-stage work and waits only on <code>kanban-queue</code>, now
-that <code>engine-split</code> is done.</div><div><span class="meta-k">Budget</span> not set</div></div>
+CODEOWNERS covers each project folder.</div><div><span class="meta-k">Why now</span> multiplayer work is now first-stage work, and both <code>engine-split</code> and <code>kanban-queue</code>
+are done.</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -413,64 +493,6 @@ the next manual check.</div><div><span class="meta-k">Solved when</span> a chat 
 runs with no escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #80" aria-label="Copy the message that starts #80">Copy message</button>
       </div>
-    </li><li class="item" id="item-83" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/83" target="_blank" rel="noopener">#83</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>three safety rules replace model_policy</strong></div>
-        
-        <div class="item-problem"><code>model_policy</code> in <code>routing.yml</code> and <code>cli/hq.py</code> fixes model rules, while decision 1
-says only three safety rules stay fixed and seats change only through a scored comparison.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> removes fixed <code>model_policy</code> rules, and a same-vendor builder and checker raise a
-warning. Check seats already need a replay result (replay-benchmark, #101).</div><div><span class="meta-k">Solved when</span> <code>model_policy</code> is gone, the three safety rules are in place, <code>hq check routing</code>
-warns on a same-vendor builder and checker.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">seat-rules</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #83" aria-label="Copy the message that starts #83">Copy message</button>
-      </div>
-    </li><li class="item" id="item-84" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/84" target="_blank" rel="noopener">#84</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq suggests a lane for each task</strong></div>
-        
-        <div class="item-problem">every task goes through jflow, though typos, config and docs need only one session
-and CI. Both project files list lanes (<code>projects/*/project.yml</code>: direct, design, jflow,
-jflow-plus-review) and <code>hq check</code> validates that field, but nothing picks a lane:
-<code>hq route --suggest</code> returns a task type, not a lane (<code>suggest_route</code> in <code>cli/hq.py</code>).</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> gives <code>hq route --suggest</code> all five lanes so small work can take the direct lane
-instead of full <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> lanes live in hq config, and <code>hq route --suggest</code> returns a lane for a task.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">lanes</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #84" aria-label="Copy the message that starts #84">Copy message</button>
-      </div>
-    </li><li class="item" id="item-85" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/85" target="_blank" rel="noopener">#85</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a project's roster sets its seats, and hq writes jflow's config from it</strong></div>
-        
-        <div class="item-problem">seats would come from four places: jflow's <code>config.json</code>, the seat overrides in
-<code>project.yml</code>, a per-project install step and a roster. Roles and harnesses also sit in
-<code>routing.yml</code> and <code>TEAM.md</code>.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> collapses four seat config sources into one project roster and rejects secret values
-in <code>hq check</code>.</div><div><span class="meta-k">Solved when</span> roles live in hq <code>agents/</code> and harnesses in <code>harnesses/</code>; each project's roster
-fills roles with seats, gives a reason for each change from the defaults, and lists its tools and
-secret names; <code>hq skills install</code> writes jflow's <code>config.json</code> per project from it; <code>hq check</code>
-rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">project-seats</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><a class="dep" href="#item-83">seat-rules (#83)</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #85" aria-label="Copy the message that starts #85">Copy message</button>
-      </div>
     </li><li class="item" id="item-86" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/86" target="_blank" rel="noopener">#86</a></div>
       <div class="item-body">
@@ -504,7 +526,9 @@ and what lease duration fits a <code>conductor</code> step?</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">hq-wake</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">conductor-from-instance (#117)</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">conductor-from-instance (#117</code><code class="dep">done)</code><code class="dep">sandboxed-runs (conductor#4)</code><a class="dep" href="#item-102">defect-sweep (#102):
+the Phase 4 gate and the 2026-11-17 decision require sandboxing and five clean runs before hq
+starts unattended runs.</a></div>
         <button class="copy" type="button" data-msg="jflow spec #88" aria-label="Copy the message that starts #88">Copy message</button>
       </div>
     </li><li class="item" id="item-92" data-repo="hq" data-status="open">
@@ -556,42 +580,6 @@ ships.</div>
         
         <button class="copy" type="button" data-msg="jflow spec #96" aria-label="Copy the message that starts #96">Copy message</button>
       </div>
-    </li><li class="item" id="item-97" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq scores builds a local index</strong></div>
-        
-        <div class="item-problem"><code>hq scores</code> reads <code>run.jsonl</code> from a list of repos each time, and judge scores have
-nowhere to go.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> builds <code>.hq/scores.db</code> from <code>run.jsonl</code> and <code>scores/</code> so <code>code-scorers</code>,
-<code>project-evals</code> and <code>corrections-scorer</code> share one index.</div><div><span class="meta-k">Solved when</span> <code>hq scores index</code> reads <code>run.jsonl</code> from project repos and judge scores from
-<code>scores/</code>, and builds <code>.hq/scores.db</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">scores-index</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">scores-v0 (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #97" aria-label="Copy the message that starts #97">Copy message</button>
-      </div>
-    </li><li class="item" id="item-100" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/100" target="_blank" rel="noopener">#100</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>code scorers and a generated scorecard</strong></div>
-        
-        <div class="item-problem"><code>hq scores</code> already prints sessions, checks, fix rounds, defects and slop for each
-run, but <code>docs/scorecard.md</code> is still filled by hand each month from <code>hq scorecard</code>'s REVIEW
-comments (WORKFLOW.md:105), so the page and the run scores can disagree.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> the scorecard page: written by hand each month → generated from the run scores.
-Escaped defects come from defect-sweep (#102), not from this item.</div><div><span class="meta-k">Solved when</span> the scorecard page is generated from the scores index, with no hand edits.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">code-scorers</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-97">scores-index</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #100" aria-label="Copy the message that starts #100">Copy message</button>
-      </div>
     </li><li class="item" id="item-102" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/102" target="_blank" rel="noopener">#102</a></div>
       <div class="item-body">
@@ -635,8 +623,9 @@ shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
         
         <div class="item-problem">on one run, 9 of 23 new tests were redundant, and nothing measures it.</div>
         <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> flags tests that catch no bug other tests miss; one measured run had 9 of 23 new
-tests redundant.</div><div><span class="meta-k">Solved when</span> a judge scorer for redundant tests is calibrated on about ten graded runs, with
-planted bugs as the ground truth.</div><div><span class="meta-k">Why now</span> blocked until about ten finished runs are graded by the human.</div><div><span class="meta-k">Budget</span> not set</div></div>
+tests redundant.</div><div><span class="meta-k">Solved when</span> a judge scorer for redundant tests is calibrated on about ten finished runs, with
+planted bugs as the ground truth.</div><div><span class="meta-k">Why now</span> needs finished runs with tests to plant bugs in; per <code>DESIGN.md</code>, planted bugs
+supply ground truth without human grades (only readability and spec quality need human grades).</div><div><span class="meta-k">Budget</span> not set</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
@@ -672,7 +661,8 @@ every agent comment on GitHub names the role that wrote it.</div><div><span clas
 <li>every agent comment on an issue or PR opens with a header naming the role and the seat, such as
   <code>checker · security</code>, with model and effort in a footer; the issue carries an <code>agent:&lt;role&gt;</code>
   label. The Assignee stays the human owner.</li>
-</ul></div><div><span class="meta-k">Budget</span> not set</div></div>
+</ul></div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> a chain of agents that each take a turn on every change; a GitHub App or machine
+user per agent; changing who the Assignee is.</div></div>
       </div>
       <div class="item-side">
         <span class="pill open">open</span>
