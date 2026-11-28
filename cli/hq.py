@@ -5,7 +5,7 @@ Anything that can be checked or formatted by code is done here instead of in ski
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
 routing, labels, WIP limits, the pipeline board, the human gate, the skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
-An instance repo holds the data: `hq.yml` (with its connected `repos`), `routing.yml`, `learnings/` and more.
+An instance repo holds the data: `hq.yml` (with its connected `repos`), `routing.yml`, `rubrics/` and more.
 `hq init` starts one. Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
 from __future__ import annotations
@@ -31,8 +31,6 @@ import yaml
 
 EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
 UI_FILE_RE = re.compile(r"\.(tsx|jsx|vue|svelte|astro|css|scss|html)$|^public/")
-LEARNING_REQUIRED = ["title", "tags", "applies-to", "status", "source", "created", "last-confirmed"]
-LEARNING_STATUSES = {"active", "promoted", "retired"}
 SUSPICIOUS_RE = re.compile("|".join([
     r"ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)",
     r"disregard (all |any |the |your )?(previous |prior )?(instructions|rules|guidelines)",
@@ -469,9 +467,10 @@ def build_review(root: Path, a, gate_label: str = DEFAULT_GATE_LABEL) -> str:
     verdict = "FAIL" if failed_items or reasons else "PASS"
     if verdict == "FAIL" and not a.fix:
         raise HqError("a FAIL needs at least one --fix")
+    lessons = find_brain(None, root) / "wiki" / "lessons" if a.repeat else None
     for r in a.repeat:
-        if not (root / "learnings" / Path(r).name).exists():
-            raise HqError(f"repeat: no such learning {r}")
+        if not (lessons / Path(r).name).exists():
+            raise HqError(f"repeat: no such lesson {r} in {lessons}")
     head = f"REVIEW round:{a.round} rubric:{a.rubric} maker:{a.maker} reviewer:{a.reviewer} verdict:{verdict}"
     head += "".join(f" repeat:{Path(r).name}" for r in a.repeat)
     lines = [head, *[f"- [{s}] {t}" for s, t in items]]
@@ -577,7 +576,7 @@ def check_done_when_and_learnings(clean: str) -> list[str]:
     learn = (learn or "").strip()
     if not learn:
         errors.append('PR body needs a "## Learnings" section: "none" or a link to a learning')
-    elif not re.match(r"^none\b", learn, re.IGNORECASE) and not re.search(r"learnings/|https?://", learn):
+    elif not re.match(r"^none\b", learn, re.IGNORECASE) and not re.search(r"lessons/|https?://", learn):
         errors.append('Learnings must be "none" or link a learning')
     return errors
 
@@ -598,26 +597,6 @@ def check_knowledge(root: Path) -> list[str]:
         except yaml.YAMLError as e:
             errors.append(f"{path.relative_to(root)}: invalid front matter (quote values containing # or :): {str(e).splitlines()[0]}")
             return False, text
-
-    for path in learning_files(root):
-        rel = path.relative_to(root)
-        if not re.match(r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$", path.name):
-            errors.append(f"{rel}: name must be YYYY-MM-DD-short-slug.md")
-        fm, text = load(path)
-        if fm is False:
-            continue
-        if fm is None:
-            errors.append(f"{rel}: missing front matter (use `hq learn new`)")
-            continue
-        errors.extend(f"{rel}: missing '{key}'" for key in LEARNING_REQUIRED if not fm.get(key))
-        if fm.get("status") not in LEARNING_STATUSES:
-            errors.append(f"{rel}: status must be one of {sorted(LEARNING_STATUSES)}")
-        if fm.get("status") == "promoted":
-            target = str(fm.get("promoted-to") or "")
-            if not target or not (root / target).exists():
-                errors.append(f"{rel}: promoted learnings need 'promoted-to' pointing at an existing skill file")
-        if len(text.splitlines()) > 40:
-            errors.append(f"{rel}: over 40 lines; keep learnings short, or promote the content to a skill")
 
     for path in sorted((root / "skills").rglob("SKILL.md")):
         rel = path.relative_to(root)
@@ -894,58 +873,8 @@ def suggest_route(root: Path, title: str, body: str) -> dict:
             "confidence": round(confidence, 3), "top": {k: probs[k] for k in top}}
 
 
-# ---------------------------------------------------------------- learnings
-
-def learning_files(root: Path) -> list[Path]:
-    return sorted((root / "learnings").glob("20*.md"), reverse=True)
-
-
-def read_learning(path: Path) -> dict:
-    try:
-        fm, body = split_front_matter(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError:
-        fm, body = None, ""
-    return {**(fm or {}), "_path": path, "_body": body}
-
-
-def write_learning(path: Path, fm: dict, body: str) -> None:
-    path.write_text("---\n" + yaml.safe_dump(fm, sort_keys=False, allow_unicode=True, width=1000) + "---\n" + body, encoding="utf-8")
-
-
 def slugify(title: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", title.lower())).strip("-")[:60].rstrip("-")
-
-
-def search_learnings(root: Path, keywords: list[str], include_all: bool = False) -> list[dict]:
-    hits = []
-    for path in learning_files(root):
-        text = path.read_text(encoding="utf-8").lower()
-        if all(k.lower() in text for k in keywords):
-            entry = read_learning(path)
-            if include_all or entry.get("status") in ("active", "promoted"):
-                hits.append(entry)
-    return hits
-
-
-def similar_learnings(root: Path, title: str, tags: list[str]) -> list[dict]:
-    words = {w for w in re.findall(r"[a-z0-9]{4,}", title.lower())}
-    out = []
-    for path in learning_files(root):
-        e = read_learning(path)
-        shared_tags = set(tags) & set(e.get("tags") or [])
-        shared_words = words & set(re.findall(r"[a-z0-9]{4,}", str(e.get("title", "")).lower()))
-        if len(shared_tags) >= 2 or len(shared_words) >= 2:
-            out.append(e)
-    return out
-
-
-def as_date(v) -> dt.date | None:
-    if isinstance(v, dt.date):
-        return v
-    try:
-        return dt.date.fromisoformat(str(v))
-    except ValueError:
-        return None
 
 
 # ---------------------------------------------------------------- scorecard
@@ -1002,6 +931,13 @@ def find_brain(explicit: str | None, root: Path | None = None) -> Path:
         raise HqError("hq-brain checkout not found; pass --brain or set brain in hq.yml "
                       "(env_paths: true also lets it use $HQ_BRAIN and ../hq-brain)")
     raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
+
+
+def configured_brain(root: Path) -> str | None:
+    try:
+        return str(find_brain(None, root))
+    except HqError:
+        return None
 
 
 def code_dirs(given: list[str] | None, root: Path | None) -> list[str]:
@@ -1085,9 +1021,9 @@ def check_brain(brain: Path, diff_status: list[str] | None = None) -> tuple[list
 def index_sources(brain: Path, root: Path | None, code_dirs: list[str]) -> list[tuple[str, Path, Path]]:
     """(kind, base, file) for everything the brain indexes."""
     out = [("raw", brain, f) for f in brain_pages(brain, "raw")]
-    out += [("wiki", brain, f) for f in brain_pages(brain, "wiki")]
+    lessons = brain / "wiki" / "lessons"
+    out += [("learning" if f.is_relative_to(lessons) else "wiki", brain, f) for f in brain_pages(brain, "wiki")]
     if root:
-        out += [("learning", root, f) for f in learning_files(root)]
         out += [("hq", root, root / n) for n in ("DECISIONS.md", "WORKFLOW.md", "TEAM.md") if (root / n).exists()]
         out += [("skill", root, f) for f in sorted((root / "skills").rglob("SKILL.md"))]
     for d in code_dirs:
@@ -1487,7 +1423,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
 
     def result(root: Path) -> dict:
         return {"root": str(root), "name": load_instance(root).get("name") or root.name,
-                "repo": repo, "learnings": str(root / "learnings")}
+                "repo": repo, "brain": configured_brain(root)}
 
     # --root and $HQ_ROOT are relative to the cwd, as for every hq command; hq.root to the repo that sets it.
     for name, value, base in (("--root", explicit, Path.cwd()), ("HQ_ROOT", os.environ.get("HQ_ROOT"), Path.cwd()),
@@ -1678,6 +1614,9 @@ def cmd_check(a):
         if a.what == "all" and any((root / "projects").glob("*/project.yml")):
             errors.append("projects/ is no longer used; list the connected repos as owner/name under hq.yml repos "
                           "and delete projects/")
+        if a.what == "all" and (root / "learnings").is_dir():
+            errors.append("learnings/ is no longer used; lessons live in hq-brain wiki/lessons/ (`hq learn`), "
+                          "so move them there and delete learnings/")
         if a.what in ("knowledge", "all"):
             errors += check_knowledge(root)
         if a.what in ("routing", "all"):
@@ -2130,87 +2069,26 @@ def cmd_scores(a):
 
 
 def cmd_learn(a):
-    root = find_root(a.root)
+    """Every `hq learn` subcommand runs `<brain>/scripts/brain.py learn`, which owns `wiki/lessons/`."""
+    brain = find_brain(a.brain, find_root(a.root))
+    script = brain / "scripts" / "brain.py"
+    if not script.is_file():
+        raise HqError(f"{brain} has no scripts/brain.py; point --brain or hq.yml brain at an hq-brain checkout")
+    argv = [a.learn_cmd]
     if a.learn_cmd == "search":
-        hits = search_learnings(root, a.keywords, a.all)
-        if not hits:
-            print("no matching learnings")
-        for e in hits:
-            arrow = f"  → {e['promoted-to']}" if e.get("promoted-to") else ""
-            print(f"[{e.get('status')}] {e.get('title')}\n    learnings/{e['_path'].name}{arrow}")
+        argv += [*a.keywords, *(["--all"] if a.all else [])]
     elif a.learn_cmd == "new":
-        tags = [t.strip() for t in a.tags.split(",") if t.strip()]
-        if not tags:
-            raise HqError("--tags needs at least one tag")
-        dupes = similar_learnings(root, a.title, tags)
-        if dupes and not a.force:
-            listing = "\n".join(f"  learnings/{e['_path'].name}: {e.get('title')}" for e in dupes)
-            raise HqError(f"possible duplicates:\n{listing}\nUpdate one with `hq learn confirm`, or pass --force.")
-        d = today().isoformat()
-        path = root / "learnings" / f"{d}-{slugify(a.title)}.md"
-        if path.exists():
-            raise HqError(f"{path.name} already exists")
-        fm = {"title": a.title, "tags": tags, "applies-to": a.applies_to, "status": "active",
-              "source": a.source, "created": d, "last-confirmed": d, "promoted-to": ""}
-        write_learning(path, fm, f"\n**Symptom:** {a.symptom}\n\n**Cause:** {a.cause}\n\n**Fix:** {a.fix}\n")
-        errs = [e for e in check_knowledge(root) if path.name in e]
-        if errs:
-            path.unlink()
-            raise HqError("\n".join(errs))
-        print(f"learnings/{path.name}")
+        tags = [t.strip() for part in a.tags for t in part.split(",") if t.strip()]
+        argv += ["--title", a.title, "--by", a.by, "--symptom", a.symptom, "--cause", a.cause, "--fix", a.fix,
+                 *[x for s in a.source for x in ("--source", s)], *(["--tags", *tags] if tags else []),
+                 *(["--force"] if a.force else [])]
     elif a.learn_cmd in ("confirm", "promote", "retire"):
-        path = root / "learnings" / Path(a.file).name
-        if not path.exists():
-            raise HqError(f"no such learning: {a.file}")
-        fm, body = split_front_matter(path.read_text(encoding="utf-8"))
-        if a.learn_cmd == "confirm":
-            fm["last-confirmed"] = today().isoformat()
-            if a.source and a.source not in fm["source"]:
-                fm["source"].append(a.source)
-        elif a.learn_cmd == "promote":
-            if not (root / a.to).exists():
-                raise HqError(f"{a.to} does not exist")
-            fm["status"], fm["promoted-to"] = "promoted", a.to
-        else:
-            fm["status"] = "retired"
-        write_learning(path, fm, body)
-        print(f"learnings/{path.name}: {fm['status']}, last-confirmed {fm['last-confirmed']}")
-    elif a.learn_cmd == "report":
-        entries = [read_learning(p) for p in learning_files(root)]
-        cutoff = today() - dt.timedelta(days=a.stale_days)
-        month_ago = today() - dt.timedelta(days=30)
-        by_status = defaultdict(int)
-        tags = defaultdict(int)
-        for e in entries:
-            by_status[e.get("status")] += 1
-            for t in e.get("tags") or []:
-                tags[t] += 1
-        stale = [e for e in entries if e.get("status") == "active" and (as_date(e.get("last-confirmed")) or today()) < cutoff]
-        recent = [e for e in entries if (as_date(e.get("created")) or dt.date.min) >= month_ago]
-        promote = [e for e in entries if e.get("status") == "active" and len(e.get("source") or []) >= 3]
-        dupes = []
-        for i, e in enumerate(entries):
-            for f in entries[i + 1:]:
-                if e.get("status") != "retired" and f.get("status") != "retired" and \
-                        len(set(e.get("tags") or []) & set(f.get("tags") or [])) >= 2:
-                    dupes.append((e, f))
-        print(f"Learnings: {len(entries)} ({', '.join(f'{k}: {v}' for k, v in sorted(by_status.items()))}); added in the last 30 days: {len(recent)}")
-        print("Top tags: " + ", ".join(f"{t} ({n})" for t, n in sorted(tags.items(), key=lambda x: -x[1])[:10]))
-        print(f"\nPromote (3+ sources): {len(promote)}")
-        for e in promote:
-            print(f"  learnings/{e['_path'].name}: {e.get('title')}")
-        print(f"\nStale (active, not confirmed for {a.stale_days} days): {len(stale)}")
-        for e in stale:
-            print(f"  learnings/{e['_path'].name}: last confirmed {e.get('last-confirmed')}")
-        print(f"\nPossible duplicates (2+ shared tags): {len(dupes)}")
-        for e, f in dupes:
-            print(f"  {e['_path'].name} ~ {f['_path'].name}")
-    else:
-        errors = check_knowledge(root)
-        if errors:
-            print("\n".join(errors))
-            raise SystemExit(1)
-        print("knowledge check passed")
+        argv += [a.file, *[x for s in a.source for x in ("--source", s)], *(["--to", a.to] if a.learn_cmd == "promote" else [])]
+    elif a.learn_cmd == "report" and a.stale_days is not None:
+        argv += ["--stale-days", str(a.stale_days)]
+    code = subprocess.run([sys.executable, str(script), "--root", str(brain), "learn", *argv]).returncode
+    if code:
+        raise SystemExit(code)
 
 
 # ---------------------------------------------------------------- CLI
@@ -2316,7 +2194,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("instance", help="print the root of the hq instance that owns a git repo")
     sp.add_argument("--repo", help="path inside the repo (default: the current directory)")
-    sp.add_argument("--json", action="store_true", help="print root, name, repo and learnings as JSON")
+    sp.add_argument("--json", action="store_true", help="print root, name, repo and brain as JSON")
     sp.set_defaults(fn=cmd_instance)
 
     sp = sub.add_parser("context", help="resolve a connected repo's issue: checkout, issue URL, jflow --repo and steering docs")
@@ -2412,30 +2290,30 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
 
-    sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check learnings")
+    sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check lessons in hq-brain wiki/lessons/")
+    sp.add_argument("--brain", help="path to the hq-brain checkout (default: hq.yml brain, then $HQ_BRAIN or ../hq-brain when hq.yml has env_paths: true)")
     lsub = sp.add_subparsers(dest="learn_cmd", required=True)
     lp = lsub.add_parser("search")
     lp.add_argument("keywords", nargs="+")
     lp.add_argument("--all", action="store_true", help="include retired")
     lp = lsub.add_parser("new")
     lp.add_argument("--title", required=True, help="the problem, not the fix")
-    lp.add_argument("--tags", required=True, help="comma-separated")
-    lp.add_argument("--applies-to", default="all")
-    lp.add_argument("--source", action="append", required=True, help="URL of our issue or PR (repeat)")
+    lp.add_argument("--tags", nargs="*", default=[], help="comma- or space-separated")
+    lp.add_argument("--applies-to", help="accepted for old callers and ignored")
+    lp.add_argument("--by", default="agent:hq", help="who records it (default agent:hq)")
+    lp.add_argument("--source", action="append", required=True, help="issue or PR URL, or a project:path reference (repeat)")
     lp.add_argument("--symptom", required=True)
     lp.add_argument("--cause", required=True)
     lp.add_argument("--fix", required=True)
-    lp.add_argument("--force", action="store_true", help="create even if similar learnings exist")
-    lp = lsub.add_parser("confirm")
-    lp.add_argument("file")
-    lp.add_argument("--source")
-    lp = lsub.add_parser("promote")
-    lp.add_argument("file")
-    lp.add_argument("--to", required=True, help="skill file path")
-    lp = lsub.add_parser("retire")
-    lp.add_argument("file")
+    lp.add_argument("--force", action="store_true", help="create even if similar lessons exist")
+    for name in ("confirm", "promote", "retire"):
+        lp = lsub.add_parser(name)
+        lp.add_argument("file", help="path, file name or slug of the lesson")
+        lp.add_argument("--source", action="append", default=[])
+        if name == "promote":
+            lp.add_argument("--to", required=True, help="skill file path")
     lp = lsub.add_parser("report", help="gardening report: stale, duplicates, promotion candidates")
-    lp.add_argument("--stale-days", type=int, default=180)
+    lp.add_argument("--stale-days", type=int, help="default: brain.py's own")
     lsub.add_parser("check")
     sp.set_defaults(fn=cmd_learn)
     sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
@@ -2477,7 +2355,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--diff-status", help="file with `git diff --name-status base...HEAD` output")
     bp = bsub.add_parser("index", help="rebuild the local search index (.hq/brain.db in the brain checkout)")
     bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS when hq.yml has env_paths: true)")
-    bp = bsub.add_parser("search", help="full-text search over raw, wiki, learnings, decisions, skills and code")
+    bp = bsub.add_parser("search", help="full-text search over raw, wiki, lessons, decisions, skills and code")
     bp.add_argument("query", nargs="+")
     bp.add_argument("--kind", action="append", choices=["raw", "wiki", "learning", "hq", "skill", "code"])
     bp.add_argument("--limit", "-n", type=int, default=10)
