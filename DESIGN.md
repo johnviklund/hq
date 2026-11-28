@@ -229,8 +229,10 @@ machine that can be rebuilt at any time.
 - **`hq sweep`** logs escaped defects. Seven days after a run's `done`, it reads the commits that
   reached the default branch in those days. A commit counts when it touches a file the run changed
   and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
-  or the run's `#N` or slug anywhere in its message. Merge commits, the run's own commits, `jflow ...`
-  commits and `check-N` fixes do not count. Each counted commit is written once, by SHA, in the run's
+  or the run's `#N` or slug anywhere in its message. A commit is dated by when it reached the default
+  branch, so a fix merged in from an older branch counts. The run's own commits, its merge commit,
+  its `jflow <step> <slug>` commits and `check-N` fixes do not count. Each counted commit is written
+  once, by SHA, in the run's
   own home: an `"step": "escaped"` line in a file-mode run's `run.jsonl`, or a `jflow:record`
   comment on a GitHub-mode run's pull request, else its issue. A clean run gets no comment. Each
   swept run gets a line in `scores/sweeps.jsonl`, tracked in hq, so a rerun skips it. `--dry-run`
