@@ -65,6 +65,7 @@ def project(tmp_path):
     shas["spaced"] = commit(repo, "Fix the clean other module", 8.5, "src/clean other.py")
     shas["revert"] = commit(repo, "Revert the cache tweak in app", 8, "src/app.py")
     shas["beta"] = commit(repo, "jflow fix beta", 7, "src/app.py")
+    shas["beta_build"] = commit(repo, "jflow build beta: docs, -I import fix", 6.5, "src/app.py")
     shas["slug"] = commit(repo, f"Tidy app for alpha, token {TOKEN}", 6, "src/app.py")
     main = git(repo, "branch", "--show-current")
     git(repo, "checkout", "-qb", "hotfix")
@@ -212,8 +213,8 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     assert hq.main(["--root", str(repo), "scores", "index"]) == 0
     assert "1 judge scores" in capsys.readouterr().out
     con = sqlite3.connect(repo / ".hq" / "scores.db")
-    assert sorted(con.execute("SELECT slug, escaped, sweep FROM runs")) == [
-        ("alpha", 3, "swept"), ("clean", 0, "swept"), ("fresh", 0, "open")]
+    assert sorted(con.execute("SELECT slug, escaped, sweep, healthy FROM runs")) == [
+        ("alpha", 3, "swept", 1), ("clean", 0, "swept", 1), ("fresh", 0, "open", 1)]
     assert hq.main(["--root", str(repo), "scores"]) == 0
     assert hq.main(["--root", str(repo), "scores", "scorecard"]) == 0
     out = capsys.readouterr()
