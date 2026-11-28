@@ -437,24 +437,94 @@ def test_brain_search_covers_raw_and_lessons(root, brain):
     assert hq.search_index(db, "zzz OR churn's (") == []  # punctuation never breaks the query
 
 
-def test_model_policy(root):
+def test_routing_has_no_model_policy_and_allows_any_model(root):
+    assert "model_policy" not in (REPO / "routing.yml").read_text()
     path = root / "routing.yml"
-    text = path.read_text()
-    text = text.replace("build: Sol (gpt-6.1-sol)", "build: Sol (gpt-5.6-sol)", 1)  # codex
-    text = text.replace("plan_review: Astra (gpt-6-astra)", "plan_review: Sol (gpt-6.1-sol)", 1)  # codex
-    path.write_text(text)
+    text = path.read_text().replace("build: Sol (gpt-6.1-sol)", "build: gpt-5", 1)
+    path.write_text(text.replace("plan_review: Astra (gpt-6-astra)", "plan_review: Sol (gpt-6.1-sol)", 1))
+    assert hq.check_routing(root) == ([], [])
+
+
+def test_routing_rejects_model_policy(root):
+    path = root / "routing.yml"
+    path.write_text(path.read_text() + "model_policy:\n  deny: [gpt-5]\n")
     errors, _ = hq.check_routing(root)
-    assert errors == [
-        "routing.yml codex: model 'Sol (gpt-5.6-sol)' is denied by model_policy ('gpt-5')",
-        "routing.yml codex: 'Sol (gpt-6.1-sol)' is build-only and can't plan or review",
-    ]
+    assert any("model_policy" in e for e in errors)
 
 
-def test_review_must_cross_families(root):
+def test_same_family_pair_warns(root):
     path = root / "routing.yml"
     path.write_text(path.read_text().replace("maker: codex, reviewer: claude", "maker: codex, reviewer: openclaw", 1))
+    errors, warnings = hq.check_routing(root)
+    assert errors == [] and any("backend" in w and "openai" in w for w in warnings)
+
+
+def test_self_review_stays_an_error(root):
+    path = root / "routing.yml"
+    path.write_text(path.read_text().replace("maker: codex, reviewer: claude", "maker: codex, reviewer: codex", 1))
     errors, _ = hq.check_routing(root)
-    assert any("both openai; review must cross model families" in e for e in errors)
+    assert errors == ["routing.yml backend: maker and reviewer are both 'codex'"]
+
+
+def write_config(root, config):
+    (root / ".jflow").mkdir(exist_ok=True)
+    (root / ".jflow" / "config.json").write_text(json.dumps(config))
+
+
+def test_same_vendor_seats_warn(root):
+    write_config(root, {"schema_version": 1, "seats": {"build": {"vendor": "openai"}, "check": {"vendor": "openai"}}})
+    errors, warnings = hq.check_routing(root)
+    assert errors == [] and any(".jflow/config.json" in w and "openai" in w for w in warnings)
+
+
+@pytest.mark.parametrize(("where", "rules", "bad"), [
+    ("routing", {"checker_read_only": False}, "checker_read_only"),
+    ("config", {"public_paid_needs_human": False}, "public_paid_needs_human"),
+    ("config", {"unknown_rule": True}, "unknown_rule"),
+    ("config", ["no_secrets"], "must be a map"),
+    ("routing", dict.fromkeys(hq.LOCKED_RULES, True), None),
+    ("config", dict.fromkeys(hq.LOCKED_RULES, True), None),
+])
+def test_locked_rules(root, where, rules, bad):
+    if where == "routing":
+        path = root / "routing.yml"
+        path.write_text(path.read_text() + "rules: " + json.dumps(rules) + "\n")
+    else:
+        write_config(root, {"schema_version": 1, "rules": rules})
+    errors, _ = hq.check_routing(root)
+    assert errors == [] if bad is None else len(errors) == 1 and bad in errors[0]
+
+
+FAKE_TOKEN = "ghp_" + "a1B2" * 9
+
+
+@pytest.mark.parametrize(("rel", "routing"), [
+    ("hq.yml", False), ("routing.yml", True), (".jflow/config.json", True), (".jflow/some-run/run.jsonl", False),
+])
+def test_secrets_are_rejected_without_echo(root, capsys, rel, routing):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(f'\n# {FAKE_TOKEN}\n' if rel.endswith(".yml") else
+                json.dumps({"schema_version": 1, "note": FAKE_TOKEN}) + "\n")
+    for what in ("all", "routing") if routing else ("all",):
+        assert run(root, "check", what) == 1
+        out, err = capsys.readouterr()
+        assert rel in out and FAKE_TOKEN not in out + err
+
+
+@pytest.mark.parametrize(("rel", "old", "new", "what"), [  # check-1 defect 1
+    ("routing.yml", "maker: codex, reviewer: claude", f"maker: codex, reviewer: {FAKE_TOKEN}", "routing"),
+    ("routing.yml", "task_types:", f"probe: *{FAKE_TOKEN}\ntask_types:", "routing"),
+    ("hq.yml", "schema_version: 1", f"schema_version: 1\nrepos: [{FAKE_TOKEN}]", "all"),
+])
+def test_other_diagnostics_never_echo_a_secret(root, capsys, rel, old, new, what):
+    path = root / rel
+    path.write_text(path.read_text().replace(old, new, 1))
+    write_config(root, {"schema_version": 1, "seats": {"check": {"model": FAKE_TOKEN}}})
+    assert run(root, "check", what) == 1
+    out, err = capsys.readouterr()
+    assert FAKE_TOKEN not in out + err
 
 
 # ---- the human gate (engine default label)
