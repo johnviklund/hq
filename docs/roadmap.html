@@ -163,13 +163,13 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>aeca7f2</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>8cc5fc16fe40</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>2c5ec4126e72</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
 <div class="shell">
   <nav class="rail" aria-label="Contents">
-    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#roadmap">Roadmap</a><a href="#group-next-up">Next up</a><a href="#group-other-open-issues">Other open issues</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
+    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#roadmap">Roadmap</a><a href="#group-other-open-issues">Other open issues</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
   </nav>
   <main>
     <section class="group" id="product" aria-labelledby="product-h"><p class="eyebrow" id="product-h">Product</p><figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -305,30 +305,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <button type="button" class="chip" data-filter="status" data-value="open">Open</button>
       </div>
     </div>
-    <section class="phase" aria-labelledby="group-next-up">
-      <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-102" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/102" target="_blank" rel="noopener">#102</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a scheduled sweep for escaped defects</strong></div>
-        
-        <div class="item-problem">escaped defects are logged only when someone remembers to.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> logs escaped defects automatically seven days after <code>done</code> instead of relying on
-manual logging.</div><div><span class="meta-k">Solved when</span> a schedule sweeps each run seven days after <code>done</code> for fix commits that touch
-its files, and fills the escaped-defect log.</div><div><span class="meta-k">Why now</span> startable: jflow now ships <code>scripts/jflow_escaped.py</code>, the escaped-defects work in
-<code>j-skills</code> this waited for. Until it runs, the Phase 4 gate on jev-triage (#79) and chat-cards
-(#80) cannot be judged.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">defect-sweep</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #102" aria-label="Copy the message that starts #102">Copy message</button>
-      </div>
-    </li></ol>
-      <p class="empty" hidden>No items in this group match the filter.</p>
-    </section><section class="phase" aria-labelledby="group-other-open-issues">
+    <section class="phase" aria-labelledby="group-other-open-issues">
       <h3 id="group-other-open-issues">Other open issues</h3>
       <ol class="items"><li class="item" id="item-75" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/75" target="_blank" rel="noopener">#75</a></div>
@@ -396,8 +373,8 @@ threshold, and below it the task takes the heavier lane or goes to the human.</d
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">jev-triage</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">lanes (#84)</code><a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq runs with no
-escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">lanes (#84)</code><code class="dep">defect-sweep (#102): the Phase 4 gate needs five hq runs with no
+escaped defect</code><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #79" aria-label="Copy the message that starts #79">Copy message</button>
       </div>
     </li><li class="item" id="item-80" data-repo="hq" data-status="open">
@@ -413,8 +390,8 @@ the next manual check.</div><div><span class="meta-k">Solved when</span> a chat 
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">chat-cards</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-102">defect-sweep (#102): the Phase 4 gate needs five hq
-runs with no escaped defect</a><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">defect-sweep (#102): the Phase 4 gate needs five hq
+runs with no escaped defect</code><code class="dep">and nothing records escaped defects until #102 ships.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #80" aria-label="Copy the message that starts #80">Copy message</button>
       </div>
     </li><li class="item" id="item-86" data-repo="hq" data-status="open">
@@ -450,9 +427,9 @@ and what lease duration fits a <code>conductor</code> step?</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">hq-wake</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">conductor-from-instance (#117</code><code class="dep">done)</code><code class="dep">sandboxed-runs (conductor#4)</code><a class="dep" href="#item-102">defect-sweep (#102):
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">conductor-from-instance (#117</code><code class="dep">done)</code><code class="dep">sandboxed-runs (conductor#4)</code><code class="dep">defect-sweep (#102):
 the Phase 4 gate and the 2026-11-17 decision require sandboxing and five clean runs before hq
-starts unattended runs.</a></div>
+starts unattended runs.</code></div>
         <button class="copy" type="button" data-msg="jflow spec #88" aria-label="Copy the message that starts #88">Copy message</button>
       </div>
     </li><li class="item" id="item-92" data-repo="hq" data-status="open">
@@ -927,6 +904,20 @@ machine that can be rebuilt at any time.</p>
   call: the same Seats, Repos and Runs tables as <code>hq scores</code>, then judge scores, one row for each
   scorer, scorer version and judge model. <code>--check</code> exits 1 when the page is missing or out of
   date and writes nothing. <code>hq check all</code> does not run it, because the index is local to a machine.</li>
+<li><strong><code>hq sweep</code></strong> logs escaped defects. Seven days after a run's <code>done</code>, it reads the commits that
+  reached the default branch in those days. A commit counts when it touches a file the run changed
+  and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
+  or the run's <code>#N</code> or slug anywhere in its message. A commit is dated by when it reached the default
+  branch, so a fix merged in from an older branch counts. The run's own commits, its merge commit,
+  its <code>jflow &lt;step&gt; &lt;slug&gt;</code> commits and <code>check-N</code> fixes do not count. Each counted commit is written
+  once, by SHA, in the run's
+  own home: an <code>"step": "escaped"</code> line in a file-mode run's <code>run.jsonl</code>, or a <code>jflow:record</code>
+  comment on a GitHub-mode run's pull request, else its issue. A clean run gets no comment. Each
+  swept run gets a line in <code>scores/sweeps.jsonl</code>, tracked in hq, so a rerun skips it. <code>--dry-run</code>
+  writes and posts nothing. <code>.github/workflows/defect-sweep.yml</code> runs it daily over <code>hq.yml</code> <code>repos</code>
+  with the <code>HQ_SWEEP_TOKEN</code> secret, skips when the secret is missing, and commits the state file and
+  any <code>run.jsonl</code> it appended to. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
+  Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.</li>
 </ul>
 <p>SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.</p>
