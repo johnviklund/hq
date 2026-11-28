@@ -2074,18 +2074,21 @@ def cmd_learn(a):
     script = brain / "scripts" / "brain.py"
     if not script.is_file():
         raise HqError(f"{brain} has no scripts/brain.py; point --brain or hq.yml brain at an hq-brain checkout")
+    # Values go as --opt=value and operands after --, so a value that looks like an option stays a value.
+    def opts(**values):
+        return [f"--{k.replace('_', '-')}={v}" for k, vs in values.items() for v in ([vs] if isinstance(vs, str) else vs)]
+
     argv = [a.learn_cmd]
     if a.learn_cmd == "search":
-        argv += [*a.keywords, *(["--all"] if a.all else [])]
+        argv += [*(["--all"] if a.all else []), "--", *a.keywords]
     elif a.learn_cmd == "new":
         tags = [t.strip() for part in a.tags for t in part.split(",") if t.strip()]
-        argv += ["--title", a.title, "--by", a.by, "--symptom", a.symptom, "--cause", a.cause, "--fix", a.fix,
-                 *[x for s in a.source for x in ("--source", s)], *(["--tags", *tags] if tags else []),
-                 *(["--force"] if a.force else [])]
+        argv += [*opts(title=a.title, by=a.by, symptom=a.symptom, cause=a.cause, fix=a.fix, source=a.source),
+                 *(["--tags", *tags] if tags else []), *(["--force"] if a.force else [])]
     elif a.learn_cmd in ("confirm", "promote", "retire"):
-        argv += [a.file, *[x for s in a.source for x in ("--source", s)], *(["--to", a.to] if a.learn_cmd == "promote" else [])]
+        argv += [*opts(source=a.source), *(opts(to=a.to) if a.learn_cmd == "promote" else []), "--", a.file]
     elif a.learn_cmd == "report" and a.stale_days is not None:
-        argv += ["--stale-days", str(a.stale_days)]
+        argv += [f"--stale-days={a.stale_days}"]
     code = subprocess.run([sys.executable, str(script), "--root", str(brain), "learn", *argv]).returncode
     if code:
         raise SystemExit(code)
@@ -2128,7 +2131,7 @@ def cmd_brain(a):
     except HqError:
         root = None
     brain = find_brain(a.brain, root)
-    db = brain / ".hq" / "brain.db"
+    db = brain / ".hq" / "hq-index.db"  # .hq/brain.db belongs to brain.py, whose schema differs
     if a.brain_cmd == "add":
         text = read_text_arg(a.file)
         path = brain_add(brain, a.title, a.type, a.url, a.by, a.tags or [], text)
@@ -2353,7 +2356,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--file", default="-", help="text file with the content, or - for stdin")
     bp = bsub.add_parser("check", help="validate raw front matter, wiki index, secrets, raw immutability")
     bp.add_argument("--diff-status", help="file with `git diff --name-status base...HEAD` output")
-    bp = bsub.add_parser("index", help="rebuild the local search index (.hq/brain.db in the brain checkout)")
+    bp = bsub.add_parser("index", help="rebuild the local search index (.hq/hq-index.db in the brain checkout)")
     bp.add_argument("--code", action="append", help="also index this git checkout (repeatable; default $HQ_CODE_DIRS when hq.yml has env_paths: true)")
     bp = bsub.add_parser("search", help="full-text search over raw, wiki, lessons, decisions, skills and code")
     bp.add_argument("query", nargs="+")
