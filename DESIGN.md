@@ -222,14 +222,20 @@ machine that can be rebuilt at any time.
 - **Judge scores** cost money and vary between runs, so they are stored as JSON lines in hq under
   `scores/`, with the scorer's version and the judge model.
 - **`hq scores index`** builds `.hq/scores.db`. A later web UI reads that file.
+- **`hq scores scorecard`** writes `docs/scorecard.md` from `.hq/scores.db` alone, with no GitHub
+  call: the same Seats, Repos and Runs tables as `hq scores`, then judge scores, one row for each
+  scorer, scorer version and judge model. `--check` exits 1 when the page is missing or out of
+  date and writes nothing. `hq check all` does not run it, because the index is local to a machine.
 
 SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.
 
 ### Scorers
 
-Each scorer is one small file in hq's `scorers/`: what it measures, what it reads, how it scores, by
-code or by a judge model, which judge, and how often it samples.
+hq has no `scorers/` folder yet. The code scorers below live in `hq scores`, and a judge scorer's
+lines in `scores/` name the scorer, its version and the judge model. A scorer gets its own file,
+saying what it measures, what it reads, how it scores, which judge and how often it samples, when
+the first judge scorer is built.
 
 Start with scorers code computes exactly:
 
