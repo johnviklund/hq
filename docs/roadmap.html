@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>9092717e4c47</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0dc97b0</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>a8e4ed10ea71</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-85"><code class="slug">#85 project-seats</code></a> <span>a project's roster sets its seats, and hq writes jflow's config from it</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -326,27 +326,6 @@ lane for a task.</div><div><span class="meta-k">Budget</span> not set</div></div
         <code class="slug">lanes</code>
         <div class="deps"><span class="meta-k">After</span> <code class="dep">project-files (done)</code><code class="dep">instance-repos (#119</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #84" aria-label="Copy the message that starts #84">Copy message</button>
-      </div>
-    </li><li class="item" id="item-85" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/85" target="_blank" rel="noopener">#85</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a project's roster sets its seats, and hq writes jflow's config from it</strong></div>
-        
-        <div class="item-problem">seats would come from four places: jflow's <code>config.json</code>, the seat overrides in
-<code>project.yml</code>, a per-project install step and a roster. Roles and harnesses also sit in
-<code>routing.yml</code> and <code>TEAM.md</code>.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> collapses four seat config sources into one project roster and rejects secret values
-in <code>hq check</code>.</div><div><span class="meta-k">Solved when</span> roles live in hq <code>agents/</code> and harnesses in <code>harnesses/</code>; each project's roster
-fills roles with seats, gives a reason for each change from the defaults, and lists its tools and
-secret names; <code>hq skills install</code> writes jflow's <code>config.json</code> per project from it; <code>hq check</code>
-rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">project-seats</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><code class="dep">seat-rules (#83)</code><code class="dep">j-skills-v4-pin (#94)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #85" aria-label="Copy the message that starts #85">Copy message</button>
       </div>
     </li><li class="item" id="item-97" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
@@ -633,7 +612,7 @@ user per agent; changing who the Assignee is.</div></div>
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">specialist-roles</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-85">project-seats (#85)</a><a class="dep" href="#item-84">lanes (#84)</a><code class="dep">replay-benchmark (#101</code><code class="dep">done)</code></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">project-seats (#85)</code><a class="dep" href="#item-84">lanes (#84)</a><code class="dep">replay-benchmark (#101</code><code class="dep">done)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #113" aria-label="Copy the message that starts #113">Copy message</button>
       </div>
     </li><li class="item" id="item-127" data-repo="hq" data-status="open">
@@ -1195,19 +1174,19 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 <td>Roles</td>
 <td>builder, checker, designer, researcher, conductor: what the job is and which skill does it</td>
 <td>defined once in hq <code>agents/</code></td>
-<td><code>TEAM.md</code> roles</td>
+<td><code>agents/</code> (#85)</td>
 </tr>
 <tr>
 <td>Harnesses</td>
 <td>Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes</td>
 <td>hq <code>harnesses/</code>, one file each</td>
-<td><code>TEAM.md</code> members, <code>routing.yml</code></td>
+<td><code>harnesses/</code> (#85)</td>
 </tr>
 <tr>
 <td>Seats</td>
 <td>A role filled by a harness, a model and an effort</td>
 <td>the instance defaults, and a repo's override with a reason for each change</td>
-<td><code>routing.yml</code>, <code>SKILL.md</code></td>
+<td><code>roster.yml</code> and <code>hq seats sync</code> (#85); <code>routing.yml</code> stays until #135</td>
 </tr>
 <tr>
 <td>Tools and keys</td>
