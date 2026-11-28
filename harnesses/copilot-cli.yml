@@ -1,0 +1,10 @@
+name: Copilot CLI
+wake: [session]  # `copilot -p` in a worktree; one CLI routes several vendors
+command: copilot -p
+runs_on: any machine with Copilot CLI logged in
+pays_from: GitHub Copilot subscription
+models:
+  anthropic: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5]
+  openai: [gpt-6.1-sol, gpt-6-astra]
+  google: [gemini-4-neon]
+secrets: []

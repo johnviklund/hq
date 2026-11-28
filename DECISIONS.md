@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-28 — One roster sets every connected repo's jflow seats
+- **By:** John, in the spec of #85
+- **What:** roles live in `agents/<role>.yml` and harnesses in `harnesses/<name>.yml`. `roster.yml` holds the instance's default jflow seats, its tools, its secret names and per-repo seat overrides, each with a `reason`. Every seat names a role and a harness, and the harness must offer the seat's vendor and model. `hq seats sync` writes each connected repo's `.jflow/config.json` from the roster without `harness`, `role` or `reason`; `--check` reports drift and writes nothing. `hq check seats` and `hq check all` validate the roster, reject secret values in these files and fail when the instance's own `.jflow/config.json` drifts from it. `hq check benchmarks` gates the roster's check seats, so a seat is gated before any repo gets it. `routing.yml` and `TEAM.md` stay until #135.
+- **Why:** seats sat in hq's hand-kept `.jflow/config.json`, `routing.yml` and `TEAM.md`, and four of five connected repos had no jflow config. One generated file per repo cannot drift from the roster unnoticed.
+- **See:** [2026-11-28 — jflow seats: Gemini specs, Opus builds, Sol checks, in every repo](#2026-11-28--jflow-seats-gemini-specs-opus-builds-sol-checks-in-every-repo).
+
 ## 2026-11-28 — `hq.yml` names each setting instead of an instance kind
 - **By:** John
 - **What:** `hq.yml` drops `kind: work|personal` and replaces it with four explicit settings: `jev`, `hosted_agents`, `env_paths` (all booleans, defaulting to `false`) and an optional `brain` path relative to the instance root. `hq init <dir>` copies one template, rejects `--kind` and writes all three switches as `false`. `hq check all` rejects an `hq.yml` that still contains `kind` with a message naming the replacement settings.

@@ -1,0 +1,8 @@
+name: Codex
+wake: [session, mention]  # session: `codex exec` in a worktree; mention: @codex on an issue or PR
+command: codex exec
+runs_on: any machine with Codex logged in
+pays_from: ChatGPT Pro subscription
+models:
+  openai: [gpt-6.1-sol, gpt-6.2-sol, gpt-6-astra]
+secrets: []
