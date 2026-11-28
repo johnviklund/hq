@@ -1,5 +1,6 @@
 import json
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -242,20 +243,20 @@ def stub_brain(tmp_path):
 
 
 @pytest.mark.parametrize("argv, want", [
-    (["search", "ci", "tests", "--all"], ["search", "ci", "tests", "--all"]),
+    (["search", "ci", "tests", "--all"], ["search", "--all", "--", "ci", "tests"]),
+    (["search", "--", "--verbose"], ["search", "--", "--verbose"]),  # check-1 defect 2
     (["new", "--title", "T", "--tags", "a,b", "c", "--applies-to", "all", "--source", "https://x/1",
-      "--source", "hq:DECISIONS.md", "--symptom", "s", "--cause", "c", "--fix", "f"],
-     ["new", "--title", "T", "--by", "agent:hq", "--symptom", "s", "--cause", "c", "--fix", "f",
-      "--source", "https://x/1", "--source", "hq:DECISIONS.md", "--tags", "a", "b", "c"]),
+      "--source", "hq:DECISIONS.md", "--symptom=--verbose", "--cause", "c", "--fix", "f"],
+     ["new", "--title=T", "--by=agent:hq", "--symptom=--verbose", "--cause=c", "--fix=f",
+      "--source=https://x/1", "--source=hq:DECISIONS.md", "--tags", "a", "b", "c"]),
     (["new", "--title", "T", "--by", "agent:codex", "--source", "u", "--symptom", "s", "--cause", "c",
       "--fix", "f", "--force"],
-     ["new", "--title", "T", "--by", "agent:codex", "--symptom", "s", "--cause", "c", "--fix", "f",
-      "--source", "u", "--force"]),
-    (["confirm", "x.md", "--source", "u"], ["confirm", "x.md", "--source", "u"]),
-    (["promote", "x.md", "--to", "skills/a/SKILL.md"], ["promote", "x.md", "--to", "skills/a/SKILL.md"]),
-    (["retire", "x"], ["retire", "x"]),
+     ["new", "--title=T", "--by=agent:codex", "--symptom=s", "--cause=c", "--fix=f", "--source=u", "--force"]),
+    (["confirm", "x.md", "--source", "u"], ["confirm", "--source=u", "--", "x.md"]),
+    (["promote", "x.md", "--to", "skills/a/SKILL.md"], ["promote", "--to=skills/a/SKILL.md", "--", "x.md"]),
+    (["retire", "x"], ["retire", "--", "x"]),
     (["report"], ["report"]),
-    (["report", "--stale-days", "30"], ["report", "--stale-days", "30"]),
+    (["report", "--stale-days", "30"], ["report", "--stale-days=30"]),
     (["check"], ["check"]),
 ])
 def test_learn_delegates_to_brain(root, stub_brain, capfd, argv, want):
@@ -413,6 +414,15 @@ def test_brain_check(brain):
     assert any("raw/2026/01/old.md: raw sources are immutable" in e for e in errors)
     assert not any("new.md" in e for e in errors)
     assert any(w.startswith("raw/") for w in warnings)
+
+
+def test_brain_search_ignores_brain_py_index(root, brain, capsys):  # check-1 defect 1
+    (brain / "wiki" / "lessons").mkdir()
+    (brain / "wiki" / "lessons" / "2026-10-13-ci.md").write_text("---\ntitle: CI\n---\nSet REQUIRE_TESTS.\n")
+    (brain / ".hq").mkdir()
+    sqlite3.connect(brain / ".hq" / "brain.db").execute("CREATE TABLE meta (fingerprint TEXT)").connection.commit()
+    assert run(root, "brain", "--brain", str(brain), "search", "--kind", "learning", "REQUIRE_TESTS") == 0
+    assert "wiki/lessons/2026-10-13-ci.md  [learning]" in capsys.readouterr().out
 
 
 def test_brain_search_covers_raw_and_lessons(root, brain):
