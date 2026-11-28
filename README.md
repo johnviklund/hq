@@ -33,7 +33,7 @@ hq --root my-hq check all
 
 ## Day-to-day workflow
 
-GitHub **Assignee** always names the human who owns the item. Models and harnesses are configured as seats in `project.yml` and `.jflow/config.json`, not as assignees.
+GitHub **Assignee** always names the human who owns the item. Models and harnesses are configured as seats in the instance's `roster.yml`, not as assignees. Roles live in `agents/`, harnesses in `harnesses/`, and `hq seats sync` writes each connected repo's `.jflow/config.json` from the roster; `hq check seats` validates it.
 
 ### 1. Queue work: `Backlog` to `Ready`
 

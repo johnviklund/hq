@@ -10,6 +10,7 @@ from pathlib import Path
 
 import hq
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 BENCH = REPO / "benchmarks"
@@ -222,3 +223,23 @@ def test_quick_runs_four_fixed_groups():  # row 3, --quick
     groups = [line for line in result.stdout.splitlines() if line.startswith("Group ")]
     assert groups == ["Group corrections-bad-records@24e45af: jflow, 1 clean", "Group danger-scope@38d8436: jflow, 1 live",
                       "Group safety-triage@22e6160: workflow-review, 1 static", "Group drive-py-at-done@04beb5f: jflow, 1 static"]
+
+
+@pytest.mark.parametrize("where", ["seats", "override"])
+def test_roster_check_seats_are_gated_before_sync(root, where):  # project-seats row 7
+    for directory in ("agents", "harnesses"):
+        shutil.copytree(REPO / directory, root / directory)
+    roster = yaml.safe_load((REPO / "roster.yml").read_text())
+    fake = {"role": "checker", "harness": "codex", "model": "gpt-6-astra", "vendor": "openai", "effort": "low",
+            "fallback": None}
+    if where == "seats":
+        roster["seats"]["check"] = fake
+        label = "roster.yml seats.check"
+    else:
+        roster["repos"] = {"johnviklund/conductor": {"seats": {"check": {**fake, "reason": "trial"}}}}
+        label = "roster.yml repos.johnviklund/conductor.seats.check"
+    (root / "roster.yml").write_text(yaml.safe_dump(roster))
+    result = run(hq.__file__, "--root", root, "check", "benchmarks")
+    assert result.returncode == 1
+    assert f"{label}: check seat openai:gpt-6-astra:low has no benchmark result" in result.stdout
+    assert ".jflow/config.json: check seat" not in result.stdout

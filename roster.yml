@@ -1,0 +1,29 @@
+# The instance roster: the jflow seats every connected repo gets, its tools and the names of its secrets.
+# `hq seats sync` writes each connected repo's .jflow/config.json from this file, without harness, role or
+# reason; `hq check seats` validates it against agents/ and harnesses/. Secret values never go here.
+# A check seat changes only after a replay benchmark passes (`hq check benchmarks`, benchmarks/README.md).
+schema_version: 1
+seats:
+  spec:
+    {role: builder, harness: antigravity, model: gemini-4-neon, vendor: google, effort: high, fallback: null}
+  build:
+    role: builder
+    harness: claude-code
+    model: claude-opus-5-5
+    vendor: anthropic
+    effort: medium
+    fallback: {harness: antigravity, model: gemini-4-neon, vendor: google, effort: medium, fallback: null}
+  check:
+    role: checker
+    harness: codex
+    model: gpt-6.1-sol
+    vendor: openai
+    effort: high
+    fallback: {harness: codex, model: gpt-6-astra, vendor: openai, effort: high, fallback: null}
+tools: [gh, git, uv]
+secrets: [PROJECT_TOKEN, HQ_READ_TOKEN, TYPESAFE_API_KEY]  # names only; values live in GitHub secrets or the keychain
+# repos:  # a connected repo's seat that differs from the default, each with its reason
+#   owner/name:
+#     seats:
+#       build: {role: builder, harness: codex, model: gpt-6.1-sol, vendor: openai, effort: high, fallback: null,
+#               reason: why this repo needs another seat}
