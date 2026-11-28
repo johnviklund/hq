@@ -32,8 +32,9 @@ jobs:
       - name: Link check
         uses: lycheeverse/lychee-action@v2
         with:
+          # GitHub answers bursts with HTTP 503, which Lychee does not retry, so cap concurrency and space requests per host; retries cover 429s and network errors.
           # Private team and product repos, the private pipeline project and private claude.ai and Cursor pages refuse an anonymous checker.
-          args: --no-progress --exclude-path benchmarks/results --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
+          args: --no-progress --max-concurrency 2 --host-request-interval 500ms --max-retries 3 --retry-wait-time 2 --exclude-path benchmarks/results --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
           fail: true
   tests:
     # actions/setup-python does not publish Python 3.9 for Ubuntu 26.04.
