@@ -337,3 +337,28 @@ def test_instance_root_feeds_learn_without_committing(tmp_path):  # row 6
     assert subprocess.run(["git", "-C", str(inst), "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
     status = subprocess.run(["git", "-C", str(inst), "status", "--porcelain"], capture_output=True, text=True).stdout
     assert f"learnings/{name}" in status
+
+
+@pytest.mark.parametrize("how", ["flag", "env"])
+def test_instance_relative_root_is_from_the_cwd(tmp_path, how):  # check-1 defect 1
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    src = repo_at(tmp_path / "app", "owner/app") / "src"
+    src.mkdir()
+    flags = ("--root", "../../inst") if how == "flag" else ()
+    result = hq_instance(*flags, "instance", "--repo", ".", cwd=src, hq_root="../../inst" if how == "env" else None)
+    assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
+
+
+def test_instance_symlinked_sibling_is_one_owner(tmp_path):  # check-1 defect 2
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    (tmp_path / "alias").symlink_to(inst)
+    result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
+    assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
+
+
+def test_instance_skips_a_broken_unrelated_sibling(tmp_path):  # check-1 defect 3
+    (tmp_path / "aaa").mkdir()
+    (tmp_path / "aaa" / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "gate_label": "", "repos": ["someone/else"]}))
+    inst = instance_with(tmp_path, "inst", "owner/app")
+    result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
+    assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
