@@ -1,3 +1,4 @@
+import io
 import json
 import shutil
 import sqlite3
@@ -6,6 +7,7 @@ from pathlib import Path
 
 import hq
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -357,26 +359,43 @@ def test_seats_table_lists_models_and_billing(root):
     assert "| John |" not in table and "jev-1.13.0" in table
 
 
-def fake_jev(forward, reverse, conf=(0.9, 0.9)):
-    def ask(state, questions, model):
-        assert list(questions["forward"]["criteria"]) == list(reversed(questions["reverse"]["criteria"]))
-        return {k: {"type": "choice", "choice": c, "confidence": cf, "probabilities": {c: cf}}
-                for k, c, cf in (("forward", forward, conf[0]), ("reverse", reverse, conf[1]))}
-    return ask
+def jev_urlopen(sent, forward, reverse, conf):
+    """Stands in for Jev's HTTP endpoint: records each request and answers with the given lanes."""
+    class Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(req, timeout):
+        sent.append(json.loads(req.data))
+        return Reply(json.dumps({"answers": {
+            k: {"type": "choice", "choice": c, "confidence": conf, "probabilities": {c: conf}}
+            for k, c in (("forward", forward), ("reverse", reverse))}}).encode())
+    return urlopen
 
 
-def test_suggest_route_decides_when_both_orders_agree(root, monkeypatch):
-    monkeypatch.setattr(hq, "jev_ask", fake_jev("ui", "ui"))
-    result = hq.suggest_route(root, "Landing page hero", "Build the hero section")
-    assert result["decided"] and result["type"] == "ui"
-
-
-@pytest.mark.parametrize("forward,reverse,conf", [("ui", "copy", (0.9, 0.9)), ("ui", "ui", (0.9, 0.5))])
-def test_suggest_route_abstains(root, monkeypatch, capsys, forward, reverse, conf):
-    monkeypatch.setattr(hq, "jev_ask", fake_jev(forward, reverse, conf))
-    assert not hq.suggest_route(root, "t", "b")["decided"]
-    (root / "body.md").write_text("b")
-    assert run(root, "route", "--suggest", "--body-file", str(root / "body.md")) == 3
+@pytest.mark.parametrize("forward, reverse, conf, code, lane", [
+    ("direct", "direct", 0.9, 0, "direct"),
+    ("answer", "answer", 0.9, 0, "answer"),
+    ("clarify", "clarify", 0.9, 0, "clarify"),
+    ("direct", "jflow", 0.9, 3, None),
+    ("direct", "direct", 0.5, 3, None),
+])
+def test_suggest_route_picks_a_lane_from_hq_yml(root, monkeypatch, capsys, forward, reverse, conf, code, lane):
+    sent = []
+    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture")
+    monkeypatch.setattr(hq, "urlopen", jev_urlopen(sent, forward, reverse, conf))
+    monkeypatch.setattr("sys.stdin", io.StringIO("The README says teh."))
+    assert run(root, "route", "--suggest", "--title", "Fix README typo", "--body-file", "-") == code
+    out = json.loads(capsys.readouterr().out)
+    assert {k: out[k] for k in ("lane", "decided", "default_lane")} == {
+        "lane": lane, "decided": code == 0, "default_lane": "jflow"}
+    assert set(out) == {"lane", "default_lane", "decided", "agreed", "confidence", "top"}
+    lanes = {k: v["description"] for k, v in yaml.safe_load((REPO / "hq.yml").read_text())["lanes"].items()}
+    assert sent[0]["questions"]["forward"]["criteria"] == lanes
+    assert list(sent[0]["questions"]["reverse"]["criteria"]) == list(reversed(lanes))
 
 
 def test_jev_needs_key(monkeypatch):

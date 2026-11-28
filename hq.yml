@@ -12,3 +12,33 @@ repos:  # the repos this factory works in; `hq repos` lists them
   - johnviklund/hq-brain
   - johnviklund/j-skills
   - johnviklund/j-skills-evals
+# Lanes: the paths a task can take. `hq route --suggest` asks Jev to pick one from the descriptions.
+# effort is the lane's default reasoning effort: low, medium or high, never xhigh.
+default_lane: jflow
+lanes:
+  direct:
+    description: A typo, config edit, dependency bump or docs fix that one session can make
+    steps: [one session, automated review, CI, merge]
+    effort: low
+  design:
+    description: A UI or UX change to an existing screen, with no new data or logic
+    steps: [design, design check]
+    effort: medium
+  jflow:
+    description: A change to how the code behaves
+    steps: [spec, build, check, done]
+    effort: medium
+  jflow-plus-review:
+    description: A change to auth, secrets, money, migrations or concurrency
+    steps: [spec, build, check, review by the other vendor, done]
+    effort: high
+  non-code:
+    description: Copy, research or outreach with no code change
+    steps: [make, rubric review]
+    effort: low
+  answer:
+    description: A question that a reply on the issue answers, with no branch or pull request
+    steps: [reply on the issue]
+  clarify:
+    description: A request too unclear to start; it needs the human first
+    steps: [gate label, ask the human]
