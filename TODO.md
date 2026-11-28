@@ -1,6 +1,7 @@
 # To do
 
-- Move this repo's personal files (`routing.yml`, `TEAM.md`, `WORKFLOW.md`, `learnings/`, `rubrics/`, `overlays/`, `cli/roadmap_page.py`) into a separate personal instance repo before open-source publication; left out of engine-split.
+- Move this repo's personal files (`routing.yml`, `TEAM.md`, `WORKFLOW.md`, `rubrics/`, `overlays/`, `cli/roadmap_page.py`) into a separate personal instance repo before open-source publication; left out of engine-split.
+- `hq learn new` tags that start with `-`, such as `--tags=ci,--force`: brain.py's `--tags` list reads them as flags, so `--force` slips through and skips the duplicate check. Reject such tags in hq, or give `brain.py learn new` a repeatable `--tag` (check-2 defect 1 of #134).
 - `install` verb: build a wheel from HEAD, install it in a fresh venv and run `hq` there; the driver is `.jflow/engine-split/drive.py` in commit ae0478e (`Proof.__init__`). Add it through `verify.maintain` to the repo's `control` CLI; `hq-py39` drove the same path on Python 3.9 in `.jflow/hq-py39/drive.py`, commit 4f485cb.
 - Separate-context research stage before `build`: benchmark on a complex repo (`cx-intelligence`) once `#95` (`replay-command`) tracks tokens and minutes, before adding any new stage to `jflow` (from Ben Holmes's Warp Factories post, 2026-11-24).
 - Cheap/open-weight seats for the `direct` lane: test once `#84` (`lanes`) and `#101` (`replay-benchmark`) exist with cost columns (from Ben Holmes's Warp Factories post, 2026-11-24).
