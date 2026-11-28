@@ -1,0 +1,8 @@
+name: Antigravity
+wake: [session]  # `agy -p` in a worktree
+command: agy -p
+runs_on: any machine with Antigravity logged in
+pays_from: Google AI subscription
+models:
+  google: [gemini-4-neon]
+secrets: []

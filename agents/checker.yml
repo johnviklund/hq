@@ -1,0 +1,3 @@
+job: Proves the change on the real thing against the spec it did not write, then attacks cases outside it; never edits product code
+skill: jflow
+steps: [check]

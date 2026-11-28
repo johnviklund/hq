@@ -1,0 +1,10 @@
+# A harness is the program that runs a seat: how a session starts and wakes, which models it offers,
+# what pays for it and the names of the secrets it needs. Secret values never go here.
+name: Claude Code
+wake: [session, mention]  # session: `claude -p` in a worktree; mention: @claude through claude-code-action
+command: claude -p
+runs_on: any machine with Claude Code logged in
+pays_from: Claude Max subscription
+models:
+  anthropic: [claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-1]
+secrets: [CLAUDE_CODE_OAUTH_TOKEN]  # for the @claude GitHub Action only; local sessions use the CLI login
