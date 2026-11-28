@@ -164,7 +164,9 @@ cleared by a `Yes:` line in `notes.md`. A missing credential stays a BLOCKED row
 
 ## Lanes
 
-Not all work goes through jflow. Lane definitions live in hq and conductor config, not in jflow.
+Not all work goes through jflow. Lanes live in the instance's `hq.yml` under `lanes`, not in jflow.
+Each lane has a description, its steps and an optional effort of `low`, `medium` or `high`, never
+`xhigh`. `default_lane` names the lane to fall back on.
 
 | Lane | For | Steps |
 |---|---|---|
@@ -173,9 +175,11 @@ Not all work goes through jflow. Lane definitions live in hq and conductor confi
 | jflow | a behaviour change | spec, build, check, done |
 | jflow plus review | changes to auth, secrets, money, migrations or concurrency | jflow, plus a second review by the other vendor |
 | non-code | copy, research, outreach | hq rubric review |
+| answer | a question a reply on the issue settles | reply, no branch or pull request |
+| clarify | a request too unclear to start | gate label, ask the human |
 
-Jev picks the lane at triage. Below its confidence threshold, the work takes the heavier lane or goes
-to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
+Jev picks the lane at triage, through `hq route --suggest`. Below its confidence threshold, the
+work takes the heavier lane or goes to the human. Once the diff exists, Jev checks its risk again and can move the work up a lane. Small
 work goes to the direct lane. jflow keeps its check, because check found the wrong-data bugs.
 
 An instance may enable zero-human merge for low-risk, reversible changes such as docs, copy or
