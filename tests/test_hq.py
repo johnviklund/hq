@@ -588,26 +588,29 @@ def test_overlay_rules(root):
 
 def test_install_appends_overlays_and_guards_dest(root, tmp_path):
     up = tmp_path / "upstream"
-    (up / ".github" / "skills" / "workflow").mkdir(parents=True)
-    (up / ".github" / "skills" / "workflow" / "SKILL.md").write_text("---\nname: workflow\n---\nUpstream body.\n")
+    for name in ("design", "jflow"):
+        (up / ".github" / "skills" / name).mkdir(parents=True)
+        (up / ".github" / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\nUpstream body.\n")
     for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v1"]):
         subprocess.run(["git", "-C", str(up), *cmd], check=True)
     sha = subprocess.run(["git", "-C", str(up), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-    (root / "skills" / "j-skills.yml").write_text(f"repo: o/j-skills\nversion: 1.0.0\nref: {sha}\nskills: [workflow]\n")
+    (root / "skills" / "j-skills.yml").write_text(f"repo: o/j-skills\nversion: 1.0.0\nref: {sha}\nskills: [design, jflow]\n")
 
     dest, cache = tmp_path / "dest", tmp_path / "cache"
-    assert hq.install_skills(root, dest, cache, url=str(up)) == ["workflow"]
-    text = (dest / "workflow" / "SKILL.md").read_text()
-    assert text.startswith("---\nname: workflow") and "Upstream body." in text
-    assert "## hq overlay" in text and "### Approvals, decisions and learnings in hq" in text
-    assert "### Models come from hq's routing.yml" in text and "upstream: wanted" not in text
-    assert (dest / "workflow" / hq.INSTALL_MARKER).exists()
-
-    assert hq.install_skills(root, dest, cache, url=str(up)) == ["workflow"]  # replaces its own install
-    assert (dest / "workflow" / "SKILL.md").read_text().count("## hq overlay") == 1
+    (dest / "workflow").mkdir(parents=True)  # an earlier pin's skill, retired by this one
+    (dest / "workflow" / hq.INSTALL_MARKER).write_text('{"repo": "o/j-skills", "version": "0.9.0"}')
+    (dest / "own").mkdir()  # the user's own folder
+    for _ in range(2):  # the second run replaces its own install
+        assert hq.install_skills(root, dest, cache, url=str(up)) == ["design", "jflow"]
+        design = (dest / "design" / "SKILL.md").read_text()
+        assert design.startswith("---\nname: design") and "Upstream body." in design
+        assert design.count("## hq overlay") == 1 and "### Design in hq" in design and "upstream: none" not in design
+        assert "## hq overlay" not in (dest / "jflow" / "SKILL.md").read_text()
+        assert json.loads((dest / "jflow" / hq.INSTALL_MARKER).read_text())["overlays"] == []
+        assert sorted(p.name for p in dest.iterdir()) == ["design", "jflow", "own"]
 
     mine = tmp_path / "mine"
-    (mine / "workflow").mkdir(parents=True)
+    (mine / "design").mkdir(parents=True)
     with pytest.raises(hq.HqError, match="wasn't installed by hq"):
         hq.install_skills(root, mine, cache, url=str(up))
 

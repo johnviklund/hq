@@ -1375,6 +1375,11 @@ def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) 
         (target / INSTALL_MARKER).write_text(json.dumps(
             {"repo": pin["repo"], "version": pin["version"], "ref": pin["ref"],
              "overlays": [p.name for p in overlays[name]]}, indent=2) + "\n", encoding="utf-8")
+    for old in dest.iterdir():  # retire skills an earlier pin installed, never a folder of the user's own
+        marker = old / INSTALL_MARKER
+        if (old.name not in pin["skills"] and not old.is_symlink() and marker.exists()
+                and json.loads(marker.read_text(encoding="utf-8")).get("repo") == pin["repo"]):
+            shutil.rmtree(old)
     return list(pin["skills"])
 
 
