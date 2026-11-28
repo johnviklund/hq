@@ -41,11 +41,9 @@ def instance(ws, repos=None, projects=None):
         cfg["repos"] = repos
     (inst / "hq.yml").write_text(yaml.safe_dump(cfg))
     (inst / "AGENTS.md").write_text("# inst\n")
-    for name, project_repos in (projects or {}).items():
+    for name, project_repos in (projects or {}).items():  # leftover projects/ files, which hq ignores
         (inst / "projects" / name).mkdir(parents=True)
-        (inst / "projects" / name / "project.yml").write_text(yaml.safe_dump({
-            "name": name, "repos": project_repos, "owners": ["o"], "models": ["m"], "lanes": ["jflow"], "seats": {},
-            "data": {"jev": True, "hosted_agents": True, "notes": "n"}}))
+        (inst / "projects" / name / "project.yml").write_text(yaml.safe_dump({"name": name, "repos": project_repos}))
     return inst
 
 
@@ -101,9 +99,10 @@ def test_context_and_conduct_from_the_instance(ws):
 
 @pytest.mark.parametrize("repos, projects, target, want", [
     (["org/demo"], None, "demo#7", "org/demo"),
-    (None, {"p": ["org/demo"]}, "demo#7", "org/demo"),
-    (None, {"p": ["org/demo"]}, "org/other#8", "org/other"),
-    (None, {"p": ["org/demo"]}, "missing#9", None),
+    (["org/demo"], None, "ORG/DEMO#7", "org/demo"),
+    ([], {"p": ["org/demo"]}, "demo#7", None),
+    ([], {"p": ["org/demo"]}, "org/demo#8", None),
+    (None, {"p": ["org/demo"]}, "demo#9", None),
     (["org/demo"], {"p": ["org/other"]}, "other#9", None),
     (["team-a/app", "team-b/app"], None, "app#5", None),
 ])
@@ -166,6 +165,16 @@ def test_conduct_reuses_the_worktree_and_forwards(ws, monkeypatch):
     assert len(worktrees.splitlines()) == 2
 
 
+def test_projects_folder_is_no_fallback(ws):
+    inst = instance(ws, repos=[], projects={"p": ["o/r"]})
+    target_repo(ws / "work" / "r", "o/r")
+    for target in ("r#1", "o/r#1"):
+        assert run("context", target, cwd=inst).returncode == 1
+    (inst / "hq.yml").write_text((inst / "hq.yml").read_text().replace("repos: []", "repos: [o/r]"))
+    result = run("context", "r#1", cwd=inst)
+    assert result.returncode == 0 and f"checkout: {ws / 'work' / 'r'}" in result.stdout, result.stderr
+
+
 def test_ambiguous_name_creates_no_worktree(ws):
     inst = instance(ws, repos=["team-a/app", "team-b/app"])
     for result in (run("context", "app#5", cwd=inst), conduct(ws, inst, "app#5")):
@@ -174,7 +183,7 @@ def test_ambiguous_name_creates_no_worktree(ws):
 
 
 def test_unreadable_hq_yml_refuses_before_conductor(ws):
-    inst = instance(ws, projects={"p": ["org/outside"]})
+    inst = instance(ws, repos=["org/outside"])
     target_repo(ws / "work" / "outside", "org/outside")
     (inst / "hq.yml").write_text("schema_version: 1\nrepos: [org/allowed\n")
     result = conduct(ws, inst, "org/outside#13")

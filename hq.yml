@@ -6,3 +6,9 @@ gate_column: Escalated
 jev: true
 hosted_agents: true
 env_paths: true  # hq brain may use $HQ_BRAIN, ../hq-brain and $HQ_CODE_DIRS
+repos:  # the repos this factory works in; `hq repos` lists them
+  - johnviklund/hq
+  - johnviklund/conductor
+  - johnviklund/hq-brain
+  - johnviklund/j-skills
+  - johnviklund/j-skills-evals

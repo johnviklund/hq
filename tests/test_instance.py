@@ -44,9 +44,11 @@ def test_init(tmp_path):
     dest = init(tmp_path)
     hq_yml = yaml.safe_load((dest / "hq.yml").read_text())
     assert hq_yml == {"schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
-                      "jev": False, "hosted_agents": False, "env_paths": False}
+                      "jev": False, "hosted_agents": False, "env_paths": False, "repos": []}
     assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == {"claude", "codex", "antigravity"}
-    for part in ("projects", "learnings", "DECISIONS.md", "AGENTS.md", ".gitignore", "rubrics/code.md"):
+    assert not (dest / "projects").exists()
+    assert run("--root", str(dest), "repos").stdout == ""
+    for part in ("learnings", "DECISIONS.md", "AGENTS.md", ".gitignore", "rubrics/code.md"):
         assert (dest / part).exists(), part
     assert not (dest / "WORKFLOW.md").exists() and not (dest / "TEAM.md").exists()
     files = [f for f in dest.rglob("*") if f.is_file()]
@@ -68,7 +70,7 @@ def test_init_refuses_non_empty_dir(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["keep.txt"] and (tmp_path / "keep.txt").read_text() == "mine"
 
 
-@pytest.mark.parametrize("args", [("projects",), ("route", "--list")])
+@pytest.mark.parametrize("args", [("repos",), ("route", "--list")])
 def test_no_instance_fails_cleanly(tmp_path, args):
     result = run(*args, cwd=tmp_path)
     assert result.returncode == 1 and "no hq instance found" in result.stderr and not result.stdout
@@ -103,14 +105,41 @@ def test_check_all_rejects_bad_hq_yml(tmp_path, extra, messages):
     assert result.returncode == 1 and all(m in result.stdout for m in messages), result.stdout
 
 
-def test_check_all_validates_hq_yml(tmp_path):
+FACTORY = ["johnviklund/hq", "johnviklund/conductor", "johnviklund/hq-brain", "johnviklund/j-skills",
+           "johnviklund/j-skills-evals"]
+
+
+def test_this_instance_lists_its_factory_repos():
+    assert not (REPO / "projects").exists()
+    result = run("--root", str(REPO), "repos")
+    assert result.returncode == 0 and result.stdout.splitlines() == FACTORY, result.stderr
+
+
+@pytest.mark.parametrize("repos, message", [
+    ('"owner/repo"', "hq.yml: repos must be a list of owner/name"),
+    ("[bad-repo]", "hq.yml: repos entry 'bad-repo' must be owner/name"),
+    ("[owner/repo, OWNER/REPO]", "hq.yml: repos lists 'OWNER/REPO' twice"),
+])
+def test_check_all_rejects_bad_repos(tmp_path, repos, message):
     dest = init(tmp_path)
-    (dest / "projects" / "demo").mkdir()
-    (dest / "projects" / "demo" / "project.yml").write_text(yaml.safe_dump(dict(
-        name="demo", repos=["my-org/demo"], owners=["me"], models=["m"],
-        data=dict(jev=False, hosted_agents=False, notes="none"), lanes=[], seats={})))
+    (dest / "hq.yml").write_text((dest / "hq.yml").read_text().replace("repos: []", f"repos: {repos}"))
     result = run("--root", str(dest), "check", "all")
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 1 and message in result.stdout, result.stdout
+
+
+def test_check_all_rejects_leftover_projects(tmp_path):
+    dest = init(tmp_path)
+    (dest / "projects" / "demo").mkdir(parents=True)
+    (dest / "projects" / "demo" / "project.yml").write_text("name: demo\nrepos: [my-org/demo]\n")
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 1 and "projects/ is no longer used" in result.stdout
+    assert "hq.yml repos" in result.stdout
+
+
+@pytest.mark.parametrize("args", [("projects",), ("check", "projects")])
+def test_projects_commands_are_gone(tmp_path, args):
+    result = run("--root", str(init(tmp_path)), *args)
+    assert result.returncode == 2 and "invalid choice" in result.stderr
 
 
 def test_packaged_files_are_clean():

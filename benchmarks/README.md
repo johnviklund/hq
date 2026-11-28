@@ -19,10 +19,10 @@ cost is unknown.
 
 ## The gate
 
-`hq check all` runs the gate, and CI runs `hq check all` on every push. It finds every primary check
-seat: `seats.check` in `.jflow/config.json` and `seats.check` in each `projects/*/project.yml`.
-Each one needs a result in `results/` for the same vendor, model and effort. A project seat names
-no vendor, so its model and effort must match. A result passes when all of these hold:
+`hq check all` runs the gate, and CI runs `hq check all` on every push. It gates the primary check
+seat, `seats.check` in `.jflow/config.json`. That seat needs a result in `results/` for the same
+vendor, model and effort. A seat that names no vendor needs only its model and effort to match.
+A result passes when all of these hold:
 
 1. All 19 groups have a receipt and a complete grade, with both `found` and `extras`.
 2. The 3 clean runs have 0 false alarms.
