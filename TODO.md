@@ -1,6 +1,5 @@
 # To do
 
-- Business factory: the `[idea]` issues and their pipeline (stages, gates, rubrics) serve another purpose than building hq, so they move to their own hq instance; decided 2026-11-27, not specced. Its prerequisites, instance-settings (#118) and instance-repos (#119), are done.
 - Move this repo's personal files (`routing.yml`, `TEAM.md`, `WORKFLOW.md`, `learnings/`, `rubrics/`, `overlays/`, `cli/roadmap_page.py`) into a separate personal instance repo before open-source publication; left out of engine-split.
 - `install` verb: build a wheel from HEAD, install it in a fresh venv and run `hq` there; the driver is `.jflow/engine-split/drive.py` in commit ae0478e (`Proof.__init__`). Add it through `verify.maintain` to the repo's `control` CLI; `hq-py39` drove the same path on Python 3.9 in `.jflow/hq-py39/drive.py`, commit 4f485cb.
 - Separate-context research stage before `build`: benchmark on a complex repo (`cx-intelligence`) once `#95` (`replay-command`) tracks tokens and minutes, before adding any new stage to `jflow` (from Ben Holmes's Warp Factories post, 2026-11-24).
