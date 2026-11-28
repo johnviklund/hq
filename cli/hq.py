@@ -2846,8 +2846,9 @@ def local_commits(repo: Path, since: dt.datetime, until: dt.datetime):
 
 
 def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime):
-    """Commits on the repo's default branch in the window: each non-merge commit by its date, and for a merge
-    each commit it brought in, dated by the merge. Files are fetched one commit at a time."""
+    """Commits that reached the repo's default branch in the window, as in local_commits: the branch's
+    first-parent history from its head, each merge expanded into the commits it brought in, all dated by
+    their arrival. Files are fetched one commit at a time."""
     def files(sha):
         detail = gh("api", f"repos/{nwo}/commits/{sha}", parse_json=True)
         return {n for f in detail.get("files") or [] for n in (f.get("filename"), f.get("previous_filename")) if n}
@@ -2856,20 +2857,22 @@ def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime
         return dict(sha=c["sha"], at=at, message=(c["commit"].get("message") or "").strip(),
                     files=lambda sha=c["sha"]: files(sha))
 
-    listed = gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
-                      f"until={until.isoformat()}", "per_page=100")
-    seen = {c["sha"] for c in listed}
-    for c in listed:
-        at = parse_time(c["commit"]["committer"]["date"])
-        parents = c.get("parents") or []
-        if len(parents) < 2:
-            yield commit(c, at)
-            continue
-        brought = gh("api", f"repos/{nwo}/compare/{parents[0]['sha']}...{c['sha']}", parse_json=True)
-        for b in brought.get("commits") or []:
-            if b["sha"] not in seen and len(b.get("parents") or []) < 2:
-                seen.add(b["sha"])
-                yield commit(b, at)
+    # Every commit dated since the window opened; the first-parent walk stops at the first one before it.
+    listed = {c["sha"]: c for c in gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
+                                            "per_page=100")}
+    sha = gh("api", f"repos/{nwo}/branches/{quote(branch, safe='')}", parse_json=True)["commit"]["sha"]
+    while sha in listed:
+        c = listed[sha]
+        at, parents = parse_time(c["commit"]["committer"]["date"]), c.get("parents") or []
+        if at <= until:
+            if len(parents) < 2:
+                yield commit(c, at)
+            else:
+                brought = gh("api", f"repos/{nwo}/compare/{parents[0]['sha']}...{sha}", parse_json=True)
+                for b in brought.get("commits") or []:
+                    if len(b.get("parents") or []) < 2:
+                        yield commit(b, at)
+        sha = parents[0]["sha"] if parents else None
 
 
 def escaped_record(c: dict, nwo: str | None, now: dt.datetime) -> dict:
