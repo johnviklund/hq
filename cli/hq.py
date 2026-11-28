@@ -5,7 +5,7 @@ Anything that can be checked or formatted by code is done here instead of in ski
 rubric verdicts, REVIEW/SCORE/HANDOFF formats, PR and issue evidence checks, learnings,
 routing, labels, WIP limits, the pipeline board, the human gate, the skills pin and overlays, and the hq brain (search over research, knowledge and code). Skills tell agents *which command to run*.
 
-An instance repo holds the data: `hq.yml`, `routing.yml`, `projects/`, `learnings/` and more.
+An instance repo holds the data: `hq.yml` (with its connected `repos`), `routing.yml`, `learnings/` and more.
 `hq init` starts one. Run `hq --help` or `hq <command> --help`. Commands that touch GitHub use the `gh` CLI.
 """
 from __future__ import annotations
@@ -207,6 +207,7 @@ def optional_root(explicit: str | None) -> Path | None:
 
 DEFAULT_GATE_LABEL = "needs-human"
 DEFAULT_GATE_COLUMN = "Escalated"
+REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 
 
 def load_instance(root: Path | None) -> dict:
@@ -240,6 +241,18 @@ def check_instance(root: Path) -> list[str]:
                   if key in data and type(data[key]) is not bool)
     if "brain" in data and (not isinstance(data["brain"], str) or not data["brain"].strip()):
         errors.append("hq.yml: brain must be non-empty text")
+    repos = data.get("repos", [])
+    if not isinstance(repos, list):
+        errors.append("hq.yml: repos must be a list of owner/name")
+        repos = []
+    seen = set()
+    for repo in repos:
+        if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+            errors.append(f"hq.yml: repos entry {repo!r} must be owner/name")
+        elif repo.casefold() in seen:
+            errors.append(f"hq.yml: repos lists {repo!r} twice")
+        else:
+            seen.add(repo.casefold())
     return errors
 
 
@@ -277,7 +290,7 @@ def init_instance(dest: Path, name: str | None = None) -> list[str]:
     files = [(f, f.relative_to(TEMPLATES)) for f in sorted(TEMPLATES.rglob("*")) if f.is_file()]
     dest.mkdir(parents=True, exist_ok=True)
     cfg = {"schema_version": 1, "name": name, "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN,
-           "jev": False, "hosted_agents": False, "env_paths": False}
+           "jev": False, "hosted_agents": False, "env_paths": False, "repos": []}
     (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     written = ["hq.yml"]
     for src, rel in files:
@@ -626,68 +639,6 @@ def check_knowledge(root: Path) -> list[str]:
     return errors
 
 
-def load_projects(root: Path) -> tuple[list[dict], list[str]]:
-    projects, errors, repos = [], [], {}
-    for path in sorted((root / "projects").glob("*/project.yml")):
-        rel = path.relative_to(root)
-        try:
-            project = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (yaml.YAMLError, UnicodeError, OSError) as e:
-            errors.append(f"{rel}: cannot read project: {str(e).splitlines()[0]}")
-            continue
-        if not isinstance(project, dict):
-            errors.append(f"{rel}: project must be a map")
-            continue
-        def error(message, rel=rel):
-            errors.append(f"{rel}: {message}")
-        required = {"name", "repos", "owners", "models", "data", "lanes", "seats"}
-        for field in sorted(required - project.keys()):
-            error(f"missing '{field}'")
-        if project.get("name") != path.parent.name:
-            error("name must equal its folder name")
-        for field in ("repos", "owners", "models", "lanes"):
-            values = project.get(field)
-            if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
-                error(f"{field} must be a list of strings")
-                continue
-            if field == "repos" and not values:
-                error("repos must contain at least one owner/name")
-            for value in values:
-                if field == "owners" and not re.fullmatch(r"[A-Za-z0-9-]+", value):
-                    error(f"owners entry '{value}' must be a GitHub login")
-                if field != "repos":
-                    continue
-                if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
-                    error(f"repo '{value}' must be owner/name")
-                key = value.casefold()
-                if key in repos and repos[key] != rel:
-                    error(f"repo '{value}' also listed in {repos[key]}")
-                repos[key] = rel
-        data = project.get("data")
-        if not isinstance(data, dict):
-            error("data must be a map with jev, hosted_agents and notes")
-        else:
-            for field, kind in (("jev", bool), ("hosted_agents", bool), ("notes", str)):
-                if type(data.get(field)) is not kind:
-                    error(f"data.{field} must be {'a boolean' if kind is bool else 'text'}")
-        seats = project.get("seats")
-        if not isinstance(seats, dict):
-            error("seats must be a map")
-        else:
-            for role, seat in seats.items():
-                if not isinstance(role, str) or not isinstance(seat, dict):
-                    error(f"seat '{role}' must map a role to model, effort and reason")
-                    continue
-                for field in ("model", "effort", "reason"):
-                    if not isinstance(seat.get(field), str) or not seat[field].strip():
-                        error(f"seat '{role}' needs {field}")
-                models = project.get("models")
-                if isinstance(models, list) and seat.get("model") not in models:
-                    error(f"seat '{role}' model is outside models")
-        projects.append(project)
-    return projects, errors
-
-
 # ---------------------------------------------------------------- benchmarks
 
 def bench_groups(root: Path) -> dict[str, list[dict]]:
@@ -769,10 +720,6 @@ def check_seats(root: Path) -> list[tuple[str, str | None, str, str]]:
         seat = json.loads(config.read_text(encoding="utf-8")).get("seats", {}).get("check")
         if isinstance(seat, dict):
             seats.append((".jflow/config.json", seat.get("vendor"), seat.get("model"), seat.get("effort")))
-    for project in load_projects(root)[0]:
-        seat = (project.get("seats") or {}).get("check")
-        if isinstance(seat, dict):
-            seats.append((f"projects/{project['name']}/project.yml", seat.get("vendor"), seat.get("model"), seat.get("effort")))
     return seats
 
 
@@ -1459,24 +1406,13 @@ STEERING_DOCS = ("AGENTS.md", "PRODUCT.md", "DESIGN.md", "DECISIONS.md")
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
 
 
-def connected_repos(root: Path) -> tuple[list[str], bool]:
-    """(connected owner/name repos, strict): hq.yml `repos` when set, else every project's repos.
-    Strict means an owner/name outside the list is refused; the projects fallback accepts it (#119)."""
+def connected_repos(root: Path) -> list[str]:
+    """The connected owner/name repos: hq.yml `repos`, none when it is omitted."""
     if (root / "hq.yml").is_file():
-        errors = check_instance(root)  # an unreadable hq.yml must not open the projects/ fallback
+        errors = check_instance(root)
         if errors:
             raise HqError("\n".join(errors))
-    cfg = load_instance(root)
-    if "repos" in cfg:
-        repos = cfg["repos"]
-        if not isinstance(repos, list) or any(not isinstance(r, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", r)
-                                              for r in repos):
-            raise HqError("hq.yml: repos must be a list of owner/name")
-        return repos, True
-    projects, errors = load_projects(root)
-    if errors:
-        raise HqError("\n".join(errors))
-    return [r for p in projects for r in p["repos"]], False
+    return load_instance(root).get("repos", [])
 
 
 def resolve_target(root: Path, target: str) -> tuple[str, int]:
@@ -1485,11 +1421,11 @@ def resolve_target(root: Path, target: str) -> tuple[str, int]:
     if not m:
         raise HqError(f"can't parse target '{target}'; use owner/repo#N, repo#N or an issue URL")
     name, number = m.group(1) or m.group(3), int(m.group(2) or m.group(4))
-    repos, strict = connected_repos(root)
+    repos = connected_repos(root)
     if "/" in name:
         hits = [r for r in repos if r.casefold() == name.casefold()]
-        if hits or not strict:
-            return (hits or [name])[0], number
+        if hits:
+            return hits[0], number
         raise HqError(f"repo '{name}' is not in hq.yml repos: {', '.join(repos) or 'none'}")
     hits = [r for r in repos if r.split("/")[1].casefold() == name.casefold()]
     if len(hits) > 1:
@@ -1592,18 +1528,9 @@ def find_conductor(explicit: str | None) -> Path:
 
 # ---------------------------------------------------------------- commands
 
-def cmd_projects(a):
-    projects, errors = load_projects(find_root(a.root))
-    if errors:
-        raise HqError("\n".join(errors))
-    for project in projects:
-        if a.repo is None:
-            print(f"{project['name']}: {', '.join(project['repos'])}")
-        elif any(repo.casefold() == a.repo.casefold() for repo in project["repos"]):
-            print(project["name"])
-            return
-    if a.repo is not None:
-        raise HqError(f"unknown repo '{a.repo}'")
+def cmd_repos(a):
+    for repo in connected_repos(find_root(a.root)):
+        print(repo)
 
 
 def cmd_context(a):
@@ -1683,6 +1610,9 @@ def cmd_check(a):
         errors, warnings = [], []
         if a.what == "all" and (root / "hq.yml").exists():
             errors += check_instance(root)
+        if a.what == "all" and any((root / "projects").glob("*/project.yml")):
+            errors.append("projects/ is no longer used; list the connected repos as owner/name under hq.yml repos "
+                          "and delete projects/")
         if a.what in ("knowledge", "all"):
             errors += check_knowledge(root)
         if a.what in ("routing", "all"):
@@ -1695,8 +1625,6 @@ def cmd_check(a):
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
         if a.what == "skills" or (a.what == "all" and (root / "skills" / "j-skills.yml").exists()):
             errors += check_skills(root)
-        if a.what in ("projects", "all"):
-            errors += load_projects(root)[1]
         if a.what in ("benchmarks", "all"):
             errors += check_benchmarks(root)
         if a.what == "all":
@@ -2043,14 +1971,10 @@ def cmd_scores(a):
                 warn(path, e)
         else:
             repos = [str(root), *filter(None, [origin(root)])]
-            for project in load_projects(root)[0]:
-                for nwo in project.get("repos") if isinstance(project.get("repos"), list) else []:
-                    if not isinstance(nwo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", nwo):
-                        warn(f"projects/{project.get('name')}", f"repo {nwo!r} must be owner/name")
-                        continue
-                    # A sibling checkout counts only when its origin is this repo, not a same-named fork.
-                    sibling = root.parent / nwo.split("/")[1]
-                    repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
+            for nwo in connected_repos(root):
+                # A sibling checkout counts only when its origin is this repo, not a same-named fork.
+                sibling = root.parent / nwo.split("/")[1]
+                repos += [nwo, *([str(sibling)] if sibling.is_dir() and origin(sibling) == nwo.casefold() else [])]
     rows, finished, groups, skipped = [], [], defaultdict(list), 0
     corrected = {}  # repo key -> (short name, full name, the Corrections of its scored runs)
     seen = set()
@@ -2322,9 +2246,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--check", action="store_true", help="fail if TEAM.md is out of date")
     sp.set_defaults(fn=cmd_docs)
 
-    sp = sub.add_parser("projects", help="list projects and their repos, or find a repo's project")
-    sp.add_argument("--repo", help="owner/name to look up")
-    sp.set_defaults(fn=cmd_projects)
+    sp = sub.add_parser("repos", help="list the instance's connected repos from hq.yml repos, one per line")
+    sp.set_defaults(fn=cmd_repos)
 
     sp = sub.add_parser("context", help="resolve a connected repo's issue: checkout, issue URL, jflow --repo and steering docs")
     sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
@@ -2339,8 +2262,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--answer", help="passed to conductor: the human's answer at a stop")
     sp.set_defaults(fn=cmd_conduct)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, projects, the j-skills pin, the check-seat benchmark gate, or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "projects", "skills", "benchmarks", "all"])
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, the j-skills pin, the check-seat benchmark gate, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "skills", "benchmarks", "all"])
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
@@ -2415,7 +2338,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_scorecard)
 
     sp = sub.add_parser("scores", help="summarize jflow run records by run and seat")
-    sp.add_argument("repos", nargs="*", metavar="REPO", help="a path or owner/name; default: .hq/scores-repos.txt, else this repo and projects/ repos")
+    sp.add_argument("repos", nargs="*", metavar="REPO", help="a path or owner/name; default: .hq/scores-repos.txt, else this repo and hq.yml repos")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
     sp.set_defaults(fn=cmd_scores)
 

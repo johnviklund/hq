@@ -301,11 +301,10 @@ def test_scores_github_failures_and_strangers_leave_healthy_runs(github, scores,
     assert "stranger" not in output.err
 
 
-def test_scores_list_overrides_projects_and_counts_repos_once(github, scores, tmp_path, capsys):
+def test_scores_list_overrides_hq_yml_repos_and_counts_repos_once(github, scores, tmp_path, capsys):
     (tmp_path / "routing.yml").write_text("{}")
     (tmp_path / "learnings").mkdir()
-    (tmp_path / "projects" / "other").mkdir(parents=True)
-    (tmp_path / "projects" / "other" / "project.yml").write_text("name: other\nrepos: [owner/bad]\n")
+    (tmp_path / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/bad]\n")
     (tmp_path / ".hq").mkdir()
     (tmp_path / ".hq" / "scores-repos.txt").write_text(f"{scores}\nowner/good\n{scores}\nOwner/Good\n")
     assert hq.main(["--root", str(tmp_path), "scores"]) == 0
@@ -314,18 +313,18 @@ def test_scores_list_overrides_projects_and_counts_repos_once(github, scores, tm
     assert github.calls.count("repos/owner/good/issues/comments") == 1
 
 
-def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys, monkeypatch):
+def test_scores_default_reads_instance_and_hq_yml_repos(github, tmp_path, capsys, monkeypatch):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "https://github.com/owner/bad"], check=True)
     root = tmp_path / "hq"
-    (root / "learnings").mkdir(parents=True)
-    (root / "routing.yml").write_text("{}")
-    (root / "projects" / "good").mkdir(parents=True)
-    (root / "projects" / "good" / "project.yml").write_text("name: good\nrepos: [owner/good, typo]\n")
-    (root / "projects" / "fork").mkdir()
-    (root / "projects" / "fork" / "project.yml").write_text("name: fork\nrepos: [work/fork]\n")
+    root.mkdir()
+    (root / "hq.yml").write_text("schema_version: 1\nname: hq\ngate_label: g\ngate_column: c\n"
+                                 "repos: [owner/good, work/fork]\n")
+    (root / "projects" / "demo").mkdir(parents=True)  # a leftover projects/ file is ignored
+    (root / "projects" / "demo" / "project.yml").write_text("name: demo\nrepos: [owner/demo]\n")
     write_run(root, "local", [dict(step="build", model="x", effort="high", at="2026-11-01")])
-    for name, origin in (("good", "git@github.com:Owner/good.git"), ("fork", "https://github.com/personal/fork")):
+    for name, origin in (("good", "git@github.com:Owner/good.git"), ("fork", "https://github.com/personal/fork"),
+                         ("demo", "https://github.com/owner/demo")):
         write_run(tmp_path / name, name, [dict(step="build", model="x", effort="high", at="2026-11-01")])
         subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
         subprocess.run(["git", "-C", str(tmp_path / name), "remote", "add", "origin", origin], check=True)
@@ -334,7 +333,7 @@ def test_scores_default_reads_instance_and_projects(github, tmp_path, capsys, mo
     output = capsys.readouterr()
     assert [row[:2] for row in tables(output.out)[0]] == [
         ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "good")]
-    assert output.err == "warning: projects/good: repo 'typo' must be owner/name\n"
+    assert output.err == "" and "owner/demo" not in github.calls[0] and "demo" not in output.out
 
 
 def git(repo, *args):
