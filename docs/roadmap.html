@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>f28a026d4423</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b72faeb</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>9092717e4c47</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-83"><code class="slug">#83 seat-rules</code></a> <span>three safety rules replace model_policy</span></li><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-85"><code class="slug">#85 project-seats</code></a> <span>a project's roster sets its seats, and hq writes jflow's config from it</span></li><li><a href="#item-94"><code class="slug">#94 j-skills-v4-pin</code></a> <span>hq moves to j-skills v4</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li><li><a href="#item-134"><code class="slug">#134 learn-to-brain</code></a> <span>hq learn writes lessons to the instance's knowledge base</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-84"><code class="slug">#84 lanes</code></a> <span>hq suggests a lane for each task</span></li><li><a href="#item-85"><code class="slug">#85 project-seats</code></a> <span>a project's roster sets its seats, and hq writes jflow's config from it</span></li><li><a href="#item-97"><code class="slug">#97 scores-index</code></a> <span>hq scores builds a local index</span></li><li><a href="#item-100"><code class="slug">#100 code-scorers</code></a> <span>code scorers and a generated scorecard</span></li><li><a href="#item-102"><code class="slug">#102 defect-sweep</code></a> <span>a scheduled sweep for escaped defects</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -307,25 +307,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
     </div>
     <section class="phase" aria-labelledby="group-next-up">
       <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-83" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/83" target="_blank" rel="noopener">#83</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>three safety rules replace model_policy</strong></div>
-        
-        <div class="item-problem"><code>model_policy</code> in <code>routing.yml</code> and <code>cli/hq.py</code> fixes model rules, while decision 1
-says only three safety rules stay fixed and seats change only through a scored comparison.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> removes fixed <code>model_policy</code> rules, and a same-vendor builder and checker raise a
-warning. Check seats already need a replay result (replay-benchmark, #101).</div><div><span class="meta-k">Solved when</span> <code>model_policy</code> is gone, the three safety rules are in place, <code>hq check routing</code>
-warns on a same-vendor builder and checker.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">seat-rules</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #83" aria-label="Copy the message that starts #83">Copy message</button>
-      </div>
-    </li><li class="item" id="item-84" data-repo="hq" data-status="open">
+      <ol class="items"><li class="item" id="item-84" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/84" target="_blank" rel="noopener">#84</a></div>
       <div class="item-body">
         <div class="item-text"><strong>hq suggests a lane for each task</strong></div>
@@ -363,25 +345,8 @@ rejects a secret value.</div><div><span class="meta-k">Budget</span> not set</di
         <span class="pill open">open</span>
         <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
         <code class="slug">project-seats</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><a class="dep" href="#item-83">seat-rules (#83)</a><a class="dep" href="#item-94">j-skills-v4-pin (#94)</a></div>
+        <div class="deps"><span class="meta-k">After</span> <code class="dep">jflow-config (done)</code><code class="dep">project-files (done)</code><code class="dep">seat-rules (#83)</code><code class="dep">j-skills-v4-pin (#94)</code></div>
         <button class="copy" type="button" data-msg="jflow spec #85" aria-label="Copy the message that starts #85">Copy message</button>
-      </div>
-    </li><li class="item" id="item-94" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/94" target="_blank" rel="noopener">#94</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq moves to j-skills v4</strong></div>
-        
-        <div class="item-problem">hq pins a j-skills version that uses workflow, so it keeps the old skill after v4
-ships.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> moves <code>hq</code> from pinned <code>j-skills</code> 2.3.0 and <code>workflow</code> to v4 and <code>jflow</code>.</div><div><span class="meta-k">Solved when</span> an <code>eval</code> issue moves the j-skills pin to v4 and swaps workflow for jflow.</div><div><span class="meta-k">Why now</span> startable: j-skills main has <code>jflow</code> and no <code>workflow</code> skill, while
-<code>skills/j-skills.yml</code> still pins 2.3.0 with <code>workflow</code>.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-eval-issue">eval issue</span><span class="repo">hq</span></div>
-        <code class="slug">j-skills-v4-pin</code>
-        
-        
       </div>
     </li><li class="item" id="item-97" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/97" target="_blank" rel="noopener">#97</a></div>
@@ -437,27 +402,6 @@ its files, and fills the escaped-defect log.</div><div><span class="meta-k">Why 
         <code class="slug">defect-sweep</code>
         
         <button class="copy" type="button" data-msg="jflow spec #102" aria-label="Copy the message that starts #102">Copy message</button>
-      </div>
-    </li><li class="item" id="item-134" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/134" target="_blank" rel="noopener">#134</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>hq learn writes lessons to the instance's knowledge base</strong></div>
-        
-        <div class="item-problem"><code>hq learn new</code> writes to hq <code>learnings/</code> (<code>cli/hq.py:2132</code>), while <code>DESIGN.md:461</code>
-says lessons live in hq-brain <code>wiki/lessons/</code>, replacing hq <code>learnings/</code>. hq-brain#5 moved the
-lessons on 2026-11-26, so a lesson added with <code>hq learn</code> lands where no later session looks:
-<code>learnings/</code> holds 1 lesson and hq-brain <code>wiki/lessons/</code> holds 3.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> places a lesson can land, from two to one, so <code>hq brain search</code> finds every lesson.</div><div><span class="meta-k">Solved when</span> <code>hq learn</code> reads and writes lessons in the instance's knowledge base, the one
-lesson in <code>learnings/</code> has moved there, and <code>learnings/</code> is gone.</div><div><span class="meta-k">Why now</span> <code>johnviklund/j-skills#27</code> routes retro lessons through <code>hq learn</code>, and would fill the
-retired folder.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> does <code>hq learn</code> call <code>brain.py learn</code>, and does it then need
-<code>brain.py learn report --json</code>? What does an instance with no <code>brain</code> setting do?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">learn-to-brain</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #134" aria-label="Copy the message that starts #134">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
