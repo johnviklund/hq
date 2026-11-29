@@ -136,6 +136,48 @@ def test_checkout_lookup(ws):
     assert sorted(p.name for p in (ws / "work").iterdir()) == before
 
 
+def linked_worktree(ws, inst):
+    """`inst` as a committed git repo of org/inst, plus a linked worktree of it outside its folder."""
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
+                 ["add", "."], ["commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(inst), *args], check=True)
+    wt = ws / "state" / "worktrees" / "inst" / "1"
+    subprocess.run(["git", "-C", str(inst), "worktree", "add", "-q", "--detach", str(wt)], check=True)
+    return wt
+
+
+def test_linked_worktree_finds_the_main_checkouts(ws):
+    inst = instance(ws, repos=["org/inst", "org/abs", "org/rel", "org/side"])
+    wt = linked_worktree(ws, inst)
+    absolute = target_repo(ws / "elsewhere" / "abs", "org/abs")
+    target_repo(ws / "work" / "rel-dir", "org/rel")
+    side = target_repo(ws / "work" / "side", "org/side")
+    (inst / ".hq").mkdir()
+    (inst / ".hq" / "repos.yml").write_text(f"org/abs: {absolute}\norg/rel: ../rel-dir\n")
+    for repo, want in (("org/abs", absolute), ("org/rel", ws / "work" / "rel-dir"), ("org/side", side)):
+        assert hq.find_checkout(inst, repo) == hq.find_checkout(wt, repo) == want.resolve()
+    assert hq.scores_repos(wt).count(str(inst.resolve())) == 0  # the instance's own runs are read once, from wt
+
+
+def test_worktree_lookup_order_and_broken_maps(ws):
+    inst = instance(ws, repos=["org/abs"])
+    wt = linked_worktree(ws, inst)
+    target_repo(ws / "state" / "worktrees" / "inst" / "abs", "org/abs")  # a sibling of the worktree
+    mapped = target_repo(ws / "mapped", "org/abs")
+    override = target_repo(ws / "override", "org/abs")
+    (inst / ".hq").mkdir()
+    (inst / ".hq" / "repos.yml").write_text(f"org/abs: {mapped}\n")
+    assert hq.find_checkout(wt, "org/abs") == mapped
+    (wt / ".hq").mkdir()
+    (wt / ".hq" / "repos.yml").write_text(f"org/abs: {override}\n")
+    assert hq.find_checkout(wt, "org/abs") == override
+    (wt / ".hq" / "repos.yml").unlink()
+    for broken in ("org/abs: [", f"org/abs: {ws}\n"):
+        (inst / ".hq" / "repos.yml").write_text(broken)
+        with pytest.raises(hq.HqError, match=r"repos\.yml"):
+            hq.find_checkout(wt, "org/abs")
+
+
 def test_conduct_leaves_the_main_checkout_alone(ws):
     inst = instance(ws, repos=["org/demo"])
     demo = target_repo(ws / "work" / "demo", "org/demo")

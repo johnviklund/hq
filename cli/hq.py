@@ -1723,34 +1723,45 @@ def resolve_target(root: Path, target: str) -> tuple[str, int]:
 
 
 def find_checkout(root: Path, repo: str) -> Path:
-    """The repo's local checkout: the instance's .hq/repos.yml map first, then a sibling of the
-    instance whose git origin is the repo. Never clones."""
+    """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
+    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones."""
     root = root.resolve()
-    mapping = root / ".hq" / "repos.yml"
-    if mapping.is_file():
+    bases = [root]
+    if (root / ".git").is_file():  # a linked worktree; a non-git folder never reaches a parent repo
+        common = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True).stdout.strip()
+        main = Path(common).parent.resolve() if common else None
+        if main and main != root and (main / ".git").is_dir():
+            bases.append(main)
+    for base in bases:
+        mapping = base / ".hq" / "repos.yml"
+        if not mapping.is_file():
+            continue
         try:
             data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (yaml.YAMLError, UnicodeError) as e:
+        except (OSError, yaml.YAMLError, UnicodeError) as e:
             raise HqError(f"{mapping}: cannot read: {str(e).splitlines()[0]}") from e
         if not isinstance(data, dict):
             raise HqError(f"{mapping}: must map owner/repo to a local path")
         for key, value in data.items():
             if str(key).casefold() == repo.casefold():
-                path = root / Path(str(value)).expanduser()
+                path = base / Path(str(value)).expanduser()
                 if not (path / ".git").exists():
                     raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
                 return path.resolve()
-    for sibling in sorted(root.parent.iterdir()):
-        if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
-            continue
-        origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
-                                capture_output=True, text=True).stdout.strip()
-        m = ORIGIN_RE.search(origin)
-        if m and m.group(1).casefold() == repo.casefold():
-            return sibling
-    raise HqError(f"no local checkout of {repo} beside {root}. Clone it with\n"
-                  f"  git clone https://github.com/{repo}.git {root.parent / repo.split('/')[1]}\n"
-                  f"or map an existing checkout in {mapping}:\n  {repo}: /path/to/checkout")
+    for base in bases:
+        for sibling in sorted(base.parent.iterdir()):
+            if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
+                continue
+            origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
+                                    capture_output=True, text=True).stdout.strip()
+            m = ORIGIN_RE.search(origin)
+            if m and m.group(1).casefold() == repo.casefold():
+                return sibling
+    home = bases[-1]
+    raise HqError(f"no local checkout of {repo} beside {home}. Clone it with\n"
+                  f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
+                  f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
 
 
 def find_instance(path: Path, explicit: str | None = None) -> dict:
@@ -2296,11 +2307,14 @@ def scores_repos(root: Path) -> list[str]:
         except (OSError, UnicodeError) as e:
             scores_warn(path, e)
             return []
-    repos = [str(root), *filter(None, [git_origin(root)])]
+    own = git_origin(root)
+    repos = [str(root), *filter(None, [own])]
     for nwo in connected_repos(root):
+        if nwo.casefold() == own:  # the instance itself, already read from root
+            continue
         try:  # .hq/repos.yml first, then a sibling whose origin is this repo, not a same-named fork
             repos += [nwo, str(find_checkout(root, nwo))]
-        except HqError:  # noqa: PERF203 - a repo with no local checkout still has its GitHub runs read
+        except HqError:  # a repo with no local checkout still has its GitHub runs read
             repos.append(nwo)
     return repos
 
