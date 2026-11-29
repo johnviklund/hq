@@ -33,8 +33,10 @@ jobs:
         uses: lycheeverse/lychee-action@v2
         with:
           # GitHub answers bursts with HTTP 503, which Lychee does not retry, so cap concurrency and space requests per host; retries cover 429s and network errors.
-          # Private team and product repos, the private pipeline project and private claude.ai and Cursor pages refuse an anonymous checker.
-          args: --no-progress --max-concurrency 2 --host-request-interval 500ms --max-retries 3 --retry-wait-time 2 --exclude-path benchmarks/results --exclude "^https://github.com/johnviklund/hq-" --exclude "^https://github.com/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
+          # GitHub's web pages still answer /blob/ links with 503, and Lychee's GitHub API fallback skips them, so --remap checks the same file on raw.githubusercontent.com without its query or fragment.
+          # Private team and product repos, the private pipeline project and private claude.ai and Cursor pages refuse an anonymous checker; the repo excludes also match remapped raw URLs.
+          # docs/archive is frozen history whose links point at files that have since moved.
+          args: --no-progress --max-concurrency 2 --host-request-interval 500ms --max-retries 3 --retry-wait-time 2 --remap '^https://github\.com/([^/]+)/([^/]+)/blob/([^?#]+)([?#].*)?$ https://raw.githubusercontent.com/$1/$2/$3' --exclude-path benchmarks/results --exclude-path docs/archive --exclude "^https://(github\.com|raw\.githubusercontent\.com)/johnviklund/hq-" --exclude "^https://(github\.com|raw\.githubusercontent\.com)/johnviklund/(business-inspector|my-volvo-cars|conductor)([/?#]|$)" --exclude "^https://github.com/users/johnviklund/projects/" --exclude "^https://claude.ai/artifact/" --exclude "^https://cursor.com/canvas/" "**/*.md"
           fail: true
   tests:
     # actions/setup-python does not publish Python 3.9 for Ubuntu 26.04.
