@@ -1,0 +1,1 @@
+- [allowlist-who-shares-env-defaults](memory/allowlist-who-shares-env-defaults.md) — Use one allowlist to decide which instance kinds may inherit environment variables and sibling directories. · occurrences 1 · 2026-11-29
