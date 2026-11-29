@@ -163,7 +163,7 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>1be9a15098a8</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>fad3af629b11</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-140"><code class="slug">#140 ci-links-503</code></a> <span>exclude docs/archive and slow Lychee to avoid GitHub 503s</span></li><li><a href="#item-145"><code class="slug">#145 worktree-checkouts</code></a> <span>find_checkout resolves .hq/repos.yml and sibling repos from a linked worktree</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-140"><code class="slug">#140 ci-links-503</code></a> <span>exclude docs/archive and slow Lychee to avoid GitHub 503s</span></li></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -321,21 +321,6 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <code class="slug">ci-links-503</code>
         
         <button class="copy" type="button" data-msg="jflow spec #140" aria-label="Copy the message that starts #140">Copy message</button>
-      </div>
-    </li><li class="item" id="item-145" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/145" target="_blank" rel="noopener">#145</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>find_checkout resolves .hq/repos.yml and sibling repos from a linked worktree</strong></div>
-        
-        <div class="item-problem"><code>find_checkout</code> in <code>cli/hq.py</code> checks only <code>root / ".hq" / "repos.yml"</code> and <code>root.parent</code> for sibling checkouts. When <code>hq</code> runs inside an <code>hq conduct</code> linked worktree under <code>~/.local/state/hq/worktrees/...</code>, <code>.hq/repos.yml</code> is absent and no sibling repos sit next to the worktree, so commands like <code>hq sweep</code> and <code>hq scores</code> silently skip every connected repo's local checkout.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> lets every <code>hq</code> command run inside an <code>hq conduct</code> worktree see the same local checkouts as the main checkout, preventing silent dry-run blind spots like <code>#102</code> (where worktree dry runs saw 1 match instead of 53).</div><div><span class="meta-k">Solved when</span> <code>find_checkout</code> falls back to the main worktree resolved from <code>git rev-parse --git-common-dir</code> when <code>root</code> is a linked worktree, so <code>.hq/repos.yml</code> and sibling checkouts resolve the same way in a worktree as in the main checkout, with a guardrail test that fails on <code>5bb3fed</code>.</div><div><span class="meta-k">Budget</span> small</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">worktree-checkouts</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #145" aria-label="Copy the message that starts #145">Copy message</button>
       </div>
     </li></ol>
       <p class="empty" hidden>No items in this group match the filter.</p>
