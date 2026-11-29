@@ -787,11 +787,29 @@ def test_link_check_throttles_retries_and_keeps_its_exclusions():
     flags = dict(zip(args, args[1:]))
     assert {k: flags.get(k) for k in ("--max-concurrency", "--host-request-interval", "--max-retries", "--retry-wait-time")} == {
         "--max-concurrency": "2", "--host-request-interval": "500ms", "--max-retries": "3", "--retry-wait-time": "2"}
-    assert "--no-progress" in args and flags["--exclude-path"] == "benchmarks/results" and args[-1] == "**/*.md"
+    assert "--no-progress" in args and args[-1] == "**/*.md" and "--accept" not in args and "-a" not in args
+    assert [b for a, b in zip(args, args[1:]) if a == "--exclude-path"] == ["benchmarks/results", "docs/archive"]
+    pattern, replacement = flags["--remap"].split(" ")
+
+    def remap(url):
+        return re.sub(pattern, re.sub(r"\$(\d)", r"\\\1", replacement), url)
+
+    raw = "https://raw.githubusercontent.com/johnviklund/j-skills/"
+    assert {u: remap(u) for u in ["https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md",
+                                  "https://github.com/johnviklund/j-skills/blob/d55d0e1/docs/a.md?plain=1#L1",
+                                  "https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md#goals",
+                                  "https://github.com/johnviklund/j-skills/commit/43121e6",
+                                  "https://github.com/johnviklund/j-skills/tree/main/skills"]} == {
+        "https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md": raw + "main/ROADMAP.md",
+        "https://github.com/johnviklund/j-skills/blob/d55d0e1/docs/a.md?plain=1#L1": raw + "d55d0e1/docs/a.md",
+        "https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md#goals": raw + "main/ROADMAP.md",
+        "https://github.com/johnviklund/j-skills/commit/43121e6": "https://github.com/johnviklund/j-skills/commit/43121e6",
+        "https://github.com/johnviklund/j-skills/tree/main/skills": "https://github.com/johnviklund/j-skills/tree/main/skills"}
     excludes = [re.compile(b) for a, b in zip(args, args[1:]) if a == "--exclude"]
     checked = ["https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md", "https://github.com/johnviklund/j-skills/commit/43121e6"]
     private = ["https://github.com/johnviklund/hq-brain", "https://github.com/johnviklund/conductor/issues/1",
                "https://github.com/johnviklund/my-volvo-cars", "https://github.com/johnviklund/business-inspector#x",
-               "https://github.com/users/johnviklund/projects/4", "https://claude.ai/artifact/abc", "https://cursor.com/canvas/abc"]
-    assert [u for u in checked if any(e.search(u) for e in excludes)] == []
-    assert [u for u in private if not any(e.search(u) for e in excludes)] == []
+               "https://github.com/users/johnviklund/projects/4", "https://claude.ai/artifact/abc", "https://cursor.com/canvas/abc",
+               "https://github.com/johnviklund/hq-brain/blob/main/README.md", "https://github.com/johnviklund/conductor/blob/main/a.md"]
+    assert [u for u in checked + [remap(u) for u in checked] if any(e.search(u) for e in excludes)] == []
+    assert [u for u in private + [remap(u) for u in private] if not any(e.search(u) for e in excludes)] == []
