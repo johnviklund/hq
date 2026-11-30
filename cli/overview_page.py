@@ -1,13 +1,13 @@
 """Render hq's steering docs as one navigable HTML page.
 
 The sources stay where agents read and edit them: PRODUCT.md and DESIGN.md. This page is a view rebuilt
-from them and kept in the repo as docs/roadmap.html, so anyone with the repo can open it in a browser and
+from them and kept in the repo as docs/overview.html, so anyone with the repo can open it in a browser and
 the file can be shared on its own. It shows no issues: the roadmap stays in hq's open GitHub issues.
 
-  python3 cli/roadmap_page.py build      write docs/roadmap.html from the committed steering docs
-  python3 cli/roadmap_page.py status     say whether docs/roadmap.html is behind the docs (exit 1)
+  python3 cli/overview_page.py build      write docs/overview.html from the committed steering docs
+  python3 cli/overview_page.py status     say whether docs/overview.html is behind the docs (exit 1)
 
-After `build`, commit docs/roadmap.html.
+After `build`, commit docs/overview.html.
 """
 import argparse
 import html
@@ -24,8 +24,8 @@ DESIGN = "DESIGN.md"
 SOURCES = (PRODUCT, DESIGN)
 BLOB = "https://github.com/johnviklund/hq/blob/main/"
 TREE_URL = "https://github.com/johnviklund/hq/tree/main"
-OUT = ROOT / "docs" / "roadmap.html"
-TEMPLATE = Path(__file__).resolve().parent / "roadmap_page.html"
+OUT = ROOT / "docs" / "overview.html"
+TEMPLATE = Path(__file__).resolve().parent / "overview_page.html"
 
 
 def normalize(md):
@@ -157,7 +157,7 @@ def built_from():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build the roadmap page from the steering docs.")
+    parser = argparse.ArgumentParser(description="Build the overview page from the steering docs.")
     parser.add_argument("cmd", choices=("build", "status"))
     a = parser.parse_args(argv)
     sha, date = plan_commit()

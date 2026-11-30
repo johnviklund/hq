@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-30 — The roadmap page is renamed the overview page
+- **By:** John
+- **What:** `docs/roadmap.html` becomes `docs/overview.html`, built by `cli/overview_page.py` from the template `cli/overview_page.html`. The daily check keeps it current.
+- **Why:** with the issues gone the page holds no roadmap; it is the file to send when sharing hq, and the name should say so.
+- **See:** Updates [2026-11-30 — The roadmap page shows the steering docs only](#2026-11-30--the-roadmap-page-shows-the-steering-docs-only).
+
 ## 2026-11-30 — The roadmap page shows the steering docs only
 - **By:** John
 - **What:** `docs/roadmap.html` shows `PRODUCT.md` and `DESIGN.md` and no longer lists hq's open issues, the Next up card, the filters or the copy buttons. Links between the two docs stay on the page. `cli/roadmap_page.py` no longer calls `gh`, and `status` compares only the docs commit. The roadmap itself stays in hq's open issues and the board.

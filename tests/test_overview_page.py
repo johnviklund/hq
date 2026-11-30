@@ -8,10 +8,10 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "cli"))
 pytest.importorskip("markdown")
-import roadmap_page  # noqa: E402 - imported after sys.path points at cli/ and markdown is known to be installed
+import overview_page  # noqa: E402 - imported after sys.path points at cli/ and markdown is known to be installed
 
-PRODUCT = (REPO / roadmap_page.PRODUCT).read_text(encoding="utf-8")
-DESIGN = (REPO / roadmap_page.DESIGN).read_text(encoding="utf-8")
+PRODUCT = (REPO / overview_page.PRODUCT).read_text(encoding="utf-8")
+DESIGN = (REPO / overview_page.DESIGN).read_text(encoding="utf-8")
 
 
 def text_of(page):
@@ -20,7 +20,7 @@ def text_of(page):
 
 
 def build(product=PRODUCT, design=DESIGN):
-    return roadmap_page.build(product, design, "abc1234", "2026-11-11")
+    return overview_page.build(product, design, "abc1234", "2026-11-11")
 
 
 def test_the_real_docs_build_with_every_section_and_anchor():
@@ -45,7 +45,7 @@ def test_links_to_the_two_docs_stay_on_the_page():
     page, _ = build(product="# T\n\nSee [DESIGN.md](DESIGN.md) and [the log](DECISIONS.md).\n\n## The desired state\n\nx\n",
                     design="# D\n\nBack to [PRODUCT.md](PRODUCT.md).\n\n## One\n\ny\n")
     assert 'href="#design"' in page and 'href="#product"' in page
-    assert f'href="{roadmap_page.BLOB}DECISIONS.md"' in page
+    assert f'href="{overview_page.BLOB}DECISIONS.md"' in page
 
 
 def test_a_product_without_the_desired_state_fails():
@@ -54,11 +54,11 @@ def test_a_product_without_the_desired_state_fails():
 
 
 def test_status_follows_the_docs_commit_only(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(roadmap_page, "OUT", tmp_path / "roadmap.html")
-    monkeypatch.setattr(roadmap_page, "plan_commit", lambda: ("abc1234", "2026-11-11"))
-    assert roadmap_page.main(["status"]) == 1
-    (tmp_path / "roadmap.html").write_text(build()[0], encoding="utf-8")
-    assert roadmap_page.main(["status"]) == 0
-    monkeypatch.setattr(roadmap_page, "plan_commit", lambda: ("def5678", "2026-11-12"))
-    assert roadmap_page.main(["status"]) == 1
+    monkeypatch.setattr(overview_page, "OUT", tmp_path / "overview.html")
+    monkeypatch.setattr(overview_page, "plan_commit", lambda: ("abc1234", "2026-11-11"))
+    assert overview_page.main(["status"]) == 1
+    (tmp_path / "overview.html").write_text(build()[0], encoding="utf-8")
+    assert overview_page.main(["status"]) == 0
+    monkeypatch.setattr(overview_page, "plan_commit", lambda: ("def5678", "2026-11-12"))
+    assert overview_page.main(["status"]) == 1
     assert "stale: the steering docs are at def5678, the page was last built from abc1234" in capsys.readouterr().out
