@@ -1,11 +1,5 @@
-# Skills, rules and team-wide decisions become instructions or enforcement for every agent,
+# The CLI, workflows and team-wide decisions become instructions or enforcement for every agent,
 # so they need John's approval.
-/skills/        @johnviklund
-/overlays/      @johnviklund
 /cli/           @johnviklund
-/rubrics/       @johnviklund
-/routing.yml    @johnviklund
 /DECISIONS.md   @johnviklund
-/TEAM.md        @johnviklund
-/evals/         @johnviklund
 /.github/       @johnviklund

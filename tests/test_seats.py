@@ -138,7 +138,7 @@ def test_missing_checkout_fails_sync_but_not_check_all(root):  # row 8
 
 def test_check_all_fails_when_own_config_drifts(tmp_path):  # goal 6
     inst = tmp_path / "hq"
-    for directory in ("agents", "harnesses", "rubrics", ".jflow"):
+    for directory in ("agents", "harnesses", ".jflow"):
         shutil.copytree(REPO / directory, inst / directory)
     for filename in ("hq.yml", "roster.yml"):
         shutil.copy(REPO / filename, inst / filename)
