@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-30 — The roadmap page shows the steering docs only
+- **By:** John
+- **What:** `docs/roadmap.html` shows `PRODUCT.md` and `DESIGN.md` and no longer lists hq's open issues, the Next up card, the filters or the copy buttons. Links between the two docs stay on the page. `cli/roadmap_page.py` no longer calls `gh`, and `status` compares only the docs commit. The roadmap itself stays in hq's open issues and the board.
+- **Why:** the page is shared with colleagues, and the issue list was internal queue detail that changed daily. The docs alone explain the factory.
+- **See:** Updates [2026-11-27 — The roadmap page is a file in the repo, not a hosted artifact](#2026-11-27--the-roadmap-page-is-a-file-in-the-repo-not-a-hosted-artifact).
+
 ## 2026-11-28 — One roster sets every connected repo's jflow seats
 - **By:** John, in the spec of #85
 - **What:** roles live in `agents/<role>.yml` and harnesses in `harnesses/<name>.yml`. `roster.yml` holds the instance's default jflow seats, its tools, its secret names and per-repo seat overrides, each with a `reason`. Every seat names a role and a harness, and the harness must offer the seat's vendor and model. `hq seats sync` writes each connected repo's `.jflow/config.json` from the roster without `harness`, `role` or `reason`; `--check` reports drift and writes nothing. `hq check seats` and `hq check all` validate the roster, reject secret values in these files and fail when the instance's own `.jflow/config.json` drifts from it. `hq check benchmarks` gates the roster's check seats, so a seat is gated before any repo gets it. `routing.yml` and `TEAM.md` stay until #135.
