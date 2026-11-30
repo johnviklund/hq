@@ -25,12 +25,12 @@ hq skills list                                     # the pin, and each overlay's
 Install into the agent's own skills folder, never John's personal `~/.agents/skills`: `hq skills install` refuses to replace a folder it didn't install.
 
 ## Installing
-Keep this directory as the single source of truth and symlink or sync it into each harness. Install paths change between versions, so **verify each one against the harness's current docs** ([first-tickets.md](../docs/archive/first-tickets.md) #2):
+Keep this directory as the single source of truth and symlink or sync it into each harness. Install paths change between versions, so verify each one against the harness's current docs:
 
-- **Claude Code:** `~/.claude/skills/<skill>/` (user-wide) or `.claude/skills/<skill>/` in a repo.
-- **Codex:** its skills directory (TODO: confirm path), or reference the skill files from `AGENTS.md`.
-- **Hermes Agent / OpenClaw:** their skills directory (TODO: confirm path).
-- **Fallback for any harness:** append the skill's body to the agent's system prompt or `AGENTS.md`.
+- **Claude Code:** `~/.claude/skills/<skill>/` for user-wide skills, or `.claude/skills/<skill>/` in a repo.
+- **Codex:** `~/.codex/skills/<skill>/` or `~/.agents/skills/<skill>/`.
+- **GitHub Copilot CLI:** `~/.agents/skills/<skill>/` or `.github/skills/<skill>/` in a repo.
+- **Fallback for any harness:** reference the skill files from `AGENTS.md`.
 
 ## Changing a skill
 Follow the `skill-authoring` skill. Changes go through a PR in `hq`, are tested with evals, reviewed by an agent that uses the skill, and approved by John (CODEOWNERS). When a review keeps failing for the same reason, fix the skill, not just the PR.
