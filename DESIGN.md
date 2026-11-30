@@ -585,7 +585,7 @@ kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, prefere
 
 hq builds no custom web UI until the factory flow works end to end. Until then GitHub Issues, pull
 requests and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
-from `PRODUCT.md`, this file and hq's open issues.
+from `PRODUCT.md` and this file; it leaves the issues out so it can be shared on its own.
 
 ## Risks
 

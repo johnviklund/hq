@@ -1,18 +1,16 @@
 """Render hq's steering docs as one navigable HTML page.
 
-The sources stay where agents read and edit them: PRODUCT.md, DESIGN.md and hq's open GitHub issues,
-which are its roadmap in the format of the j-skills `roadmap` skill. This page is a view rebuilt from them
-and kept in the repo as docs/roadmap.html, so anyone with the repo can open it in a browser.
+The sources stay where agents read and edit them: PRODUCT.md and DESIGN.md. This page is a view rebuilt
+from them and kept in the repo as docs/roadmap.html, so anyone with the repo can open it in a browser and
+the file can be shared on its own. It shows no issues: the roadmap stays in hq's open GitHub issues.
 
   python3 cli/roadmap_page.py build      write docs/roadmap.html from the committed steering docs
-  python3 cli/roadmap_page.py status     say whether docs/roadmap.html is behind the docs or issues (exit 1)
+  python3 cli/roadmap_page.py status     say whether docs/roadmap.html is behind the docs (exit 1)
 
 After `build`, commit docs/roadmap.html.
 """
 import argparse
-import hashlib
 import html
-import json
 import re
 import subprocess
 import sys
@@ -24,11 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = "PRODUCT.md"
 DESIGN = "DESIGN.md"
 SOURCES = (PRODUCT, DESIGN)
-REPO = "johnviklund/hq"
 BLOB = "https://github.com/johnviklund/hq/blob/main/"
 TREE_URL = "https://github.com/johnviklund/hq/tree/main"
-ISSUES_URL = "https://github.com/johnviklund/hq/issues"
-BOARD_URL = "https://github.com/users/johnviklund/projects/4"
 OUT = ROOT / "docs" / "roadmap.html"
 TEMPLATE = Path(__file__).resolve().parent / "roadmap_page.html"
 
@@ -51,6 +46,7 @@ def normalize(md):
 def render(md):
     h = markdown.markdown(normalize(md), extensions=["tables", "fenced_code", "toc", "sane_lists"],
                           extension_configs={"toc": {"permalink": False}})
+    h = re.sub(r'href="(PRODUCT|DESIGN)\.md"', lambda m: f'href="#{m.group(1).lower()}"', h)
     h = re.sub(r'href="(?!https?:|#|mailto:)([^"]+)"', lambda m: f'href="{BLOB}{m.group(1)}"', h)
     h = re.sub(r'<a href="(https?:[^"]+)"', r'<a href="\1" target="_blank" rel="noopener"', h)
     h = h.replace("<table>", '<div class="tw"><table>').replace("</table>", "</table></div>")
@@ -61,56 +57,9 @@ def inline(md):
     return re.sub(r"^<p>|</p>$", "", render(md).strip())
 
 
-def safe(md):
-    """Issue text comes from anyone who can open an issue: escape raw HTML outside code spans."""
-    return "".join(p if p.startswith("`") else p.replace("&", "&amp;").replace("<", "&lt;")
-                   for p in re.split(r"(`[^`]*`)", md))
-
-
 def slugify(title):
     return re.sub(r"[\s]+", "-", re.sub(r"[^\w\s-]", "", title.lower())).strip("-")
 
-
-
-def fetch_issues():
-    """Return hq's open roadmap issues from gh: no stage:idea or learning, `next` first, then by number."""
-    try:
-        out = subprocess.run(["gh", "issue", "list", "--repo", REPO, "--state", "open", "--limit", "500",
-                              "--json", "number,title,labels,body"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise SystemExit(f"error: gh could not list hq's issues ({e}); the last page is left as it was") from None
-    if out.returncode:
-        why = (out.stderr.strip().splitlines() or ["no output"])[0]
-        raise SystemExit(f"error: gh could not list hq's issues ({why}); the last page is left as it was")
-    issues = []
-    for i in json.loads(out.stdout):
-        labels = sorted(lab["name"] for lab in i["labels"])
-        if not {"stage:idea", "learning"} & set(labels):
-            issues.append({"number": i["number"], "title": i["title"], "labels": labels, "body": i["body"]})
-    return sorted(issues, key=lambda i: ("next" not in i["labels"], i["number"]))
-
-
-def digest(issues):
-    return hashlib.sha256(json.dumps(issues, sort_keys=True).encode()).hexdigest()[:12]
-
-
-def parse_issue(issue):
-    """Return an item dict: number, slug and outcome from the title, fields from the body's `- **Key:**` lines."""
-    slug, _, outcome = issue["title"].partition(": ")
-    if not outcome:
-        slug, outcome = "", issue["title"]
-    fields, last = {}, None
-    for line in issue["body"].splitlines():
-        m = re.match(r"^- \*\*([A-Z][a-z]*(?: [a-z]+)*):\*\*(?: (.*))?$", line)
-        if m:
-            last = m.group(1)
-            fields.setdefault(last, (m.group(2) or "").strip())
-        elif line.startswith("  ") and last:
-            fields[last] = (fields[last] + "\n" + line[2:]).strip("\n")
-        else:
-            last = None
-    return {"num": issue["number"], "slug": slug.strip(), "outcome": outcome, "fields": fields,
-            "next": "next" in issue["labels"]}
 
 
 def split_sections(md):
@@ -124,98 +73,13 @@ def split_sections(md):
     return head[0].lstrip("# ").strip(), head[1] if len(head) > 1 else "", sections
 
 
-def build(product_text, design_text, issues, sha, date):
-    """Return (page, warnings) for PRODUCT.md and DESIGN.md at commit sha and hq's roadmap issues."""
+def build(product_text, design_text, sha, date):
+    """Return (page, warnings) for PRODUCT.md and DESIGN.md at commit sha."""
     warnings = []
     title, intro_md, product = split_sections(product_text)
     _, design_intro, design = split_sections(design_text)
     if "The desired state" not in product:
         raise ValueError("PRODUCT.md has no '## The desired state' section")
-
-    # ---------- roadmap items ----------
-    items = [parse_issue(i) for i in issues]
-    numbers = {it["slug"]: it["num"] for it in items if it["slug"]}
-    groups = [(g, [it for it in items if it["next"] == nxt])
-              for g, nxt in (("Next up", True), ("Other open issues", False))]
-    groups = [(g, its) for g, its in groups if its]
-
-    def run_of(it):
-        kind, _, repo = it["fields"].get("Run", "jflow · hq").partition(" · ")
-        return kind.strip(), repo.strip()
-
-    def message(it):
-        kind = run_of(it)[0]
-        if kind in ("jflow", "plain"):
-            return f"jflow spec #{it['num']}"
-        if kind == "conductor":
-            return f"conductor #{it['num']}"
-        return ""  # an eval issue is run by hand, per WORKFLOW.md
-
-    def dep_html(d):
-        n = numbers.get(d.split(" ")[0])
-        return f'<a class="dep" href="#item-{n}">{html.escape(d)}</a>' if n else f'<code class="dep">{html.escape(d)}</code>'
-
-    def item_html(it):
-        f = it["fields"]
-        kind, repo = run_of(it)
-        after = [] if f.get("After", "none") == "none" else [d.strip() for d in f["After"].split(",")]
-        deps = "".join(dep_html(d) for d in after)
-        status = f.get("Status", "open")
-        state = html.escape(status.split(":")[0].split(" ")[0])
-        copy = (f'<button class="copy" type="button" data-msg="{html.escape(message(it))}" '
-                f'aria-label="Copy the message that starts #{it["num"]}">Copy message</button>') \
-            if message(it) else ""
-        meta = [f'<span class="meta-k">{key}</span> {inline(safe(f[key]))}'
-                for key in ("Serves", "Impact", "Solved when", "Why now", "Budget", "Out of scope", "Open for spec")
-                if f.get(key)]
-        status_note = f'<div class="status-note">{inline(safe(status))}</div>' if state != "open" else ""
-        return f'''<li class="item" id="item-{it["num"]}" data-repo="{html.escape(repo)}" data-status="{state}">
-      <div class="item-num"><a href="{ISSUES_URL}/{it["num"]}" target="_blank" rel="noopener">#{it["num"]}</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>{inline(safe(it["outcome"]))}</strong></div>
-        {status_note}
-        <div class="item-problem">{inline(safe(f.get("Problem", "")))}</div>
-        <div class="item-meta">{"".join(f"<div>{m}</div>" for m in meta)}</div>
-      </div>
-      <div class="item-side">
-        <span class="pill {state}">{state}</span>
-        <div class="run"><span class="kind kind-{slugify(kind)}">{html.escape(kind)}</span><span class="repo">{html.escape(repo)}</span></div>
-        <code class="slug">{html.escape(it["slug"])}</code>
-        {f'<div class="deps"><span class="meta-k">After</span> {deps}</div>' if deps else ""}
-        {copy}
-      </div>
-    </li>'''
-
-    repos, states = [], []
-    for it in items:
-        repo = run_of(it)[1]
-        state = html.escape(it["fields"].get("Status", "open").split(":")[0].split(" ")[0])
-        if repo and repo not in repos:
-            repos.append(repo)
-        if state not in states:
-            states.append(state)
-
-    roadmap_html = f'''<div class="howto">
-      <p>hq's roadmap is its <a href="{ISSUES_URL}" target="_blank" rel="noopener">open issues</a>, with the
-      <code>next</code> label first. Items for conductor, hq-brain and other repos are on the
-      <a href="{BOARD_URL}" target="_blank" rel="noopener">Software Factory board</a>. How to start an item is in the
-      <a href="{BLOB}README.md#roadmap" target="_blank" rel="noopener">README</a>.</p>
-    </div>
-    <div class="filters" role="group" aria-label="Filter roadmap items">
-      <div class="filter-row"><span class="meta-k">Repo</span>
-        <button type="button" class="chip on" data-filter="repo" data-value="">All</button>
-        {"".join(f'<button type="button" class="chip" data-filter="repo" data-value="{html.escape(r)}">{html.escape(r)}</button>' for r in repos)}
-      </div>
-      <div class="filter-row"><span class="meta-k">Status</span>
-        <button type="button" class="chip on" data-filter="status" data-value="">All</button>
-        {"".join(f'<button type="button" class="chip" data-filter="status" data-value="{s}">{s.capitalize()}</button>' for s in states)}
-      </div>
-    </div>
-    ''' + "".join(f'''<section class="phase" aria-labelledby="group-{slugify(g)}">
-      <h3 id="group-{slugify(g)}">{html.escape(g)}</h3>
-      <ol class="items">{"".join(item_html(it) for it in its)}</ol>
-      <p class="empty" hidden>No items in this group match the filter.</p>
-    </section>''' for g, its in groups)
 
     # ---------- overview extras ----------
     DIAGRAM = '''<figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -253,15 +117,9 @@ def build(product_text, design_text, issues, sha, date):
     </svg>
     </figure>'''
 
-    next_html = "".join(f'<li><a href="#item-{it["num"]}"><code class="slug">#{it["num"]} {html.escape(it["slug"])}</code></a>'
-                        f' <span>{inline(safe(it["outcome"]))}</span></li>' for it in items if it["next"])
-
     product_rest = "".join(f'<h2 id="{slugify(st)}">{html.escape(st)}</h2>{render(sb)}'
                            for st, sb in product.items())
-    overview_html = f'''{DIAGRAM}
-    <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next">{next_html}</ol></div>
-    </div>{product_rest}'''
+    overview_html = f"{DIAGRAM}{product_rest}"
 
     # ---------- assemble ----------
     design_html = f'<div class="lead">{render(design_intro)}</div>' + "".join(
@@ -270,8 +128,6 @@ def build(product_text, design_text, issues, sha, date):
         for st, sb in design.items())
     groups_out = [
         ("product", "Product", overview_html, [(slugify(st), st) for st in product]),
-        ("roadmap", "Roadmap", f'<h2 id="roadmap-h2">Roadmap</h2>{roadmap_html}',
-         [(f"group-{slugify(g)}", g) for g, _ in groups]),
         ("design", "Design", design_html, [(slugify(st), st.split(":")[0]) for st in design]),
     ]
     body, nav = [], []
@@ -283,8 +139,7 @@ def build(product_text, design_text, issues, sha, date):
 
     page = (TEMPLATE.read_text(encoding="utf-8").replace("{{NAV}}", "".join(nav)).replace("{{BODY}}", "".join(body))
             .replace("{{TITLE}}", html.escape(title)).replace("{{INTRO}}", render(intro_md))
-            .replace("{{SHA}}", sha).replace("{{DATE}}", date).replace("{{SRC_URL}}", TREE_URL)
-            .replace("{{ISSUES_URL}}", ISSUES_URL).replace("{{ISSUES}}", digest(issues)))
+            .replace("{{SHA}}", sha).replace("{{DATE}}", date).replace("{{SRC_URL}}", TREE_URL))
     return page, warnings
 
 
@@ -295,34 +150,32 @@ def plan_commit():
 
 
 def built_from():
-    """The docs commit and issues digest the committed page says it was built from, or "none"."""
-    built = re.search(r"at <code>([0-9a-f]+)</code> and <a [^>]*>open issues</a> <code>([0-9a-f]+)</code>",
+    """The docs commit the committed page says it was built from, or "none"."""
+    built = re.search(r"DESIGN\.md</a> at <code>([0-9a-f]+)</code>",
                       OUT.read_text(encoding="utf-8")) if OUT.exists() else None
-    return f"{built.group(1)} {built.group(2)}" if built else "none"
+    return built.group(1) if built else "none"
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build the roadmap page from the steering docs and issues.")
+    parser = argparse.ArgumentParser(description="Build the roadmap page from the steering docs.")
     parser.add_argument("cmd", choices=("build", "status"))
     a = parser.parse_args(argv)
     sha, date = plan_commit()
-    issues = fetch_issues()
     if a.cmd == "build":
         docs = [subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{f}"], capture_output=True, text=True,
                                check=True).stdout for f in SOURCES]
-        page, warnings = build(*docs, issues, sha, date)
+        page, warnings = build(*docs, sha, date)
         OUT.parent.mkdir(exist_ok=True)
         OUT.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
-        print(f"built {OUT} from {', '.join(SOURCES)} at {sha} and {len(issues)} issues. Commit it")
+        print(f"built {OUT} from {', '.join(SOURCES)} at {sha}. Commit it")
         return 0
-    now = f"{sha} {digest(issues)}"
     published = built_from()
-    if published == now:
-        print(f"current: the page shows the steering docs at {sha} and the issues as they are")
+    if published == sha:
+        print(f"current: the page shows the steering docs at {sha}")
         return 0
-    print(f"stale: the steering docs and issues are at {now}, the page was last built from {published}")
+    print(f"stale: the steering docs are at {sha}, the page was last built from {published}")
     return 1
 
 

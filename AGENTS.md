@@ -44,10 +44,10 @@ before reporting any step done. A Ruff `# noqa` names its rule code and says why
 ## The roadmap page
 
 The page is `docs/roadmap.html`, kept in the repo so anyone with the repo can open it in a browser.
-After any commit to `PRODUCT.md` or `DESIGN.md` reaches `main`, or a roadmap issue changes, rebuild
-it: run `uv run -q --no-project --with markdown==3.7 python cli/roadmap_page.py build`, then commit
-and push `docs/roadmap.html`. Plain `python3` fails where the `markdown` module is not installed.
-The same command with `status` says whether the page is behind, and the daily check rebuilds it
-when it is. `build` and `status` read the issues through `gh`, and `build` reads the steering docs
-as committed, so commit them first. Never edit the page by hand, and never put another instance's
-data into these runs.
+It shows `PRODUCT.md` and `DESIGN.md` only, no issues, so it can be shared on its own. After any
+commit to `PRODUCT.md` or `DESIGN.md` reaches `main`, rebuild it: run
+`uv run -q --no-project --with markdown==3.7 python cli/roadmap_page.py build`, then commit and push
+`docs/roadmap.html`. Plain `python3` fails where the `markdown` module is not installed. The same
+command with `status` says whether the page is behind, and the daily check rebuilds it when it is.
+`build` reads the steering docs as committed, so commit them first. Never edit the page by hand,
+and never put another instance's data into these runs.

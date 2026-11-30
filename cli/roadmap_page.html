@@ -1,10 +1,10 @@
-<title>jflow and hq Roadmap</title>
+<title>hq Product and Design</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: a planning binder. Sticky contents rail on the left, one reading column, the roadmap as a filterable list of items. */
+/* Layout: a planning binder. Sticky contents rail on the left, one reading column. */
 :root {
   --bg: #f4f6f9; --surface: #ffffff; --fg: #17202b; --muted: #566273; --line: #dbe1e9;
   --accent: #2457c5; --accent-soft: #e5ecfa; --ok: #1d7549; --ok-soft: #e1f2e8;
@@ -84,67 +84,10 @@ td:first-child { font-variant-numeric: tabular-nums; }
 .d-s { fill: var(--muted); font-size: 12px; }
 .d-s.strong { fill: var(--fg); font-weight: 700; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin: 1.2rem 0; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; min-width: 0; }
-.card h3 { margin: 0 0 0.4rem; font-size: 1rem; }
-.card p { margin: 0; }
-.next { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
-.next li { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.6rem; align-items: baseline; font-size: 0.92rem; line-height: 1.4; }
-.next li code { grid-column: 2; justify-self: start; }
-.next a { text-decoration: none; }
-
-.howto { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.4rem 1.2rem 0.8rem; margin: 1rem 0 1.4rem; }
-.howto h3 { margin-top: 0.8rem; }
-.filters { display: grid; gap: 0.5rem; margin: 1rem 0 0.5rem; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; background: var(--bg); padding-block: 0.6rem; border-bottom: 1px solid var(--line); }
-.filter-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
-.filter-row .meta-k { width: 3.8rem; }
-.chip { font: inherit; font-size: 0.82rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 999px; padding: 0.2rem 0.7rem; cursor: pointer; }
-.chip:hover { border-color: var(--accent); }
-.chip.on { background: var(--accent); border-color: var(--accent); color: var(--surface); }
-
-.phase h3 { display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; }
-.phase-n { font-family: var(--f-mono); font-size: 0.8rem; font-weight: 500; color: var(--accent); background: var(--accent-soft); padding: 0.1rem 0.5rem; border-radius: 4px; }
-.phase-notes p { color: var(--muted); font-size: 0.94rem; }
-.items { list-style: none; padding: 0; margin: 0.6rem 0 1rem; display: grid; gap: 0.6rem; }
-.item { display: grid; grid-template-columns: 3rem minmax(0, 1fr) 13.5rem; gap: 0.4rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.85rem 1rem; max-width: none; margin: 0; }
-.item[hidden] { display: none; }
-.item:target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.item-num { font-family: var(--f-mono); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); padding-top: 0.05rem; }
-.item-num.sm { font-size: 0.85rem; color: var(--accent); }
-.item-text { line-height: 1.5; }
-.status-note { font-size: 0.86rem; color: var(--ok); margin-top: 0.3rem; }
-.item-meta { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; font-size: 0.84rem; color: var(--muted); margin-top: 0.35rem; }
-.item-meta:empty { display: none; }
-.meta-k { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin-right: 0.25rem; }
-.item-side { display: grid; gap: 0.35rem; align-content: start; justify-items: start; font-size: 0.85rem; }
-.pill { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; padding: 0.1rem 0.5rem; border-radius: 999px; }
-.pill.open { background: var(--warn-soft); color: var(--warn); }
-.pill.done { background: var(--ok-soft); color: var(--ok); }
-.pill.started { background: var(--ok-soft); color: var(--ok); }
-.pill.blocked { background: var(--line); color: var(--muted); }
-.item-problem { color: var(--muted); font-size: 0.94rem; margin-top: 0.25rem; }
-.run { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: baseline; }
-.kind { font-weight: 700; }
-.kind-jflow { color: var(--accent); }
-.kind-plain { color: var(--fg); }
-.kind-eval-issue { color: var(--warn); }
-.kind-conductor { color: var(--ok); }
-.repo { color: var(--muted); }
-.slug { font-size: 0.8rem; }
-.dep { font-family: var(--f-mono); font-size: 0.8rem; margin-right: 0.35rem; }
-.copy { font: inherit; font-size: 0.8rem; font-weight: 700; color: var(--accent); background: var(--accent-soft); border: 1px solid transparent; border-radius: 6px; padding: 0.25rem 0.6rem; cursor: pointer; }
-.copy:hover { border-color: var(--accent); }
-.copy.copied { color: var(--ok); background: var(--ok-soft); }
-.empty { color: var(--muted); font-style: italic; }
-
-footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
 
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .rail { position: static; max-height: none; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0.2rem 1rem; }
-  .item { grid-template-columns: 2.6rem minmax(0, 1fr); }
-  .item-side { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.7rem; }
-  .filters { position: static; }
 }
 </style>
 
@@ -153,7 +96,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
     <p class="eyebrow">hq · steering docs</p>
     <h1>{{TITLE}}</h1>
     <div class="intro">{{INTRO}}</div>
-    <div class="source"><span>Built from <a href="{{SRC_URL}}" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>{{SHA}}</code> and <a href="{{ISSUES_URL}}" target="_blank" rel="noopener">open issues</a> <code>{{ISSUES}}</code>, {{DATE}}.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="{{SRC_URL}}" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>{{SHA}}</code>, {{DATE}}.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -163,7 +106,6 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
   </nav>
   <main>
     {{BODY}}
-    <footer>Copy buttons give the message that starts an issue, such as <code>jflow spec #&lt;N&gt;</code>. Send it in a session in hq, as the <a href="https://github.com/johnviklund/hq/blob/main/README.md#roadmap" target="_blank" rel="noopener">README</a> says.</footer>
   </main>
 </div>
 
@@ -188,49 +130,5 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
   }
   window.addEventListener("scroll", spy, { passive: true });
   spy();
-
-  // Roadmap filters.
-  var state = { repo: "", status: "" };
-  function apply() {
-    document.querySelectorAll(".phase").forEach(function (phase) {
-      var shown = 0;
-      phase.querySelectorAll(".item").forEach(function (it) {
-        var ok = (!state.repo || it.dataset.repo === state.repo) && (!state.status || it.dataset.status === state.status);
-        it.hidden = !ok;
-        if (ok) shown++;
-      });
-      phase.querySelector(".empty").hidden = shown > 0;
-    });
-  }
-  document.querySelectorAll(".chip").forEach(function (chip) {
-    chip.addEventListener("click", function () {
-      var f = chip.dataset.filter;
-      state[f] = chip.dataset.value;
-      document.querySelectorAll('.chip[data-filter="' + f + '"]').forEach(function (c) { c.classList.toggle("on", c === chip); });
-      apply();
-    });
-  });
-
-  // Copy the message that starts an item.
-  document.querySelectorAll(".copy").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var msg = btn.dataset.msg;
-      function done(ok) {
-        btn.textContent = ok ? "Copied" : "Select and copy";
-        btn.classList.toggle("copied", ok);
-        if (!ok && !(btn.nextElementSibling && btn.nextElementSibling.tagName === "CODE" && !btn.nextElementSibling.classList.contains("slug"))) {
-          var pre = document.createElement("code");
-          pre.textContent = msg;
-          pre.style.display = "block";
-          btn.insertAdjacentElement("afterend", pre);
-          var r = document.createRange(); r.selectNodeContents(pre);
-          var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        }
-        setTimeout(function () { btn.textContent = "Copy message"; btn.classList.remove("copied"); }, 2200);
-      }
-      try { navigator.clipboard.writeText(msg).then(function () { done(true); }, function () { done(false); }); }
-      catch (e) { done(false); }
-    });
-  });
 })();
 </script>
