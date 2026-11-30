@@ -1,5 +1,6 @@
 # To do
 
+- `hq score` and `hq panel` default to `--rubric idea`, a rubric that since #135 lives only in `johnviklund/business-factory`. On an instance without `rubrics/idea.md`, they fail unless `--rubric` is passed. Decide whether the engine keeps a venture default, drops it or makes `--rubric` required (#135 build notes).
 - `hq sweep` GitHub mode: when `main` moves between the commits list and the branch-head read, `github_commits` walks nothing and marks the runs swept and clean. Read the head first and list commits up to it, or leave a run unswept when the head is missing from the list (check-3 defect 1 of #102, accepted).
 - `hq sweep` false hits from follow-up commits such as "Refresh scorecard and roadmap page after merging #100": they name `#N` and touch generated pages every run changes (`docs/scorecard.md`, `docs/overview.html`). Check the first logged ones after 2026-12-04, then decide whether to skip generated pages or "after merging #N" subjects; that needs a spec (#102).
 - `hq learn new` tags that start with `-`, such as `--tags=ci,--force`: brain.py's `--tags` list reads them as flags, so `--force` slips through and skips the duplicate check. Reject such tags in hq, or give `brain.py learn new` a repeatable `--tag` (check-2 defect 1 of #134).
