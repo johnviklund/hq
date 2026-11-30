@@ -400,13 +400,13 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 |---|---|---|---|
 | Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
 | Connected repos | The repos that serve the instance's purpose | the instance config | `hq.yml` `repos` (#119) |
-| Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78) |
+| Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `agents/` (#85) |
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `harnesses/` (#85) |
 | Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `roster.yml` and `hq seats sync` (#85) |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | instance and repo config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
-| Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml` |
-| Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column |
+| Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml`, and `hq feed` lists every repo's active issues, pull requests and jflow runs in the terminal (#78) |
+| Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column, and `hq queue` lists what waits on one person (#78) |
 | Scoreboard and benchmarks | Shared by the instance's repos. Each repo is a slice | hq `scores/`, `benchmarks/`, `.hq/scores.db` | Phase 3 |
 | Knowledge base | One per instance: research from outside and lessons from its runs | hq-brain | holds research and one lesson |
 

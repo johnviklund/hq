@@ -1710,18 +1710,7 @@ def resolve_target(root: Path, target: str) -> tuple[str, int]:
     if not m:
         raise HqError(f"can't parse target '{target}'; use owner/repo#N, repo#N or an issue URL")
     name, number = m.group(1) or m.group(3), int(m.group(2) or m.group(4))
-    repos = connected_repos(root)
-    if "/" in name:
-        hits = [r for r in repos if r.casefold() == name.casefold()]
-        if hits:
-            return hits[0], number
-        raise HqError(f"repo '{name}' is not in hq.yml repos: {', '.join(repos) or 'none'}")
-    hits = [r for r in repos if r.split("/")[1].casefold() == name.casefold()]
-    if len(hits) > 1:
-        raise HqError(f"repo name '{name}' is ambiguous: {', '.join(hits)}; pass owner/repo#{number}")
-    if not hits:
-        raise HqError(f"unknown repo '{name}'; connected repos: {', '.join(repos) or 'none'}")
-    return hits[0], number
+    return pick_repo(connected_repos(root), name, f"#{number}"), number
 
 
 def find_checkout(root: Path, repo: str) -> Path:
@@ -2218,7 +2207,7 @@ class IndexStop(HqError):
 
 
 def scores_warn(where, error):
-    print(f"warning: {where}: {error}", file=sys.stderr)
+    print(redact(f"warning: {where}: {error}"), file=sys.stderr)
 
 
 def git_origin(path: Path) -> str | None:
@@ -2752,6 +2741,254 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                       done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now)]
             rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
     return rows, repo_rows, skipped
+
+
+# ---------------------------------------------------------------- feed and queue (read-only, across connected repos)
+
+ORDER_RE = re.compile(r"(?im)^[\s#>*-]*\**Order\**\s*:\**\s*(\S*)")
+
+
+def issue_order(body: str) -> int | None:
+    """A Next card's whole-number `Order:` line, as `roadmap.py next` reads it; None when missing or not a number."""
+    m = ORDER_RE.search(body or "")
+    return int(m[1]) if m and re.fullmatch(r"[0-9]+", m[1]) else None
+
+
+def pick_repo(repos: list[str], name: str, hint: str = "") -> str:
+    """The connected repo that owner/name, or a short name only one connected repo has, names."""
+    key = name.strip().casefold()
+    hits = [r for r in repos if (r if "/" in key else r.split("/")[1]).casefold() == key]
+    if len(hits) > 1:
+        raise HqError(f"repo name '{name}' is ambiguous: {', '.join(hits)}; pass owner/repo{hint}")
+    if not hits:
+        raise HqError(f"unknown repo '{name}'; connected repos: {', '.join(repos) or 'none'}")
+    return hits[0]
+
+
+def redact_data(value):
+    """`value` with every string redacted, so JSON output repeats no secret."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: redact_data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_data(v) for v in value]
+    return value
+
+
+def logins(users) -> list[str]:
+    return [u["login"] for u in users or [] if u and u.get("login")]
+
+
+def label_names(item: dict) -> list[str]:
+    return [label["name"] for label in item.get("labels") or []]
+
+
+def open_items(nwo: str) -> tuple[list[dict], list[dict]]:
+    """A repo's open issues, without pull requests, and its open pull requests."""
+    issues = [i for i in gh_paged(f"repos/{nwo}/issues", "state=open", "per_page=100") if "pull_request" not in i]
+    return issues, gh_paged(f"repos/{nwo}/pulls", "state=open", "per_page=100")
+
+
+def pr_links(pr: dict, issues: dict) -> list[int]:
+    """The open issues a pull request names with Closes, Fixes, Resolves or Refs #N, or with branch jflow/N."""
+    branch = re.fullmatch(r"jflow/(\d+)", (pr.get("head") or {}).get("ref") or "")
+    numbers = parse_linked_issues(pr.get("body") or "") + ([int(branch[1])] if branch else [])
+    return [n for n in dict.fromkeys(numbers) if n in issues]
+
+
+def feed_item(nwo: str, item: dict, kind: str, column: str) -> dict:
+    return {"repo": nwo, "kind": kind, "number": item["number"], "title": item.get("title") or "",
+            "url": item.get("html_url"), "column": column, "author": (item.get("user") or {}).get("login"),
+            "assignees": logins(item.get("assignees"))}
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError as e:
+        scores_warn(path, e)
+        return []
+    return [r for n, line in enumerate(lines, 1) if line.strip() for r in parse_record(line, f"{path}:{n}", scores_warn)]
+
+
+def checkout_runs(checkout: Path | None) -> tuple[dict, dict]:
+    """A local checkout's .jflow/<slug> records by slug, and its conductor.jsonl records by issue number, from the
+    git dirs of the checkout and of its linked worktrees."""
+    if checkout is None:
+        return {}, {}
+    files = {run.name: read_jsonl(run / "run.jsonl") for run in sorted((checkout / ".jflow").glob("*/"))
+             if (run / "run.jsonl").is_file()}
+    common = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+    logs = defaultdict(list)
+    for path in sorted([*Path(common).glob("jflow/*/conductor.jsonl"),
+                        *Path(common).glob("worktrees/*/jflow/*/conductor.jsonl")]) if common else []:
+        if path.parent.name.isdigit():
+            logs[int(path.parent.name)] += read_jsonl(path)
+    return files, logs
+
+
+def run_state(records: list[dict]) -> dict:
+    """One open run: its latest stage, when, the seat, the newest check's counts and why it failed or stopped."""
+    records = sorted((r for r in records if r.get("step") != "escaped"), key=lambda r: str(r.get("at", "")))
+    steps = [r for r in records if r["step"] != "conductor"]
+    last = steps[-1] if steps else {}
+    check = next((r for r in reversed(steps) if r["step"] == "check"), None)
+    counts = None
+    if check:
+        rows = check.get("rows") if isinstance(check.get("rows"), dict) else {}
+        counts = {k: v for k, v in [*rows.items(), *((k, check.get(k)) for k in ("defects", "maybes"))]
+                  if type(v) is int}
+    health = run_health(records, False)
+    reason = ": ".join(str(x) for x in (health["health_reason"], health["error"]) if x) or None
+    end = records[-1] if records else {}
+    if not reason and end.get("event") == "stop" and end.get("exit") not in (None, 0):
+        reason = f"conductor stop exit {end['exit']}: {end.get('reason') or 'no reason given'}"
+    return {"stage": last.get("step"), "at": last.get("at") or end.get("at"),
+            "seat": " ".join(str(last[k]) for k in ("model", "effort") if last.get(k)) or None,
+            "check": counts, "reason": reason}
+
+
+def is_open(records: list[dict]) -> bool:
+    return not any(r.get("step") == "done" for r in records)
+
+
+def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[list[dict], list[dict]]:
+    """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
+    item with its open jflow run, and the checkout's open .jflow/ runs."""
+    issues, pulls = open_items(nwo)
+    by_number = {i["number"]: i for i in issues}
+    linked, items = defaultdict(list), []
+    for pr in pulls:
+        links = pr_links(pr, by_number)
+        for n in links:
+            linked[n].append(pr)
+        if not links:
+            draft = bool(pr.get("draft"))
+            column = board_fields(label_names(pr), False, True, draft, gate_label, gate_column)["Status"]
+            items.append(dict(feed_item(nwo, pr, "pr", column), draft=draft))
+    for issue in issues:
+        prs = linked[issue["number"]]
+        column = board_fields(label_names(issue), False, bool(prs), bool(prs) and all(p.get("draft") for p in prs),
+                              gate_label, gate_column)["Status"]
+        items.append(dict(feed_item(nwo, issue, "issue", column), order=issue_order(issue.get("body")),
+                          pulls=[p["number"] for p in prs]))
+    try:
+        checkout = find_checkout(root, nwo)
+    except HqError:
+        checkout = None  # an uncloned repo still has its GitHub state
+    files, logs = checkout_runs(checkout)
+
+    def lost(where, e):
+        raise HqError(f"{where}: {e}")
+
+    runs = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn), lost)[0]
+    for item in items:
+        records = runs.get(item["number"], []) + logs.get(item["number"], []) if item["kind"] == "issue" else []
+        item["run"] = run_state(records) if records and is_open(records) else None
+    local = [{"repo": nwo, "slug": slug, "path": str(checkout / ".jflow" / slug), "run": run_state(records)}
+             for slug, records in files.items() if records and is_open(records)]
+    return items, local
+
+
+def run_line(run: dict) -> str:
+    check = ", ".join(f"{k} {v}" for k, v in (run["check"] or {}).items())
+    parts = [run["stage"] or "no step yet", run["at"], run["seat"], check, run["reason"] and f"stop: {run['reason']}"]
+    return "      run: " + " · ".join(str(p) for p in parts if p)
+
+
+def feed_lines(item: dict) -> list[str]:
+    ref = f"{item['repo']}#{item['number']}" if item["kind"] == "issue" else f"{item['repo']} PR #{item['number']}"
+    extra = [f"Order {item['order']}"] if item.get("order") is not None and item["column"] == "Next" else []
+    extra += [f"PR #{n}" for n in item.get("pulls") or []] + (["draft"] if item.get("draft") else [])
+    return [f"  {ref}  {item['title']}" + "".join(f" · {x}" for x in extra)] + \
+        ([run_line(item["run"])] if item.get("run") else [])
+
+
+def ranked(items: list[dict], repos: list[str], columns: list[str]) -> list[dict]:
+    """Items by column, then Next by Order with unordered last, then hq.yml repo order and number."""
+    def key(item):
+        order = item.get("order") if item["column"] == "Next" else None
+        return (columns.index(item["column"]) if item["column"] in columns else len(columns),
+                order is None, order or 0, repos.index(item["repo"]), item["kind"] != "issue", item["number"])
+    return sorted(items, key=key)
+
+
+def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
+    """(root, every connected repo, the ones --repo keeps)."""
+    root = find_root(a.root)
+    repos = connected_repos(root)
+    return root, repos, [pick_repo(repos, a.repo)] if a.repo else repos
+
+
+def cmd_feed(a):
+    root, repos, chosen = scoped_repos(a)
+    gate_label, gate_column = gate_settings(a)
+    columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if a.all else [])))
+    items, local = [], []
+    for nwo in chosen:
+        more, runs = feed_repo(root, nwo, gate_label, gate_column)
+        items += [i for i in more if i["column"] in columns or i["run"]]
+        local += runs
+    items = ranked(items, repos, columns)
+    if a.json:
+        print(json.dumps(redact_data({"columns": columns, "items": items, "local_runs": local}), indent=2))
+        return
+    out = []
+    for column in dict.fromkeys(i["column"] for i in items):
+        out += [column] + [line for i in items if i["column"] == column for line in feed_lines(i)]
+    if local:
+        out += ["Local runs"] + [line for r in local for line in (f"  {r['repo']} .jflow/{r['slug']}", run_line(r["run"]))]
+    print(redact("\n".join(out) or "Nothing in the feed."))
+
+
+def queue_items(nwo: str, gate_label: str, gate_column: str) -> list[dict]:
+    """A repo's items that wait on a human: escalated issues, Review issues and open ready pull requests."""
+    issues, pulls = open_items(nwo)
+    by_number = {i["number"]: i for i in issues}
+    items = []
+    for issue in issues:
+        names = label_names(issue)
+        column = (gate_column if gate_label in names or "status:blocked" in names
+                  else "Review" if "status:review" in names else None)
+        if column:
+            items.append(feed_item(nwo, issue, "issue", column))
+    for pr in pulls:
+        if not pr.get("draft"):
+            owners = [who for n in pr_links(pr, by_number) for who in logins(by_number[n].get("assignees"))]
+            items.append(dict(feed_item(nwo, pr, "pr", "Review"), requested=logins(pr.get("requested_reviewers")),
+                              teams=[t.get("slug") for t in pr.get("requested_teams") or []],
+                              issue_owners=list(dict.fromkeys(owners))))
+    return items
+
+
+def waits_on(item: dict, person: str) -> bool:
+    """An issue assigned to the person, a pull request requesting their review, or a ready pull request nobody
+    was asked to review that they wrote or whose linked issue they own."""
+    def has(names):
+        return person in (n.casefold() for n in names)
+    if item["kind"] == "issue":
+        return has(item["assignees"])
+    if item["requested"] or item["teams"]:
+        return has(item["requested"])
+    return has([item["author"] or ""]) or has(item["issue_owners"])
+
+
+def cmd_queue(a):
+    _, repos, chosen = scoped_repos(a)
+    gate_label, gate_column = gate_settings(a)
+    person = None if a.all else (a.person or gh("api", "user", parse_json=True)["login"]).lstrip("@")
+    items = [i for nwo in chosen for i in queue_items(nwo, gate_label, gate_column)
+             if person is None or waits_on(i, person.casefold())]
+    items = ranked(items, repos, [gate_column, "Review"])
+    if a.json:
+        print(json.dumps(redact_data({"person": person, "items": items}), indent=2))
+        return
+    head = f"Queue for {person}" if person else "Queue for everyone"
+    lines = [f"{head}: {len(items)} waiting" if items else f"{head}: nothing waiting"]
+    lines += [line.replace("  ", f"  {i['column']:<10} ", 1) for i in items for line in feed_lines(i)]
+    print(redact("\n".join(lines)))
 
 
 # ---------------------------------------------------------------- defect sweep
@@ -3334,6 +3571,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-labels", help="comma-separated labels to ignore when syncing to the board")
     gate_flags(sp)
     sp.set_defaults(fn=cmd_board)
+
+    sp = sub.add_parser("feed", help="read-only: open issues, pull requests and jflow runs across the connected repos, "
+                                     "by board column")
+    sp.add_argument("--all", action="store_true", help="include Backlog")
+    sp.add_argument("--repo", help="only this connected repo: owner/name or a short name only one repo has")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_feed)
+
+    sp = sub.add_parser("queue", help="read-only: what waits on a person now: escalated and Review issues and ready "
+                                      "pull requests across the connected repos")
+    who = sp.add_mutually_exclusive_group()
+    who.add_argument("--person", metavar="LOGIN", help="whose queue (default: the logged-in gh user); @ is optional")
+    who.add_argument("--all", action="store_true", help="everyone's queue")
+    sp.add_argument("--repo", help="only this connected repo: owner/name or a short name only one repo has")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_queue)
 
     sp = sub.add_parser("brain", help="add raw sources to, check, index and search the hq brain")
     sp.add_argument("--brain", help="path to the hq-brain checkout (default: hq.yml brain, then $HQ_BRAIN or ../hq-brain when hq.yml has env_paths: true)")
