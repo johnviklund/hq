@@ -155,15 +155,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
     <div class="intro"><p>A code-defined, deterministic factory in which agents make, check and ship changes, and people
 decide what to make and what ships. One hq instance is one factory: a group of repositories that
 serve one purpose, which the instance's own <code>PRODUCT.md</code> states. What a factory produces depends on
-its configuration: software, knowledge articles, reports. The way of working is the same in each:
-every change goes from spec to proved and shipped, any model can fill any role, the factory keeps
-its own scores, and what it learns compounds. Deploy one instance for everything, or several where
-work must stay apart. Three parts make it: jflow takes one change from spec to proved and shipped;
-conductor runs the factory across its repositories; and hq defines the factory as versioned code
-and keeps its scores. This repository is the engine and also its first instance, the factory that
-builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
+its configuration: software, research briefs, knowledge bases, articles, reports, design assets, or
+media. The way of working is the same in each: every change goes from spec to proved and shipped,
+any model can fill any role, the factory keeps its own scores, and what it learns compounds. Deploy
+one instance for everything, or several where work must stay apart. Three parts make it: jflow takes
+one change from spec to proved and shipped; conductor runs the factory across its repositories; and
+hq defines the factory as versioned code and keeps its scores. This repository is the engine and
+also its first instance, the factory that builds hq itself. How it is built is in
+<a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>465df70e21e6</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>e5f8a87</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>465df70e21e6</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -215,11 +216,11 @@ the spec, proof receipt, screenshots and short video. A single small repository 
 lightweight and run jflow alone from local files.</p>
 <h3 id="every-change-proved">Every change proved</h3>
 <p>A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
-as the running app, the rendered page or the finished report, against a spec the maker did not
-write, and then attacked what the spec never asked. You read the spec, the proof and the open
-items, not the whole diff. Pull requests carry clean work, tests and durable docs, with the proof
-receipt attached and no agent scratch files in teammates' diffs. A defect found after shipping is
-traced back to the run that shipped it.</p>
+as the running app, the rendered page, the finished report, or the produced media, against a spec
+the maker did not write, and then attacked what the spec never asked. You read the spec, the proof
+and the open items, not the whole diff. Pull requests carry clean work, tests and durable docs, with
+the proof receipt attached and no agent scratch files in teammates' diffs. A defect found after
+shipping is traced back to the run that shipped it.</p>
 <h3 id="one-conductor-per-factory">One conductor per factory</h3>
 <p>You talk to one conductor for the whole factory, through whatever interface you use: a terminal, an
 editor or a chat assistant. From the instance it writes specs with you, ranks the issues across
@@ -581,7 +582,7 @@ such as 1.5 refer to the old plan; done items in <a href="https://github.com/joh
 <li><strong>conductor</strong> is the factory's foreman and the one agent you talk to. It starts work and moves it
   from step to step without someone watching each step. It stays in its own repo and runs with or
   without hq. Since item 1.5 it drives jflow: <code>conductor &lt;slug&gt;</code> runs each step headless in Claude
-  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. From the
+  Code, Codex, Copilot CLI or Antigravity, and handles linked git worktrees. From the
   instance, <code>hq context &lt;repo&gt;#&lt;N&gt;</code> finds a connected repo's checkout and steering docs, and
   <code>hq conduct &lt;repo&gt;#&lt;N&gt;</code> runs conductor in an isolated <code>jflow/&lt;N&gt;</code> worktree, so one session
   reaches every connected repo (#117).</li>
@@ -604,8 +605,8 @@ data or their ways of working:</p>
   no instance's repos, names or stages.</li>
 <li><strong>An instance</strong> is one factory. Its repo holds the factory's purpose in its own <code>PRODUCT.md</code>, the
   list of repos connected to it, the harnesses and models it may use, its lanes, roles, rubrics and
-  scorers, and its data rules. A software factory, a knowledge article factory and a report factory
-  differ in this configuration and in nothing else.</li>
+  scorers, and its data rules. A software factory, a research factory, a publishing factory, and a
+  media production factory differ in this configuration and in nothing else.</li>
 <li><strong>One or many.</strong> One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
   engine and the skills, and nothing else.</li>
