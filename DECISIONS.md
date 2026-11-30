@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-11-30 — The venture pipeline moves to its own instance, `johnviklund/business-factory`
+- **By:** John, in the spec of #135
+- **What:** the open `stage:idea` issues and the files that serve only them leave hq for the private instance `johnviklund/business-factory`: `WORKFLOW.md`, `TEAM.md`, `routing.yml`, `labels.yml`, `rubrics/`, `skills/`, `overlays/`, `templates/business-repo/`, `evals/`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` and `.github/workflows/evidence.yml`. hq drops the `HQ_SKIP_LABELS` variable and the venture-only labels. `routing.yml` becomes optional: `hq check all` and `hq route --suggest` work without it and still check `.jflow/config.json`, while `hq check routing`, `hq route <type>` and `hq docs` keep working where an instance has one. Links in older entries to the moved files are now plain code spans.
+- **Why:** the ideas serve a different purpose than building hq, forced the board to skip their labels, and kept personal venture files in hq ahead of its public release. One instance is one factory with one purpose.
+- **See:** #135 and [2026-11-27 — One instance is one factory with one purpose; no instance kinds](#2026-11-27--one-instance-is-one-factory-with-one-purpose-no-instance-kinds).
+
 ## 2026-11-30 — The roadmap page is renamed the overview page
 - **By:** John
 - **What:** `docs/roadmap.html` becomes `docs/overview.html`, built by `cli/overview_page.py` from the template `cli/overview_page.html`. The daily check keeps it current.
@@ -170,10 +176,10 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 
 ## 2026-10-29 — hq uses j-skills as a pinned user, with overlays, and feeds fixes back upstream
 - **By:** John
-- **What:** hq installs six j-skills skills (verify, design, workflow, plain, retro, understand) at the release pinned in [skills/j-skills.yml](skills/j-skills.yml), with `hq skills install`. hq changes how a skill behaves only through overlays in [overlays/j-skills/](overlays/j-skills/README.md), which take effect when their hq PR merges. A fix that would help any j-skills user is also opened as an ordinary PR on j-skills, worded without hq's names; hq never waits for it. Moving the pin is a harness upgrade and goes through evals. New task type `improve` carries these changes.
+- **What:** hq installs six j-skills skills (verify, design, workflow, plain, retro, understand) at the release pinned in `skills/j-skills.yml`, with `hq skills install`. hq changes how a skill behaves only through overlays in `overlays/j-skills/`, which take effect when their hq PR merges. A fix that would help any j-skills user is also opened as an ordinary PR on j-skills, worded without hq's names; hq never waits for it. Moving the pin is a harness upgrade and goes through evals. New task type `improve` carries these changes.
 - **Why:** j-skills is open source and John uses it on other projects, so hq's needs must not change it directly, yet hq's real work is the best source of improvements for it. Pin plus overlays lets hq move at its own pace and keeps j-skills' dependency on hq at zero.
 - **Alternatives considered:** a fork of j-skills that hq agents auto-merge into (drifts, and John merges two histories by hand); giving hq agents merge rights on j-skills (its changelog is what outside users trust); tracking j-skills `main` (John's in-progress work would break hq).
-- **See:** [skills/README.md](skills/README.md), WORKFLOW.md §11
+- **See:** `skills/README.md`, WORKFLOW.md §11
 
 ## 2026-10-14 — Grok Bot: chat interface, signals and copy; gate and upkeep move into code
 - **By:** John (from Grok Bot's review of the repo)
@@ -186,7 +192,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 - **What:** Claude Code builds with Opus 5.5 and plans and reviews with Fable 5.1 (Sonnet and Haiku as helpers), on Claude Max, on local machines. Codex, Hermes and OpenClaw build with Sol (`gpt-6.1-sol`) and plan and review with Astra (`gpt-6-astra`), on ChatGPT Pro; Hermes and OpenClaw run on a local host. Grok Bot picks its own Grok model on xAI's hosted VM.
 - **Rules (enforced by `hq check routing`):** OpenAI models are GPT-6.x only; Sol never plans or reviews; maker and reviewer are always different model families.
 - **Why:** no API billing (too expensive), so Anthropic models run only inside Claude Code. Sol is a strong, cheap builder but not a planner or reviewer; Fable and Astra are. With three OpenAI members, Claude Code reviews all their code (onboarding, infra, QA, backend, payments), and OpenClaw reviews Claude's UI.
-- **See:** TEAM.md "Seats", [routing.yml](routing.yml)
+- **See:** TEAM.md "Seats", `routing.yml`
 
 ## 2026-10-14 — Jev makes narrow typed decisions inside hq, never work or reviews
 - **By:** John
@@ -201,7 +207,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-10-13 — New models and members join only through evals
 - **By:** John
 - **Why:** models are released every 3–4 weeks, and impressions are unreliable. Every candidate passes the safety and baseline suites and is compared to the incumbent on the same tasks before doing real work.
-- **See:** [evals/README.md](evals/README.md)
+- **See:** `evals/README.md`
 
 ## 2026-10-13 — Team knowledge lives in hq git, not in harness memory
 - **By:** John
