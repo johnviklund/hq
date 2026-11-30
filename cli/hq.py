@@ -784,7 +784,7 @@ def check_benchmarks(root: Path) -> list[str]:
 def load_routing(root: Path) -> dict:
     path = root / "routing.yml"
     if not path.is_file():
-        raise HqError("routing.yml: missing; every instance needs one")
+        raise HqError("routing.yml: missing; `hq check routing`, `hq route <type>` and `hq docs` need one")
     try:
         routing = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeError) as e:
@@ -837,15 +837,17 @@ def check_jflow_config(root: Path) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def check_routing(root: Path) -> tuple[list[str], list[str]]:
-    """Returns (errors, warnings)."""
+def check_routing(root: Path, optional: bool = False) -> tuple[list[str], list[str]]:
+    """Returns (errors, warnings). With optional, an instance without routing.yml checks only .jflow/config.json."""
     errors = check_secrets(root, [root / "routing.yml", root / ".jflow" / "config.json"])
+    e, warnings = check_jflow_config(root)
+    errors += e
+    if optional and not (root / "routing.yml").exists():
+        return errors, warnings
     try:
         routing = load_routing(root)
     except HqError as e:
-        return [*errors, str(e)], []
-    e, warnings = check_jflow_config(root)
-    errors += e
+        return [*errors, str(e)], warnings
     if "model_policy" in routing:
         errors.append("routing.yml: model_policy is no longer used; seats change through scored comparisons, "
                       "so delete the model_policy block")
@@ -1193,7 +1195,7 @@ def suggest_route(root: Path, title: str, body: str) -> dict:
     cfg = load_instance(root)
     if check_lanes(cfg):
         raise HqError("hq.yml: lanes or default_lane is missing or invalid; run `hq check all`")
-    jev = load_routing(root).get("jev") or {}
+    jev = (load_routing(root).get("jev") or {}) if (root / "routing.yml").exists() else {}
     lanes = {k: lane["description"] for k, lane in cfg["lanes"].items()}
     instructions = "Which lane should this GitHub issue take? Pick the closest lane."
     questions = {
@@ -1991,10 +1993,10 @@ def cmd_check(a):
         if a.what in ("knowledge", "all"):
             errors += check_knowledge(root)
         if a.what in ("routing", "all"):
-            e, w = check_routing(root)
+            e, w = check_routing(root, optional=a.what == "all")
             errors += e
             warnings += w
-            if not e and (root / "TEAM.md").exists():  # TEAM.md renders from a routing.yml that passed
+            if not e and (root / "routing.yml").exists() and (root / "TEAM.md").exists():  # TEAM.md renders from a routing.yml that passed
                 old, new = render_team(root)
                 if old != new:
                     errors.append("TEAM.md generated tables are out of date; run `hq docs`")
