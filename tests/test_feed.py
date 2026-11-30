@@ -184,3 +184,34 @@ def test_gh_failure_is_one_hq_error(world, capsys, monkeypatch):
     monkeypatch.setattr(hq, "gh_paged", broken)
     assert hq.main(["--root", str(root), "feed"]) == 1
     assert capsys.readouterr().err == "hq: gh api -X GET failed: HTTP 502\n"
+
+
+@pytest.mark.parametrize("body, top, expected", [
+    ("- **Order:** 3\n", 5, 3), ("Order: 0", 5, None), ("Order: 6", 5, None), ("Order: 6", 6, 6),
+    ("Order: " + "9" * 5000, 5, None), ("Order: soon", 5, None), ("", 5, None),
+])
+def test_issue_order_matches_roadmap_range(body, top, expected):
+    assert hq.issue_order(body, top) == expected
+
+
+def step(name, at, **extra):
+    return {"step": name, "at": f"2026-11-28T{at}:00+00:00", "model": "m", "effort": "medium", **extra}
+
+
+@pytest.mark.parametrize("records, expected", [
+    ([step("spec", "09"), step("done", "10")], None),
+    ([step("spec", "09"), step("done", "10"), step("spec", "11"), step("build", "12")], ["spec", "build"]),
+    ([step("conductor", "09", event="stop", exit=2)], ["conductor"]),
+    ([step("build", "12"), step("spec", "09")], ["spec", "build"]),
+    ([], None),
+])
+def test_current_run_starts_again_after_a_respec(records, expected):
+    run = hq.current_run(records)
+    assert (run and [r["step"] for r in run]) == expected
+
+
+def test_run_state_takes_a_newer_conductor_start_as_the_stage():
+    run = hq.run_state([step("check", "11", rows={"PROVED": 1}),
+                        step("conductor", "12", event="start", **{"for": "fix"}, model="current", effort="high")])
+    assert (run["stage"], run["at"], run["seat"], run["check"]) == ("fix", "2026-11-28T12:00+00:00", "current high",
+                                                                     {"PROVED": 1})

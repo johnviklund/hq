@@ -2748,10 +2748,13 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
 ORDER_RE = re.compile(r"(?im)^[\s#>*-]*\**Order\**\s*:\**\s*(\S*)")
 
 
-def issue_order(body: str) -> int | None:
-    """A Next card's whole-number `Order:` line, as `roadmap.py next` reads it; None when missing or not a number."""
+def issue_order(body: str, top: int) -> int | None:
+    """A Next card's `Order:` line as `roadmap.py next` reads it: a whole number from 1 to top, else None."""
     m = ORDER_RE.search(body or "")
-    return int(m[1]) if m and re.fullmatch(r"[0-9]+", m[1]) else None
+    # Compare as text first: int() refuses a number with thousands of digits.
+    if m and re.fullmatch(r"[0-9]+", m[1]) and len(m[1].lstrip("0")) <= len(str(top)):
+        return int(m[1]) if 1 <= int(m[1]) <= top else None
+    return None
 
 
 def pick_repo(repos: list[str], name: str, hint: str = "") -> str:
@@ -2829,11 +2832,24 @@ def checkout_runs(checkout: Path | None) -> tuple[dict, dict]:
     return files, logs
 
 
-def run_state(records: list[dict]) -> dict:
-    """One open run: its latest stage, when, the seat, the newest check's counts and why it failed or stopped."""
+def current_run(records: list[dict]) -> list[dict] | None:
+    """The records of the run since its last done, by time; None when that done closed it. A spec after a done
+    starts the run again, as in jflow."""
     records = sorted((r for r in records if r.get("step") != "escaped"), key=lambda r: str(r.get("at", "")))
+    steps = [r["step"] for r in records]
+    done = max((i for i, step in enumerate(steps) if step == "done"), default=-1)
+    if done > max((i for i, step in enumerate(steps) if step == "spec"), default=-1) or not records:
+        return None
+    return records[done + 1:]
+
+
+def run_state(records: list[dict]) -> dict:
+    """One open run: its latest stage, when, the seat, the newest check's counts and why it failed or stopped.
+    A step's record or conductor's start of a step, whichever is newer, is the latest stage."""
     steps = [r for r in records if r["step"] != "conductor"]
-    last = steps[-1] if steps else {}
+    moves = [dict(r, step=r.get("for")) if r["step"] == "conductor" else r for r in records
+             if r["step"] != "conductor" or (r.get("event") == "start" and r.get("for"))]
+    last = moves[-1] if moves else {}
     check = next((r for r in reversed(steps) if r["step"] == "check"), None)
     counts = None
     if check:
@@ -2848,10 +2864,6 @@ def run_state(records: list[dict]) -> dict:
     return {"stage": last.get("step"), "at": last.get("at") or end.get("at"),
             "seat": " ".join(str(last[k]) for k in ("model", "effort") if last.get(k)) or None,
             "check": counts, "reason": reason}
-
-
-def is_open(records: list[dict]) -> bool:
-    return not any(r.get("step") == "done" for r in records)
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[list[dict], list[dict]]:
@@ -2872,7 +2884,7 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[
         prs = linked[issue["number"]]
         column = board_fields(label_names(issue), False, bool(prs), bool(prs) and all(p.get("draft") for p in prs),
                               gate_label, gate_column)["Status"]
-        items.append(dict(feed_item(nwo, issue, "issue", column), order=issue_order(issue.get("body")),
+        items.append(dict(feed_item(nwo, issue, "issue", column), body=issue.get("body"),
                           pulls=[p["number"] for p in prs]))
     try:
         checkout = find_checkout(root, nwo)
@@ -2885,10 +2897,10 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[
 
     runs = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn), lost)[0]
     for item in items:
-        records = runs.get(item["number"], []) + logs.get(item["number"], []) if item["kind"] == "issue" else []
-        item["run"] = run_state(records) if records and is_open(records) else None
+        records = current_run(runs.get(item["number"], []) + logs.get(item["number"], []))
+        item["run"] = run_state(records) if records else None
     local = [{"repo": nwo, "slug": slug, "path": str(checkout / ".jflow" / slug), "run": run_state(records)}
-             for slug, records in files.items() if records and is_open(records)]
+             for slug, records in ((slug, current_run(r)) for slug, r in files.items()) if records]
     return items, local
 
 
@@ -2931,6 +2943,12 @@ def cmd_feed(a):
         more, runs = feed_repo(root, nwo, gate_label, gate_column)
         items += [i for i in more if i["column"] in columns or i["run"]]
         local += runs
+    # roadmap.py numbers Next from 1 up to its size, at least 5, across the repos it reads.
+    top = max(5, sum(i["column"] == "Next" for i in items))
+    for item in items:
+        body = item.pop("body", None)
+        if item["kind"] == "issue":
+            item["order"] = issue_order(body, top)
     items = ranked(items, repos, columns)
     if a.json:
         print(json.dumps(redact_data({"columns": columns, "items": items, "local_runs": local}), indent=2))
