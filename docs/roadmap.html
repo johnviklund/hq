@@ -163,13 +163,13 @@ conductor runs the factory across its repositories; and hq defines the factory a
 and keeps its scores. This repository is the engine and also its first instance, the factory that
 builds hq itself. How it is built is in <a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>fad3af629b11</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7f5f119</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>465df70e21e6</code>, 2026-11-28.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
 <div class="shell">
   <nav class="rail" aria-label="Contents">
-    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#roadmap">Roadmap</a><a href="#group-next-up">Next up</a><a href="#group-other-open-issues">Other open issues</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
+    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#roadmap">Roadmap</a><a href="#group-other-open-issues">Other open issues</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
   </nav>
   <main>
     <section class="group" id="product" aria-labelledby="product-h"><p class="eyebrow" id="product-h">Product</p><figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -207,7 +207,7 @@ builds hq itself. How it is built is in <a href="https://github.com/johnviklund/
     </svg>
     </figure>
     <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"><li><a href="#item-140"><code class="slug">#140 ci-links-503</code></a> <span>exclude docs/archive and slow Lychee to avoid GitHub 503s</span></li></ol></div>
+      <div class="card"><h3>Next up</h3><ol class="next"></ol></div>
     </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
@@ -305,26 +305,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
         <button type="button" class="chip" data-filter="status" data-value="open">Open</button>
       </div>
     </div>
-    <section class="phase" aria-labelledby="group-next-up">
-      <h3 id="group-next-up">Next up</h3>
-      <ol class="items"><li class="item" id="item-140" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/140" target="_blank" rel="noopener">#140</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>exclude docs/archive and slow Lychee to avoid GitHub 503s</strong></div>
-        
-        <div class="item-problem">The required <code>links</code> CI job in <code>.github/workflows/checks.yml</code> still fails with GitHub HTTP <code>503 Service Unavailable</code> on <code>j-skills</code> URLs (2 consecutive failures on PR #139 jobs <code>141091515634</code> and <code>141092557495</code>, blocking merge even after PR #133 throttled Lychee to <code>--max-concurrency 2 --host-request-interval 500ms</code>). Five of the six failing links sit in <code>docs/archive/</code>.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> Eliminates recurring 503 link-check flakes that block PR merges on <code>hq</code>.</div><div><span class="meta-k">Solved when</span> <code>.github/workflows/checks.yml</code> excludes <code>docs/archive</code> from Lychee and throttles requests to <code>--max-concurrency 1 --host-request-interval 1s</code> (with <code>test_link_check_throttles_retries_and_keeps_its_exclusions</code> updated to cover it), and <code>links</code> passes on its first CI attempt without manual reruns.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">ci-links-503</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #140" aria-label="Copy the message that starts #140">Copy message</button>
-      </div>
-    </li></ol>
-      <p class="empty" hidden>No items in this group match the filter.</p>
-    </section><section class="phase" aria-labelledby="group-other-open-issues">
+    <section class="phase" aria-labelledby="group-other-open-issues">
       <h3 id="group-other-open-issues">Other open issues</h3>
       <ol class="items"><li class="item" id="item-75" data-repo="hq" data-status="open">
       <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/75" target="_blank" rel="noopener">#75</a></div>
