@@ -403,7 +403,7 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 | Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `agents/` (#85) |
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `harnesses/` (#85) |
-| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `roster.yml` and `hq seats sync` (#85); `routing.yml` stays until #135 |
+| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `roster.yml` and `hq seats sync` (#85) |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | instance and repo config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
 | Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml` |
 | Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column |
@@ -412,7 +412,7 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 
 ### Agents in any harness
 
-hq already describes each agent as harness, model and role (`TEAM.md`). The target state keeps that
+hq already describes each agent as harness, model and role (`roster.yml`, `agents/`, `harnesses/`). The target state keeps that
 and makes every part replaceable. A role says what the job is. A harness is the program that runs it:
 Claude Code, Codex, Antigravity, Copilot CLI, or a resident or webhook agent. One CLI can route
 several model vendors (such as Anthropic, OpenAI and Google) using `conductor`'s vendor-to-CLI
@@ -485,7 +485,7 @@ and one lesson.
 | Lessons: agent mistakes, tool quirks and workarounds any repo can meet | instance | hq-brain `wiki/lessons/`, replacing hq `learnings/` | the dream pass, and `hq learn new` during work |
 | Repo memory: facts, decisions and quirks of one codebase or product | repo | the repo itself: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember` during work, and the dream pass |
 | Human preferences: how one person decides | person | hq-brain `wiki/people/<handle>.md` | the dream pass, over that person's queue decisions and reasons |
-| Procedures | every instance | skills, in j-skills or hq `skills/` | a lesson seen three times |
+| Procedures | every instance | skills, in j-skills or an instance's `skills/` | a lesson seen three times |
 
 Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
 reads every connected repo's memory too, so one search spans the factory, and each hit names its
