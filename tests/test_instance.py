@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "cli" / "hq.py"
 HQ = Path(hq.__file__)  # the copy the suite imported: the installed one when there is one
 PERSONAL_TERMS = re.compile(r"john|vehicle-app|oma-space-launch|private-product|"
-                            r"roadmap_page|business-repo|volvo", re.IGNORECASE)
+                            r"roadmap_page|overview_page|business-repo|volvo", re.IGNORECASE)
 
 
 def run(*args, cwd=None):
