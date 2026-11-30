@@ -188,7 +188,6 @@ def test_packaged_files_are_clean():
 @pytest.mark.parametrize("change, message", [
     (lambda d: (d / "hq.yml").write_text((d / "hq.yml").read_text().replace("schema_version: 1", "schema_version: true")),
      "hq.yml: schema_version must be 1"),
-    (lambda d: (d / "routing.yml").unlink(), "routing.yml: missing"),
     (lambda d: (d / "routing.yml").write_text(""), "routing.yml: must be a map"),
     (lambda d: (d / "routing.yml").write_text("{}"), "routing.yml: must be a map"),
 ])
@@ -197,6 +196,20 @@ def test_check_all_reports_broken_instance(tmp_path, change, message):
     change(dest)
     result = run("--root", str(dest), "check", "all")
     assert result.returncode == 1 and message in result.stdout and "Traceback" not in result.stderr
+
+
+def test_check_all_needs_no_routing_yml_but_checks_jflow_config(tmp_path):
+    dest = init(tmp_path)
+    (dest / "routing.yml").unlink()
+    config = json.loads((REPO / ".jflow" / "config.json").read_text())
+    (dest / ".jflow").mkdir()
+    (dest / ".jflow" / "config.json").write_text(json.dumps(config))
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 0 and result.stdout == "all check passed\n", result.stdout
+    config.setdefault("rules", {})["no_secrets"] = False
+    (dest / ".jflow" / "config.json").write_text(json.dumps(config))
+    result = run("--root", str(dest), "check", "all")
+    assert result.returncode == 1 and ".jflow/config.json: rules.no_secrets is locked to true" in result.stdout
 
 
 @pytest.mark.parametrize("dirname, flags", [("x", ["--name", " "]), (" ", [])])
@@ -243,15 +256,13 @@ def test_review_parse_needs_no_instance(tmp_path):
     assert result.returncode == 0 and json.loads(result.stdout)[0]["verdict"] == "PASS"
 
 
-@pytest.mark.parametrize("workflow", [".github/workflows", "templates/business-repo/.github/workflows"])
-def test_gate_workflows_pass_this_repos_gate(workflow):
-    assert "--gate-label needs-human --gate-column Escalated" in (REPO / workflow / "needs-human.yml").read_text()
+def test_gate_workflow_passes_this_repos_gate():
+    assert "--gate-label needs-human --gate-column Escalated" in (REPO / ".github/workflows/needs-human.yml").read_text()
 
 
 def test_board_workflows_are_one_generic_file(tmp_path):
     init(tmp_path, "work")  # the instance's folder name
-    copies = [REPO / ".github/workflows/board.yml", REPO / "templates/business-repo/.github/workflows/board.yml",
-              tmp_path / "work/.github/workflows/board.yml"]
+    copies = [REPO / ".github/workflows/board.yml", tmp_path / "work/.github/workflows/board.yml"]
     text = copies[0].read_text()
     assert all(c.read_text() == text for c in copies[1:])
     assert not re.search(r"John|johnviklund", text)

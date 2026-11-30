@@ -202,8 +202,9 @@ def test_scores_reads_without_writing(scores, tmp_path, capsys):
     assert {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
 
 
-def test_scores_keeps_route_and_scorecard_help(capsys):
-    assert hq.main(["route", "ui"]) == 0
+def test_scores_keeps_route_and_scorecard_help(tmp_path, capsys):
+    hq.init_instance(tmp_path / "inst")
+    assert hq.main(["--root", str(tmp_path / "inst"), "route", "ui"]) == 0
     with pytest.raises(SystemExit) as result:
         hq.main(["scorecard", "--help"])
     assert result.value.code == 0
