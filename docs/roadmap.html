@@ -1,10 +1,10 @@
-<title>jflow and hq Roadmap</title>
+<title>hq Product and Design</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: a planning binder. Sticky contents rail on the left, one reading column, the roadmap as a filterable list of items. */
+/* Layout: a planning binder. Sticky contents rail on the left, one reading column. */
 :root {
   --bg: #f4f6f9; --surface: #ffffff; --fg: #17202b; --muted: #566273; --line: #dbe1e9;
   --accent: #2457c5; --accent-soft: #e5ecfa; --ok: #1d7549; --ok-soft: #e1f2e8;
@@ -84,67 +84,10 @@ td:first-child { font-variant-numeric: tabular-nums; }
 .d-s { fill: var(--muted); font-size: 12px; }
 .d-s.strong { fill: var(--fg); font-weight: 700; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin: 1.2rem 0; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; min-width: 0; }
-.card h3 { margin: 0 0 0.4rem; font-size: 1rem; }
-.card p { margin: 0; }
-.next { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
-.next li { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.6rem; align-items: baseline; font-size: 0.92rem; line-height: 1.4; }
-.next li code { grid-column: 2; justify-self: start; }
-.next a { text-decoration: none; }
-
-.howto { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.4rem 1.2rem 0.8rem; margin: 1rem 0 1.4rem; }
-.howto h3 { margin-top: 0.8rem; }
-.filters { display: grid; gap: 0.5rem; margin: 1rem 0 0.5rem; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; background: var(--bg); padding-block: 0.6rem; border-bottom: 1px solid var(--line); }
-.filter-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
-.filter-row .meta-k { width: 3.8rem; }
-.chip { font: inherit; font-size: 0.82rem; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 999px; padding: 0.2rem 0.7rem; cursor: pointer; }
-.chip:hover { border-color: var(--accent); }
-.chip.on { background: var(--accent); border-color: var(--accent); color: var(--surface); }
-
-.phase h3 { display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; }
-.phase-n { font-family: var(--f-mono); font-size: 0.8rem; font-weight: 500; color: var(--accent); background: var(--accent-soft); padding: 0.1rem 0.5rem; border-radius: 4px; }
-.phase-notes p { color: var(--muted); font-size: 0.94rem; }
-.items { list-style: none; padding: 0; margin: 0.6rem 0 1rem; display: grid; gap: 0.6rem; }
-.item { display: grid; grid-template-columns: 3rem minmax(0, 1fr) 13.5rem; gap: 0.4rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 0.85rem 1rem; max-width: none; margin: 0; }
-.item[hidden] { display: none; }
-.item:target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.item-num { font-family: var(--f-mono); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); padding-top: 0.05rem; }
-.item-num.sm { font-size: 0.85rem; color: var(--accent); }
-.item-text { line-height: 1.5; }
-.status-note { font-size: 0.86rem; color: var(--ok); margin-top: 0.3rem; }
-.item-meta { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; font-size: 0.84rem; color: var(--muted); margin-top: 0.35rem; }
-.item-meta:empty { display: none; }
-.meta-k { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin-right: 0.25rem; }
-.item-side { display: grid; gap: 0.35rem; align-content: start; justify-items: start; font-size: 0.85rem; }
-.pill { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; padding: 0.1rem 0.5rem; border-radius: 999px; }
-.pill.open { background: var(--warn-soft); color: var(--warn); }
-.pill.done { background: var(--ok-soft); color: var(--ok); }
-.pill.started { background: var(--ok-soft); color: var(--ok); }
-.pill.blocked { background: var(--line); color: var(--muted); }
-.item-problem { color: var(--muted); font-size: 0.94rem; margin-top: 0.25rem; }
-.run { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: baseline; }
-.kind { font-weight: 700; }
-.kind-jflow { color: var(--accent); }
-.kind-plain { color: var(--fg); }
-.kind-eval-issue { color: var(--warn); }
-.kind-conductor { color: var(--ok); }
-.repo { color: var(--muted); }
-.slug { font-size: 0.8rem; }
-.dep { font-family: var(--f-mono); font-size: 0.8rem; margin-right: 0.35rem; }
-.copy { font: inherit; font-size: 0.8rem; font-weight: 700; color: var(--accent); background: var(--accent-soft); border: 1px solid transparent; border-radius: 6px; padding: 0.25rem 0.6rem; cursor: pointer; }
-.copy:hover { border-color: var(--accent); }
-.copy.copied { color: var(--ok); background: var(--ok-soft); }
-.empty { color: var(--muted); font-style: italic; }
-
-footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
 
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .rail { position: static; max-height: none; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0.2rem 1rem; }
-  .item { grid-template-columns: 2.6rem minmax(0, 1fr); }
-  .item-side { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.7rem; }
-  .filters { position: static; }
 }
 </style>
 
@@ -162,15 +105,15 @@ one instance for everything, or several where work must stay apart. Three parts 
 one change from spec to proved and shipped; conductor runs the factory across its repositories; and
 hq defines the factory as versioned code and keeps its scores. This repository is the engine and
 also its first instance, the factory that builds hq itself. How it is built is in
-<a href="https://github.com/johnviklund/hq/blob/main/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>; what comes next is in hq's
+<a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>e5f8a87</code> and <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a> <code>f2ff53d334ec</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0ff80a2</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
 <div class="shell">
   <nav class="rail" aria-label="Contents">
-    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#roadmap">Roadmap</a><a href="#group-other-open-issues">Other open issues</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
+    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
   </nav>
   <main>
     <section class="group" id="product" aria-labelledby="product-h"><p class="eyebrow" id="product-h">Product</p><figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -206,10 +149,7 @@ also its first instance, the factory that builds hq itself. How it is built is i
       <text class="d-s strong" x="44" y="288">Kept in each repo</text>
       <text class="d-s" x="174" y="288">code · steering docs · repo memory · run records · tools and secret names</text>
     </svg>
-    </figure>
-    <div class="cards">
-      <div class="card"><h3>Next up</h3><ol class="next"></ol></div>
-    </div><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
+    </figure><h2 id="the-desired-state">The desired state</h2><h3 id="one-queue-for-what-needs-you">One queue for what needs you</h3>
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
@@ -290,288 +230,7 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
   definition.</li>
 <li>Whether one conductor should later talk to the conductors of several factories. Today each
   factory has its own, and nothing sits above them.</li>
-</ul></section><section class="group" id="roadmap" aria-labelledby="roadmap-h"><p class="eyebrow" id="roadmap-h">Roadmap</p><h2 id="roadmap-h2">Roadmap</h2><div class="howto">
-      <p>hq's roadmap is its <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>, with the
-      <code>next</code> label first. Items for conductor, hq-brain and other repos are on the
-      <a href="https://github.com/users/johnviklund/projects/4" target="_blank" rel="noopener">Software Factory board</a>. How to start an item is in the
-      <a href="https://github.com/johnviklund/hq/blob/main/README.md#roadmap" target="_blank" rel="noopener">README</a>.</p>
-    </div>
-    <div class="filters" role="group" aria-label="Filter roadmap items">
-      <div class="filter-row"><span class="meta-k">Repo</span>
-        <button type="button" class="chip on" data-filter="repo" data-value="">All</button>
-        <button type="button" class="chip" data-filter="repo" data-value="hq">hq</button><button type="button" class="chip" data-filter="repo" data-value="the second instance">the second instance</button><button type="button" class="chip" data-filter="repo" data-value="each machine">each machine</button>
-      </div>
-      <div class="filter-row"><span class="meta-k">Status</span>
-        <button type="button" class="chip on" data-filter="status" data-value="">All</button>
-        <button type="button" class="chip" data-filter="status" data-value="open">Open</button>
-      </div>
-    </div>
-    <section class="phase" aria-labelledby="group-other-open-issues">
-      <h3 id="group-other-open-issues">Other open issues</h3>
-      <ol class="items"><li class="item" id="item-75" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/75" target="_blank" rel="noopener">#75</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a queue per person and owners per project</strong></div>
-        
-        <div class="item-problem">hq assumes one owner and one queue, which does not work when multiple humans share
-the same repos.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> separates queues and ownership per teammate so a team shares one instance and Kanban
-without collisions.</div><div><span class="meta-k">Solved when</span> each person sees their own queue by assignee, each project names its owners, and
-CODEOWNERS covers each project folder.</div><div><span class="meta-k">Why now</span> multiplayer work is now first-stage work, and both <code>engine-split</code> and <code>kanban-queue</code>
-are done.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">per-person-queues</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split (done)</code><code class="dep">kanban-queue (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #75" aria-label="Copy the message that starts #75">Copy message</button>
-      </div>
-    </li><li class="item" id="item-76" data-repo="the second instance" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/76" target="_blank" rel="noopener">#76</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a second instance with one teammate</strong></div>
-        
-        <div class="item-problem">hq has run in one instance with one person, so it is unknown whether the engine works for several people on shared repos, through a CLI that routes several model vendors, under a second instance's data rules.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> proves a second instance with a second person before a wider team rollout.</div><div><span class="meta-k">Solved when</span> the human and one teammate run shared repos through a second instance using GitHub Issues, worktrees, pull requests and a shared Kanban, inside that instance's data rules.</div><div><span class="meta-k">Why now</span> it can start as soon as its prerequisites land; nothing else waits on it.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-plain">plain</span><span class="repo">the second instance</span></div>
-        <code class="slug">team-pilot</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">engine-split (done)</code><code class="dep">hq-py39 (done)</code><code class="dep">jflow-issue-pr-mode (done)</code><code class="dep">copilot-work-probe (done)</code><a class="dep" href="#item-75">per-person-queues (#75)</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #76" aria-label="Copy the message that starts #76">Copy message</button>
-      </div>
-    </li><li class="item" id="item-78" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/78" target="_blank" rel="noopener">#78</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>optional CLI feed and queue summary across projects</strong></div>
-        
-        <div class="item-problem">checking what needs attention from the terminal still means opening GitHub, while
-<code>run.jsonl</code> and GitHub issues hold the state.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> gives terminal users a one-command summary across projects alongside the GitHub
-Project Kanban.</div><div><span class="meta-k">Solved when</span> <code>hq feed [--project]</code> and <code>hq queue [--person]</code> print the feed and the queue,
-built from GitHub and <code>run.jsonl</code>.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> any UI; GitHub Project Kanban is the visual board.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">hq-feed</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">wait-points (done)</code><code class="dep">project-files (done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #78" aria-label="Copy the message that starts #78">Copy message</button>
-      </div>
-    </li><li class="item" id="item-79" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/79" target="_blank" rel="noopener">#79</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>Jev picks the lane without asking</strong></div>
-        
-        <div class="item-problem">every task waits for a person to pick its lane, though small work could skip jflow.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> skips <code>jflow</code> overhead on small tasks when Jev is confident; no count of direct-lane
-tasks exists yet.</div><div><span class="meta-k">Solved when</span> Jev picks lanes at triage without asking whenever its confidence is above its
-threshold, and below it the task takes the heavier lane or goes to the human.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">jev-triage</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none open. Waits for the Phase 4 gate: five hq runs with no escaped defect that lost data or showed wrong data as correct.</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #79" aria-label="Copy the message that starts #79">Copy message</button>
-      </div>
-    </li><li class="item" id="item-80" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/80" target="_blank" rel="noopener">#80</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>spec approvals and blocked runs reach the human as chat cards</strong></div>
-        
-        <div class="item-problem">the human learns about a spec waiting for approval or a blocked run only by checking.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> sends spec approvals and blocked runs to chat so blocked runs do not sit unseen until
-the next manual check.</div><div><span class="meta-k">Solved when</span> a chat assistant sends spec approvals and blocked runs to the human as chat cards.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">chat-cards</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none open. Waits for the Phase 4 gate: five hq runs with no escaped defect that lost data or showed wrong data as correct.</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #80" aria-label="Copy the message that starts #80">Copy message</button>
-      </div>
-    </li><li class="item" id="item-86" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/86" target="_blank" rel="noopener">#86</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>every queue answer is recorded with its reason</strong></div>
-        
-        <div class="item-problem"><code>/approve</code>, <code>/reject</code> and wait-point answers leave no record of why, so nothing can
-learn from them.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> records every <code>/approve</code>, <code>/reject</code> and wait-point answer with its reason, unblocking <code>preferences</code> and recording the reason behind each queue answer for <code>corrections-scorer</code> (#104, done).</div><div><span class="meta-k">Solved when</span> every <code>/approve</code>, <code>/reject</code> and wait-point answer is stored with its reason as
-JSON lines in hq.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">queue-decisions</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">needs-human-label (#93</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #86" aria-label="Copy the message that starts #86">Copy message</button>
-      </div>
-    </li><li class="item" id="item-88" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/88" target="_blank" rel="noopener">#88</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a schedule wakes each project's foreman</strong></div>
-        
-        <div class="item-problem">nothing starts a project's work unless a person does, and a stalled unattended claim
-would stay stuck in progress unless something checks its lease.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One conductor per factory</div><div><span class="meta-k">Impact</span> wakes each project's foreman on a schedule so idle issues do not wait for a person to
-remember them, and reclaims stalled runs automatically.</div><div><span class="meta-k">Solved when</span> <code>hq wake &lt;project&gt;</code> exists, a GitHub Actions cron wakes each project's foreman,
-and <code>hq wake</code> returns any issue whose unattended lease has expired to <code>Ready</code> or <code>Needs Human</code>.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> where should the lease timestamp live (issue comment, label or project field)
-and what lease duration fits a <code>conductor</code> step?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">hq-wake</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none open. Waits for the Phase 4 gate: five hq runs with no escaped defect that lost data or showed wrong data as correct.</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #88" aria-label="Copy the message that starts #88">Copy message</button>
-      </div>
-    </li><li class="item" id="item-92" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/92" target="_blank" rel="noopener">#92</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a scheduled agent proposes skill and seat changes</strong></div>
-        
-        <div class="item-problem">skill and seat changes come only from a person reading retros and scores.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> turns scores, retros and <code>hq-brain</code> lessons into reviewable PRs instead of waiting
-for manual reading.</div><div><span class="meta-k">Solved when</span> a scheduled agent opens PRs for skill and seat changes from scores, retros and
-hq-brain's research and lessons, and a person merges.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">improve-agent</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none (code-scorers</code><code class="dep">#100</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #92" aria-label="Copy the message that starts #92">Copy message</button>
-      </div>
-    </li><li class="item" id="item-96" data-repo="each machine" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/96" target="_blank" rel="noopener">#96</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>keep session transcripts on every machine</strong></div>
-        
-        <div class="item-problem">Claude Code deletes transcripts after 30 days unless <code>cleanupPeriodDays</code> is set, and the trial and the dream pass read them.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Learning that compounds</div><div><span class="meta-k">Impact</span> stops Claude Code from deleting transcripts after 30 days on the machines not yet set.</div><div><span class="meta-k">Solved when</span> every machine that runs sessions keeps its transcripts for 365 days or has no expiry. Two machines are done; the others are open.</div><div><span class="meta-k">Budget</span> settings only</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-plain">plain</span><span class="repo">each machine</span></div>
-        <code class="slug">keep-transcripts</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #96" aria-label="Copy the message that starts #96">Copy message</button>
-      </div>
-    </li><li class="item" id="item-103" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/103" target="_blank" rel="noopener">#103</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a project's own evals count in the shared index</strong></div>
-        
-        <div class="item-problem">a project's own eval suites, such as a product repo's own question set, are scored apart from
-everything else.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> puts each project's own eval suites into <code>.hq/scores.db</code> beside shared run scores.</div><div><span class="meta-k">Solved when</span> a project's eval suites are registered in its project folder and scored into the
-shared index.</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">project-evals</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none (scores-index</code><code class="dep">#97</code><code class="dep">done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #103" aria-label="Copy the message that starts #103">Copy message</button>
-      </div>
-    </li><li class="item" id="item-105" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/105" target="_blank" rel="noopener">#105</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a judge scorer for redundant tests</strong></div>
-        
-        <div class="item-problem">on one run, 9 of 23 new tests were redundant, and nothing measures it.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Every change proved</div><div><span class="meta-k">Impact</span> flags tests that catch no bug other tests miss; one measured run had 9 of 23 new
-tests redundant.</div><div><span class="meta-k">Solved when</span> a judge scorer for redundant tests is calibrated on about ten finished runs, with
-planted bugs as the ground truth.</div><div><span class="meta-k">Why now</span> needs finished runs with tests to plant bugs in; per <code>DESIGN.md</code>, planted bugs
-supply ground truth without human grades (only readability and spec quality need human grades).</div><div><span class="meta-k">Budget</span> not set</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">redundant-tests-scorer</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #105" aria-label="Copy the message that starts #105">Copy message</button>
-      </div>
-    </li><li class="item" id="item-113" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/113" target="_blank" rel="noopener">#113</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>a role file adds expertise to a jflow step, and names itself on GitHub</strong></div>
-        
-        <div class="item-problem">jflow gives the builder and the checker the same craft text whatever the task is: a
-UI tweak, a migration, an auth change and a contract review all get the same instructions. Adding
-an expert for a new kind of work (security, QA, UI design, legal) means editing skill text by
-hand, and nothing on a GitHub issue or PR says which agent role wrote a comment or holds the work.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> Any harness, any model</div><div><span class="meta-k">Impact</span> a new kind of expertise becomes one small file in hq instead of a change to jflow, and
-every agent comment on GitHub names the role that wrote it.</div><div><span class="meta-k">Solved when</span> <ul>
-<li>a role is one file in hq <code>agents/</code>: the seats it may fill (builder, checker, reviewer, or maker
-  and reviewer in the <code>non-code</code> lane), when it applies (labels, paths, lane), its instructions,
-  skills, tools and rubric. It names no model;</li>
-<li>the project roster may give a role its own seat (model, vendor, effort) with a reason; without
-  one the role uses the project's builder or checker seat;</li>
-<li>hq picks the roles for a task from the issue's labels and the diff's paths, and writes their
-  additions into jflow's <code>config.json</code>, so jflow still never names hq. The flow stays spec, build,
-  check, done: a role adds to a step and adds no step, except the extra review the
-  <code>jflow plus review</code> lane already has;</li>
-<li>the first roles are <code>security</code> (the extra reviewer in <code>jflow plus review</code>) and one <code>non-code</code>
-  role with a rubric, such as <code>legal</code> for contract review, which always ends at <code>needs-human</code>;</li>
-<li>run records and scores carry the role, so a role is kept only when the replay benchmark shows
-  check finds more known defects with it for what it costs;</li>
-<li>every agent comment on an issue or PR opens with a header naming the role and the seat, such as
-  <code>checker · security</code>, with model and effort in a footer; the issue carries an <code>agent:&lt;role&gt;</code>
-  label. The Assignee stays the human owner.</li>
-</ul></div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> a chain of agents that each take a turn on every change; a GitHub App or machine
-user per agent; changing who the Assignee is.</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">specialist-roles</code>
-        <div class="deps"><span class="meta-k">After</span> <code class="dep">none (project-seats #85</code><code class="dep">lanes #84 and replay-benchmark #101 are done)</code></div>
-        <button class="copy" type="button" data-msg="jflow spec #113" aria-label="Copy the message that starts #113">Copy message</button>
-      </div>
-    </li><li class="item" id="item-127" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/127" target="_blank" rel="noopener">#127</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>opt-in zero-human merge for low-risk reversible changes when five guards hold</strong></div>
-        
-        <div class="item-problem">Every pull request waits for a human merge even when the change is low risk and reversible, such as docs, copy or additive changes behind a feature flag. On 2026-11-27, <code>DECISIONS.md</code>, <code>PRODUCT.md</code> and <code>DESIGN.md</code> adopted opt-in zero-human merge when five guards hold, grounded in Anthropic's Claude Code team report (&gt;2x merged PRs and &gt;40% lower revert share; <code>hq-brain</code> <code>wiki/research/verification-and-review.md</code> claim 12), but nothing in <code>hq</code> implements the five guards yet.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One queue for what needs you</div><div><span class="meta-k">Impact</span> Removes human review wait time on qualifying low-risk, reversible pull requests while keeping ordinary and high-risk changes behind human approval and tracking revert rate as the guardrail.</div><div><span class="meta-k">Solved when</span> An instance can opt in via config, and a pull request merges without human approval only when all five guards in <code>DESIGN.md</code> hold: green automated bug review, security review and CI with no unresolved findings; two classifiers agreeing the diff is low risk and touches no sensitive path; a trusted prompting author with bot approvals excluded from human slots; commit-bound approvals reset on unverified pushes; and fast rollback with revert rate tracked.</div><div><span class="meta-k">Why now</span> Steering docs already allow this path when an instance opts in, so the backlog needs an item to track it once lane routing and triage exist.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Out of scope</span> Zero-human merge on ordinary or high-risk changes, sensitive paths (auth, billing, CI workflows, release config) or instances that do not opt in.</div><div><span class="meta-k">Open for spec</span> Should the low-risk set start as a named list of mechanical change types per instance (as Anthropic's platform team does) or a general risk score? Which two classifiers should run, and where is the trusted-author list stored?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">zero-human-low-risk-merge</code>
-        <div class="deps"><span class="meta-k">After</span> <a class="dep" href="#item-79">jev-triage (#79); lanes (#84) is done</a></div>
-        <button class="copy" type="button" data-msg="jflow spec #127" aria-label="Copy the message that starts #127">Copy message</button>
-      </div>
-    </li><li class="item" id="item-135" data-repo="hq" data-status="open">
-      <div class="item-num"><a href="https://github.com/johnviklund/hq/issues/135" target="_blank" rel="noopener">#135</a></div>
-      <div class="item-body">
-        <div class="item-text"><strong>the idea pipeline moves to its own hq instance</strong></div>
-        
-        <div class="item-problem">the <code>[idea]</code> issues and their pipeline of stages, gates and rubrics serve another
-purpose than building hq, yet they live in this instance. 68 open <code>stage:idea</code> issues sit in hq
-beside 14 roadmap issues, and the roadmap tools need an ignore list to skip them.</div>
-        <div class="item-meta"><div><span class="meta-k">Serves</span> One template, many factories</div><div><span class="meta-k">Impact</span> hq's issues hold one purpose, as the decision of 2026-11-27 says an instance does:
-open <code>stage:idea</code> issues in hq, from 68 to 0.</div><div><span class="meta-k">Solved when</span> the <code>[idea]</code> issues and their pipeline run from their own hq instance, and hq
-holds no <code>stage:idea</code> issue, stage, gate or rubric that serves only them.</div><div><span class="meta-k">Why now</span> decided 2026-11-27 and not specced. Its prerequisites, instance-settings (#118) and
-instance-repos (#119), are done. Waiting costs little, so it waits in Backlog.</div><div><span class="meta-k">Budget</span> not set</div><div><span class="meta-k">Open for spec</span> which files move with the pipeline, and do the 68 issues transfer or close
-and reopen in the new instance?</div></div>
-      </div>
-      <div class="item-side">
-        <span class="pill open">open</span>
-        <div class="run"><span class="kind kind-jflow">jflow</span><span class="repo">hq</span></div>
-        <code class="slug">business-factory-instance</code>
-        
-        <button class="copy" type="button" data-msg="jflow spec #135" aria-label="Copy the message that starts #135">Copy message</button>
-      </div>
-    </li></ol>
-      <p class="empty" hidden>No items in this group match the filter.</p>
-    </section></section><section class="group" id="design" aria-labelledby="design-h"><p class="eyebrow" id="design-h">Design</p><div class="lead"><p>How hq is built. The desired state is in <a href="https://github.com/johnviklund/hq/blob/main/PRODUCT.md" target="_blank" rel="noopener">PRODUCT.md</a>, the decisions behind this design
+</ul></section><section class="group" id="design" aria-labelledby="design-h"><p class="eyebrow" id="design-h">Design</p><div class="lead"><p>How hq is built. The desired state is in <a href="#product">PRODUCT.md</a>, the decisions behind this design
 and their reasons are in <a href="https://github.com/johnviklund/hq/blob/main/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, and the order of the work is in
 hq's <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>, with the <code>next</code> label first. Item numbers
 such as 1.5 refer to the old plan; done items in <a href="https://github.com/johnviklund/hq/blob/main/ROADMAP_ARCHIVE.md" target="_blank" rel="noopener">ROADMAP_ARCHIVE.md</a> end with them.</p></div><h2 id="the-three-parts">The three parts</h2><p>Three parts, each with one job, configured as versioned, deterministic code:</p>
@@ -1401,7 +1060,7 @@ the pages pass a few thousand.</p>
 kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, preferences, dual-mode
 <code>jflow</code> and the Engine/Instance split.</p><h2 id="ui">UI</h2><p>hq builds no custom web UI until the factory flow works end to end. Until then GitHub Issues, pull
 requests and a GitHub Project Kanban are the visual queue and review UI. The roadmap page is a view rebuilt
-from <code>PRODUCT.md</code>, this file and hq's open issues.</p><h2 id="risks">Risks</h2><ul>
+from <code>PRODUCT.md</code> and this file; it leaves the issues out so it can be shared on its own.</p><h2 id="risks">Risks</h2><ul>
 <li><strong>Machinery creep.</strong> The scripts, scorers and hq adapters are the same kind of code that grew
   <code>workflow</code> to 836 KB. The budgets above are the guard. Build Phase 1 with jflow itself, so it pays
   its own session cost.</li>
@@ -1414,7 +1073,6 @@ from <code>PRODUCT.md</code>, this file and hq's open issues.</p><h2 id="risks">
   on its own machine, but never enter another instance's scoreboard, replay seed or knowledge base,
   nor j-skills or the engine.</li>
 </ul></section>
-    <footer>Copy buttons give the message that starts an issue, such as <code>jflow spec #&lt;N&gt;</code>. Send it in a session in hq, as the <a href="https://github.com/johnviklund/hq/blob/main/README.md#roadmap" target="_blank" rel="noopener">README</a> says.</footer>
   </main>
 </div>
 
@@ -1439,49 +1097,5 @@ from <code>PRODUCT.md</code>, this file and hq's open issues.</p><h2 id="risks">
   }
   window.addEventListener("scroll", spy, { passive: true });
   spy();
-
-  // Roadmap filters.
-  var state = { repo: "", status: "" };
-  function apply() {
-    document.querySelectorAll(".phase").forEach(function (phase) {
-      var shown = 0;
-      phase.querySelectorAll(".item").forEach(function (it) {
-        var ok = (!state.repo || it.dataset.repo === state.repo) && (!state.status || it.dataset.status === state.status);
-        it.hidden = !ok;
-        if (ok) shown++;
-      });
-      phase.querySelector(".empty").hidden = shown > 0;
-    });
-  }
-  document.querySelectorAll(".chip").forEach(function (chip) {
-    chip.addEventListener("click", function () {
-      var f = chip.dataset.filter;
-      state[f] = chip.dataset.value;
-      document.querySelectorAll('.chip[data-filter="' + f + '"]').forEach(function (c) { c.classList.toggle("on", c === chip); });
-      apply();
-    });
-  });
-
-  // Copy the message that starts an item.
-  document.querySelectorAll(".copy").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var msg = btn.dataset.msg;
-      function done(ok) {
-        btn.textContent = ok ? "Copied" : "Select and copy";
-        btn.classList.toggle("copied", ok);
-        if (!ok && !(btn.nextElementSibling && btn.nextElementSibling.tagName === "CODE" && !btn.nextElementSibling.classList.contains("slug"))) {
-          var pre = document.createElement("code");
-          pre.textContent = msg;
-          pre.style.display = "block";
-          btn.insertAdjacentElement("afterend", pre);
-          var r = document.createRange(); r.selectNodeContents(pre);
-          var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        }
-        setTimeout(function () { btn.textContent = "Copy message"; btn.classList.remove("copied"); }, 2200);
-      }
-      try { navigator.clipboard.writeText(msg).then(function () { done(true); }, function () { done(false); }); }
-      catch (e) { done(false); }
-    });
-  });
 })();
 </script>
