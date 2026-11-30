@@ -1,2 +1,3 @@
 - [allowlist-who-shares-env-defaults](memory/allowlist-who-shares-env-defaults.md) — Use one allowlist to decide which instance kinds may inherit environment variables and sibling directories. · occurrences 1 · 2026-11-29
 - [hq-gate-label-vs-escalated-column](memory/hq-gate-label-vs-escalated-column.md) — During the gate rename, 23 open issues carried an `Escalated` label while the updated workflow expected `needs-human`. · occurrences 1 · 2026-11-30
+- [tests-must-load-the-installed-package](memory/tests-must-load-the-installed-package.md) — A passing suite after installation can still exercise the checkout through imports and subprocesses. · occurrences 1 · 2026-11-30
