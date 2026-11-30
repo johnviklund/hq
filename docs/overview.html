@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f86214c</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7e3affb</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -777,7 +777,7 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 <td>Conductor</td>
 <td>The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds</td>
 <td>the <code>conductor</code> skill and the hq CLI, in any harness</td>
-<td><code>hq context</code> and <code>hq conduct</code> drive any connected repo from the instance (#117); cross-repo ranking is hq-feed (#78)</td>
+<td><code>hq context</code> and <code>hq conduct</code> drive any connected repo from the instance (#117)</td>
 </tr>
 <tr>
 <td>Roles</td>
@@ -807,13 +807,13 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 <td>Board and feed</td>
 <td>Everything active across repos, synced from labels and PR state</td>
 <td>a GitHub Project Kanban (<code>hq board</code>) over each repo's open issues</td>
-<td><code>.github/workflows/board.yml</code></td>
+<td><code>.github/workflows/board.yml</code>, and <code>hq feed</code> lists every repo's active issues, pull requests and jflow runs in the terminal (#78)</td>
 </tr>
 <tr>
 <td>Queue</td>
 <td>Only what needs a specific human, with the evidence to decide</td>
 <td>Kanban filtered by assignee and <code>needs-human</code>, plus PR review requests</td>
-<td>the board's Escalated column</td>
+<td>the board's Escalated column, and <code>hq queue</code> lists what waits on one person (#78)</td>
 </tr>
 <tr>
 <td>Scoreboard and benchmarks</td>
