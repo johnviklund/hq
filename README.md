@@ -158,6 +158,8 @@ hq context <repo>#<N>                                # print checkout, issue URL
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
 hq seats sync [--check]                              # write each connected repo's .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
+hq feed [--all] [--repo R] [--json]                  # active issues, pull requests and jflow runs, by column
+hq queue [--person LOGIN | --all] [--json]           # what waits on you: escalated, Review and ready PRs
 hq route <type>                                      # look up maker, reviewer, rubrics, and evidence
 hq scores                                            # summarize finished jflow runs by seat and repo
 hq scores index && hq scores scorecard               # rebuild SQLite index and docs/scorecard.md
