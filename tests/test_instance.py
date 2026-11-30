@@ -13,7 +13,7 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "cli" / "hq.py"
 HQ = Path(hq.__file__)  # the copy the suite imported: the installed one when there is one
-PERSONAL_TERMS = re.compile(r"john|my-volvo-cars|oma-space-launch|cx-intelligence|business-inspector|"
+PERSONAL_TERMS = re.compile(r"john|my-volvo-cars|oma-space-launch|business-inspector|"
                             r"roadmap_page|business-repo|volvo", re.IGNORECASE)
 
 

@@ -15,7 +15,7 @@ Three parts, each with one job, configured as versioned, deterministic code:
 - **conductor** is the factory's foreman and the one agent you talk to. It starts work and moves it
   from step to step without someone watching each step. It stays in its own repo and runs with or
   without hq. Since item 1.5 it drives jflow: `conductor <slug>` runs each step headless in Claude
-  Code, Codex, Copilot CLI or Antigravity (once added), and handles linked git worktrees. From the
+  Code, Codex, Copilot CLI or Antigravity, and handles linked git worktrees. From the
   instance, `hq context <repo>#<N>` finds a connected repo's checkout and steering docs, and
   `hq conduct <repo>#<N>` runs conductor in an isolated `jflow/<N>` worktree, so one session
   reaches every connected repo (#117).
@@ -43,8 +43,8 @@ data or their ways of working:
   no instance's repos, names or stages.
 - **An instance** is one factory. Its repo holds the factory's purpose in its own `PRODUCT.md`, the
   list of repos connected to it, the harnesses and models it may use, its lanes, roles, rubrics and
-  scorers, and its data rules. A software factory, a knowledge article factory and a report factory
-  differ in this configuration and in nothing else.
+  scorers, and its data rules. A software factory, a research factory, a publishing factory, and a
+  media production factory differ in this configuration and in nothing else.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
   engine and the skills, and nothing else.
@@ -391,7 +391,7 @@ conductor   (one per instance; reads the instance config)
 instance config:        purpose, connected repos, harnesses and models, lanes, roles, rubrics,
                         scorers, data rules
 shared in the instance: board and queue, scoreboard, benchmarks, knowledge base
-kept in each repo:      code, AGENTS.md and steering docs, repo memory, run records
+kept in each repo:      work files and code, AGENTS.md and steering docs, repo memory, run records
 ```
 
 ### The parts

@@ -54,7 +54,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 - **By:** John
 - **What:** `hq` serves two real environments on one deterministic, code-defined engine: solo personal projects (including the private venture pipeline as one instance use case) and multiplayer work teams across multiple repositories. `jflow` operates in two modes: local **file mode** for standalone solo repos, and **GitHub issue and PR mode** for shared repos, where specs publish to GitHub Issues (with `ready-for-agent`), lasting terms and decisions land in durable repo docs (`DECISIONS.md`, `GLOSSARY.md`), runs execute in isolated branches and git worktrees, PRs carry clean code plus proof receipts with `.jflow/` scratch files kept out of teammates' diffs, and a shared GitHub Project Kanban replaces `ROADMAP.md` (`Next up`, sections) as the live queue. Work uses Copilot CLI to route multiple model vendors through one CLI; home uses Claude Code, Codex and Antigravity, with Grok Bot and Hermes Agent plugging in through the same Issue/PR/Kanban contract. Engine/Instance separation, Python 3.9 support, multiplayer queues and work pilot move out of the Phase 5 gate to first-stage work, and a custom `web-ui` is dropped in favor of GitHub Projects and PRs.
 - **Why:** Work multiplayer is needed now, not after 10 personal runs. GitHub Issues, PRs and Project Kanban natively support multiple humans across multiple repos without merge conflicts in a roadmap file, and remove the need to build a custom web portal. Keeping `jflow` dual-mode lets small solo repos avoid PR and worktree ceremony while shared repos get clean PRs and parallel worktrees. Separating the versioned engine from instance repos keeps personal venture workflows and work data isolated while running on the same deterministic code.
-- **See:** Updates [2026-11-11 — hq is the software factory](#2026-11-11--hq-is-the-software-factory-a-new-business-is-a-product-it-drives), [2026-11-08 — Plan decision 13](#2026-11-08--plan-decision-13-names-conductor-is-the-one-agent-the-human-talks-to-in-whatever-interface-they-use) and [2026-11-07 — Plan decision 12](#2026-11-07--plan-decision-12-the-daily-projects-are-my-volvo-cars-and-cx-intelligence). Inspired by Warp Factories (factory as versioned code) and Matt Pocock's `grill-with-docs` and `to-spec` skills.
+- **See:** Updates [2026-11-11 — hq is the software factory](#2026-11-11--hq-is-the-software-factory-a-new-business-is-a-product-it-drives), [2026-11-08 — Plan decision 13](#2026-11-08--plan-decision-13-names-conductor-is-the-one-agent-the-human-talks-to-in-whatever-interface-they-use) and [2026-11-07 — Plan decision 12](#2026-11-07--plan-decision-12-the-daily-projects). Inspired by Warp Factories (factory as versioned code) and Matt Pocock's `grill-with-docs` and `to-spec` skills.
 
 ## 2026-11-17 — Runs are sandboxed before hq starts them itself, not sooner
 - **By:** John
@@ -106,9 +106,9 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 - **By:** John, in the jflow and hq plan
 - **What:** Names: **conductor** is the one agent the human talks to, in whatever interface they use. A **foreman** runs each project, as Warp has one foreman per factory. Both ship from the conductor repo. Settled 8 Nov.
 
-## 2026-11-07 — Plan decision 12: The daily projects are my-volvo-cars and cx-intelligence
+## 2026-11-07 — Plan decision 12: The daily projects
 - **By:** John, in the jflow and hq plan
-- **What:** The daily projects are my-volvo-cars and cx-intelligence. my-volvo-cars is hq's first project. cx-intelligence is a work project: its settings live only on the work laptop, and hq never sees its data.
+- **What:** The daily projects are my-volvo-cars and a private work repo. my-volvo-cars is hq's first project. The work project's settings live only on the work machine, and hq never sees its data.
 
 ## 2026-11-07 — Plan decision 11: conductor stays in its own repo and runs jflow without hq, for example on the work laptop
 - **By:** John, in the jflow and hq plan
@@ -171,7 +171,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 
 ## 2026-10-14 — Seats: a build model and a plan/review model per member, subscriptions only
 - **By:** John
-- **What:** Claude Code builds with Opus 5.5 and plans and reviews with Fable 5.1 (Sonnet and Haiku as helpers), on Claude Max, on mac-mini-old, mac-air-old and John's machines. Codex, Hermes and OpenClaw build with Sol (`gpt-6.1-sol`) and plan and review with Astra (`gpt-6-astra`), on ChatGPT Pro; Hermes and OpenClaw run on mac-air-old. Grok Bot picks its own Grok model on xAI's hosted VM.
+- **What:** Claude Code builds with Opus 5.5 and plans and reviews with Fable 5.1 (Sonnet and Haiku as helpers), on Claude Max, on local machines. Codex, Hermes and OpenClaw build with Sol (`gpt-6.1-sol`) and plan and review with Astra (`gpt-6-astra`), on ChatGPT Pro; Hermes and OpenClaw run on a local host. Grok Bot picks its own Grok model on xAI's hosted VM.
 - **Rules (enforced by `hq check routing`):** OpenAI models are GPT-6.x only; Sol never plans or reviews; maker and reviewer are always different model families.
 - **Why:** no API billing (too expensive), so Anthropic models run only inside Claude Code. Sol is a strong, cheap builder but not a planner or reviewer; Fable and Astra are. With three OpenAI members, Claude Code reviews all their code (onboarding, infra, QA, backend, payments), and OpenClaw reviews Claude's UI.
 - **See:** TEAM.md "Seats", [routing.yml](routing.yml)
@@ -183,7 +183,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-10-14 — The hq brain is git plus a local search index, not a server
 - **By:** John
 - **Why:** Grok Bot runs on an xAI-hosted VM that can't join Tailscale, and a laptop-only brain disappears when the laptop is off. Git is the source of truth everyone can reach; each machine builds its own SQLite index. Sources follow the LLM-wiki pattern: immutable raw text, a curated wiki, an index and a log.
-- **Alternatives considered:** brain hosted on mac-air-old behind Tailscale; may return later as an optional semantic-search server.
+- **Alternatives considered:** brain hosted on a local host behind Tailscale; may return later as an optional semantic-search server.
 - **See:** [hq-brain](https://github.com/johnviklund/hq-brain)
 
 ## 2026-10-13 — New models and members join only through evals

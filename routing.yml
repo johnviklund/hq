@@ -12,7 +12,7 @@ agents:
     build: Opus 5.5
     plan_review: Fable 5.1
     helpers: [Sonnet 5.5 (docs), Haiku 5.5 (small tasks)]
-    runs_on: "mac-mini-old, mac-air-old, John's machines"
+    runs_on: Local machines
     billing: Claude Max
   codex:
     name: Codex
@@ -20,7 +20,7 @@ agents:
     wip: 1
     build: Sol (gpt-6.1-sol)
     plan_review: Astra (gpt-6-astra)
-    runs_on: Any of John's machines
+    runs_on: Local machines
     billing: ChatGPT Pro
   hermes:
     name: Hermes Agent
@@ -28,7 +28,7 @@ agents:
     wip: 1
     build: Sol (gpt-6.1-sol)
     plan_review: Astra (gpt-6-astra)
-    runs_on: mac-air-old
+    runs_on: Local host
     billing: ChatGPT Pro
   openclaw:
     name: OpenClaw
@@ -36,7 +36,7 @@ agents:
     wip: 1
     build: Sol (gpt-6.1-sol)
     plan_review: Astra (gpt-6-astra)
-    runs_on: mac-air-old
+    runs_on: Local host
     billing: ChatGPT Pro
   grok-bot:
     name: Grok Bot

@@ -30,7 +30,7 @@ hq has no record of which repos form a project or what each project may use. Roa
 4. One line in the README names `projects/`.
 
 ## Non-goals
-- cx-intelligence.
+- Private work repos.
 - Secret names and the secret-value check: item 2.9.
 - Writing jflow's `config.json`: item 2.5.
 - Lane definitions or checking lane names against them: item 2.4.

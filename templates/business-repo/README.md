@@ -1,6 +1,6 @@
 # Business repo template
 
-Copy this into each new business repo (first-tickets #1 creates it as a GitHub template repo). Then:
+Copy this folder into a new project repo when setting up a venture or product repo. Then:
 
 1. Copy `.github/` (issue and PR templates, `checks.yml`, `evidence.yml`), `.markdownlint.jsonc` and `labels.yml` from `hq`, and sync the labels.
 2. Set the repo variable `REQUIRE_TESTS=true` and the secret `HQ_READ_TOKEN` (lets `evidence.yml` and `needs-human.yml` fetch the hq CLI). `needs-human.yml` is already in this template: only the repo owner's `/approve` or `/reject` comment clears the gate.

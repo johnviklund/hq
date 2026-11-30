@@ -26,7 +26,7 @@ KINDS = {"static", "live", "clean"}
 # The personal repos the seed may draw from. Any other repo, a work repo above all, is refused.
 REPOS = {"johnviklund/my-volvo-cars", "johnviklund/j-skills", "johnviklund/oma-space-launch"}
 SEED_CUTOFF = "2026-11-08T12:39:51+01:00"  # when the seed was last written
-FORBIDDEN = re.compile(r"cx-intelligence|/home/|/Users/|~/|[\w.+-]+@[\w-]+\.\w+",
+FORBIDDEN = re.compile(r"/home/|/Users/|~/|[\w.+-]+@[\w-]+\.\w+",
                        re.IGNORECASE)
 
 

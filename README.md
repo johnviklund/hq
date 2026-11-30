@@ -1,163 +1,208 @@
 # hq
 
-A code-defined, deterministic software factory for solo projects and multiplayer teams across multiple repositories. Humans decide what to build and what ships; agents spec, build, check and open pull requests with proof receipts.
+A code-defined factory for teams and solo builders working with AI agents across multiple repositories. People decide what to make and what ships. Agents specify, create, check independently, and learn across runs.
 
-## How it fits together
+One `hq` instance is one factory. What a factory produces comes from its configuration: software and apps, research briefs, knowledge bases, reports, editorial writing, design systems, or media production. Every factory runs the same core loop: define what a pass looks like, produce the work, have a fresh agent from another model vendor check the real output, and stop for a human before anything ships or spends money.
 
-Three small parts work together, each replaceable on its own:
+## How the three repos fit together
 
-| Part | What it does |
-|---|---|
-| **jflow** | The change loop: `spec`, `build`, `check`, `done`. Runs in local file mode for solo repos, or GitHub issue, branch and PR mode for shared repos. |
-| **conductor** | Drives a `jflow` run from `build` through `done` headless across each step's configured CLI, stopping only when a human must decide. |
-| **hq** | The factory engine CLI and your instance config: Kanban board sync, project definitions, gates, checks, scores and shared knowledge search. |
-
-## Quickstart
-
-### 1. Install the engine and create an instance
-
-```bash
-pipx install git+https://github.com/<owner>/hq    # or: pip install -e . inside a clone
-hq init my-hq
-hq --root my-hq check all
-```
-
-`hq` is the engine; your instance repo holds your connected repos, seats and data rules, marked by `hq.yml`. Its `repos` list names the repos the instance works in as `owner/name`, and `hq repos` prints them. A new `hq.yml` has `repos: []` and turns every opt-in off: `jev` and `hosted_agents` are `false`, and `env_paths: false` keeps `hq brain` from reading `$HQ_BRAIN`, `../hq-brain` or `$HQ_CODE_DIRS`. Set `brain: <path>` to name the instance's brain checkout, relative to the instance root, or set `env_paths: true` to use those environment paths.
-
-### 2. Set up the shared Kanban board
-
-1. Create a GitHub Project under your user or organization with six `Status` options: `Backlog`, `Ready`, `In Progress`, `Review`, `Escalated` and `Done`.
-2. Switch the project layout to **Board** grouped by `Status`, and save a `My Queue` view filtered by `assignee:@me`. Each teammate uses this view as their personal queue.
-3. Copy [.github/workflows/board.yml](.github/workflows/board.yml) into every repository you want on the board.
-4. In each repository, create the labels `ready-for-agent`, `in-progress` and `needs-human`, set repo variable `HQ_BOARD` to `OWNER/NUMBER`, and add secret `PROJECT_TOKEN` using a classic token with `project` and `repo` scopes. If your `hq` engine repository is private, also set `HQ_READ_TOKEN`.
-
-## Day-to-day workflow
-
-GitHub **Assignee** always names the human who owns the item. Models and harnesses are configured as seats in the instance's `roster.yml`, not as assignees. Roles live in `agents/`, harnesses in `harnesses/`, and `hq seats sync` writes each connected repo's `.jflow/config.json` from the roster; `hq check seats` validates it.
-
-### 1. Queue work: `Backlog` to `Ready`
-
-Open a GitHub issue in any connected repository and assign it to the human owner. New issues land in **Backlog**. When an item is ready to be picked up next, add the `ready-for-agent` label; `board.yml` moves it to **Ready**.
-
-### 2. Spec it live
-
-Open a chat session in the repository and start the spec against the issue number:
+Three small repositories work together, and each can be used on its own:
 
 ```text
-jflow spec #42
+You (terminal, editor, or chat)
+  |
+  v
+hq  <-- factory config, Kanban sync, seats, scores, shared knowledge
+  |
+  v
+conductor  <-- runs build, check, fix, done unattended in each CLI's sandbox
+  |
+  v
+j-skills (jflow)  <-- one change: spec, build, independent check, done
 ```
 
-For a solo repo using local file mode instead of GitHub issues, pass a slug such as `jflow spec my-feature`. Answer the grilling questions and confirm the Proof table. `jflow` checks every row on the base commit and posts the spec to the issue.
+| Repo | What it does | Use it alone? |
+|---|---|---|
+| [j-skills](https://github.com/johnviklund/j-skills) | Thirteen agent skills led by `jflow`, the four-step loop for one change: `spec`, `build`, `check`, and `done`. | Yes. Run `jflow` standalone on any single repo. |
+| [conductor](https://github.com/johnviklund/conductor) | Drives a `jflow` run from `build` through `done` headless across Claude Code, Codex, Copilot CLI, and Antigravity inside each CLI's sandbox. Stops whenever a human must decide. | Yes. Run `conductor` on any repo that uses `jflow`. |
+| **hq** | The factory engine CLI and instance template. Connects multiple repos, syncs one GitHub Kanban board, assigns models to roles, tracks scores and escaped defects, and searches shared knowledge. | Yes. Manage one or many connected repos from one instance. |
 
-### 3. Build, check and fix with `conductor`: `Ready` to `In Progress` to `Review`
+## Why a code-defined factory
 
-In the same repository, hand the run to `conductor`:
+- **One loop for any kind of output.** Software, documentation, research, copy, and media all follow the same steps: spec, make, independent check, and ship. Configuration sets the repos, rubrics, lanes, and models.
+- **Independent checking by default.** The agent that makes the work never checks it. A fresh session on a different model vendor proves every item in the spec's Proof table on the real output, then looks for problems the spec never asked about.
+- **Agents hold no state.** Specs, decisions, proofs, scores, and lessons live in git and GitHub. If a session stops or a model changes tomorrow, nothing is lost.
+- **Human gates stay in code.** Anything public to end users or paid requires human approval. Ordinary pull requests wait for a human to review the spec, the proof receipt, and the attached evidence.
+- **Engine separate from your data.** The `hq` CLI installs as a versioned Python tool with zero personal or project data. Your own instance repo holds your connected repos, model roster, lanes, rubrics, and data rules.
 
-```text
-conductor #42
-```
+## How one item moves through the factory
 
-Or run the script directly from a terminal:
+1. **Queue work.** Open a GitHub issue in any connected repository and assign it to the human owner. Add the `ready-for-agent` label when it is ready to start. The board workflow moves it from `Backlog` to `Ready`.
+2. **Write the spec together.** Start a live session and send `jflow spec #42`, or from your instance repo run `hq context <repo>#42` first. The agent asks clarifying questions, writes a one-page spec with a Proof table, and posts it to the issue after you confirm.
+3. **Run build, check, and fix unattended.** Hand the issue to `conductor` with `hq conduct <repo>#42`, or `conductor #42` inside the repo. Conductor creates an isolated git worktree on branch `jflow/42`, opens a draft pull request, runs the maker, runs a fresh checker on another vendor, and loops fixes until every Proof row passes.
+4. **Answer stops when needed.** If a check is blocked, hits its check cap, or reaches a live or paid gate, conductor stops with exit code 2 and the board marks the card `Escalated`. Reply once, then rerun with `--answer "<reply>"`.
+5. **Review and ship.** At `done`, the branch pushes, the proof receipt attaches to the pull request, and the card moves to `Review`. Read the spec, the proof receipt, and any screenshots or outputs, then merge.
+
+## Quickstart for humans
+
+Requires Python 3.9 or later, `git`, and the GitHub CLI `gh` for GitHub mode.
+
+### 1. Install the three tools
 
 ```bash
-python3 <conductor-skill>/scripts/conductor.py #42
+# Install the hq CLI
+pipx install git+https://github.com/johnviklund/hq
+
+# Install j-skills and conductor for your agent CLIs
+npx skills add johnviklund/j-skills -g -a claude-code codex github-copilot -s '*' -y
+npx skills add johnviklund/conductor -g -a claude-code codex github-copilot -s conductor -y
 ```
 
-What `conductor` does automatically:
+To install `hq` from a local clone instead of `pipx`, run `pip install -e .` inside the clone.
 
-1. Creates branch `jflow/42` and opens a draft PR linked to `#42`. `board.yml` moves the PR card to **In Progress**.
-2. Runs `build` headless on the builder seat's CLI.
-3. Runs `check` in a fresh session on a different vendor's model to prove every row on the real app and attack edge cases outside the spec.
-4. Loops `fix` back into the builder session and re-checks until all rows pass with zero defects.
-5. Stops with exit code 2 whenever a human decision is required, such as a human check before `done` or proposed doc edits. Approve with `yes` in chat or rerun `conductor.py #42 --answer yes`.
-6. At `done`, pushes the branch, attaches the proof receipt and marks the PR ready for review. `board.yml` moves the card to **Review**.
+### 2. Create your factory instance
 
-### 4. Handle escalations: `Escalated`
+```bash
+hq init my-factory
+hq --root my-factory check all
+```
 
-If an issue or PR is blocked or requires a human gate decision before work can continue, add `needs-human` or `status:blocked`. `board.yml` moves it to **Escalated** so it stands out from normal PR reviews. Remove `needs-human` or comment `/approve` once resolved.
+`hq init` creates a clean declarative repository with no Python code:
 
-### 5. Review and ship: `Review` to `Done`
+- `hq.yml`: your factory name, gate label and column, data privacy flags, connected `repos` list, and `lanes`.
+- `routing.yml` and `rubrics/`: who makes and checks each kind of work, and how non-code or UI work is judged.
+- `AGENTS.md` and `DECISIONS.md`: operating instructions and decision log for your factory.
+- `.github/workflows/board.yml`: deterministic Kanban sync for GitHub Projects.
 
-Open your `My Queue` view, check the **Review** column, read the spec, proof receipt and screenshots on the PR, and merge. Closing or merging moves the card to **Done**.
+All opt-in external features start disabled in a new `hq.yml`: `jev`, `hosted_agents`, and `env_paths` are `false`. Add your connected repositories under `repos` in `hq.yml` as `owner/name` entries. Map non-sibling local checkouts in the gitignored `.hq/repos.yml` file as `owner/repo: /path/to/checkout`.
 
-## Kanban column rules
+### 3. Connect a shared GitHub Kanban board
 
-`hq board` maps labels and PR state to columns deterministically, first match wins:
+1. Create a GitHub Project under your user or organization with six `Status` options: `Backlog`, `Ready`, `In Progress`, `Review`, `Escalated`, and `Done`.
+2. Set the layout to Board grouped by `Status`, and save a `My Queue` view filtered by `assignee:@me`.
+3. Copy [.github/workflows/board.yml](cli/hq_templates/github/workflows/board.yml) into each connected repository.
+4. In each connected repository, create the labels `ready-for-agent`, `in-progress`, and `needs-human`. Set repository variable `HQ_BOARD` to `OWNER/NUMBER` and add secret `PROJECT_TOKEN`, a classic personal access token with `project` and `repo` scopes.
+
+`hq board` maps labels and pull request state to columns deterministically, first match wins:
 
 | Column | Triggered by |
 |---|---|
-| `Done` | Closed issue, merged PR or closed PR |
-| `Escalated` | Gate label (`needs-human` by default) or `status:blocked` |
-| `Review` | `status:review` or a ready non-draft PR |
-| `In Progress` | `in-progress`, `status:doing` or a draft PR |
+| `Done` | Closed issue, merged pull request, or closed pull request |
+| `Escalated` | Gate label, `needs-human` by default, or `status:blocked` |
+| `Review` | `status:review` or a ready non-draft pull request |
+| `In Progress` | `in-progress`, `status:doing`, or a draft pull request |
 | `Ready` | `ready-for-agent` or `status:todo` |
 | `Backlog` | Any other open issue |
 
-Do not drag cards by hand; update labels or PR state so the board stays in sync with GitHub. Optional repo variables `HQ_GATE_LABEL`, `HQ_GATE_COLUMN` and `HQ_ENGINE_REPO` override the defaults.
+Do not drag cards by hand. Update labels or pull request state so GitHub stays the single source of truth.
 
-## Harnesses and agents
+## For AI agents: clone, install, and use
 
-Any harness that can read an issue and push a branch can fill a seat:
+If a human asks you to install, set up, or run `hq`, follow these exact steps.
 
-- **Interactive and headless coding CLIs:** Claude Code, Codex, Antigravity and multi-vendor Copilot CLI.
-- **Resident and webhook agents:** optional agents such as Grok Bot for chat notifications on the go and Hermes Agent for continuous research feeding a shared knowledge repo.
-
-## CLI reference
+### Install and verify
 
 ```bash
+# Option A: install globally with pipx
+pipx install git+https://github.com/johnviklund/hq
+
+# Option B: clone and install editable with uv or pip
+git clone https://github.com/johnviklund/hq.git
+cd hq
+pip install -e '.[test]'
+
+# Verify the CLI
+hq --version
 hq --help
-hq init <dir>                                # scaffold a new instance repo
-hq board --labels "ready-for-agent"          # preview which column a card maps to
-hq board --project OWNER/N --repo O/R --number 42  # sync one issue or PR to the board
-hq repos                                     # list the connected repos in hq.yml
-hq instance [--repo PATH] [--json]           # the instance that owns this repo, for `hq --root`
-hq check all                                 # validate the instance config
-hq brain search <query>                      # search shared research, lessons and code
 ```
 
-Requires Python 3.9 or later. Run the test suite with:
+Install the companion skills so `jflow` and `conductor` are available:
 
 ```bash
-pip install -e '.[test]' && pytest
+npx skills add johnviklund/j-skills -g -a claude-code codex github-copilot -s '*' -y
+npx skills add johnviklund/conductor -g -a claude-code codex github-copilot -s conductor -y
 ```
 
-## Roadmap
+### Initialize a new factory instance
 
-hq's roadmap is its [open issues](https://github.com/johnviklund/hq/issues). The `next` label marks
-the short ordered list to take first; `stage:idea` and `learning` issues are not roadmap items.
-Items for conductor, hq-brain, j-skills-evals and j-skills stay as issues in those repos, and the
-[Software Factory board](https://github.com/users/johnviklund/projects/4) shows them all. Done items
-from the old roadmap file are in [ROADMAP_ARCHIVE.md](ROADMAP_ARCHIVE.md).
+```bash
+hq init /path/to/new-factory
+hq --root /path/to/new-factory check all
+```
 
-Trial: the three step-8 runs finished on 7 Nov with 3, 3 and 5 sessions. Verdict, 16 Nov: jflow
-stays, and workflow goes once what other skills still need from it has moved.
+### Work across connected repos from an instance
 
-Each item has a size budget, because `workflow` grew by building rules for itself. If an item needs
-more than its budget, stop and ask whether it is needed. One gate remains: Phase 4 unattended launch
-items wait for five hq runs with no escaped defect that lost data or showed wrong data as correct,
-plus sandboxed-runs. jflow items never wait for hq: jflow also runs standalone in file mode on small
-solo repos.
+When working inside an `hq` instance repo, do not change directory into a target repo to start work:
 
-To start an hq issue, open a fresh session in a clone of hq, because `#<N>` resolves against the
-current repo's GitHub remote. The `Run` line names where the work lands, such as a work instance;
-the spec session takes it from there. For an issue in another repo, start in that repo. Send the
-message for the issue's kind:
+1. Run `hq repos` to list connected `owner/name` repositories.
+2. Run `hq context <repo>#<N>` to resolve the repo's checkout, issue URL, `jflow.py --repo` path, and both repos' steering docs.
+3. Run `jflow spec <issue-url>` passing `--repo <checkout>` to every `jflow.py` call.
+4. Run `hq conduct <repo>#<N> < /dev/null` in the background to execute build, check, fix, and done in an isolated `jflow/<N>` worktree.
+5. If conductor exits with code 2, report its stop message to the human. After they reply, rerun `hq conduct <repo>#<N> --answer "<reply>" < /dev/null`.
 
-- **jflow** or **plain**: `jflow spec #<N>`. The
-  spec session reads the issue and its budget and asks you the rest. Every later step takes only
-  `#<N>`, as its card says.
-- **eval issue**: an hq issue of type `eval`, per `WORKFLOW.md` §12. Moving a skill pin is a harness
-  upgrade.
-- **conductor**: `conductor #<N>`. It runs every step after the spec and stops
-  when you must decide.
+### Operating rules for agents
 
-When an item ships, its pull request closes the issue.
+- Validate changes before opening a pull request: run `hq check all`.
+- Never remove `needs-human` or bypass a human gate.
+- Never write API keys, tokens, private paths, or secrets into config files, specs, receipts, or commits.
+- Changes to `PRODUCT.md` or `DESIGN.md` require explicit human approval.
+
+## Core CLI reference
+
+```bash
+hq init <dir>                                        # scaffold a new factory instance repo
+hq check all                                         # validate config, seats, routing, rubrics, benchmarks
+hq repos                                             # list connected repos from hq.yml
+hq instance [--repo PATH] [--json]                   # find the instance that owns a repo
+hq context <repo>#<N>                                # print checkout, issue URL, and steering docs
+hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
+hq seats sync [--check]                              # write each connected repo's .jflow/config.json from roster.yml
+hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
+hq route <type>                                      # look up maker, reviewer, rubrics, and evidence
+hq scores                                            # summarize finished jflow runs by seat and repo
+hq scores index && hq scores scorecard               # rebuild SQLite index and docs/scorecard.md
+hq sweep [--dry-run]                                 # log escaped defects 7 days after done
+hq brain search <query>                              # search shared research, lessons, decisions, and code
+hq learn search <query>                              # search shared lessons
+```
+
+Run `hq <command> --help` for full flags on any subcommand.
+
+## Harnesses and models
+
+Any harness that can read an issue or spec and push a branch can fill a seat. Built-in harness definitions cover:
+
+- **Interactive and headless CLIs:** Claude Code, Codex, GitHub Copilot CLI, and Antigravity.
+- **Resident and webhook agents:** optional scheduled or chat-triggered agents for continuous research, triage, or notifications.
+
+Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`.
+
+## Running tests
+
+```bash
+pip install -e '.[test]'
+pytest -q
+```
+
+Or with `uv`:
+
+```bash
+uv run -q --isolated --no-project --with markdown==3.7 --with pytest --with pyyaml python -m pytest -q
+uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
+```
 
 ## Documentation
 
-| Doc | What it covers |
+| Document | What it covers |
 |---|---|
-| [PRODUCT.md](PRODUCT.md) | Desired state, outcomes and principles |
-| [DESIGN.md](DESIGN.md) | Architecture: engine/instance split, dual-mode jflow, harnesses, Kanban, scores and knowledge |
+| [PRODUCT.md](PRODUCT.md) | Vision, desired state, outcomes, and principles |
+| [DESIGN.md](DESIGN.md) | Architecture: engine and instance split, dual-mode jflow, lanes, harnesses, scoreboard, and knowledge |
 | [DECISIONS.md](DECISIONS.md) | Architectural decisions and their reasons |
-| [AGENTS.md](AGENTS.md) | How coding agents work in this repo |
+| [AGENTS.md](AGENTS.md) | How AI agents work inside this repository |
+| [benchmarks/README.md](benchmarks/README.md) | Replay benchmark that gates changes to the check seat |
+| [docs/scorecard.md](docs/scorecard.md) | Generated seat, repo, and run score summary |
+| [Open issues](https://github.com/johnviklund/hq/issues) | Live roadmap; the `next` label marks items to take first |
+
+## License
+
+MIT. See [LICENSE](LICENSE).

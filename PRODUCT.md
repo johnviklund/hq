@@ -3,13 +3,14 @@
 A code-defined, deterministic factory in which agents make, check and ship changes, and people
 decide what to make and what ships. One hq instance is one factory: a group of repositories that
 serve one purpose, which the instance's own `PRODUCT.md` states. What a factory produces depends on
-its configuration: software, knowledge articles, reports. The way of working is the same in each:
-every change goes from spec to proved and shipped, any model can fill any role, the factory keeps
-its own scores, and what it learns compounds. Deploy one instance for everything, or several where
-work must stay apart. Three parts make it: jflow takes one change from spec to proved and shipped;
-conductor runs the factory across its repositories; and hq defines the factory as versioned code
-and keeps its scores. This repository is the engine and also its first instance, the factory that
-builds hq itself. How it is built is in [DESIGN.md](DESIGN.md); what comes next is in hq's
+its configuration: software, research briefs, knowledge bases, articles, reports, design assets, or
+media. The way of working is the same in each: every change goes from spec to proved and shipped,
+any model can fill any role, the factory keeps its own scores, and what it learns compounds. Deploy
+one instance for everything, or several where work must stay apart. Three parts make it: jflow takes
+one change from spec to proved and shipped; conductor runs the factory across its repositories; and
+hq defines the factory as versioned code and keeps its scores. This repository is the engine and
+also its first instance, the factory that builds hq itself. How it is built is in
+[DESIGN.md](DESIGN.md); what comes next is in hq's
 [open issues](https://github.com/johnviklund/hq/issues).
 
 ## The desired state
@@ -22,11 +23,11 @@ lightweight and run jflow alone from local files.
 
 ### Every change proved
 A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
-as the running app, the rendered page or the finished report, against a spec the maker did not
-write, and then attacked what the spec never asked. You read the spec, the proof and the open
-items, not the whole diff. Pull requests carry clean work, tests and durable docs, with the proof
-receipt attached and no agent scratch files in teammates' diffs. A defect found after shipping is
-traced back to the run that shipped it.
+as the running app, the rendered page, the finished report, or the produced media, against a spec
+the maker did not write, and then attacked what the spec never asked. You read the spec, the proof
+and the open items, not the whole diff. Pull requests carry clean work, tests and durable docs, with
+the proof receipt attached and no agent scratch files in teammates' diffs. A defect found after
+shipping is traced back to the run that shipped it.
 
 ### One conductor per factory
 You talk to one conductor for the whole factory, through whatever interface you use: a terminal, an
