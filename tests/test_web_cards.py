@@ -61,7 +61,7 @@ def components(msgs):
     comps = {c["id"]: c for c in msgs[1]["updateComponents"]["components"]}
     assert len(comps) == len(msgs[1]["updateComponents"]["components"]) and "root" in comps
     for c in comps.values():
-        assert c["component"] in BASIC
+        assert c["component"] in BASIC and c["id"].isidentifier(), c  # A2UI v1.0 ids are UAX #31 identifiers
         refs = c.get("children", []) + [c[k] for k in ("child",) if k in c]
         assert all(r in comps for r in refs), c
     return comps
@@ -70,15 +70,15 @@ def components(msgs):
 @pytest.mark.parametrize("text,code", [(s[1], 2) for s in STOPS] + [
     ("Write the spec first: jflow spec #1. why.", 2), ("Nothing next: done.", 0)])
 def test_messages_use_the_basic_catalog_only(text, code):
-    c = {"id": "card-x", **cards.card(code, text), **cards.combine(SPEC, [RECEIPT])}
-    comps = components(cards.messages("card-x", c))
+    c = {"id": "card_x", **cards.card(code, text), **cards.combine(SPEC, [RECEIPT])}
+    comps = components(cards.messages("card_x", c))
     buttons = [x for x in comps.values() if x["component"] == "Button"]
     assert bool(buttons) == (c["state"] == "waiting")
     for b in buttons:
         assert b["action"]["event"]["context"]["reason"] == {"@path": "/reason"}
-    assert "row-2" in comps and "BROKEN" in comps["row-2"]["text"] and "defects-0" in comps
+    assert "row_2" in comps and "BROKEN" in comps["row_2"]["text"] and "defects_0" in comps
     c["state"] = "answered"
-    assert not [x for x in components(cards.messages("card-x", c)).values() if x["component"] in ("Button", "TextField")]
+    assert not [x for x in components(cards.messages("card_x", c)).values() if x["component"] in ("Button", "TextField")]
 
 
 SPEC = """# demo
@@ -162,7 +162,7 @@ def in_runs(evs):
 
 
 def enriched(evs):
-    return finished(2)(evs) and any("row-2" in json.dumps(e) for e in snapshots(evs))
+    return finished(2)(evs) and any("row_2" in json.dumps(e) for e in snapshots(evs))
 
 
 def test_cards_stream_settle_and_survive_a_restart(web):  # noqa: F811 - the fixture, by name
@@ -194,4 +194,4 @@ def test_cards_stream_settle_and_survive_a_restart(web):  # noqa: F811 - the fix
     first, results = list(last.values())
     assert first["state"] == "answered" and results["state"] == "readonly" and results["kind"] == "results"
     comps = components(results["messages"])
-    assert "BROKEN" in comps["row-2"]["text"] and not any(c["component"] == "Button" for c in comps.values())
+    assert "BROKEN" in comps["row_2"]["text"] and not any(c["component"] == "Button" for c in comps.values())
