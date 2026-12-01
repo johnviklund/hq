@@ -92,6 +92,11 @@ def test_github_sync_takes_only_applied_owner_gate_comments(monkeypatch):  # row
         comment(8, 2, "org", "/reject test only", "2026-01-01T00:00:07Z"),
         comment(9, 112, "org", '<!-- jflow:notes v1 -->\nYes: approach · "go" · 2026-11-01\nother', "2026-01-02T00:00:00Z"),
         comment(10, 112, "stranger", '<!-- jflow:notes v1 -->\nYes: gate · "mine" · 2026-11-01', "2026-01-02T00:00:01Z"),
+        # check-1 defect 3: two quick approvals; the gate approved the first and refused the second
+        comment(12, 5, "org", "/approve first", "2026-01-03T00:00:00Z"),
+        comment(13, 5, "org", "/approve second", "2026-01-03T00:00:01Z"),
+        comment(14, 5, bot, "Approved by @org: first.", "2026-01-03T00:00:02Z"),
+        comment(15, 5, bot, "There's no `needs-human` label here, so there's nothing to approve.", "2026-01-03T00:00:03Z"),
         comment(11, 86, "org", '<!-- jflow:accepted v1 -->\n- Defect 1 · edge · "fine" · 2026-11-02 · abc',
                 "2026-01-02T00:00:02Z"),
     ]
@@ -104,7 +109,7 @@ def test_github_sync_takes_only_applied_owner_gate_comments(monkeypatch):  # row
     monkeypatch.setattr(hq, "gh", gh)
     got = [(r["target"], r["kind"], r["decision"], r["reason"]) for r in hq.github_decisions("org/demo")]
     assert got == [("#2", "gate", "approve", "gate test"), ("#2", "gate", "reject", "test only"),
-                   ("#112", "wait-point", "approve", "go"), ("#86", "accepted", "accept", "fine")]
+                   ("#112", "wait-point", "approve", "go"), ("#86", "accepted", "accept", "fine"), ("#5", "gate", "approve", "first")]
 
 
 def test_partial_sync_failure_keeps_healthy_targets(inst, tmp_path, capsys):  # row 7
