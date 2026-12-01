@@ -110,7 +110,7 @@ RECEIPT = """# check-2 @ abc · m
 def test_details_from_local_jflow_files(tmp_path):
     run = tmp_path / ".jflow" / "demo"
     (run / "receipts").mkdir(parents=True)
-    (run / "spec.md").write_text(SPEC)
+    (run / "spec.md").write_text(SPEC.replace("Status: ready", "Status: done"))  # a finished run keeps its card
     (run / "receipts" / "check-1.md").write_text(RECEIPT.replace("check-2", "check-1").replace("BROKEN", "PROVED"))
     (run / "receipts" / "check-2.md").write_text(RECEIPT)
     d = cards.details("org/demo", 1, tmp_path)
@@ -119,6 +119,8 @@ def test_details_from_local_jflow_files(tmp_path):
 
 
 def test_details_from_github_comments(tmp_path, monkeypatch):
+    page2 = [{"body": f"<!-- jflow:receipt v1 n={n} -->\n" + RECEIPT.replace("check-2", f"check-{n}"),
+              "user": {"login": "me"}} for n in range(3, 102)]  # check-101 is on the second page
     replies = {
         "repos/org/demo/issues/5/comments?per_page=100": [
             {"body": "<!-- jflow:spec v1 -->\n" + SPEC, "user": {"login": "me"}},
@@ -129,9 +131,15 @@ def test_details_from_github_comments(tmp_path, monkeypatch):
         "repos/org/demo/collaborators/me/permission": {"permission": "write"},
         "repos/org/demo/collaborators/stranger/permission": {"permission": "read"},
     }
-    monkeypatch.setattr(cards, "gh", lambda *args: replies[args[1]])
+
+    def gh(*args):
+        if args[1] == "--paginate":
+            return [replies[args[3]], page2 if args[3].startswith("repos/org/demo/issues/6/") else []]
+        return replies[args[1]]
+    monkeypatch.setattr(cards, "gh", gh)
     d = cards.details("org/demo", 5, tmp_path / "missing")
-    assert [r["verdict"] for r in d["rows"]] == ["PROVED", "BROKEN"] and d["check"] == "check-2"
+    assert [r["verdict"] for r in d["rows"]] == ["PROVED", "BROKEN"] and d["check"] == "check-101"
+    assert d["defects"][0].startswith("1. [use]")
 
 
 def test_offline_github_leaves_the_card_from_stop_text(tmp_path, monkeypatch):
@@ -142,6 +150,19 @@ def test_offline_github_leaves_the_card_from_stop_text(tmp_path, monkeypatch):
 
 def snapshots(evs):
     return [e for e in evs if e["type"] == "ACTIVITY_SNAPSHOT"]
+
+
+def in_runs(evs):
+    """AG-UI's verifier ends the stream on any event between RUN_FINISHED and the next RUN_STARTED."""
+    running = False
+    for e in evs:
+        assert running or e["type"] == "RUN_STARTED", e["type"]
+        running = e["type"] not in ("RUN_FINISHED", "RUN_ERROR")
+    return True
+
+
+def enriched(evs):
+    return finished(2)(evs) and any("row-2" in json.dumps(e) for e in snapshots(evs))
 
 
 def test_cards_stream_settle_and_survive_a_restart(web):  # noqa: F811 - the fixture, by name
@@ -160,14 +181,15 @@ def test_cards_stream_settle_and_survive_a_restart(web):  # noqa: F811 - the fix
     (worktree / ".jflow" / "demo" / "spec.md").write_text(SPEC)
     (worktree / ".jflow" / "demo" / "receipts" / "check-2.md").write_text(RECEIPT)
     assert web.call("POST", "/api/threads/org/demo/21/answer", {"answer": "yes"})[0] == 202
-    evs = web.events("org/demo#21", finished(2))
+    evs = web.events("org/demo#21", enriched)
+    assert in_runs(evs)
     settled = [e for e in snapshots(evs) if e["messageId"] == card["messageId"]][-1]
     assert settled["content"]["state"] == "answered"
     assert "Answered: yes" in json.dumps(settled["content"]["messages"])
     web.stop()
     web.start()
-    want = lambda evs: finished(2)(evs) and any("row-2" in json.dumps(e) for e in snapshots(evs))  # noqa: E731
-    evs = web.events("org/demo#21", want)
+    evs = web.events("org/demo#21", enriched)
+    assert in_runs(evs)
     last = {e["messageId"]: e["content"] for e in snapshots(evs)}
     first, results = list(last.values())
     assert first["state"] == "answered" and results["state"] == "readonly" and results["kind"] == "results"

@@ -119,9 +119,8 @@ def check_number(text: str) -> int:
 
 
 def local_run(worktree: Path) -> tuple[str | None, list[str]]:
-    """The spec and receipts of the worktree's newest open `.jflow/<slug>/` run, or nothing."""
+    """The spec and receipts of the worktree's newest `.jflow/<slug>/` run, done or not, or nothing."""
     runs = [p.parent for p in worktree.glob(".jflow/*/spec.md")]
-    runs = [r for r in runs if not re.search(r"^Status:\s*done", (r / "spec.md").read_text("utf-8"), re.M)]
     if not runs:
         return None, []
     run = max(runs, key=lambda r: max(p.stat().st_mtime for p in [r / "spec.md", *r.glob("receipts/*.md")]))
@@ -132,6 +131,11 @@ def local_run(worktree: Path) -> tuple[str | None, list[str]]:
 def gh(*args: str):
     out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT, check=True).stdout
     return json.loads(out)
+
+
+def gh_all(path: str) -> list:
+    """Every page of a GitHub list endpoint, flattened."""
+    return [item for page in gh("api", "--paginate", "--slurp", path) for item in page]
 
 
 def github_run(repo: str, number: int) -> tuple[str | None, list[str]]:
@@ -150,7 +154,7 @@ def github_run(repo: str, number: int) -> tuple[str | None, list[str]]:
 
     def marked(issue: int, kind: str) -> list[str]:
         found = []
-        for c in gh("api", f"repos/{repo}/issues/{issue}/comments?per_page=100"):
+        for c in gh_all(f"repos/{repo}/issues/{issue}/comments?per_page=100"):
             body = (c.get("body") or "").replace("\r\n", "\n")
             mark = MARK.match(body)
             if mark and mark[1] == kind and trusted((c.get("user") or {}).get("login") or ""):

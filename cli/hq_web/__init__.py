@@ -98,29 +98,32 @@ class Timeline:
 
     # ---------------------------------------------------------------- A2UI cards, as AG-UI activity snapshots
 
-    def show_card(self):
+    def snapshot(self) -> dict:
         """The card as an AG-UI ACTIVITY_SNAPSHOT of A2UI v1.0 messages; a later one with the same id replaces it."""
         c = self.card
-        self.push(event("ACTIVITY_SNAPSHOT", messageId=c["id"], activityType="a2ui-surface", replace=True, content={
-            "state": c["state"], "kind": c["kind"], "messages": cards.messages(c["id"], c)}))
+        return event("ACTIVITY_SNAPSHOT", messageId=c["id"], activityType="a2ui-surface", replace=True, content={
+            "state": c["state"], "kind": c["kind"], "messages": cards.messages(c["id"], c)})
+
+    def show_card(self):
+        self.card["at"] = len(self.events)  # where enrich() may replace it: always inside its run
+        self.push(self.snapshot())
 
     def enrich(self):
-        """Add the Proof rows and newest verdicts to the newest card, once, off the caller's thread: GitHub may be
-        slow or unreachable, and then the card stays as the stop text built it."""
+        """Add the Proof rows and newest verdicts to a card replayed from conductor's log, once. AG-UI allows no
+        event between RUN_FINISHED and the next RUN_STARTED, so the snapshot is replaced where it stands in the
+        history; a stream opened before then keeps the card as the stop text built it."""
         with self.cond:
             c = self.card
             if c is None or c.get("enriched") or c["kind"] == "spec" or self.details_for is None:
                 return
             c["enriched"] = True
             fetch = self.details_for
-
-        def run():
-            found = fetch()
-            if found:
-                with self.cond:
-                    c.update(found)
-                    self.show_card()
-        threading.Thread(target=run, daemon=True).start()
+        found = fetch()
+        if found:
+            with self.cond:
+                c.update(found)
+                if self.card is c:
+                    self.events[c["at"]] = self.snapshot()
 
     def start_run(self, run_id: str):
         self.run_id, self.steps, self.tools, self.status, self.question = run_id, [], [], "running", None
@@ -141,7 +144,7 @@ class Timeline:
         if self.steps:
             self.push(event("STEP_FINISHED", stepName=self.steps.pop()))
 
-    def finish(self, code: int, reason: str):
+    def finish(self, code: int, reason: str, details: dict | None = None):
         self.end_step()
         self.status = STATUS.get(code, "failed")
         self.wait_point = self.status == "waiting" and WAIT_MARK in reason
@@ -150,7 +153,7 @@ class Timeline:
             self.message("assistant", reason)
         found = cards.card(code, reason)
         if found:
-            self.card = {"id": f"card-{self.run_id}", **found}
+            self.card = {"id": f"card-{self.run_id}", **found, **(details or {}), "enriched": details is not None}
             self.show_card()
         result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
         if self.status == "failed":
@@ -247,10 +250,11 @@ class Timeline:
             done(new, code)
         except Exception as e:  # noqa: BLE001 - a failed decision log must still end the run on the page
             reason += f"\nhq web could not log the answer: {e}"
+        # The Proof rows are read before the card goes out: once RUN_FINISHED is sent, AG-UI allows no more events.
+        details = self.details_for() if self.details_for and code in (0, 2) else None
         with self.cond:
             self.proc = None
-            self.finish(code, reason)
-        self.enrich()
+            self.finish(code, reason, details)
 
     def cancel(self):
         with self.cond:
