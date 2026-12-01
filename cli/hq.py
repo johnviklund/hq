@@ -1620,20 +1620,29 @@ def github_decisions(nwo: str) -> list[dict]:
                 trust[login] = False
         return trust[login]
 
-    # The gate workflow answers every /approve or /reject on an issue once, in order (one run per issue at a
-    # time), so the n-th gate reply answers the n-th command. A command with no reply came before the gate existed.
+    # The gate workflow answers each /approve or /reject once, after it. A reply (compared lowercased) goes to the
+    # newest unanswered command its words fit: a command with no reply (before the gate existed, or a failed run) keeps none.
+    def answers(reply, cmd, reason):
+        said = f": {reason}" if reason else ""
+        return {"approved": cmd == "approve" and (reply + " ").startswith(f"approved by @{owner}{said}. "),
+                "rejected": cmd == "reject" and (reply + " ").startswith(f"rejected by @{owner}{said}. "),
+                "only": f"`/{cmd}`" in reply, "there's": reply.endswith(f"nothing to {cmd}."),
+                "say": cmd == "reject" and not reason}.get(reply.split(" ", 1)[0], False)
+
     refused = set()
     for thread in by_issue.values():
         pending = []
         for d in thread:
             body = (d.get("body") or "").strip()
+            m = GATE_CMD_RE.match(body)
             if (d.get("user") or {}).get("login") in WORKFLOW_BOTS:
-                if pending and re.match(r"(Approved|Rejected) by @|Only @|There's no `|Say why", body):
-                    cid = pending.pop(0)
-                    if not re.match(r"(Approved|Rejected) by @", body):
-                        refused.add(cid)
-            elif GATE_CMD_RE.match(body):
-                pending.append(d["id"])
+                fits = [p for p in pending if answers(body.lower(), *p[1:])]
+                if fits:
+                    pending.remove(fits[-1])
+                    if not re.match(r"(approved|rejected) by @", body.lower()):
+                        refused.add(fits[-1][0])
+            elif m:
+                pending.append((d["id"], m[1].lower(), m[2].strip().lower()))
 
     records = []
     for c in comments:
