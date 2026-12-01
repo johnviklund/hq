@@ -609,6 +609,17 @@ machine:
 - The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
   `conductor.jsonl`, so a reload or a restart loses no timeline. Stopping the server stops its
   runs.
+- Each conductor stop is an A2UI v1.0 card, sent as an AG-UI `ACTIVITY_SNAPSHOT` with
+  `activityType` `a2ui-surface`. The 4 wait points, the 4 human blockers and the missing spec each
+  get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
+  Catalog, so any A2UI 1.0 client can render them; the page renders them with `@a2ui/react`.
+- A card shows the stop's question and options, the Proof rows with the newest check's verdicts,
+  and open defects and Maybes. The server reads these from the worktree's `.jflow/` files or the
+  trusted `jflow:spec` and `jflow:receipt` comments. When GitHub is unreachable, the card shows
+  conductor's stop text alone.
+- Approve on a wait-point card sends `yes`. Any other option needs a reason, which goes to the
+  decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
+  reload or restart an answered card has no buttons. The text composer stays as a fallback.
 
 The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
