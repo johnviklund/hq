@@ -359,8 +359,12 @@ class Chat:
                         self.show(c)
             self.status = "cancelled" if cancelled else "failed" if error else "idle"
             result = {"status": self.status}
-            if error:
-                self.push(event("RUN_ERROR", message=error, metadata=result))
+            if error:  # said as a message too, as a conductor run's failure is, so the page shows why
+                mid = f"msg_{uuid.uuid4().hex[:12]}"
+                self.push(event("TEXT_MESSAGE_START", messageId=mid, role="assistant"),
+                          event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=error),
+                          event("TEXT_MESSAGE_END", messageId=mid),
+                          event("RUN_ERROR", message=error, metadata=result))
             else:
                 self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id,
                                 outcome={"type": "cancelled" if cancelled else "success"}, result=result))

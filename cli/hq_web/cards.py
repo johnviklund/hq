@@ -224,7 +224,7 @@ def chat_messages(surface: str, c: dict) -> list[dict]:
             buttons = [button(f"opt_{i}", o["name"], o["kind"].startswith("allow") and i == 0, "permission",
                               {"card": surface, "option": o["id"]}) for i, o in enumerate(c["options"])]
             comps.append({"id": "buttons", "component": "Row", "children": buttons, "justify": "start"})
-            body.append("buttons")
+            body += ["buttons", text("error", {"@path": "/error"}, "caption")]
         else:
             picked = next((o["name"] for o in c["options"] if o["id"] == c.get("picked")), None)
             body.append(text("answered", f"Answered: {picked}" if picked else
@@ -234,9 +234,10 @@ def chat_messages(surface: str, c: dict) -> list[dict]:
         body.append(text("headline", f"Start conductor for {c['target']} in the {c['factory_name']} factory and "
                                      "watch its run here."))
         body.append(button("start", "Start run", True, "start", {"target": c["target"], "factory": c["factory"]}))
+        body.append(text("error", {"@path": "/error"}, "caption"))
     comps.append({"id": "body", "component": "Column", "children": body})
     comps.append({"id": "root", "component": "Card", "child": "body"})
-    return envelope(surface, comps, {})
+    return envelope(surface, comps, {"error": ""})
 
 
 def messages(surface: str, c: dict) -> list[dict]:
@@ -274,6 +275,7 @@ def messages(surface: str, c: dict) -> list[dict]:
             comps.append({"id": "spec_chat", "component": "Button", "child": "spec_chat_label", "variant": "primary",
                           "action": {"event": {"name": "spec_chat", "context": {"target": c["target"]}}}})
             body.append(group("spec_buttons", "Row", ["spec_chat"], justify="start"))
+            body.append(text("error", {"@path": "/error"}, "caption"))
     items("details", "Details", c.get("details") or [])
     rows = c.get("rows") or []
     if rows:

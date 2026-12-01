@@ -1,23 +1,31 @@
 import * as React from "react"
 
+import { CardActions } from "@/components/a2ui-card"
 import { AppSidebar, StatusIcon } from "@/components/app-sidebar"
-import { Chat, useTimeline } from "@/components/chat"
+import { Chat, Composer, useTimeline } from "@/components/chat"
+import { LiveChat, NewChat } from "@/components/live-chat"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { getJSON, post, threadPath, type Issue, type ThreadSummary } from "@/lib/api"
+import { getJSON, post, threadPath, type ChatSummary, type Issue, type State, type ThreadSummary } from "@/lib/api"
 import { SquareIcon } from "lucide-react"
 
-// The selected issue lives in the URL hash, `#owner/repo/N`, so a reload opens it again.
+// The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
+// live chat and `#new` for a new chat. The selection itself is `owner/repo#N`, the chat's id, or "new".
 const fromHash = () => {
-  const m = window.location.hash.match(/^#([\w.-]+\/[\w.-]+)\/(\d+)$/)
+  const h = window.location.hash
+  if (h === "#new") return "new"
+  const chat = h.match(/^#chat\/(chat_[0-9a-f]+)$/)
+  if (chat) return chat[1]
+  const m = h.match(/^#([\w.-]+\/[\w.-]+)\/(\d+)$/)
   return m ? `${m[1]}#${m[2]}` : null
 }
+const toHash = (id: string) => (id === "new" ? "new" : id.startsWith("chat_") ? `chat/${id}` : id.replace("#", "/"))
 
 function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
-  const timeline = useTimeline(id)
+  const timeline = useTimeline(threadPath(id))
   // The sidebar polls every 2 s; a status change here refreshes it at once.
   React.useEffect(() => {
     onStatus()
@@ -57,13 +65,15 @@ function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
         )}
         {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
       </header>
-      <Chat id={id} timeline={timeline} />
+      <Chat scope={{ thread: id }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
+        <Composer id={id} timeline={timeline} />
+      </Chat>
     </>
   )
 }
 
 export default function App() {
-  const [state, setState] = React.useState<{ repos: string[]; threads: ThreadSummary[] }>({ repos: [], threads: [] })
+  const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
   const [issues, setIssues] = React.useState<{ items: Issue[]; errors: string[] }>({ items: [], errors: [] })
   const [selected, setSelected] = React.useState<string | null>(fromHash)
 
@@ -84,30 +94,64 @@ export default function App() {
     }
   }, [load])
 
-  const select = (id: string) => {
-    window.location.hash = id.replace("#", "/")
+  const select = React.useCallback((id: string) => {
+    window.location.hash = toHash(id)
     setSelected(id)
-  }
-  const start = async (target: string) => {
-    const t = await post("/api/threads", { target })
-    setState((s) => ({ ...s, threads: s.threads.some((x) => x.id === t.id) ? s.threads.map((x) => (x.id === t.id ? t : x)) : [...s.threads, t] }))
-    select(t.id)
-  }
+  }, [])
+  const start = React.useCallback(
+    async (target: string, factory?: string) => {
+      const t = await post("/api/threads", { target, factory })
+      setState((s) => ({ ...s, threads: s.threads.some((x) => x.id === t.id) ? s.threads.map((x) => (x.id === t.id ? t : x)) : [...s.threads, t] }))
+      select(t.id)
+    },
+    [select],
+  )
+  const opened = React.useCallback(
+    (c: ChatSummary) => {
+      setState((s) => ({ ...s, chats: [...s.chats.filter((x) => x.id !== c.id), c] }))
+      select(c.id)
+    },
+    [select],
+  )
+  const actions = React.useMemo(
+    () => ({
+      specChat: async (target: string) => opened(await post<ChatSummary>("/api/chats", { issue: target })),
+      startRun: async (target: string, factory: string) => {
+        try {
+          await start(target, factory)
+        } catch (e) {
+          // A run already going is the run to watch.
+          if (!/already running/.test((e as Error).message)) throw e
+          select(target)
+        }
+      },
+    }),
+    [opened, start, select],
+  )
+  const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
 
   return (
     <TooltipProvider>
+      <CardActions.Provider value={actions}>
       <SidebarProvider>
         <AppSidebar
           repos={state.repos}
           threads={state.threads}
+          chats={state.chats}
+          factories={state.factories}
           issues={issues.items}
           issueErrors={issues.errors}
           selected={selected}
           onOpen={select}
           onStart={start}
+          onNewChat={() => select("new")}
         />
         <SidebarInset className="h-svh overflow-hidden">
-          {selected ? (
+          {selected === "new" ? (
+            <NewChat factories={state.factories} onCreated={opened} />
+          ) : selected?.startsWith("chat_") ? (
+            <LiveChat key={selected} id={selected} summary={chat} factory={state.factories.find((f) => f.id === chat?.factory)} onStatus={load} />
+          ) : selected ? (
             <Thread key={selected} id={selected} onStatus={load} />
           ) : (
             <>
@@ -115,12 +159,14 @@ export default function App() {
                 <SidebarTrigger className="-ml-1" />
               </header>
               <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-                Pick an issue in the sidebar, or enter repo#N, to start conductor. Pick a run to watch or answer it.
+                Pick an issue in the sidebar, or enter repo#N, to start conductor. Pick a run to watch or answer it, or
+                start a New chat with a factory's conductor.
               </div>
             </>
           )}
         </SidebarInset>
       </SidebarProvider>
+      </CardActions.Provider>
     </TooltipProvider>
   )
 }
