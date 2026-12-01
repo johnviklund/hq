@@ -18,10 +18,11 @@ hq = "hq:main"
 [tool.setuptools]
 package-dir = {"" = "cli"}
 py-modules = ["hq"]
-packages = ["hq_templates"]
+packages = ["hq_templates", "hq_web"]
 
 [tool.setuptools.package-data]
 hq_templates = ["**/*"]
+hq_web = ["dist/**/*"]
 
 [tool.ruff]
 target-version = "py39"
