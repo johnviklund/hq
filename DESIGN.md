@@ -626,8 +626,27 @@ the person's own machine:
   `--factory PATH`. Each must hold a valid `hq.yml`; a bad `--factory` stops the server, and a bad
   line in the file is skipped with a warning. An issue runs in one factory, since it has one
   `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
-  has a run, a request for another factory is refused. A view per factory, with its issues and runs
-  grouped, comes next (#166).
+  has a run, a request for another factory is refused. A start request holds the issue from
+  binding its factory until conductor runs, so two requests in two factories start one process and
+  the second gets HTTP 409.
+- The sidebar has New chat, Inbox, Activity and Settings, which span every factory; a short list of
+  active sessions, meaning runs going or waiting and open live chats; and one folder per factory.
+  The page opens on Inbox.
+- Inbox lists every factory's waiting conductor runs and each factory's `hq queue` items for the
+  logged-in GitHub user, with an Everyone toggle and a refresh button. A repo GitHub fails on shows
+  as a warning, and the rest stays listed. Activity lists every run and chat, filtered by factory
+  and status. Settings shows each factory and where it came from, skipped `factories.yml` entries,
+  the bind URL, `--allow-host` entries and the flags passed to conductor.
+- A factory folder holds six read-only views. Overview shows the `PRODUCT.md` purpose, repos, runs,
+  the benchmark gate and the scores index's medians. Queue is the factory's ranked `hq feed`, with a
+  Backlog toggle and Start run and Spec in chat for each issue. Setup reads `roster.yml`, `agents/`,
+  `harnesses/` or `.jflow/config.json`, and the lanes. Quality reads `.hq/scores.db` and
+  `benchmarks/`. Improvement reads the factory's own brain's `wiki/lessons/` and
+  `scores/decisions.jsonl`. Settings lists repo checkouts, `hq.yml` switches and workflow files.
+- The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
+  the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
+  reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
+  Host and Origin.
 - New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's `spec` seat from
   `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's

@@ -4,25 +4,33 @@ import { CardActions } from "@/components/a2ui-card"
 import { AppSidebar, StatusIcon } from "@/components/app-sidebar"
 import { Chat, Composer, useTimeline } from "@/components/chat"
 import { LiveChat, NewChat } from "@/components/live-chat"
+import { FactoryView } from "@/components/views/factory"
+import { Activity, GlobalSettings, Inbox } from "@/components/views/global"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { getJSON, post, threadPath, type ChatSummary, type Issue, type PermissionMode, type State, type ThreadSummary } from "@/lib/api"
+import { getJSON, post, threadPath, VIEWS, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
-// live chat and `#new` for a new chat. The selection itself is `owner/repo#N`, the chat's id, or "new".
+// live chat, `#f/<factory>/<view>` for a factory's view, and `#new`, `#inbox`, `#activity` or `#settings`. The
+// selection itself is `owner/repo#N`, the chat's id, `f:<factory>:<view>` or the global view's name. No hash is Inbox.
+const GLOBAL = ["new", "inbox", "activity", "settings"]
 const fromHash = () => {
   const h = window.location.hash
-  if (h === "#new") return "new"
+  if (!h || h === "#") return "inbox"
+  if (GLOBAL.includes(h.slice(1))) return h.slice(1)
   const chat = h.match(/^#chat\/(chat_[0-9a-f]+)$/)
   if (chat) return chat[1]
+  const view = h.match(/^#f\/([\w-]+)\/(\w+)$/)
+  if (view) return `f:${view[1]}:${view[2]}`
   const m = h.match(/^#([\w.-]+\/[\w.-]+)\/(\d+)$/)
-  return m ? `${m[1]}#${m[2]}` : null
+  return m ? `${m[1]}#${m[2]}` : "inbox"
 }
-const toHash = (id: string) => (id === "new" ? "new" : id.startsWith("chat_") ? `chat/${id}` : id.replace("#", "/"))
+const toHash = (id: string) =>
+  GLOBAL.includes(id) ? id : id.startsWith("chat_") ? `chat/${id}` : id.startsWith("f:") ? id.replace(/:/g, "/") : id.replace("#", "/")
 
 function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
   const timeline = useTimeline(threadPath(id))
@@ -74,7 +82,6 @@ function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
 
 export default function App() {
   const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
-  const [issues, setIssues] = React.useState<{ items: Issue[]; errors: string[] }>({ items: [], errors: [] })
   const [selected, setSelected] = React.useState<string | null>(fromHash)
   const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
   const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "ask"
@@ -83,14 +90,11 @@ export default function App() {
     getJSON<typeof state>("/api/state").then(setState).catch(() => {})
   }, [])
   React.useEffect(() => {
-    let live = true
     load()
     const timer = setInterval(load, 2000)
-    getJSON<typeof issues>("/api/issues").then((i) => live && setIssues(i)).catch(() => {})
     const onHash = () => setSelected(fromHash())
     window.addEventListener("hashchange", onHash)
     return () => {
-      live = false
       clearInterval(timer)
       window.removeEventListener("hashchange", onHash)
     }
@@ -108,6 +112,18 @@ export default function App() {
     },
     [select],
   )
+  const startIn = React.useCallback(
+    async (target: string, factory?: string) => {
+      try {
+        await start(target, factory)
+      } catch (e) {
+        // A run already going is the run to watch.
+        if (!/already running/.test((e as Error).message)) throw e
+        select(target)
+      }
+    },
+    [start, select],
+  )
   const opened = React.useCallback(
     (c: ChatSummary) => {
       setState((s) => ({ ...s, chats: [...s.chats.filter((x) => x.id !== c.id), c] }))
@@ -115,39 +131,28 @@ export default function App() {
     },
     [select],
   )
-  const actions = React.useMemo(
-    () => ({
-      specChat: async (target: string) =>
-        opened(await post<ChatSummary>("/api/chats", { issue: target, permissions: effectivePermissions })),
-      startRun: async (target: string, factory: string) => {
-        try {
-          await start(target, factory)
-        } catch (e) {
-          // A run already going is the run to watch.
-          if (!/already running/.test((e as Error).message)) throw e
-          select(target)
-        }
-      },
-    }),
-    [opened, start, select, effectivePermissions],
+  const specChat = React.useCallback(
+    async (target: string, factory?: string) =>
+      opened(await post<ChatSummary>("/api/chats", { issue: target, factory, permissions: effectivePermissions })),
+    [opened, effectivePermissions],
   )
+  const actions = React.useMemo(() => ({ specChat, startRun: startIn }), [specChat, startIn])
+  const queueActions = React.useMemo(() => ({ onOpen: select, onStart: startIn, onSpec: specChat }), [select, startIn, specChat])
   const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
+  const [, viewFactory, viewName] = selected?.startsWith("f:") ? selected.split(":") : []
+  const factory = state.factories.find((f) => f.id === viewFactory)
 
   return (
     <TooltipProvider>
       <CardActions.Provider value={actions}>
       <SidebarProvider>
         <AppSidebar
-          repos={state.repos}
           threads={state.threads}
           chats={state.chats}
           factories={state.factories}
-          issues={issues.items}
-          issueErrors={issues.errors}
           selected={selected}
           onOpen={select}
           onStart={start}
-          onNewChat={() => select("new")}
         />
         <SidebarInset className="h-svh overflow-hidden">
           {selected === "new" ? (
@@ -166,18 +171,20 @@ export default function App() {
               onStatus={load}
               onPermissionsChange={setPermissions}
             />
-          ) : selected ? (
+          ) : selected === "activity" ? (
+            <Activity state={state} onOpen={select} />
+          ) : selected === "settings" ? (
+            <GlobalSettings />
+          ) : selected?.startsWith("f:") ? (
+            factory && VIEWS.includes(viewName as ViewName) ? (
+              <FactoryView key={selected} factory={factory} view={viewName as ViewName} actions={queueActions} />
+            ) : (
+              <div className="p-6 text-sm text-muted-foreground">Loading the factory…</div>
+            )
+          ) : selected && selected !== "inbox" ? (
             <Thread key={selected} id={selected} onStatus={load} />
           ) : (
-            <>
-              <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
-                <SidebarTrigger className="-ml-1" />
-              </header>
-              <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-                Pick an issue in the sidebar, or enter repo#N, to start conductor. Pick a run to watch or answer it, or
-                start a New chat with a factory's conductor.
-              </div>
-            </>
+            <Inbox state={state} onOpen={select} />
           )}
         </SidebarInset>
       </SidebarProvider>
