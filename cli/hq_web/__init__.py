@@ -1,17 +1,26 @@
-"""hq web: a localhost page to start, watch, cancel and answer conductor runs across the connected repos.
+"""hq web: a localhost page to start, watch, cancel and answer conductor runs across the connected repos, and to
+chat live with a local factory's conductor, its `spec` seat over ACP (chat.py).
 
 Standard library only. The server binds 127.0.0.1 and nothing else. Each issue is one AG-UI thread, `owner/repo#N`:
 a conductor invocation is one AG-UI run in it. Live runs stream from `conductor.py --events json`; past runs come back
 from conductor's own log, `<git-dir>/jflow/<N>/conductor.jsonl` in the issue's jflow/N worktree, so a reload or a
 restart of the server keeps every timeline. Git, conductor.jsonl, scores/decisions.jsonl and GitHub stay the record.
 
-HTTP endpoints, all JSON but the page and the stream:
-  GET  /api/state                            connected repos and every known thread with its status
+The local factories are the active --root, the folders in ~/.config/hq/factories.yml and each --factory. An issue's
+thread belongs to the first factory that connects its repo, unless a request names the factory.
+
+HTTP endpoints, all JSON but the page and the streams:
+  GET  /api/state                            the factories, the active one's repos, every known thread and chat
   GET  /api/issues                           `hq feed` items of the connected repos, and per-repo errors
-  POST /api/threads {target}                 start conductor for owner/repo#N, repo#N or an issue URL
+  POST /api/threads {target, factory?}       start conductor for owner/repo#N, repo#N or an issue URL
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
+  POST /api/chats {factory?, text?, issue?}  start a live chat, with its first message or an issue to spec
+  GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
+  POST /api/chats/<id>/messages {text}       send the next message
+  POST /api/chats/<id>/cancel                ACP session/cancel, then stop the chat's ACP server
+  POST /api/chats/<id>/permission {card, option}   answer a permission card
 """
 from __future__ import annotations
 
@@ -32,7 +41,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards
+from . import cards, chat
+from .chat import Busy
 
 HOST = "127.0.0.1"
 DIST = Path(__file__).resolve().parent / "dist"
@@ -42,6 +52,7 @@ WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a 
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
+CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
 
@@ -63,8 +74,8 @@ def event(kind: str, **fields) -> dict:
     return {"type": kind, "timestamp": int(time.time() * 1000), **fields}
 
 
-class Busy(Exception):
-    """The request does not fit the thread's state: 409."""
+class NotFound(Exception):
+    """No such chat: 404."""
 
 
 class Timeline:
@@ -79,6 +90,7 @@ class Timeline:
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
         self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
+        self.factory: dict | None = None  # the local factory whose root runs and logs this issue
         self.replay([line for line in lines if line.get("step") == "conductor"])
 
     # ---------------------------------------------------------------- the AG-UI event sequence
@@ -153,7 +165,8 @@ class Timeline:
             self.message("assistant", reason)
         found = cards.card(code, reason)
         if found:
-            self.card = {"id": f"card_{self.run_id}".replace("-", "_"), **found, **(details or {}), "enriched": details is not None}
+            self.card = {"id": f"card_{self.run_id}".replace("-", "_"), **found, **(details or {}),
+                         "enriched": details is not None, "target": self.id}
             self.show_card()
         result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
         if self.status == "failed":
@@ -212,7 +225,8 @@ class Timeline:
 
     def summary(self) -> dict:
         return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
-                "question": self.question, "wait_point": self.wait_point, "active": self.proc is not None}
+                "question": self.question, "wait_point": self.wait_point, "active": self.proc is not None,
+                "factory": self.factory["id"] if self.factory else None}
 
     def launch(self, args: list[str], log, done, answer: str | None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
@@ -280,49 +294,116 @@ def reap(proc: subprocess.Popen):
 
 
 class Console:
-    """The server's state: the instance, its threads by id and the cached feed."""
+    """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
-    def __init__(self, h, a, root: Path):
-        self.h, self.a, self.root = h, a, root
+    def __init__(self, h, a, factories: list[dict]):
+        self.h, self.a, self.factories = h, a, factories
+        self.active = next(f for f in factories if f["active"])
+        self.root = self.active["root"]
         self.threads: dict[str, Timeline] = {}
+        self.chats: dict[str, chat.Chat] = {}
         self.lock = threading.Lock()
         self.feed, self.feed_at = None, 0.0
 
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.root)
 
-    def logs(self, repo: str) -> dict:
+    def factory(self, fid: str | None) -> dict:
+        if not fid:
+            return self.active
+        found = next((f for f in self.factories if f["id"] == fid), None)
+        if found is None:
+            raise self.h.HqError(f"no local factory {fid}")
+        return found
+
+    def locate(self, target: str, fid: str | None = None) -> tuple[dict, str, int]:
+        """The factory, owner/name and number of an issue target: in the named factory, else the factory of its
+        known thread, else the first factory that connects the repo, the active one first."""
+        if fid:
+            f = self.factory(fid)
+            return (f, *self.h.resolve_target(f["root"], target))
+        error = None
+        for f in self.factories:
+            try:
+                repo, number = self.h.resolve_target(f["root"], target)
+            except self.h.HqError as e:
+                error = error or e
+                continue
+            known = self.threads.get(f"{repo}#{number}")
+            return (known.factory if known and known.factory else f), repo, number
+        raise error
+
+    def logs(self, root: Path, repo: str) -> dict:
         """conductor.jsonl lines by issue number from the repo's checkout and its worktrees; {} without a checkout."""
         try:
-            checkout = self.h.find_checkout(self.root, repo)
+            checkout = self.h.find_checkout(root, repo)
         except self.h.HqError:
             return {}
         return self.h.checkout_runs(checkout)[1]
 
-    def thread(self, repo: str, number: int, lines: list[dict] | None = None) -> Timeline:
+    def thread(self, factory: dict, repo: str, number: int, lines: list[dict] | None = None) -> Timeline:
         key = f"{repo}#{number}"
         with self.lock:
             if key not in self.threads:
-                t = Timeline(repo, number, self.logs(repo).get(number, []) if lines is None else lines)
-                t.details_for = lambda: cards.details(repo, number, self.worktree(repo, number))
+                root = factory["root"]
+                t = Timeline(repo, number, self.logs(root, repo).get(number, []) if lines is None else lines)
+                t.factory = factory
+                t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
                 self.threads[key] = t
             return self.threads[key]
 
-    def worktree(self, repo: str, number: int) -> Path | None:
+    def worktree(self, root: Path, repo: str, number: int) -> Path | None:
         """The issue's jflow/N worktree when it exists, for its local `.jflow/` files."""
         try:
-            return self.h.jflow_worktree(self.h.find_checkout(self.root, repo), repo, number, create=False)[0]
+            return self.h.jflow_worktree(self.h.find_checkout(root, repo), repo, number, create=False)[0]
         except (self.h.HqError, OSError, subprocess.SubprocessError):
             return None
 
     def state(self) -> dict:
         repos = self.repos()
         for repo in repos:
-            for number, lines in self.logs(repo).items():
-                self.thread(repo, number, lines)
+            for number, lines in self.logs(self.root, repo).items():
+                self.thread(self.active, repo, number, lines)
         with self.lock:
-            threads = list(self.threads.values())
-        return {"repos": repos, "threads": [t.summary() for t in threads]}
+            threads, chats = list(self.threads.values()), list(self.chats.values())
+        factories = []
+        for f in self.factories:
+            try:
+                connected = self.h.connected_repos(f["root"])
+            except self.h.HqError:
+                connected = []
+            factories.append({"id": f["id"], "name": f["name"], "root": str(f["root"]), "active": f["active"],
+                              "repos": connected})
+        return {"factories": factories, "repos": repos, "threads": [t.summary() for t in threads],
+                "chats": [c.summary() for c in chats]}
+
+    # ---------------------------------------------------------------- live chats
+
+    def new_chat(self, fid: str | None, text: str, issue: str) -> chat.Chat:
+        """A chat in the factory with its first message; one opened for an issue asks for its spec unless the human
+        wrote something else."""
+        h = self.h
+        if issue.strip():
+            factory, repo, number = self.locate(issue, fid or None)
+            bound = (repo, number)
+            text = text.strip() or f"jflow spec https://github.com/{repo}/issues/{number}"
+        else:
+            factory, bound = self.factory(fid), None
+        if not text.strip():
+            raise h.HqError("write a message first")
+        seat = chat.spec_seat(h, factory["root"], bound[0] if bound else None)
+        title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
+        c = chat.Chat(factory, h.connected_repos(factory["root"]), seat, bound, title)
+        with self.lock:
+            self.chats[c.id] = c
+        c.send(text.strip())
+        return c
+
+    def chat(self, cid: str) -> chat.Chat:
+        with self.lock:
+            if cid not in self.chats:
+                raise NotFound(f"no chat {cid}; chats live until hq web stops")
+            return self.chats[cid]
 
     def issues(self) -> dict:
         if self.feed is None or time.time() - self.feed_at > FEED_TTL:
@@ -342,22 +423,29 @@ class Console:
         return [{k: i.get(k) for k in ("repo", "kind", "number", "title", "url", "column")}
                 for i in items if i["kind"] == "issue"], None
 
-    def run(self, target: str, answer: str | None = None, reason: str = "") -> Timeline:
+    def run(self, target: str, answer: str | None = None, reason: str = "", fid: str | None = None) -> Timeline:
         h = self.h
-        repo, number = h.resolve_target(self.root, target)
+        factory, repo, number = self.locate(target, fid)
         if answer is not None:
             if not answer.strip():
                 raise h.HqError("the answer is blank")
             if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
-        t = self.thread(repo, number)
+        t = self.thread(factory, repo, number)
         with t.cond:
+            if t.factory is not factory:
+                # One issue has one jflow/N worktree, so it runs in one factory; a thread with no history may move.
+                if t.events or t.proc is not None:
+                    raise Busy(f"{t.id} runs in the {t.factory['name']} factory, not {factory['name']}")
+                t.factory = factory
+                t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
+            root = t.factory["root"]
             if t.proc is not None:
                 raise Busy(f"{t.id} is already running")
             if answer is not None and t.status != "waiting":
                 raise Busy(f"{t.id} is not stopped for an answer")
         conductor = h.find_conductor(self.a.conductor)
-        worktree, _ = h.jflow_worktree(h.find_checkout(self.root, repo), repo, number)
+        worktree, _ = h.jflow_worktree(h.find_checkout(root, repo), repo, number)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                 "--events", "json"]
         for flag in ("config", "jflow"):
@@ -368,7 +456,7 @@ class Console:
 
         def done(new, code):
             if answer is not None:
-                h.log_answer(self.root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
+                h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
         clog = h.conductor_log(worktree, number)
         t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip())
         return t
@@ -376,8 +464,11 @@ class Console:
     def stop_all(self):
         with self.lock:
             procs = [t.proc for t in self.threads.values() if t.proc is not None]
+            chats = list(self.chats.values())
         for proc in procs:
             proc.send_signal(signal.SIGTERM)
+        for c in chats:
+            c.stop()
         for proc in procs:
             reap(proc)
 
@@ -418,9 +509,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.issues())
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
-                repo, number = c.h.resolve_target(c.root, f"{m[1]}#{m[2]}")
-                return self.stream(c.thread(repo, number))
-        except c.h.HqError as e:
+                return self.stream(c.thread(*c.locate(f"{m[1]}#{m[2]}")))
+            m = CHAT_PATH.match(path)
+            if m and m[2] == "events":
+                return self.stream(c.chat(m[1]))
+        except (c.h.HqError, NotFound) as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
         if path.startswith("/api/"):
             return self.reply(404, {"error": f"no such endpoint {path}"})
@@ -441,30 +534,48 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "the body is not a JSON object"})
         path = urlsplit(self.path).path
         m = THREAD_PATH.match(path)
+        chat_m = CHAT_PATH.match(path)
         try:
             if path == "/api/threads":
-                return self.reply(202, c.run(str(body.get("target") or "")).summary())
+                return self.reply(202, c.run(str(body.get("target") or ""), fid=str(body.get("factory") or "") or None)
+                                  .summary())
+            if path == "/api/chats":
+                return self.reply(201, c.new_chat(str(body.get("factory") or "") or None, str(body.get("text") or ""),
+                                                  str(body.get("issue") or "")).summary())
+            if chat_m and chat_m[2] != "events":
+                live = c.chat(chat_m[1])
+                if chat_m[2] == "messages":
+                    if not str(body.get("text") or "").strip():
+                        raise c.h.HqError("write a message first")
+                    live.send(str(body["text"]).strip())
+                elif chat_m[2] == "cancel":
+                    live.cancel()
+                else:
+                    live.pick(str(body.get("card") or ""), str(body.get("option") or ""))
+                return self.reply(202, live.summary())
             if m and m[3] == "answer":
                 t = c.run(f"{m[1]}#{m[2]}", str(body.get("answer") or ""), str(body.get("reason") or ""))
                 return self.reply(202, t.summary())
             if m and m[3] == "cancel":
-                repo, number = c.h.resolve_target(c.root, f"{m[1]}#{m[2]}")
-                t = c.thread(repo, number)
+                t = c.thread(*c.locate(f"{m[1]}#{m[2]}"))
                 t.cancel()
                 return self.reply(202, t.summary())
         except Busy as e:
             return self.reply(409, {"error": str(e)})
+        except NotFound as e:
+            return self.reply(404, {"error": str(e)})
         except c.h.HqError as e:
             return self.reply(400, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})
 
-    def stream(self, t: Timeline):
-        """Server-sent events: every AG-UI event of the thread so far, then each new one as it comes."""
+    def stream(self, t: Timeline | chat.Chat):
+        """Server-sent events: every AG-UI event of the thread or chat so far, then each new one as it comes."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        t.enrich()
+        if isinstance(t, Timeline):
+            t.enrich()
         sent = 0
         try:
             while True:
@@ -497,11 +608,11 @@ def interrupt(signum, frame):
 
 def serve(h, a):
     """`hq web`: serve the console on 127.0.0.1 until Ctrl-C, SIGTERM or SIGHUP, then SIGTERM any conductor still
-    running, so no run goes on unwatched."""
+    running and stop every chat's ACP server, so nothing goes on unwatched."""
     root = h.find_root(a.root).resolve()
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
-    console = Console(h, a, root)
+    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or []))
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console

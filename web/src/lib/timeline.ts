@@ -1,4 +1,4 @@
-// One issue's timeline, from its AG-UI event stream: history first, then live events.
+// One issue's or live chat's timeline, from its AG-UI event stream: history first, then live events.
 import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client"
 import { EventType, type BaseEvent } from "@ag-ui/core"
 
@@ -8,6 +8,7 @@ export type Item =
   | { kind: "step"; id: string; name: string; detail: string; done: boolean; tools: Tool[] }
   | { kind: "message"; id: string; role: string; text: string }
   | { kind: "note"; id: string; text: string }
+  | { kind: "tool"; id: string; name: string; status: string }
   | { kind: "card"; id: string; content: { state: string; kind: string; messages: unknown[] } }
 
 export type Timeline = {
@@ -47,11 +48,15 @@ export function apply(prev: Timeline, e: Any): Timeline {
       if (step) step.done = true
       break
     case EventType.TOOL_CALL_START:
-      step?.tools.push({ id: e.toolCallId, name: e.toolCallName, status: "running" })
+      // conductor's tool calls belong to its step; a live chat has no steps, so its calls stand in the timeline.
+      if (step) step.tools.push({ id: e.toolCallId, name: e.toolCallName, status: "running" })
+      else t.items.push({ kind: "tool", id: e.toolCallId, name: e.toolCallName, status: "running" })
       break
     case EventType.TOOL_CALL_END:
     case EventType.TOOL_CALL_RESULT: {
-      const tool = step?.tools.find((x) => x.id === e.toolCallId)
+      const tool = step
+        ? step.tools.find((x) => x.id === e.toolCallId)
+        : (t.items.find((x) => x.kind === "tool" && x.id === e.toolCallId) as Tool | undefined)
       if (tool) tool.status = e.type === EventType.TOOL_CALL_RESULT ? String(e.content) : tool.status === "running" ? "done" : tool.status
       break
     }
@@ -94,7 +99,7 @@ export function apply(prev: Timeline, e: Any): Timeline {
   return t
 }
 
-/** Follow a thread's events until `signal` aborts; `onReset` runs before each (re)connect replays the history. */
+/** Follow a thread's or chat's events until `signal` aborts; `onReset` runs before each (re)connect replays the history. */
 export function follow(path: string, signal: AbortSignal, onReset: () => void, onEvent: (e: Any) => void) {
   const connect = () => {
     if (signal.aborted) return
