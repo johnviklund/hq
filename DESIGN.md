@@ -240,6 +240,16 @@ machine that can be rebuilt at any time.
   with the `HQ_SWEEP_TOKEN` secret, skips when the secret is missing, and commits the state file and
   any `run.jsonl` it appended to. `hq scores` and `docs/scorecard.md` show each finished run's
   Escaped count and its Sweep status: `swept`, `open` while the seven days run, or `due` after them.
+- **`scores/decisions.jsonl`** records each human decision with its reason, so the dream pass can
+  learn how a person decides. One JSON line per decision holds `v`, `id`, `at`, `repo`, `target`,
+  `kind`, `decision`, `reason`, `actor`, `context` and `source`. Every string is redacted before
+  it is written, and `hq check all` rejects a line that holds a secret or is malformed. `hq gate`
+  refuses a bare `/reject` and logs approvals and rejections with `--log`, or with `--apply` inside
+  an instance. `hq conduct --answer` needs `--reason` for any answer but yes, and logs what
+  conductor's own log says it took, so an answer counts even when a later step fails.
+  `hq decisions sync` collects the owner's applied `/approve` and `/reject` comments, plus jflow's
+  `Yes:`, `Checks allowed:` and Accepted lines, from GitHub and `.jflow/` files. It skips ids it
+  already holds, and the defect-sweep workflow runs it daily. `hq scores` ignores the file.
 
 SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.
