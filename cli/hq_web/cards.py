@@ -188,6 +188,58 @@ VERDICT_MARK = {"PROVED": "✅", "BROKEN": "❌", "BLOCKED": "⛔", "UNREACHABLE
                 "ACCEPTED": "☑️"}
 
 
+def surface_id(*parts: str | int) -> str:
+    """An A2UI surface id from its parts: a UAX #31 identifier, as v1.0 requires."""
+    return re.sub(r"\W", "_", "_".join(str(p) for p in parts))
+
+
+def envelope(surface: str, comps: list[dict], data: dict) -> list[dict]:
+    return [{"version": VERSION, "createSurface": {"surfaceId": surface, "catalogId": CATALOG}},
+            {"version": VERSION, "updateComponents": {"surfaceId": surface, "components": comps}},
+            {"version": VERSION, "updateDataModel": {"surfaceId": surface, "path": "/", "value": data}}]
+
+
+def chat_messages(surface: str, c: dict) -> list[dict]:
+    """A live chat's cards. A permission card has one Button per ACP option, whose action is the event `permission`
+    with the card and the option id; a Start run card has one Button, the event `start` with the issue and factory.
+    A settled card says what happened and has no Button."""
+    comps: list[dict] = []
+    body: list[str] = []
+
+    def text(cid: str, value, variant: str = "body") -> str:
+        comps.append({"id": cid, "component": "Text", "text": value, "variant": variant})
+        return cid
+
+    def button(cid: str, label: str, primary: bool, name: str, context: dict) -> str:
+        text(f"{cid}_label", label)
+        comps.append({"id": cid, "component": "Button", "child": f"{cid}_label",
+                      "variant": "primary" if primary else "default",
+                      "action": {"event": {"name": name, "context": context}}})
+        return cid
+
+    if c["kind"] == "permission":
+        body.append(text("title", "### Permission asked"))
+        body.append(text("headline", f"The agent asks to run: {c['title']}"))
+        if c["state"] == "waiting":
+            buttons = [button(f"opt_{i}", o["name"], o["kind"].startswith("allow") and i == 0, "permission",
+                              {"card": surface, "option": o["id"]}) for i, o in enumerate(c["options"])]
+            comps.append({"id": "buttons", "component": "Row", "children": buttons, "justify": "start"})
+            body += ["buttons", text("error", {"@path": "/error"}, "caption")]
+        else:
+            picked = next((o["name"] for o in c["options"] if o["id"] == c.get("picked")), None)
+            body.append(text("answered", f"Answered: {picked}" if picked else
+                             "Cancelled: the turn ended before an answer.", "caption"))
+    else:
+        body.append(text("title", f"### Start run for {c['target']}"))
+        body.append(text("headline", f"Start conductor for {c['target']} in the {c['factory_name']} factory and "
+                                     "watch its run here."))
+        body.append(button("start", "Start run", True, "start", {"target": c["target"], "factory": c["factory"]}))
+        body.append(text("error", {"@path": "/error"}, "caption"))
+    comps.append({"id": "body", "component": "Column", "children": body})
+    comps.append({"id": "root", "component": "Card", "child": "body"})
+    return envelope(surface, comps, {"error": ""})
+
+
 def messages(surface: str, c: dict) -> list[dict]:
     """The card as A2UI v1.0 server-to-client messages, Basic Catalog components only. Ids are UAX #31
     identifiers, as v1.0 requires: no hyphens. A waiting card has a reason
@@ -210,11 +262,20 @@ def messages(surface: str, c: dict) -> list[dict]:
             body.append(group(f"{prefix}", "Column", [text(f"{prefix}_h", f"**{heading}**")] +
                               [text(f"{prefix}_{i}", f"- {line}") for i, line in enumerate(lines)]))
 
+    if c["kind"] in ("permission", "start"):
+        return chat_messages(surface, c)
     body.append(text("title", f"### {c['title']}"))
     if c.get("headline"):
         body.append(text("headline", c["headline"]))
     if c.get("command"):
-        body.append(text("command", f"Run `{c['command']}` in a terminal, then start conductor again."))
+        body.append(text("command", f"Write the spec in a live chat here, or run `{c['command']}` in a terminal, "
+                                    "then start conductor again."))
+        if c.get("target"):  # the thread's own card; a Button needs the issue it opens a chat for
+            comps.append({"id": "spec_chat_label", "component": "Text", "text": "Spec in chat"})
+            comps.append({"id": "spec_chat", "component": "Button", "child": "spec_chat_label", "variant": "primary",
+                          "action": {"event": {"name": "spec_chat", "context": {"target": c["target"]}}}})
+            body.append(group("spec_buttons", "Row", ["spec_chat"], justify="start"))
+            body.append(text("error", {"@path": "/error"}, "caption"))
     items("details", "Details", c.get("details") or [])
     rows = c.get("rows") or []
     if rows:
@@ -251,7 +312,4 @@ def messages(surface: str, c: dict) -> list[dict]:
                          "Closed: conductor ran again after this stop.", "caption"))
     group("body", "Column", body)
     comps.append({"id": "root", "component": "Card", "child": "body"})
-    return [{"version": VERSION, "createSurface": {"surfaceId": surface, "catalogId": CATALOG}},
-            {"version": VERSION, "updateComponents": {"surfaceId": surface, "components": comps}},
-            {"version": VERSION, "updateDataModel": {"surfaceId": surface, "path": "/",
-                                                     "value": {"reason": "", "error": ""}}}]
+    return envelope(surface, comps, {"reason": "", "error": ""})

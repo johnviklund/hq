@@ -8,7 +8,21 @@ export type ThreadSummary = {
   question: string | null
   wait_point: boolean
   active: boolean
+  factory: string | null
 }
+
+export type Factory = { id: string; name: string; root: string; active: boolean; repos: string[] }
+
+export type ChatSummary = {
+  id: string
+  factory: string
+  title: string
+  status: "new" | "running" | "idle" | "cancelled" | "failed"
+  issue: string | null
+  active: boolean
+}
+
+export type State = { factories: Factory[]; repos: string[]; threads: ThreadSummary[]; chats: ChatSummary[] }
 
 export type Issue = { repo: string; number: number; title: string; url: string; column: string }
 
@@ -18,7 +32,7 @@ export async function getJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
-export async function post(path: string, body: object): Promise<ThreadSummary> {
+export async function post<T = ThreadSummary>(path: string, body: object): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -26,8 +40,11 @@ export async function post(path: string, body: object): Promise<ThreadSummary> {
   })
   const data = await res.json()
   if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-  return data as ThreadSummary
+  return data as T
 }
+
+/** A live chat's server path. */
+export const chatPath = (id: string) => `/api/chats/${id}`
 
 /** `owner/repo#N` as the server's path, `owner/repo/N`. */
 export function threadPath(id: string): string {

@@ -1,13 +1,19 @@
-// One conductor stop as an A2UI v1.0 card, drawn by @a2ui/react from the Basic Catalog only.
+// A conductor stop or a live chat's action as an A2UI v1.0 card, drawn by @a2ui/react from the Basic Catalog only.
 import * as React from "react"
 import { renderMarkdown } from "@a2ui/markdown-it"
 import { A2uiSurface, MarkdownContext } from "@a2ui/react"
 import { MessageProcessor, type ActionPayload } from "@a2ui/web_core"
 import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1"
 
-import { post, threadPath } from "@/lib/api"
+import { chatPath, post, threadPath } from "@/lib/api"
 
 export type CardContent = { state: string; kind: string; messages: unknown[] }
+
+/** What a card's buttons can open: a live chat to spec an issue, and a conductor run. App provides both. */
+export const CardActions = React.createContext<{
+  specChat: (target: string) => Promise<void>
+  startRun: (target: string, factory: string) => Promise<void>
+}>({ specChat: async () => {}, startRun: async () => {} })
 
 /** A card's button press as the answer conductor gets: a wait point's approve is `yes`, any other option its
  * letter and the reason, which the reason field must hold. */
@@ -18,7 +24,9 @@ export function answerFor(context: Record<string, unknown>): { answer: string; r
   return { answer: `${String(context.letter ?? "A")}. ${reason}`, reason }
 }
 
-export function A2uiCard({ thread, content }: { thread: string; content: CardContent }) {
+/** A card in an issue's thread (`thread` is owner/repo#N) or in a live chat (`chat` is its id). */
+export function A2uiCard({ thread, chat, content }: { thread?: string; chat?: string; content: CardContent }) {
+  const actions = React.useContext(CardActions)
   // Each snapshot is a complete card, so a new one gets a fresh processor rather than a second createSurface.
   const processor = React.useMemo(() => {
     const p: MessageProcessor<any> = new MessageProcessor([basicCatalog], async (action: ActionPayload) => {
@@ -26,15 +34,20 @@ export function A2uiCard({ thread, content }: { thread: string; content: CardCon
       const say = (text: string) => {
         surface?.dataModel.set("/error", text)
       }
-      if (action.name !== "answer" || content.state !== "waiting") return
-      const answer = answerFor(action.context)
-      if ("error" in answer) {
-        say(answer.error)
-        return
-      }
+      const c = action.context
       say("")
       try {
-        await post(`${threadPath(thread)}/answer`, answer)
+        if (action.name === "answer" && thread && content.state === "waiting") {
+          const answer = answerFor(c)
+          if ("error" in answer) return say(answer.error)
+          await post(`${threadPath(thread)}/answer`, answer)
+        } else if (action.name === "spec_chat") {
+          await actions.specChat(String(c.target))
+        } else if (action.name === "permission" && chat && content.state === "waiting") {
+          await post(`${chatPath(chat)}/permission`, { card: c.card, option: c.option })
+        } else if (action.name === "start") {
+          await actions.startRun(String(c.target), String(c.factory))
+        }
       } catch (e) {
         say((e as Error).message)
       }
@@ -43,10 +56,10 @@ export function A2uiCard({ thread, content }: { thread: string; content: CardCon
       p.processMessages(content.messages as any)
       return { p, error: null }
     } catch (e) {
-      // A card the renderer refuses must not take the timeline down: the stop text above it still reads.
+      // A card the renderer refuses must not take the timeline down: the text around it still reads.
       return { p, error: (e as Error).message }
     }
-  }, [thread, content])
+  }, [thread, chat, content, actions])
   if (processor.error) {
     return <p role="alert" className="text-xs text-destructive">This card could not be drawn: {processor.error}</p>
   }

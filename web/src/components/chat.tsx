@@ -1,4 +1,5 @@
-// The chat timeline and composer for one issue, after shadcn-ui/chatbot-template's messages and input.
+// The chat timeline for one issue's conductor runs or one live chat, after shadcn-ui/chatbot-template's messages and
+// input; the issue's composer answers conductor's stops.
 import * as React from "react"
 
 import { A2uiCard } from "@/components/a2ui-card"
@@ -10,15 +11,19 @@ import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
 import { ArrowUpIcon, BotIcon, CheckIcon, LoaderIcon, WrenchIcon } from "lucide-react"
 
-export function useTimeline(id: string): Timeline {
+/** The timeline at a server path: an issue's `threadPath(id)` or a chat's `chatPath(id)`. */
+export function useTimeline(path: string): Timeline {
   const [timeline, setTimeline] = React.useState<Timeline>(empty)
   React.useEffect(() => {
     const abort = new AbortController()
-    follow(threadPath(id), abort.signal, () => setTimeline(empty), (e) => setTimeline((t) => apply(t, e)))
+    follow(path, abort.signal, () => setTimeline(empty), (e) => setTimeline((t) => apply(t, e)))
     return () => abort.abort()
-  }, [id])
+  }, [path])
   return timeline
 }
+
+/** Where a timeline's cards belong: an issue's thread or a live chat. */
+export type Scope = { thread: string } | { chat: string }
 
 function Message({ role, text }: { role: string; text: string }) {
   if (role === "user") {
@@ -38,12 +43,29 @@ function Message({ role, text }: { role: string; text: string }) {
   )
 }
 
-function Entry({ id, item }: { id: string; item: Item }) {
+function ToolLine({ name, status }: { name: string; status: string }) {
+  return (
+    <>
+      <WrenchIcon className="size-3 shrink-0 text-muted-foreground" />
+      <span className="truncate">{name}</span>
+      <span className="ml-auto shrink-0 text-muted-foreground">{status}</span>
+    </>
+  )
+}
+
+function Entry({ scope, item }: { scope: Scope; item: Item }) {
   switch (item.kind) {
     case "card":
-      return <A2uiCard thread={id} content={item.content} />
+      return <A2uiCard {...scope} content={item.content} />
     case "run":
-      return <div data-kind="run" className="border-t pt-2 text-center text-xs text-muted-foreground">conductor run</div>
+      // A chat's turn opens with the human's message, so only conductor's runs get a divider.
+      return "thread" in scope ? <div data-kind="run" className="border-t pt-2 text-center text-xs text-muted-foreground">conductor run</div> : null
+    case "tool":
+      return (
+        <div data-kind="tool" className="flex items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-xs">
+          <ToolLine name={item.name} status={item.status} />
+        </div>
+      )
     case "message":
       return <Message role={item.role} text={item.text} />
     case "note":
@@ -60,9 +82,7 @@ function Entry({ id, item }: { id: string; item: Item }) {
             <ul className="mt-2 space-y-1 border-l pl-3">
               {item.tools.map((tool) => (
                 <li key={tool.id} data-kind="tool" className="flex items-center gap-2 text-xs">
-                  <WrenchIcon className="size-3 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{tool.name}</span>
-                  <span className="ml-auto shrink-0 text-muted-foreground">{tool.status}</span>
+                  <ToolLine name={tool.name} status={tool.status} />
                 </li>
               ))}
             </ul>
@@ -72,7 +92,7 @@ function Entry({ id, item }: { id: string; item: Item }) {
   }
 }
 
-function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
+export function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
   const [answer, setAnswer] = React.useState("")
   const [reason, setReason] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
@@ -129,7 +149,7 @@ function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
   )
 }
 
-export function Chat({ id, timeline }: { id: string; timeline: Timeline }) {
+export function Chat({ scope, timeline, empty, children }: { scope: Scope; timeline: Timeline; empty: string; children: React.ReactNode }) {
   const end = React.useRef<HTMLDivElement>(null)
   React.useEffect(() => {
     end.current?.scrollIntoView({ block: "end" })
@@ -138,16 +158,14 @@ export function Chat({ id, timeline }: { id: string; timeline: Timeline }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto" data-testid="timeline">
         <div className="mx-auto flex max-w-3xl flex-col gap-4 p-3 md:p-4">
-          {timeline.items.length === 0 && <p className="text-sm text-muted-foreground">No conductor runs for {id} yet.</p>}
+          {timeline.items.length === 0 && <p className="text-sm text-muted-foreground">{empty}</p>}
           {timeline.items.map((item) => (
-            <Entry key={`${item.kind}-${item.id}`} id={id} item={item} />
+            <Entry key={`${item.kind}-${item.id}`} scope={scope} item={item} />
           ))}
           <div ref={end} />
         </div>
       </div>
-      <div className={cn("border-t bg-background")}>
-        <Composer id={id} timeline={timeline} />
-      </div>
+      <div className={cn("border-t bg-background")}>{children}</div>
     </div>
   )
 }

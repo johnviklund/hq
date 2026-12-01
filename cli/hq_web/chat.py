@@ -1,0 +1,490 @@
+"""hq web's live conductor chats: the local factories, each one's spec seat, and one ACP session per chat.
+
+A chat runs the chosen factory's `spec` seat over ACP, the Agent Client Protocol, in the factory's root, straight from
+hq web: no conductor process. Each message is one turn and one AG-UI run in the chat's thread; the ACP server stays up
+between turns so the session keeps its context, and stops on Cancel, on an error and when hq web stops. A chat lives
+in server memory only: nothing about it is written to disk, so a server restart starts with no chats.
+
+ACP `session/request_permission` becomes an A2UI permission card that waits for the human's pick. A turn that names a
+connected repo's issue of the chat's factory as `owner/repo#N`, a GitHub issue URL, or `#N` when the factory connects
+one repo, ends with an A2UI "Start run" card for it; so does the first turn of a chat opened from a "No spec yet" card.
+"""
+from __future__ import annotations
+
+import contextlib
+import itertools
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import cards
+
+ACP_TIMEOUT = 120  # seconds for each request before the prompt: initialize, session/new or load, model and effort
+CANCEL_WAIT = 5  # seconds the agent gets to end its turn after session/cancel, before its process group is killed
+# The ACP server for a seat, by roster harness first, then by vendor for a .jflow/config.json seat, which names none.
+ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "antigravity": ["agy", "acp", "--stdio"],
+                  "copilot-cli": ["copilot", "--acp", "--stdio"]}
+ACP_BY_VENDOR = {"anthropic": ["claude-agent-acp"], "openai": ["codex-acp"], "google": ["agy", "acp", "--stdio"]}
+ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b"
+                       r"|(?<![\w/#])#(\d+)\b")
+
+
+# ---------------------------------------------------------------- factories
+
+def factories_file() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "hq" / "factories.yml"
+
+
+def factory_error(h, path: Path) -> str | None:
+    """Why path is not a factory, or None: a factory is a folder with a valid hq.yml."""
+    if not (path / "hq.yml").is_file():
+        return f"{path} has no hq.yml"
+    try:
+        h.connected_repos(path)
+    except h.HqError as e:
+        return f"{path}/hq.yml: {str(e).splitlines()[0]}"
+    return None
+
+
+def discover(h, root: Path, flags: list[str]) -> list[dict]:
+    """The local factories: the active root first, then factories.yml's `factories` paths, then each --factory, each
+    once. A bad --factory stops hq web; a bad factories.yml entry is skipped with a warning, so one stale line does
+    not keep the page from opening."""
+    found: list[Path] = [root]
+    file = factories_file()
+    if file.is_file():
+        try:
+            data = h.yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeError, h.yaml.YAMLError) as e:
+            raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
+        paths = data.get("factories") if isinstance(data, dict) else None
+        if not isinstance(paths, list):
+            raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
+        for raw in paths:
+            path = Path(os.path.expanduser(str(raw))).resolve()
+            why = factory_error(h, path)
+            if why:
+                print(f"hq web: skipping {file} entry {raw}: {why}", file=sys.stderr, flush=True)
+            else:
+                found.append(path)
+    for raw in flags:
+        path = Path(os.path.expanduser(raw)).resolve()
+        why = factory_error(h, path)
+        if why:
+            raise h.HqError(f"--factory {raw}: not a factory: {why}")
+        found.append(path)
+    out, ids = [], set()
+    for path in dict.fromkeys(found):  # each folder once, in order
+        name = str((h.load_instance(path) or {}).get("name") or path.name)
+        fid = base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "factory"
+        for n in itertools.count(2):
+            if fid not in ids:
+                break
+            fid = f"{base}-{n}"
+        ids.add(fid)
+        out.append({"id": fid, "name": name, "root": path, "active": path == root})
+    return out
+
+
+def spec_seat(h, root: Path, repo: str | None) -> dict:
+    """The factory's `spec` seat: roster.yml's, with a per-repo override for an issue's chat, else
+    .jflow/config.json's."""
+    seat = None
+    if (root / "roster.yml").is_file():
+        roster = h.load_roster(root)
+        seat = ((h.roster_repo(roster, repo).get("seats") or {}).get("spec") if repo else None) or \
+            (roster.get("seats") or {}).get("spec")
+        where = "roster.yml seats.spec"
+    else:
+        config = root / ".jflow" / "config.json"
+        where = ".jflow/config.json seats.spec"
+        if config.is_file():
+            try:
+                seat = (json.loads(config.read_text(encoding="utf-8")).get("seats") or {}).get("spec")
+            except (OSError, ValueError, AttributeError) as e:
+                raise h.HqError(f"{config}: cannot read: {type(e).__name__}") from e
+    if not isinstance(seat, dict) or not seat.get("model") or not seat.get("vendor"):
+        raise h.HqError(f"{root.name}: no spec seat with a model and vendor; set {where}")
+    command = ACP_BY_HARNESS.get(str(seat.get("harness"))) or ACP_BY_VENDOR.get(str(seat["vendor"]))
+    if not command:
+        raise h.HqError(f"{root.name}: {where} names vendor {seat['vendor']}, which hq web cannot reach over ACP")
+    return {"model": str(seat["model"]), "vendor": str(seat["vendor"]), "effort": str(seat.get("effort") or ""),
+            "command": command}
+
+
+def launch(seat: dict) -> tuple[list[str], dict | None, dict]:
+    """The ACP server's command line, its session/new _meta and the environment it adds, as conductor sets them."""
+    model, effort = seat["model"], seat["effort"]
+    if seat["command"][0] == "claude-agent-acp":
+        return seat["command"], {"claudeCode": {"options": {"model": model, **({"effort": effort} if effort else {})}}}, {}
+    if seat["command"][0] == "codex-acp":
+        return seat["command"], None, {"CODEX_CONFIG": json.dumps({"model": model, **(
+            {"model_reasoning_effort": effort} if effort else {})})}
+    return seat["command"], None, {}
+
+
+# ---------------------------------------------------------------- the ACP client
+
+class AcpError(Exception):
+    pass
+
+
+class Acp:
+    """A JSON-RPC 2.0 client for one ACP server on its stdin and stdout, in its own process group. handle(method,
+    params) answers the server's notifications and requests on the thread that waits; None to a request is a
+    method-not-found error. send() may run on any thread."""
+
+    def __init__(self, args: list[str], cwd: Path, env: dict, handle):
+        self.proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+        self.handle, self.ids, self.inbox, self.lock = handle, itertools.count(1), queue.Queue(), threading.Lock()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.proc.stdout:
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                continue  # a server's stray stdout line is not protocol
+            if isinstance(message, dict):
+                self.inbox.put(message)
+        self.inbox.put(None)
+
+    def send(self, message: dict):
+        try:
+            with self.lock:
+                self.proc.stdin.write((json.dumps(dict(message, jsonrpc="2.0")) + "\n").encode())
+                self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError, OSError) as e:
+            raise AcpError("the ACP server exited") from e
+
+    def start(self, method: str, params: dict) -> int:
+        rid = next(self.ids)
+        self.send({"id": rid, "method": method, "params": params})
+        return rid
+
+    def wait(self, rid: int, timeout: float | None = None) -> dict:
+        """The result of request rid, answering the server meanwhile; AcpError on its error, its exit or a timeout."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            left = 0.2 if deadline is None else min(0.2, deadline - time.monotonic())
+            if left <= 0:
+                raise AcpError(f"no reply in {timeout} s")
+            try:
+                message = self.inbox.get(timeout=left)
+            except queue.Empty:
+                continue
+            if message is None:
+                self.inbox.put(None)  # every later wait sees the exit too
+                raise AcpError(f"the ACP server exited, code {self.proc.wait()}")
+            if "method" in message:
+                reply = self.handle(message["method"], message.get("params") or {})
+                if "id" in message:
+                    with contextlib.suppress(AcpError):
+                        self.send({"id": message["id"], **({"result": reply} if reply is not None else
+                                                           {"error": {"code": -32601, "message": "Method not found"}})})
+            elif message.get("id") == rid:
+                if "error" in message:
+                    raise AcpError(str((message["error"] or {}).get("message") or message["error"]))
+                return message.get("result") or {}
+
+    def request(self, method: str, params: dict, timeout: float = ACP_TIMEOUT) -> dict:
+        return self.wait(self.start(method, params), timeout)
+
+    def close(self):
+        """Close stdin, give the server a moment to exit, then kill its process group, children included."""
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.proc.wait(timeout=2)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+
+
+# ---------------------------------------------------------------- one chat
+
+def event(kind: str, **fields) -> dict:
+    return {"type": kind, "timestamp": int(time.time() * 1000), **fields}
+
+
+class Busy(Exception):
+    """The request does not fit the chat's state: 409."""
+
+
+def issue_refs(text: str, repos: list[str]) -> list[tuple[str, int]]:
+    """The connected repos' issues a text names, line by line, in order and each once."""
+    by_name = {r.casefold(): r for r in repos}
+    found = []
+    for line in text.splitlines():
+        for m in ISSUE_REF.finditer(line):
+            name, number = (m[1] or m[3]), (m[2] or m[4] or m[5])
+            repo = by_name.get(name.casefold()) if name else (repos[0] if len(repos) == 1 else None)
+            if repo and (repo, int(number)) not in found:
+                found.append((repo, int(number)))
+    return found
+
+
+class Chat:
+    """One live chat: its AG-UI events, its ACP server and session while it runs, and its open permission cards.
+    Every change notifies `cond`."""
+
+    def __init__(self, factory: dict, repos: list[str], seat: dict, issue: tuple[str, int] | None, title: str):
+        self.id = f"chat_{uuid.uuid4().hex[:12]}"
+        self.factory, self.repos, self.seat, self.issue, self.title = factory, repos, seat, issue, title
+        self.cond = threading.Condition()
+        self.events: list[dict] = []
+        self.client: Acp | None = None
+        self.session: str | None = None
+        self.load_session = False  # the agent can reload a session, so a restart after Cancel keeps the context
+        self.run_id: str | None = None
+        self.status, self.cancelling = "new", False
+        self.message_id: str | None = None  # the agent's open text message
+        self.tools: dict[str, str] = {}  # open tool calls: id to title
+        self.text = ""  # the turn's agent text, for its issue references
+        self.cards: dict[str, dict] = {}  # A2UI cards by id; a permission card's "wait" is set when it is settled
+        self.offered: set[tuple[str, int]] = set()
+        self.live = True  # False while session/load replays the history, which the page already shows
+
+    def summary(self) -> dict:
+        return {"id": self.id, "factory": self.factory["id"], "title": self.title, "status": self.status,
+                "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None}
+
+    def push(self, *events: dict):
+        with self.cond:
+            self.events += events
+            self.cond.notify_all()
+
+    def show(self, c: dict):
+        self.push(event("ACTIVITY_SNAPSHOT", messageId=c["id"], activityType="a2ui-surface", replace=True,
+                        content={"state": c["state"], "kind": c["kind"], "messages": cards.messages(c["id"], c)}))
+
+    # ---------------------------------------------------------------- a turn
+
+    def send(self, text: str):
+        """Start a turn with the human's message; Busy while one runs."""
+        with self.cond:
+            if self.run_id is not None:
+                raise Busy(f"{self.id} is already answering")
+            self.run_id, self.status, self.cancelling, self.text = f"run_{uuid.uuid4().hex[:12]}", "running", False, ""
+            mid = f"msg_{uuid.uuid4().hex[:12]}"
+            self.push(event("RUN_STARTED", threadId=self.id, runId=self.run_id),
+                      event("TEXT_MESSAGE_START", messageId=mid, role="user"),
+                      event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=text),
+                      event("TEXT_MESSAGE_END", messageId=mid))
+        threading.Thread(target=self.turn, args=(text,), daemon=True).start()
+
+    def connect(self) -> Acp:
+        args, meta, extra = launch(self.seat)
+        root = self.factory["root"]
+        try:
+            client = Acp(args, root, dict(os.environ, **extra), self.handle)
+        except OSError as e:
+            raise AcpError(f"cannot start {args[0]}: {e.strerror or e}") from e
+        with self.cond:
+            self.client = client
+            if self.cancelling:
+                raise AcpError("cancelled")
+        init = client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
+            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
+        params = {"cwd": str(root), "mcpServers": [], **({"_meta": meta} if meta else {})}
+        if self.session and self.load_session:
+            self.live = False
+            result = client.request("session/load", dict(params, sessionId=self.session))
+        else:
+            result = client.request("session/new", params)
+            self.session = result["sessionId"]
+        self.load_session = bool((init.get("agentCapabilities") or {}).get("loadSession"))
+        self.choose(client, result)
+        return client
+
+    def choose(self, client: Acp, result: dict):
+        """Set the seat's model and effort through the session's config options, where the agent offers them, or
+        the model through the older session/set_model, as conductor does."""
+        options = {o.get("category"): o for o in result.get("configOptions") or [] if isinstance(o, dict)}
+        models = result.get("models") if isinstance(result.get("models"), dict) else None
+        if "model" not in options and models and models.get("currentModelId") != self.seat["model"]:
+            reply = client.request("session/set_model", {"sessionId": self.session, "modelId": self.seat["model"]})
+            options = {o.get("category"): o for o in reply.get("configOptions") or [] if isinstance(o, dict)} \
+                or options
+        for category, want in (("model", self.seat["model"]), ("thought_level", self.seat["effort"])):
+            found = options.get(category)
+            if want and found and found.get("currentValue") != want:
+                reply = client.request("session/set_config_option",
+                                       {"sessionId": self.session, "configId": found.get("id"), "value": want})
+                options = {o.get("category"): o for o in reply.get("configOptions") or [] if isinstance(o, dict)} \
+                    or options
+
+    def turn(self, text: str):
+        error = None
+        try:
+            client = self.client or self.connect()
+            self.live = True
+            prompt = client.start("session/prompt", {"sessionId": self.session,
+                                                     "prompt": [{"type": "text", "text": text}]})
+            stop = client.wait(prompt).get("stopReason")
+            if stop not in ("end_turn", "cancelled") and not self.cancelling:
+                error = f"the agent stopped: {stop}"
+        except (AcpError, KeyError, TypeError) as e:
+            error = None if self.cancelling else f"ACP: {e}"
+        with self.cond:
+            cancelled, client = self.cancelling, self.client
+            if cancelled or error:
+                self.client = None
+        if client and (cancelled or error):
+            client.close()  # a cancelled or failed turn leaves no ACP process; the next one starts a new one
+        self.finish(cancelled, error)
+
+    def finish(self, cancelled: bool, error: str | None):
+        with self.cond:
+            self.end_text()
+            for tid in list(self.tools):
+                self.push(event("TOOL_CALL_END", toolCallId=f"{self.run_id}_{tid}"))
+            self.tools = {}
+            self.settle_permissions("cancelled" if cancelled else "closed")
+            if not cancelled and not error:
+                found = issue_refs(self.text, self.repos)
+                if self.issue and not self.offered:
+                    found.insert(0, self.issue)
+                for repo, number in found:
+                    if (repo, number) not in self.offered:
+                        self.offered.add((repo, number))
+                        c = {"id": cards.surface_id("start", self.id, repo, number), "kind": "start",
+                             "state": "waiting", "target": f"{repo}#{number}", "factory": self.factory["id"],
+                             "factory_name": self.factory["name"]}
+                        self.cards[c["id"]] = c
+                        self.show(c)
+            self.status = "cancelled" if cancelled else "failed" if error else "idle"
+            result = {"status": self.status}
+            if error:  # said as a message too, as a conductor run's failure is, so the page shows why
+                mid = f"msg_{uuid.uuid4().hex[:12]}"
+                self.push(event("TEXT_MESSAGE_START", messageId=mid, role="assistant"),
+                          event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=error),
+                          event("TEXT_MESSAGE_END", messageId=mid),
+                          event("RUN_ERROR", message=error, metadata=result))
+            else:
+                self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id,
+                                outcome={"type": "cancelled" if cancelled else "success"}, result=result))
+            self.run_id = None
+
+    # ---------------------------------------------------------------- the agent's side of the session
+
+    def end_text(self):
+        if self.message_id:
+            self.push(event("TEXT_MESSAGE_END", messageId=self.message_id))
+            self.message_id = None
+
+    def handle(self, method: str, params: dict):
+        if method == "session/update":
+            with self.cond:
+                if self.live and self.run_id is not None:
+                    self.update(params.get("update") or {})
+            return None
+        if method == "session/request_permission":
+            return self.permission(params)
+        return None
+
+    def update(self, u: dict):
+        """One session/update as AG-UI events. Tool call ids are the ACP server's own, and a restarted server
+        reuses them, so each AG-UI id adds the run's."""
+        kind, tid = u.get("sessionUpdate"), u.get("toolCallId")
+        if kind == "agent_message_chunk":
+            delta = str((u.get("content") or {}).get("text") or "")
+            if delta:
+                if not self.message_id:
+                    self.message_id = f"msg_{uuid.uuid4().hex[:12]}"
+                    self.push(event("TEXT_MESSAGE_START", messageId=self.message_id, role="assistant"))
+                self.text += delta
+                self.push(event("TEXT_MESSAGE_CONTENT", messageId=self.message_id, delta=delta))
+        elif kind == "tool_call" and tid and tid not in self.tools:
+            self.end_text()
+            self.tools[tid] = str(u.get("title") or u.get("kind") or "tool")
+            self.push(event("TOOL_CALL_START", toolCallId=f"{self.run_id}_{tid}", toolCallName=self.tools[tid]))
+        if kind in ("tool_call", "tool_call_update") and tid in self.tools and u.get("status") in ("completed", "failed"):
+            del self.tools[tid]
+            aid = f"{self.run_id}_{tid}"
+            self.push(event("TOOL_CALL_END", toolCallId=aid),
+                      event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=u["status"]))
+
+    def permission(self, params: dict) -> dict:
+        """Show the request as a card and wait for the human's pick, Cancel, or the server stopping."""
+        call, options = params.get("toolCall") or {}, [o for o in params.get("options") or [] if isinstance(o, dict)]
+        with self.cond:
+            if self.cancelling or not options:
+                return {"outcome": {"outcome": "cancelled"}}
+            self.end_text()
+            tid = call.get("toolCallId")
+            c = {"id": cards.surface_id("perm", self.id, str(len(self.cards))), "kind": "permission",
+                 "state": "waiting", "title": str(call.get("title") or self.tools.get(tid) or tid or "a tool call"),
+                 "options": [{"id": str(o.get("optionId")), "name": str(o.get("name") or o.get("optionId")),
+                              "kind": str(o.get("kind") or "")} for o in options],
+                 "picked": None, "wait": threading.Event()}
+            self.cards[c["id"]] = c
+            self.show(c)
+        c["wait"].wait()
+        return {"outcome": {"outcome": "selected", "optionId": c["picked"]}} if c["picked"] else \
+            {"outcome": {"outcome": "cancelled"}}
+
+    def pick(self, card_id: str, option: str):
+        """The human's choice on a waiting permission card."""
+        with self.cond:
+            c = self.cards.get(card_id)
+            if not c or c["kind"] != "permission" or c["state"] != "waiting":
+                raise Busy(f"{card_id} is not waiting for a choice")
+            if option not in [o["id"] for o in c["options"]]:
+                raise Busy(f"{option} is not an option of {card_id}")
+            c["picked"], c["state"] = option, "answered"
+            self.show(c)
+            c["wait"].set()
+
+    def settle_permissions(self, state: str):
+        with self.cond:
+            for c in self.cards.values():
+                if c["kind"] == "permission" and c["state"] == "waiting":
+                    c["state"] = state
+                    self.show(c)
+                    c["wait"].set()
+
+    # ---------------------------------------------------------------- stopping
+
+    def cancel(self):
+        """ACP session/cancel: settle every open permission request as cancelled, then give the agent CANCEL_WAIT
+        seconds to end its turn before its process group is killed."""
+        with self.cond:
+            if self.run_id is None:
+                raise Busy(f"{self.id} is not answering")
+            self.cancelling = True
+            client, run = self.client, self.run_id
+        self.settle_permissions("cancelled")
+        if client and self.session:
+            with contextlib.suppress(AcpError):
+                client.send({"method": "session/cancel", "params": {"sessionId": self.session}})
+
+        def watchdog():
+            deadline = time.monotonic() + CANCEL_WAIT
+            with self.cond:
+                while self.run_id == run and time.monotonic() < deadline:
+                    self.cond.wait(0.2)
+                late = self.run_id == run
+                stuck = self.client
+            if late and stuck:
+                stuck.close()  # the turn's wait then sees the exit and ends the run as cancelled
+        threading.Thread(target=watchdog, daemon=True).start()
+
+    def stop(self):
+        """hq web is stopping: release any waiting permission request and stop the ACP server."""
+        with self.cond:
+            self.cancelling = self.cancelling or self.run_id is not None
+            client, self.client = self.client, None
+        self.settle_permissions("cancelled")
+        if client:
+            client.close()
