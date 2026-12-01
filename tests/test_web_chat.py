@@ -26,7 +26,8 @@ def factory(work: Path, name: str, repo: str) -> Path:
     (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": name, "gate_label": "needs-human",
                                                  "gate_column": "Escalated", "repos": [repo]}))
     (root / "roster.yml").write_text(yaml.safe_dump(SEAT))
-    target_repo(work / repo.split("/")[1], repo)
+    if not (work / repo.split("/")[1]).exists():
+        target_repo(work / repo.split("/")[1], repo)
     return root
 
 
@@ -116,11 +117,13 @@ def test_chat_streams_in_the_chosen_factory_and_starts_the_run(chats, monkeypatc
 
 def test_cancel_stops_the_turn_and_the_acp_server(chats):
     chats.start()
-    c = chats.call("POST", "/api/chats", {"text": "slow, please"})[1]
-    chats.chat_events(c["id"], lambda evs: "TOOL_CALL_START" in types(evs))
+    c = chats.call("POST", "/api/chats", {"text": "first"})[1]
+    chats.chat_events(c["id"], finished(1))
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "slow, please"})
+    chats.chat_events(c["id"], lambda evs: types(evs).count("TOOL_CALL_START") == 2)
     assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "again"})[0] == 409
     assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
-    evs = chats.chat_events(c["id"], finished(1))
+    evs = chats.chat_events(c["id"], finished(2))
     assert evs[-1]["result"]["status"] == "cancelled" and evs[-1]["outcome"] == {"type": "cancelled"}
     assert types(evs).count("TOOL_CALL_START") == types(evs).count("TOOL_CALL_END")
     acp = chats.acp()
@@ -129,8 +132,31 @@ def test_cancel_stops_the_turn_and_the_acp_server(chats):
     assert not os.path.exists(f"/proc/{acp[0]['pid']}")
     assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 409
     assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "hello"})[0] == 202  # a new server
-    chats.chat_events(c["id"], finished(2))
+    evs = chats.chat_events(c["id"], finished(3))
     assert len({line["pid"] for line in chats.acp()}) == 2
+    # The new server reuses its tool call ids; each run's call is still its own on the page.
+    started = [e["toolCallId"] for e in evs if e["type"] == "TOOL_CALL_START"]
+    assert len(started) == len(set(started)) == 3
+    assert [e["content"] for e in evs if e["type"] == "TOOL_CALL_RESULT"] == ["completed", "failed", "completed"]
+
+
+def test_seat_model_through_set_model(chats, monkeypatch):
+    monkeypatch.setenv("STUB_ACP_MODELS", "1")
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "hi"})[1]
+    chats.chat_events(c["id"], finished(1))
+    [chosen] = [line["params"] for line in chats.acp() if line.get("method") == "session/set_model"]
+    assert chosen["modelId"] == "m-spec"
+
+
+def test_an_issue_runs_in_one_factory(chats):
+    two = factory(chats.root.parent, "both", "org/demo")
+    chats.start("--factory", str(two))
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#42"})[0] == 202
+    chats.events("org/demo#42", finished(1))
+    code, body = chats.call("POST", "/api/threads", {"target": "org/demo#42", "factory": "both"})
+    assert code == 409 and "runs in the inst factory" in body["error"]
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#43", "factory": "both"})[1]["factory"] == "both"
 
 
 def test_permission_card_waits_for_the_pick(chats):

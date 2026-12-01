@@ -308,8 +308,14 @@ class Chat:
         return client
 
     def choose(self, client: Acp, result: dict):
-        """Set the seat's model and effort through the session's config options, where the agent offers them."""
+        """Set the seat's model and effort through the session's config options, where the agent offers them, or
+        the model through the older session/set_model, as conductor does."""
         options = {o.get("category"): o for o in result.get("configOptions") or [] if isinstance(o, dict)}
+        models = result.get("models") if isinstance(result.get("models"), dict) else None
+        if "model" not in options and models and models.get("currentModelId") != self.seat["model"]:
+            reply = client.request("session/set_model", {"sessionId": self.session, "modelId": self.seat["model"]})
+            options = {o.get("category"): o for o in reply.get("configOptions") or [] if isinstance(o, dict)} \
+                or options
         for category, want in (("model", self.seat["model"]), ("thought_level", self.seat["effort"])):
             found = options.get(category)
             if want and found and found.get("currentValue") != want:
@@ -342,7 +348,7 @@ class Chat:
         with self.cond:
             self.end_text()
             for tid in list(self.tools):
-                self.push(event("TOOL_CALL_END", toolCallId=tid))
+                self.push(event("TOOL_CALL_END", toolCallId=f"{self.run_id}_{tid}"))
             self.tools = {}
             self.settle_permissions("cancelled" if cancelled else "closed")
             if not cancelled and not error:
@@ -388,6 +394,8 @@ class Chat:
         return None
 
     def update(self, u: dict):
+        """One session/update as AG-UI events. Tool call ids are the ACP server's own, and a restarted server
+        reuses them, so each AG-UI id adds the run's."""
         kind, tid = u.get("sessionUpdate"), u.get("toolCallId")
         if kind == "agent_message_chunk":
             delta = str((u.get("content") or {}).get("text") or "")
@@ -400,11 +408,12 @@ class Chat:
         elif kind == "tool_call" and tid and tid not in self.tools:
             self.end_text()
             self.tools[tid] = str(u.get("title") or u.get("kind") or "tool")
-            self.push(event("TOOL_CALL_START", toolCallId=tid, toolCallName=self.tools[tid]))
+            self.push(event("TOOL_CALL_START", toolCallId=f"{self.run_id}_{tid}", toolCallName=self.tools[tid]))
         if kind in ("tool_call", "tool_call_update") and tid in self.tools and u.get("status") in ("completed", "failed"):
             del self.tools[tid]
-            self.push(event("TOOL_CALL_END", toolCallId=tid),
-                      event("TOOL_CALL_RESULT", messageId=f"result_{tid}", toolCallId=tid, content=u["status"]))
+            aid = f"{self.run_id}_{tid}"
+            self.push(event("TOOL_CALL_END", toolCallId=aid),
+                      event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=u["status"]))
 
     def permission(self, params: dict) -> dict:
         """Show the request as a card and wait for the human's pick, Cancel, or the server stopping."""
