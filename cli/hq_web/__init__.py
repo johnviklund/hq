@@ -411,8 +411,13 @@ class Handler(BaseHTTPRequestHandler):
                                                    kind.endswith("javascript") else ""))
 
 
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
 def serve(h, a):
-    """`hq web`: serve the console on 127.0.0.1 until Ctrl-C, then SIGTERM any conductor still running."""
+    """`hq web`: serve the console on 127.0.0.1 until Ctrl-C, SIGTERM or SIGHUP, then SIGTERM any conductor still
+    running, so no run goes on unwatched."""
     root = h.find_root(a.root).resolve()
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
     console = Console(h, a, root)
@@ -423,6 +428,8 @@ def serve(h, a):
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
     if not a.no_open:
         webbrowser.open(url)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupt)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
