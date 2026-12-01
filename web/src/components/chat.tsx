@@ -1,6 +1,7 @@
 // The chat timeline and composer for one issue, after shadcn-ui/chatbot-template's messages and input.
 import * as React from "react"
 
+import { A2uiCard } from "@/components/a2ui-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -37,8 +38,10 @@ function Message({ role, text }: { role: string; text: string }) {
   )
 }
 
-function Entry({ item }: { item: Item }) {
+function Entry({ id, item }: { id: string; item: Item }) {
   switch (item.kind) {
+    case "card":
+      return <A2uiCard thread={id} content={item.content} />
     case "run":
       return <div data-kind="run" className="border-t pt-2 text-center text-xs text-muted-foreground">conductor run</div>
     case "message":
@@ -137,7 +140,7 @@ export function Chat({ id, timeline }: { id: string; timeline: Timeline }) {
         <div className="mx-auto flex max-w-3xl flex-col gap-4 p-3 md:p-4">
           {timeline.items.length === 0 && <p className="text-sm text-muted-foreground">No conductor runs for {id} yet.</p>}
           {timeline.items.map((item) => (
-            <Entry key={`${item.kind}-${item.id}`} item={item} />
+            <Entry key={`${item.kind}-${item.id}`} id={id} item={item} />
           ))}
           <div ref={end} />
         </div>

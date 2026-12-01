@@ -8,6 +8,7 @@ export type Item =
   | { kind: "step"; id: string; name: string; detail: string; done: boolean; tools: Tool[] }
   | { kind: "message"; id: string; role: string; text: string }
   | { kind: "note"; id: string; text: string }
+  | { kind: "card"; id: string; content: { state: string; kind: string; messages: unknown[] } }
 
 export type Timeline = {
   items: Item[]
@@ -72,6 +73,15 @@ export function apply(prev: Timeline, e: Any): Timeline {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: "Cancelling: conductor got SIGTERM" })
       }
       break
+    case EventType.ACTIVITY_SNAPSHOT: {
+      if (e.activityType !== "a2ui-surface") break
+      // A later snapshot of the same card replaces it where it stands: the server settles answered cards this way.
+      const i = t.items.findIndex((x) => x.kind === "card" && x.id === e.messageId)
+      const card = { kind: "card" as const, id: e.messageId, content: e.content }
+      if (i >= 0) t.items[i] = card
+      else t.items.push(card)
+      break
+    }
     case EventType.RUN_FINISHED: {
       const r = e.result ?? {}
       Object.assign(t, { running: false, status: r.status ?? "finished", question: r.question ?? null, waitPoint: !!r.wait_point })

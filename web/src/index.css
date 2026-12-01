@@ -128,3 +128,27 @@
     @apply font-sans;
     }
 }
+/* A2UI cards in hq's theme: the Basic Catalog reads these variables, set in :where() at zero specificity. */
+.a2ui-card {
+    --a2ui-color-background: var(--card);
+    --a2ui-color-on-background: var(--card-foreground);
+    --a2ui-color-surface: var(--card);
+    --a2ui-color-on-surface: var(--card-foreground);
+    --a2ui-color-primary: var(--primary);
+    --a2ui-color-primary-light: var(--primary);
+    --a2ui-color-primary-dark: var(--primary);
+    --a2ui-color-primary-hover: color-mix(in oklab, var(--primary) 85%, white);
+    --a2ui-color-on-primary: var(--primary-foreground);
+    --a2ui-color-secondary: var(--secondary);
+    --a2ui-color-secondary-light: var(--secondary);
+    --a2ui-color-secondary-dark: var(--secondary);
+    --a2ui-color-secondary-hover: var(--accent);
+    --a2ui-color-on-secondary: var(--secondary-foreground);
+    --a2ui-color-border: var(--border);
+    --a2ui-color-input: var(--background);
+    --a2ui-color-on-input: var(--foreground);
+    --a2ui-border-radius: var(--radius-md);
+    --a2ui-font-size: 0.875rem;
+    --a2ui-font-family-title: var(--font-sans);
+    font-family: var(--font-sans);
+}
