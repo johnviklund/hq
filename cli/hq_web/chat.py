@@ -29,10 +29,14 @@ from . import cards
 
 ACP_TIMEOUT = 120  # seconds for each request before the prompt: initialize, session/new or load, model and effort
 CANCEL_WAIT = 5  # seconds the agent gets to end its turn after session/cancel, before its process group is killed
+PERMISSION_MODES = ("ask", "auto-read", "auto")
+READ_KINDS = ("read", "search", "think", "fetch")
 # The ACP server for a seat, by roster harness first, then by vendor for a .jflow/config.json seat, which names none.
 ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "antigravity": ["agy", "acp", "--stdio"],
                   "copilot-cli": ["copilot", "--acp", "--stdio"]}
 ACP_BY_VENDOR = {"anthropic": ["claude-agent-acp"], "openai": ["codex-acp"], "google": ["agy", "acp", "--stdio"]}
+HARNESS_BY_BIN = {"claude-agent-acp": "claude-code", "codex-acp": "codex", "agy": "antigravity",
+                  "copilot": "copilot-cli"}
 ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b"
                        r"|(?<![\w/#])#(\d+)\b")
 
@@ -42,6 +46,37 @@ ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?
 def factories_file() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "hq" / "factories.yml"
+
+
+def read_factories_config(h) -> dict:
+    """Read ~/.config/hq/factories.yml when present; validate its top-level mapping."""
+    file = factories_file()
+    if not file.is_file():
+        return {}
+    try:
+        data = h.yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, h.yaml.YAMLError) as e:
+        raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
+    if not isinstance(data, dict):
+        raise h.HqError(f"{file}: must be a mapping with `factories:` or `chat_permissions:`")
+    return data
+
+
+def validate_permissions(h, mode: str, where: str = "permissions") -> str:
+    if mode not in PERMISSION_MODES:
+        raise h.HqError(f"{where}: invalid mode {mode!r}; use {', '.join(PERMISSION_MODES)}")
+    return mode
+
+
+def default_permissions(h, explicit: str | None = None) -> str:
+    """Default live-chat permission mode: --chat-permissions, else factories.yml chat_permissions, else ask."""
+    if explicit:
+        return validate_permissions(h, explicit, "--chat-permissions")
+    data = read_factories_config(h)
+    raw = data.get("chat_permissions")
+    if raw is None:
+        return "ask"
+    return validate_permissions(h, str(raw), f"{factories_file()} chat_permissions")
 
 
 def factory_error(h, path: Path) -> str | None:
@@ -61,13 +96,15 @@ def discover(h, root: Path, flags: list[str]) -> list[dict]:
     not keep the page from opening."""
     found: list[Path] = [root]
     file = factories_file()
-    if file.is_file():
-        try:
-            data = h.yaml.safe_load(file.read_text(encoding="utf-8")) or {}
-        except (OSError, UnicodeError, h.yaml.YAMLError) as e:
-            raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
-        paths = data.get("factories") if isinstance(data, dict) else None
-        if not isinstance(paths, list):
+    data = read_factories_config(h)
+    if data:
+        if "factories" in data:
+            paths = data["factories"]
+            if not isinstance(paths, list):
+                raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
+        elif "chat_permissions" in data:
+            paths = []
+        else:
             raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
         for raw in paths:
             path = Path(os.path.expanduser(str(raw))).resolve()
@@ -117,8 +154,18 @@ def spec_seat(h, root: Path, repo: str | None) -> dict:
     command = ACP_BY_HARNESS.get(str(seat.get("harness"))) or ACP_BY_VENDOR.get(str(seat["vendor"]))
     if not command:
         raise h.HqError(f"{root.name}: {where} names vendor {seat['vendor']}, which hq web cannot reach over ACP")
-    return {"model": str(seat["model"]), "vendor": str(seat["vendor"]), "effort": str(seat.get("effort") or ""),
-            "command": command}
+    harness = str(seat.get("harness") or HARNESS_BY_BIN.get(command[0]) or command[0])
+    return {"harness": harness, "model": str(seat["model"]), "vendor": str(seat["vendor"]),
+            "effort": str(seat.get("effort") or ""), "command": command}
+
+
+def seat_info(h, root: Path, repo: str | None = None) -> dict | None:
+    """Public seat fields for /api/state and Chat.summary(), or None if the factory has no readable spec seat."""
+    try:
+        seat = spec_seat(h, root, repo)
+    except h.HqError:
+        return None
+    return {k: seat[k] for k in ("harness", "model", "vendor", "effort")}
 
 
 def launch(seat: dict) -> tuple[list[str], dict | None, dict]:
@@ -238,9 +285,11 @@ class Chat:
     """One live chat: its AG-UI events, its ACP server and session while it runs, and its open permission cards.
     Every change notifies `cond`."""
 
-    def __init__(self, factory: dict, repos: list[str], seat: dict, issue: tuple[str, int] | None, title: str):
+    def __init__(self, factory: dict, repos: list[str], seat: dict, issue: tuple[str, int] | None, title: str,
+                 permissions: str = "ask"):
         self.id = f"chat_{uuid.uuid4().hex[:12]}"
         self.factory, self.repos, self.seat, self.issue, self.title = factory, repos, seat, issue, title
+        self.permissions = permissions if permissions in PERMISSION_MODES else "ask"
         self.cond = threading.Condition()
         self.events: list[dict] = []
         self.client: Acp | None = None
@@ -250,6 +299,7 @@ class Chat:
         self.status, self.cancelling = "new", False
         self.message_id: str | None = None  # the agent's open text message
         self.tools: dict[str, str] = {}  # open tool calls: id to title
+        self.tool_kinds: dict[str, str] = {}  # known tool call kinds by ACP toolCallId
         self.text = ""  # the turn's agent text, for its issue references
         self.cards: dict[str, dict] = {}  # A2UI cards by id; a permission card's "wait" is set when it is settled
         self.offered: set[tuple[str, int]] = set()
@@ -257,7 +307,9 @@ class Chat:
 
     def summary(self) -> dict:
         return {"id": self.id, "factory": self.factory["id"], "title": self.title, "status": self.status,
-                "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None}
+                "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
+                "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
+                "permissions": self.permissions}
 
     def push(self, *events: dict):
         with self.cond:
@@ -408,6 +460,7 @@ class Chat:
         elif kind == "tool_call" and tid and tid not in self.tools:
             self.end_text()
             self.tools[tid] = str(u.get("title") or u.get("kind") or "tool")
+            self.tool_kinds[tid] = str(u.get("kind") or "")
             self.push(event("TOOL_CALL_START", toolCallId=f"{self.run_id}_{tid}", toolCallName=self.tools[tid]))
         if kind in ("tool_call", "tool_call_update") and tid in self.tools and u.get("status") in ("completed", "failed"):
             del self.tools[tid]
@@ -415,24 +468,58 @@ class Chat:
             self.push(event("TOOL_CALL_END", toolCallId=aid),
                       event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=u["status"]))
 
+    @staticmethod
+    def allow_option(options: list[dict]) -> dict | None:
+        """The best allow option from an ACP permission request, matching conductor.py's priority."""
+        for kind in ("allow_once", "allow_always"):
+            found = next((o for o in options if o.get("kind") == kind), None)
+            if found:
+                return found
+        return next((o for o in options if str(o.get("kind") or "").startswith("allow")), None)
+
+    def should_auto_allow(self, call_kind: str) -> bool:
+        if self.permissions == "auto":
+            return True
+        return self.permissions == "auto-read" and call_kind.lower() in READ_KINDS
+
     def permission(self, params: dict) -> dict:
-        """Show the request as a card and wait for the human's pick, Cancel, or the server stopping."""
+        """Auto-approve when the chat's permission mode allows it; else show a card and wait for the human's pick."""
         call, options = params.get("toolCall") or {}, [o for o in params.get("options") or [] if isinstance(o, dict)]
         with self.cond:
             if self.cancelling or not options:
                 return {"outcome": {"outcome": "cancelled"}}
-            self.end_text()
             tid = call.get("toolCallId")
+            title = str(call.get("title") or self.tools.get(tid) or tid or "a tool call")
+            call_kind = str(call.get("kind") or self.tool_kinds.get(tid) or "")
+            normalized = [{"id": str(o.get("optionId")), "name": str(o.get("name") or o.get("optionId")),
+                           "kind": str(o.get("kind") or "")} for o in options]
+            if self.should_auto_allow(call_kind):
+                pick = self.allow_option(normalized)
+                if pick:
+                    self.push(event("CUSTOM", name="chat.permission",
+                                    value={"title": title, "option": pick["name"], "mode": self.permissions}))
+                    return {"outcome": {"outcome": "selected", "optionId": pick["id"]}}
+            self.end_text()
             c = {"id": cards.surface_id("perm", self.id, str(len(self.cards))), "kind": "permission",
-                 "state": "waiting", "title": str(call.get("title") or self.tools.get(tid) or tid or "a tool call"),
-                 "options": [{"id": str(o.get("optionId")), "name": str(o.get("name") or o.get("optionId")),
-                              "kind": str(o.get("kind") or "")} for o in options],
+                 "state": "waiting", "title": title, "call_kind": call_kind, "options": normalized,
                  "picked": None, "wait": threading.Event()}
             self.cards[c["id"]] = c
             self.show(c)
         c["wait"].wait()
         return {"outcome": {"outcome": "selected", "optionId": c["picked"]}} if c["picked"] else \
             {"outcome": {"outcome": "cancelled"}}
+
+    def set_permissions(self, mode: str):
+        """Change the chat's permission mode; auto-allow any waiting card that the new mode permits."""
+        with self.cond:
+            self.permissions = mode
+            for c in self.cards.values():
+                if c["kind"] == "permission" and c["state"] == "waiting" and self.should_auto_allow(c.get("call_kind", "")):
+                    pick = self.allow_option(c["options"])
+                    if pick:
+                        c["picked"], c["state"] = pick["id"], "answered"
+                        self.show(c)
+                        c["wait"].set()
 
     def pick(self, card_id: str, option: str):
         """The human's choice on a waiting permission card."""

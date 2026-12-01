@@ -11,7 +11,11 @@ export type ThreadSummary = {
   factory: string | null
 }
 
-export type Factory = { id: string; name: string; root: string; active: boolean; repos: string[] }
+export type PermissionMode = "ask" | "auto-read" | "auto"
+
+export type SeatInfo = { harness: string; model: string; vendor: string; effort: string }
+
+export type Factory = { id: string; name: string; root: string; active: boolean; repos: string[]; seat?: SeatInfo | null }
 
 export type ChatSummary = {
   id: string
@@ -20,9 +24,22 @@ export type ChatSummary = {
   status: "new" | "running" | "idle" | "cancelled" | "failed"
   issue: string | null
   active: boolean
+  seat?: SeatInfo | null
+  permissions?: PermissionMode
 }
 
-export type State = { factories: Factory[]; repos: string[]; threads: ThreadSummary[]; chats: ChatSummary[] }
+export type State = {
+  factories: Factory[]
+  repos: string[]
+  threads: ThreadSummary[]
+  chats: ChatSummary[]
+  default_permissions?: PermissionMode
+}
+
+export function formatSeat(seat?: SeatInfo | null): string {
+  if (!seat) return ""
+  return [seat.harness || seat.vendor, seat.model, seat.effort].filter(Boolean).join(" · ")
+}
 
 export type Issue = { repo: string; number: number; title: string; url: string; column: string }
 

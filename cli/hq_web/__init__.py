@@ -16,11 +16,12 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
-  POST /api/chats {factory?, text?, issue?}  start a live chat, with its first message or an issue to spec
+  POST /api/chats {factory?, text?, issue?, permissions?}  start a live chat, with its first message or an issue to spec
   GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
   POST /api/chats/<id>/messages {text}       send the next message
   POST /api/chats/<id>/cancel                ACP session/cancel, then stop the chat's ACP server
   POST /api/chats/<id>/permission {card, option}   answer a permission card
+  POST /api/chats/<id>/permissions {mode}    set the chat's permission mode: ask, auto-read or auto
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a 
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
-CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission)$")
+CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission|permissions)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
 
@@ -296,8 +297,9 @@ def reap(proc: subprocess.Popen):
 class Console:
     """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
-    def __init__(self, h, a, factories: list[dict]):
+    def __init__(self, h, a, factories: list[dict], default_permissions: str = "ask"):
         self.h, self.a, self.factories = h, a, factories
+        self.default_permissions = default_permissions
         self.active = next(f for f in factories if f["active"])
         self.root = self.active["root"]
         self.threads: dict[str, Timeline] = {}
@@ -373,16 +375,17 @@ class Console:
             except self.h.HqError:
                 connected = []
             factories.append({"id": f["id"], "name": f["name"], "root": str(f["root"]), "active": f["active"],
-                              "repos": connected})
+                              "repos": connected, "seat": chat.seat_info(self.h, f["root"])})
         return {"factories": factories, "repos": repos, "threads": [t.summary() for t in threads],
-                "chats": [c.summary() for c in chats]}
+                "chats": [c.summary() for c in chats], "default_permissions": self.default_permissions}
 
     # ---------------------------------------------------------------- live chats
 
-    def new_chat(self, fid: str | None, text: str, issue: str) -> chat.Chat:
+    def new_chat(self, fid: str | None, text: str, issue: str, permissions: str | None = None) -> chat.Chat:
         """A chat in the factory with its first message; one opened for an issue asks for its spec unless the human
         wrote something else."""
         h = self.h
+        mode = chat.validate_permissions(h, permissions, "permissions") if permissions else self.default_permissions
         if issue.strip():
             factory, repo, number = self.locate(issue, fid or None)
             bound = (repo, number)
@@ -393,7 +396,7 @@ class Console:
             raise h.HqError("write a message first")
         seat = chat.spec_seat(h, factory["root"], bound[0] if bound else None)
         title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
-        c = chat.Chat(factory, h.connected_repos(factory["root"]), seat, bound, title)
+        c = chat.Chat(factory, h.connected_repos(factory["root"]), seat, bound, title, mode)
         with self.lock:
             self.chats[c.id] = c
         c.send(text.strip())
@@ -541,7 +544,8 @@ class Handler(BaseHTTPRequestHandler):
                                   .summary())
             if path == "/api/chats":
                 return self.reply(201, c.new_chat(str(body.get("factory") or "") or None, str(body.get("text") or ""),
-                                                  str(body.get("issue") or "")).summary())
+                                                  str(body.get("issue") or ""),
+                                                  str(body.get("permissions") or "") or None).summary())
             if chat_m and chat_m[2] != "events":
                 live = c.chat(chat_m[1])
                 if chat_m[2] == "messages":
@@ -550,6 +554,8 @@ class Handler(BaseHTTPRequestHandler):
                     live.send(str(body["text"]).strip())
                 elif chat_m[2] == "cancel":
                     live.cancel()
+                elif chat_m[2] == "permissions":
+                    live.set_permissions(chat.validate_permissions(c.h, str(body.get("mode") or ""), "mode"))
                 else:
                     live.pick(str(body.get("card") or ""), str(body.get("option") or ""))
                 return self.reply(202, live.summary())
@@ -612,7 +618,8 @@ def serve(h, a):
     root = h.find_root(a.root).resolve()
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
-    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or []))
+    perms = chat.default_permissions(h, getattr(a, "chat_permissions", None))
+    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or []), perms)
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console

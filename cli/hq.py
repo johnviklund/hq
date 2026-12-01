@@ -3750,6 +3750,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--factory", action="append", default=[], metavar="PATH",
                     help="another local factory folder to chat with, beside --root and ~/.config/hq/factories.yml "
                          "(repeatable)")
+    sp.add_argument("--chat-permissions", choices=["ask", "auto-read", "auto"],
+                    help="default permission mode for live conductor chats: ask, auto-read or auto "
+                         "(default: ~/.config/hq/factories.yml chat_permissions, else ask)")
     sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
     sp.add_argument("--config", help="passed to conductor")
     sp.add_argument("--jflow", help="passed to conductor")

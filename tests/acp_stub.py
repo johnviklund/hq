@@ -38,8 +38,10 @@ def prompt(rid, params):
            status="pending")
     if "permission" in text:
         answered = waiting[900 + rid] = threading.Event()
+        kind = "read" if "read-permission" in text else "edit"
+        title = "Read secret.md" if kind == "read" else "Edit spec.md"
         send({"id": 900 + rid, "method": "session/request_permission", "params": {
-            "sessionId": session, "toolCall": {"toolCallId": f"t{rid}", "title": "Edit spec.md"},
+            "sessionId": session, "toolCall": {"toolCallId": f"t{rid}", "title": title, "kind": kind},
             "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
         answered.wait()
