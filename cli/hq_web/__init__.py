@@ -432,8 +432,14 @@ class Console:
             if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
         t = self.thread(factory, repo, number)
-        root = t.factory["root"]
         with t.cond:
+            if t.factory is not factory:
+                # One issue has one jflow/N worktree, so it runs in one factory; a thread with no history may move.
+                if t.events or t.proc is not None:
+                    raise Busy(f"{t.id} runs in the {t.factory['name']} factory, not {factory['name']}")
+                t.factory = factory
+                t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
+            root = t.factory["root"]
             if t.proc is not None:
                 raise Busy(f"{t.id} is already running")
             if answer is not None and t.status != "waiting":

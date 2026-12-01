@@ -3,7 +3,8 @@
 Each prompt runs one tool call and answers with STUB_ACP_REPLY, `{text}` standing for the prompt, by default
 "You said: {text}". A prompt with "permission" in it asks session/request_permission first; one with "slow" hangs
 until session/cancel. Every request, the server's cwd and pid, the permission outcome and the cancel go to
-STUB_ACP_LOG as JSON lines.
+STUB_ACP_LOG as JSON lines. With STUB_ACP_MODELS, session/new offers models the old way, with no configOptions, and
+session/set_model answers.
 """
 import json
 import os
@@ -67,7 +68,11 @@ for raw in sys.stdin:
     elif method == "initialize":
         send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}}})
     elif method == "session/new":
-        send({"id": rid, "result": {"sessionId": f"s{os.getpid()}"}})
+        models = {"models": {"currentModelId": "default-model", "availableModels": [
+            {"modelId": "default-model"}, {"modelId": "m-spec"}]}} if os.environ.get("STUB_ACP_MODELS") else {}
+        send({"id": rid, "result": {"sessionId": f"s{os.getpid()}", **models}})
+    elif method == "session/set_model":
+        send({"id": rid, "result": {}})
     elif method == "session/prompt":
         threading.Thread(target=prompt, args=(rid, msg["params"]), daemon=True).start()
     elif method == "session/cancel":
