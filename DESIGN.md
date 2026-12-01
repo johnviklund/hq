@@ -624,8 +624,10 @@ the person's own machine:
 - One `hq web` serves every local factory: the active `--root`, the folders listed under
   `factories:` in `~/.config/hq/factories.yml` (under `$XDG_CONFIG_HOME` when set) and each
   `--factory PATH`. Each must hold a valid `hq.yml`; a bad `--factory` stops the server, and a bad
-  line in the file is skipped with a warning. An issue's run uses the factory that connects its
-  repo. A view per factory, with its issues and runs grouped, comes next (#166).
+  line in the file is skipped with a warning. An issue runs in one factory, since it has one
+  `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
+  has a run, a request for another factory is refused. A view per factory, with its issues and runs
+  grouped, comes next (#166).
 - New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's `spec` seat from
   `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's
