@@ -20,7 +20,7 @@ import {
   SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar"
-import type { Issue, ThreadSummary } from "@/lib/api"
+import type { ChatSummary, Factory, Issue, ThreadSummary } from "@/lib/api"
 import {
   ChevronRightIcon,
   CircleAlertIcon,
@@ -30,11 +30,15 @@ import {
   FactoryIcon,
   FolderGitIcon,
   LoaderIcon,
+  MessageSquareIcon,
   PlayIcon,
+  SquarePenIcon,
 } from "lucide-react"
 
-export function StatusIcon({ status }: { status: ThreadSummary["status"] }) {
+export function StatusIcon({ status }: { status: ThreadSummary["status"] | ChatSummary["status"] }) {
   switch (status) {
+    case "idle":
+      return <MessageSquareIcon />
     case "running":
       return <LoaderIcon className="animate-spin" />
     case "waiting":
@@ -53,14 +57,17 @@ export function StatusIcon({ status }: { status: ThreadSummary["status"] }) {
 type Props = React.ComponentProps<typeof Sidebar> & {
   repos: string[]
   threads: ThreadSummary[]
+  chats: ChatSummary[]
+  factories: Factory[]
   issues: Issue[]
   issueErrors: string[]
   selected: string | null
   onOpen: (id: string) => void
   onStart: (target: string) => Promise<void>
+  onNewChat: () => void
 }
 
-export function AppSidebar({ repos, threads, issues, issueErrors, selected, onOpen, onStart, ...props }: Props) {
+export function AppSidebar({ repos, threads, chats, factories, issues, issueErrors, selected, onOpen, onStart, onNewChat, ...props }: Props) {
   const [target, setTarget] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
   const start = async (t: string) => {
@@ -89,9 +96,34 @@ export function AppSidebar({ repos, threads, issues, issueErrors, selected, onOp
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton tooltip="New chat" isActive={selected === "new"} onClick={onNewChat} data-testid="new-chat">
+              <SquarePenIcon />
+              <span>New chat</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
+        {chats.length > 0 && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Chats</SidebarGroupLabel>
+            <SidebarMenu data-testid="chats">
+              {chats.map((c) => {
+                const where = factories.find((f) => f.id === c.factory)?.name ?? c.factory
+                return (
+                  <SidebarMenuItem key={c.id}>
+                    <SidebarMenuButton tooltip={`${c.title} · ${where} · ${c.status}`} isActive={c.id === selected} onClick={() => onOpen(c.id)}>
+                      <StatusIcon status={c.status} />
+                      <span>{c.title}</span>
+                    </SidebarMenuButton>
+                    {factories.length > 1 && <SidebarMenuBadge>{where}</SidebarMenuBadge>}
+                  </SidebarMenuItem>
+                )
+              })}
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
         <SidebarGroup>
           <SidebarGroupLabel>Runs</SidebarGroupLabel>
           <SidebarMenu data-testid="runs">
