@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7e3affb</code>, 2026-11-30.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>cb9fecb</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -153,7 +153,9 @@ also its first instance, the factory that builds hq itself. How it is built is i
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
-lightweight and run jflow alone from local files.</p>
+lightweight and run jflow alone from local files. <code>hq web</code> is a page on the person's own machine
+where they start, watch, cancel and answer conductor runs across the repos, with no terminal.
+GitHub stays the record: the page keeps no data of its own.</p>
 <h3 id="every-change-proved">Every change proved</h3>
 <p>A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
 as the running app, the rendered page, the finished report, or the produced media, against a spec
@@ -214,8 +216,8 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
   stands in the way of a better architecture.</li>
 </ul><h2 id="not-building">Not building</h2><p>This list holds for now and changes as the factory does.</p>
 <ul>
-<li>A custom web UI, until the factory flow works end to end. Until then GitHub Issues, PRs and a
-  GitHub Project Kanban do the job.</li>
+<li>A web UI beyond the local <code>hq web</code> console: no hosted page, remote access, team logins or
+  second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.</li>
 <li>Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.</li>
 <li>A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
@@ -559,6 +561,16 @@ machine that can be rebuilt at any time.</p>
   with the <code>HQ_SWEEP_TOKEN</code> secret, skips when the secret is missing, and commits the state file and
   any <code>run.jsonl</code> it appended to. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
   Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.</li>
+<li><strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
+  learn how a person decides. One JSON line per decision holds <code>v</code>, <code>id</code>, <code>at</code>, <code>repo</code>, <code>target</code>,
+  <code>kind</code>, <code>decision</code>, <code>reason</code>, <code>actor</code>, <code>context</code> and <code>source</code>. Every string is redacted before
+  it is written, and <code>hq check all</code> rejects a line that holds a secret or is malformed. <code>hq gate</code>
+  refuses a bare <code>/reject</code> and logs approvals and rejections with <code>--log</code>, or with <code>--apply</code> inside
+  an instance. <code>hq conduct --answer</code> needs <code>--reason</code> for any answer but yes, and logs what
+  conductor's own log says it took, so an answer counts even when a later step fails.
+  <code>hq decisions sync</code> collects the owner's applied <code>/approve</code> and <code>/reject</code> comments, plus jflow's
+  <code>Yes:</code>, <code>Checks allowed:</code> and Accepted lines, from GitHub and <code>.jflow/</code> files. It skips ids it
+  already holds, and the defect-sweep workflow runs it daily. <code>hq scores</code> ignores the file.</li>
 </ul>
 <p>SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.</p>
@@ -1058,8 +1070,24 @@ the pages pass a few thousand.</p>
 </ul>
 <p>The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
 kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, preferences, dual-mode
-<code>jflow</code> and the Engine/Instance split.</p><h2 id="ui">UI</h2><p>hq builds no custom web UI until the factory flow works end to end. Until then GitHub Issues, pull
-requests and a GitHub Project Kanban are the visual queue and review UI. The overview page,
+<code>jflow</code> and the Engine/Instance split.</p><h2 id="ui">UI</h2><p>GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
+the record. The one custom UI is <code>hq web</code>, a console for conductor runs on the person's own
+machine:</p>
+<ul>
+<li><code>hq web</code> serves on <code>127.0.0.1</code> only, port 8765 by default, with no flag to bind anything else.
+  It uses only the Python standard library, so it adds no runtime dependency.</li>
+<li>The page is a React app built with Vite, Tailwind CSS and shadcn/ui, wired to <code>@ag-ui/client</code>.
+  Its source sits in <code>web/</code>; the built files are committed in <code>cli/hq_web/dist/</code> and ship in the
+  wheel, so an installed <code>hq</code> needs no Node.</li>
+<li>Each issue is one AG-UI thread. The server runs <code>conductor.py --events json</code> in the issue's
+  <code>jflow/&lt;N&gt;</code> worktree, as <code>hq conduct</code> does, and streams its steps and tool calls as AG-UI events
+  over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with <code>--answer</code> and is
+  logged to <code>scores/decisions.jsonl</code>; any answer but yes needs a reason.</li>
+<li>The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
+  <code>conductor.jsonl</code>, so a reload or a restart loses no timeline. Stopping the server stops its
+  runs.</li>
+</ul>
+<p>The overview page,
 <code>docs/overview.html</code>, is a view rebuilt from <code>PRODUCT.md</code> and this file; it leaves the issues out
 so it can be shared on its own.</p><h2 id="risks">Risks</h2><ul>
 <li><strong>Machinery creep.</strong> The scripts, scorers and hq adapters are the same kind of code that grew
