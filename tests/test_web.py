@@ -246,3 +246,15 @@ def test_issue_errors_do_not_break_the_sidebar(web):
     assert code == 200 and body["items"] == [] and body["errors"][0].startswith("org/demo:")
     assert web.call("GET", "/api/state")[1]["repos"] == ["org/demo"]
 
+
+
+def test_serves_the_built_page(web):
+    web.start()
+    with urllib.request.urlopen(web.url + "/", timeout=5) as r:
+        page = r.read().decode()
+        assert r.headers["Content-Type"].startswith("text/html") and '<div id="root">' in page
+    script = page.split('src="', 1)[1].split('"', 1)[0]
+    with urllib.request.urlopen(web.url + script, timeout=5) as r:
+        assert r.headers["Content-Type"].startswith("text/javascript") and b"RUN_FINISHED" in r.read()
+    with urllib.request.urlopen(web.url + "/no/such/route", timeout=5) as r:  # the page routes in the browser
+        assert r.read().decode() == page
