@@ -34,6 +34,8 @@ from urllib.parse import urlsplit
 
 HOST = "127.0.0.1"
 DIST = Path(__file__).resolve().parent / "dist"
+# The built page's types, fixed here: mimetypes reads the system's table, which may lack .woff2 or map .js oddly.
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml"}
 WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a wait point
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
@@ -96,9 +98,16 @@ class Timeline:
         self.question = reason if self.status == "waiting" else None
         if reason:
             self.message("assistant", reason)
-        self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id,
-                        result={"status": self.status, "exit": code, "question": self.question,
-                                "wait_point": self.wait_point}))
+        result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
+        if self.status == "failed":
+            self.push(event("RUN_ERROR", message=reason or f"conductor exited {code}", code=str(code), metadata=result))
+        else:
+            # A stop for the human is AG-UI's interrupt outcome: the page answers it with a new run in the thread.
+            outcome = {"type": "cancelled"} if self.status == "cancelled" else {"type": "success"} \
+                if self.status == "finished" else {"type": "interrupt", "interrupts": [
+                    {"id": f"{self.run_id}-stop", "reason": "wait_point" if self.wait_point else "human",
+                     "message": reason}]}
+            self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id, outcome=outcome, result=result))
         self.run_id = None
 
     def conductor_event(self, line: dict):
@@ -406,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
         file = (DIST / path.lstrip("/")).resolve()
         if DIST not in file.parents or not file.is_file():
             file = DIST / "index.html"  # the page routes in the browser
-        kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        kind = TYPES.get(file.suffix) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         self.reply(200, file.read_bytes(), kind + ("; charset=utf-8" if kind.startswith("text/") or
                                                    kind.endswith("javascript") else ""))
 
