@@ -231,3 +231,22 @@ def test_unreadable_hq_yml_refuses_before_conductor(ws):
     result = conduct(ws, inst, "org/outside#13")
     assert result.returncode == 1 and "hq.yml" in result.stderr
     assert not (ws / "state").exists() and not stub_calls(ws)
+
+
+def test_conduct_records_answers_and_never_forwards_reason(ws, monkeypatch):  # queue-decisions row 3
+    inst = instance(ws, repos=["org/demo"])
+    target_repo(ws / "work" / "demo", "org/demo")
+    log = inst / "scores" / "decisions.jsonl"
+    bare = conduct(ws, inst, "org/demo#12", "--answer", "no")
+    assert bare.returncode == 1 and "--reason" in bare.stderr and not stub_calls(ws) and not log.exists()
+    monkeypatch.setenv("STUB_EXIT", "2")
+    assert conduct(ws, inst, "org/demo#12", "--answer", "no", "--reason", "split into two PRs").returncode == 2
+    monkeypatch.setenv("STUB_EXIT", "0")
+    assert conduct(ws, inst, "org/demo#12", "--answer", "yes", "--reason", "looks safe").returncode == 0
+    monkeypatch.setenv("STUB_EXIT", "1")  # conductor failed before it took the answer
+    assert conduct(ws, inst, "org/demo#12", "--answer", "A").returncode == 1
+    assert all("--reason" not in call["argv"] for call in stub_calls(ws))
+    assert stub_calls(ws)[1]["argv"][-2:] == ["--answer", "yes"]
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(r["decision"], r["reason"], r["target"]) for r in records] == [
+        ("reject", "split into two PRs", "#12"), ("approve", "looks safe", "#12")]

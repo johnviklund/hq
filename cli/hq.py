@@ -1445,6 +1445,9 @@ def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str
                 "reply": f"Only @{owner} can `/{cmd}`. Nothing changed."}
     if gate_label not in labels:
         return {**none, "reply": f"There's no `{gate_label}` label here, so there's nothing to {cmd}."}
+    if cmd == "reject" and not reason:
+        return {"action": "refuse", "add": [], "remove": [],
+                "reply": f"Say why: comment `/reject <reason>`. `{gate_label}` stays and nothing changed."}
     if cmd == "approve":
         return {"action": "approve", "add": [], "remove": [gate_label],
                 "reply": f"Approved by @{owner}" + (f": {reason}" if reason else "") + ". The gated action may run now."}
@@ -1461,6 +1464,227 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
         gh("api", "-X", "DELETE", f"{base}/labels/{quote(name, safe='')}")
     if result["reply"]:
         gh("api", f"{base}/comments", "-f", f"body={result['reply']}")
+
+
+# ---------------------------------------------------------------- the decision log
+
+DECISIONS_LOG = Path("scores") / "decisions.jsonl"
+DECISION_FIELDS = ("v", "id", "at", "repo", "target", "kind", "decision", "reason", "actor", "context", "source")
+YES_ANSWERS = {"y", "yes", "ok", "okay", "approve", "approved", "lgtm", "go", "proceed"}
+NO_ANSWERS = {"n", "no", "nope", "reject", "rejected", "stop", "deny"}
+QUOTED_RE = re.compile(r"[\"“]([^\"”]*)[\"”]")
+DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
+
+def digest(*parts) -> str:
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+
+
+def decision_record(repo: str, target: str, kind: str, decision: str, reason: str, actor: str, context: dict,
+                    source: str, at: str | None = None, id: str | None = None) -> dict:
+    """One scores/decisions.jsonl line, every string redacted."""
+    at = at or utc_now().isoformat(timespec="seconds")
+    record = {"v": 1, "id": id or f"{kind}:{digest(repo, target, decision, reason, actor, at)}", "at": at,
+              "repo": repo, "target": target, "kind": kind, "decision": decision, "reason": reason, "actor": actor,
+              "context": context, "source": source}
+    return redact_data(record)
+
+
+def decision_errors(r) -> list[str]:
+    """What is wrong with one decision record, by field name only."""
+    if not isinstance(r, dict):
+        return ["not a JSON object"]
+    errors = [] if r.get("v") == 1 else ["v must be 1"]
+    errors += [f"{k} must be a non-empty string" for k in ("id", "at", "repo", "target", "kind", "decision", "source")
+               if not isinstance(r.get(k), str) or not r[k]]
+    errors += [f"{k} must be a string" for k in ("reason", "actor") if not isinstance(r.get(k), str)]
+    return errors + ([] if isinstance(r.get("context"), dict) else ["context must be an object"])
+
+
+def check_decisions(root: Path) -> list[str]:
+    """Each scores/decisions.jsonl line that is not a valid decision record, named by line, never echoed."""
+    path = root / DECISIONS_LOG
+    if not path.is_file():
+        return []
+    errors = []
+    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            problems = decision_errors(json.loads(line))
+        except ValueError:
+            problems = ["not valid JSON"]
+        errors += [f"{DECISIONS_LOG.as_posix()}:{n}: {p}" for p in problems]
+    return errors
+
+
+def line_id(line: str):
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return None
+    return r.get("id") if isinstance(r, dict) else None
+
+
+def logged_ids(path: Path) -> set:
+    return {line_id(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()} \
+        if path.is_file() else set()
+
+
+def log_decisions(path: Path, records: list[dict]) -> list[dict]:
+    """Append the records whose id the log does not hold yet; returns those appended."""
+    seen, new = logged_ids(path), []
+    for r in records:
+        if r["id"] not in seen:
+            seen.add(r["id"])
+            new.append(r)
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        with path.open("a", encoding="utf-8") as f:
+            f.write(("\n" if text and not text.endswith("\n") else "") + "".join(json.dumps(r) + "\n" for r in new))
+    return new
+
+
+def answer_decision(answer: str) -> str:
+    word = answer.strip().lower().rstrip(".!")
+    return "approve" if word in YES_ANSWERS else "reject" if word in NO_ANSWERS else "answer"
+
+
+def wait_point_record(line: str, repo: str, target: str, source: str, id: str, at: str | None = None,
+                      actor: str = "") -> dict | None:
+    """A jflow `Yes:`, `Checks allowed:` or Accepted line as a record; None for any other line."""
+    line = line.strip()
+    if line.startswith("Yes:"):
+        kind, decision, point = "wait-point", "approve", line[4:].split("·")[0].strip()
+    elif line.startswith("Checks allowed:"):
+        kind, decision, point = "wait-point", "approve", "checks allowed"
+    elif line.startswith("- ") and "·" in line:
+        kind, decision, point = "accepted", "accept", line[2:].split("·")[0].strip()
+    else:
+        return None
+    quoted, date = QUOTED_RE.search(line), DATE_RE.search(line)
+    return decision_record(repo, target, kind, decision, quoted[1] if quoted else "", actor,
+                           {"point": point, "line": line}, source, at or (date[1] if date else None), id)
+
+
+def file_decisions(checkout: Path, repo: str) -> list[dict]:
+    """Wait-point lines in a checkout's .jflow/*/notes.md and Accepted lines in its .jflow/*/spec.md."""
+    records = []
+    for run in sorted((checkout / ".jflow").glob("*/")):
+        for name in ("notes.md", "spec.md"):
+            path = run / name
+            if not path.is_file():
+                continue
+            rel = path.relative_to(checkout).as_posix()
+            text = path.read_text(encoding="utf-8")
+            if name == "spec.md":
+                text = text.split("\n## Accepted", 1)[1] if "\n## Accepted" in text else ""
+                text = text.split("\n## ", 1)[0]
+            for line in text.splitlines():
+                if name == "notes.md" and not line.startswith(("Yes:", "Checks allowed:")):
+                    continue
+                r = wait_point_record(line, repo, f".jflow/{run.name}", rel, f"{repo}:{rel}:{digest(line.strip())}")
+                records += [r] if r else []
+    return records
+
+
+def github_decisions(nwo: str) -> list[dict]:
+    """Applied owner /approve and /reject comments, and writers' jflow notes and accepted lines, on a repo's
+    issues and pull requests."""
+    owner = nwo.split("/")[0].lower()
+    comments = sorted(gh_paged(f"repos/{nwo}/issues/comments", "per_page=100"),
+                      key=lambda c: (c["created_at"], c["id"]))
+    by_issue, trust = defaultdict(list), {}
+    for c in comments:
+        by_issue[int(c["issue_url"].rsplit("/", 1)[1])].append(c)
+
+    def writer(login):
+        if login not in trust:
+            try:
+                perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
+                trust[login] = perm.get("permission") in ("admin", "maintain", "write")
+            except HqError as e:
+                if "HTTP 404" not in str(e):
+                    raise
+                trust[login] = False
+        return trust[login]
+
+    def applied(number, c):
+        """The gate bot's first reply after the comment says it acted; no reply (no gate yet) counts as applied."""
+        later = [d for d in by_issue[number] if (d["created_at"], d["id"]) > (c["created_at"], c["id"])
+                 and (d.get("user") or {}).get("login") in WORKFLOW_BOTS
+                 and re.match(r"(Approved|Rejected) by @|Only @|There's no `|Say why", d.get("body") or "")]
+        return not later or bool(re.match(r"(Approved|Rejected) by @", later[0]["body"]))
+
+    records = []
+    for c in comments:
+        number, login = int(c["issue_url"].rsplit("/", 1)[1]), (c.get("user") or {}).get("login", "")
+        body, base = (c.get("body") or "").replace("\r\n", "\n"), f"{nwo}#{number}/comment/{c['id']}"
+        m = GATE_CMD_RE.match(body.strip())
+        if m:
+            cmd, reason = m[1].lower(), m[2].strip()
+            if login.lower() != owner or (cmd == "reject" and not reason) or not applied(number, c):
+                continue
+            records.append(decision_record(nwo, f"#{number}", "gate", cmd, reason, login,
+                                           {"line": body.strip().splitlines()[0]}, c.get("html_url") or base,
+                                           c["created_at"], base))
+            continue
+        if not body.startswith(("<!-- jflow:notes", "<!-- jflow:accepted")) or not login or not writer(login):
+            continue
+        for line in body.splitlines()[1:]:
+            if body.startswith("<!-- jflow:notes") and not line.startswith(("Yes:", "Checks allowed:")):
+                continue
+            r = wait_point_record(line, nwo, f"#{number}", c.get("html_url") or base,
+                                  f"{base}:{digest(line.strip())}", c["created_at"], login)
+            records += [r] if r else []
+    return records
+
+
+def decision_targets(root: Path, targets: list[str]):
+    """(label, collect) per target: a path reads its .jflow/ files; owner/name reads the repo's GitHub comments
+    and, when it has a local checkout, its .jflow/ files too."""
+    for target in targets or connected_repos(root):
+        if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+            def collect(nwo=target):
+                checkout = root if git_origin(root) == nwo.casefold() else None
+                if not checkout:
+                    try:
+                        checkout = find_checkout(root, nwo)
+                    except HqError:  # a repo with no local checkout still has its GitHub decisions read
+                        checkout = None
+                return [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo)]
+        else:
+            def collect(target=target):
+                path = Path(target).expanduser().resolve()
+                if not path.is_dir():
+                    raise HqError(f"{target} is not a directory or an owner/name repo")
+                return file_decisions(path, git_origin(path) or path.name)
+        yield target, collect
+
+
+def cmd_decisions(a):
+    root = find_root(a.root).resolve()
+    path, found, failed = root / DECISIONS_LOG, {}, False
+    for label, collect in decision_targets(root, a.targets):
+        try:
+            records = collect()
+        except SWEEP_ERRORS as e:
+            print(redact(f"warning: {label}: {getattr(e, 'stderr', '') or e}; not synced"), file=sys.stderr)
+            failed = True
+            continue
+        for r in records:
+            found.setdefault(r["id"], r)
+    seen = logged_ids(path)
+    new = [r for r in found.values() if r["id"] not in seen]
+    for r in new:
+        where = r["repo"] + (r["target"] if r["target"].startswith("#") else f" {r['source']}")
+        print(redact(f"{'would add' if a.dry_run else 'added'} {where} {r['context'].get('line', '')}"))
+    if not a.dry_run:
+        log_decisions(path, new)
+    print(f"{'would add' if a.dry_run else 'added'} {len(new)} decisions; {len(found) - len(new)} already logged")
+    if failed:
+        raise SystemExit(1)
 
 
 # ---------------------------------------------------------------- board (the hq pipeline project)
@@ -1902,6 +2126,10 @@ def cmd_context(a):
 def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
+    reason = (a.reason or "").strip()
+    decision = answer_decision(a.answer) if a.answer is not None else None
+    if decision == "reject" and not reason:
+        raise HqError(f"--answer {a.answer} needs --reason: say why, so the decision is recorded with it")
     conductor = find_conductor(a.conductor)
     worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
     print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
@@ -1910,7 +2138,13 @@ def cmd_conduct(a):
         if getattr(a, flag) is not None:
             args += [f"--{flag}", getattr(a, flag)]
     sys.stdout.flush()
-    raise SystemExit(subprocess.run(args).returncode)
+    code = subprocess.run(args).returncode
+    if decision and code in (0, 2):  # 0 or 2 (stopped again) means conductor took the answer
+        user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+        log_decisions(root / DECISIONS_LOG, [decision_record(
+            repo, f"#{number}", "answer", decision, reason, user, {"answer": a.answer, "exit_code": code},
+            "hq conduct")])
+    raise SystemExit(code)
 
 
 def cmd_route(a):
@@ -1966,7 +2200,8 @@ def cmd_check(a):
         if a.what == "all" and (root / "hq.yml").exists():
             errors += check_instance(root, lanes=True)
         if a.what == "all":
-            errors += check_secrets(root, [root / "hq.yml", *sorted(root.glob(".jflow/*/run.jsonl"))])
+            errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
+            errors += check_decisions(root)
         if a.what == "seats" or (a.what == "all" and (root / "roster.yml").exists()):
             e, w = check_roster(root)
             errors += e or check_own_seats(root)
@@ -2264,7 +2499,7 @@ def run_health(records: list[dict], done: bool) -> dict:
 def judge_rows(root: Path):
     """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
     for path in sorted((root / "scores").glob("*.jsonl")):
-        if path.name == SWEEP_STATE.name:  # hq sweep's state, not judge scores
+        if path.name in (SWEEP_STATE.name, DECISIONS_LOG.name):  # hq sweep's state and the decision log
             continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -3324,11 +3559,27 @@ def cmd_gate(a):
     labels = [label for label in (a.labels or "").split(",") if label]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
     result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0])
+    log = Path(a.log) if a.log else None
+    if not log and a.apply:  # inside an instance repo; the sparse needs-human.yml checkout has no hq.yml
+        try:
+            root = optional_root(a.root)
+        except HqError:
+            root = None
+        log = root / DECISIONS_LOG if root and (root / "hq.yml").is_file() else None
+    record = None
+    if log and result["action"] in ("approve", "reject"):
+        if not (a.repo and a.number):
+            raise HqError("logging a decision needs --repo and --number")
+        reason = GATE_CMD_RE.match(body.strip())[2].strip()
+        record = decision_record(a.repo, f"#{a.number}", "gate", result["action"], reason, a.actor,
+                                 {"line": body.strip().splitlines()[0], "labels": labels}, "hq gate")
     print(json.dumps(result, indent=2))
     if a.apply and (result["action"] != "none" or result["reply"]):
         if not (a.repo and a.number):
             raise HqError("--apply needs --repo and --number")
         apply_gate(a.repo, a.number, result)
+    if record:
+        log_decisions(log, [record])
 
 
 def cmd_board(a):
@@ -3435,6 +3686,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--config", help="passed to conductor")
     sp.add_argument("--jflow", help="passed to conductor")
     sp.add_argument("--answer", help="passed to conductor: the human's answer at a stop")
+    sp.add_argument("--reason", help="why, recorded with the answer in scores/decisions.jsonl; never passed to "
+                                     "conductor. Needed for a no")
     sp.set_defaults(fn=cmd_conduct)
 
     sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, or all")
@@ -3574,9 +3827,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body-file", default="-", help="comment body file, or - for stdin (comment)")
     sp.add_argument("--repo", help="owner/repo (--apply)")
     sp.add_argument("--number", type=int, help="issue or PR number (--apply)")
-    sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh")
+    sp.add_argument("--apply", action="store_true", help="add/remove labels and reply via gh; inside an instance "
+                                                         "repo also log the decision to scores/decisions.jsonl")
+    sp.add_argument("--log", metavar="PATH", help="append an approve or reject to this decision log")
     gate_flags(sp)
     sp.set_defaults(fn=cmd_gate)
+
+    sp = sub.add_parser("decisions", help="the decision log, scores/decisions.jsonl")
+    dsub = sp.add_subparsers(dest="decisions_cmd", required=True)
+    dp = dsub.add_parser("sync", help="add applied /approve and /reject comments and jflow wait-point answers "
+                                      "from GitHub and .jflow/ files")
+    dp.add_argument("targets", nargs="*", metavar="REPO",
+                    help="a checkout path (its .jflow/ files) or owner/name (its GitHub comments, plus its "
+                         "checkout's .jflow/ files); default: hq.yml repos")
+    dp.add_argument("--dry-run", action="store_true", help="print what would be added; write nothing")
+    dp.set_defaults(fn=cmd_decisions)
 
     sp = sub.add_parser("board", help="put an issue or PR on the pipeline project, its columns set from labels")
     sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. my-org/3")
