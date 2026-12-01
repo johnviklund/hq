@@ -374,8 +374,9 @@ You talk to one conductor for the whole factory. It works from the instance acro
 repo, so specifying, ranking and following work never means changing repo.
 
 One person can run a factory alone. A team of 5 to 10 people, each working in some of its repos,
-can run the same one. Someone with several factories talks to each one's conductor; a conductor
-above them is a later question, listed in `PRODUCT.md`.
+can run the same one. Someone with several factories talks to each one's conductor, in a terminal or
+in `hq web`, which lists every local factory; a conductor above them is a later question, listed in
+`PRODUCT.md`.
 
 Brian Armstrong described the same shape on 7 Nov 2026:
 
@@ -594,8 +595,8 @@ kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, prefere
 ## UI
 
 GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
-the record. The one custom UI is `hq web`, a console for conductor runs on the person's own
-machine:
+the record. The one custom UI is `hq web`, a console for conductor runs and live conductor chats on
+the person's own machine:
 
 - `hq web` serves on `127.0.0.1` only, port 8765 by default, with no flag to bind anything else.
   It uses only the Python standard library, so it adds no runtime dependency.
@@ -620,6 +621,25 @@ machine:
 - Approve on a wait-point card sends `yes`. Any other option needs a reason, which goes to the
   decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
   reload or restart an answered card has no buttons. The text composer stays as a fallback.
+- One `hq web` serves every local factory: the active `--root`, the folders listed under
+  `factories:` in `~/.config/hq/factories.yml` (under `$XDG_CONFIG_HOME` when set) and each
+  `--factory PATH`. Each must hold a valid `hq.yml`; a bad `--factory` stops the server, and a bad
+  line in the file is skipped with a warning. An issue's run uses the factory that connects its
+  repo. A view per factory, with its issues and runs grouped, comes next (#166).
+- New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
+  the first message, which binds the chat to it. The server runs that factory's `spec` seat from
+  `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's
+  root, with the same ACP servers conductor uses. It streams each turn as AG-UI events over SSE.
+  Cancel sends ACP `session/cancel`, settles any open permission request as cancelled, and stops
+  the ACP server's process group; the next message starts a new one.
+- A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
+  option. A turn that names a factory's issue as `owner/repo#N` or an issue URL, or `#N` when the
+  factory connects one repo, ends with a Start run card that starts conductor and opens the run. The
+  No spec yet card has a Spec in chat button, which opens a chat that sends `jflow spec` for the
+  issue.
+- Chats live in the server's memory only: no database and no transcript on disk. A reload replays
+  every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
+  chat leads to land in git and GitHub as before.
 
 The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out

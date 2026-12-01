@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-01 — `hq web` chats live with each local factory's conductor
+- **By:** John, in the spec of #165
+- **What:** `hq web` serves every local factory: its `--root`, the folders in `~/.config/hq/factories.yml` and each `--factory`. New chat runs a factory's `spec` seat over ACP straight from the server, in the factory's root, and streams each turn as AG-UI events. Permission requests, the Start run action and Spec in chat on the No spec yet card are A2UI Basic Catalog cards. Chats stay in server memory, with no database and no transcript files; git and GitHub stay the record. Conductor gets no chat mode, and the roster gets no conductor seat.
+- **Why:** writing a spec or triaging new work still meant leaving the page for a terminal, and someone with several factories had to run one console per factory. The spec seat already does this work in a terminal session.
+- **See:** #165, which builds on [2026-12-01 — `hq web` is a localhost console for conductor runs](#2026-12-01--hq-web-is-a-localhost-console-for-conductor-runs); per-factory views follow in #166.
+
 ## 2026-12-01 — `hq web` is a localhost console for conductor runs
 - **By:** John, in the spec of #159
 - **What:** the rule that hq builds no custom web UI is lifted for one page. `hq web` serves a React page on `127.0.0.1` where the human starts, watches, cancels and answers conductor runs across the connected repos. It streams conductor's `--events json` output as AG-UI events over SSE, logs every answer to `scores/decisions.jsonl`, and rebuilds past runs from `conductor.jsonl`. Its source is in `web/` and its built files ship in the wheel under `cli/hq_web/dist/`. It binds no other address, keeps no database, and has no logins.
