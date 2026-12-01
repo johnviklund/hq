@@ -40,7 +40,21 @@ WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a 
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
+ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
+
+
+def parse_allowed_hosts(raw: list[str], h) -> set[str]:
+    """Validate --allow-host entries as bare host or host:port values, rejecting wildcards, schemes or paths."""
+    hosts: set[str] = set()
+    for item in raw:
+        host = item.strip().lower()
+        if not ALLOWED_HOST_RE.match(host):
+            raise h.HqError(f"invalid --allow-host {item!r}: pass a hostname or host:port with no scheme or path")
+        if ":" in host and not (1 <= int(host.rsplit(":", 1)[1]) <= 65535):
+            raise h.HqError(f"invalid --allow-host {item!r}: port must be between 1 and 65535")
+        hosts.add(host)
+    return hosts
 
 
 def event(kind: str, **fields) -> dict:
@@ -330,11 +344,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def local(self) -> bool:
-        """The Host is this server, so a DNS-rebound name cannot reach it; a cross-site Origin is refused too."""
+        """The Host is this server or an explicitly allowed proxy host, so a DNS-rebound name cannot reach it;
+        a cross-site Origin is refused too."""
         port = self.server.server_address[1]
-        ok = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        ok = {f"127.0.0.1:{port}", f"localhost:{port}", *getattr(self.server, "allowed_hosts", ())}
+        host = (self.headers.get("Host") or "").lower()
         origin = self.headers.get("Origin")
-        return self.headers.get("Host") in ok and (origin is None or urlsplit(origin).netloc in ok)
+        return host in ok and (origin is None or urlsplit(origin).netloc.lower() in ok)
 
     def do_GET(self):
         if not self.local():
@@ -429,10 +445,12 @@ def serve(h, a):
     running, so no run goes on unwatched."""
     root = h.find_root(a.root).resolve()
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
+    allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
     console = Console(h, a, root)
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console
+    server.allowed_hosts = allowed
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
     if not a.no_open:

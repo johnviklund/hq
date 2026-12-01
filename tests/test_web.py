@@ -258,3 +258,18 @@ def test_serves_the_built_page(web):
         assert r.headers["Content-Type"].startswith("text/javascript") and b"RUN_FINISHED" in r.read()
     with urllib.request.urlopen(web.url + "/no/such/route", timeout=5) as r:  # the page routes in the browser
         assert r.read().decode() == page
+
+
+def test_allow_host_accepts_named_proxy_host_and_rejects_others(web):
+    for bad in ("*", "https://mac.tail.ts.net", "mac.tail.ts.net/path", "mac.tail.ts.net:99999", ""):
+        res = subprocess.run([sys.executable, str(HQ), "web", "--port", "0", "--no-open", "--allow-host", bad],
+                             cwd=web.root, capture_output=True, text=True, timeout=10)
+        assert res.returncode != 0 and "invalid --allow-host" in res.stderr
+
+    web.start("--allow-host", "Mac-Mini.tail123.ts.net")
+    assert web.call("GET", "/api/state", headers={"Host": "mac-mini.tail123.ts.net"})[0] == 200
+    assert web.call("POST", "/api/threads", {"target": "org/demo#42"},
+                    {"Host": "mac-mini.tail123.ts.net", "Origin": "https://mac-mini.tail123.ts.net"})[0] == 202
+    assert web.call("GET", "/api/state", headers={"Host": "other.tail123.ts.net"})[0] == 403
+    assert web.call("POST", "/api/threads", {"target": "org/demo#43"},
+                    {"Host": "mac-mini.tail123.ts.net", "Origin": "https://evil.example"})[0] == 403
