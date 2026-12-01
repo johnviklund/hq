@@ -189,7 +189,8 @@ VERDICT_MARK = {"PROVED": "✅", "BROKEN": "❌", "BLOCKED": "⛔", "UNREACHABLE
 
 
 def messages(surface: str, c: dict) -> list[dict]:
-    """The card as A2UI v1.0 server-to-client messages, Basic Catalog components only. A waiting card has a reason
+    """The card as A2UI v1.0 server-to-client messages, Basic Catalog components only. Ids are UAX #31
+    identifiers, as v1.0 requires: no hyphens. A waiting card has a reason
     field bound to /reason, an error line bound to /error and one Button per option; each Button's action is the
     event `answer` with the option's letter, its answer word and the reason. A settled or read-only card has no
     field and no Button."""
@@ -206,8 +207,8 @@ def messages(surface: str, c: dict) -> list[dict]:
 
     def items(prefix: str, heading: str, lines: list[str]):
         if lines:
-            body.append(group(f"{prefix}", "Column", [text(f"{prefix}-h", f"**{heading}**")] +
-                              [text(f"{prefix}-{i}", f"- {line}") for i, line in enumerate(lines)]))
+            body.append(group(f"{prefix}", "Column", [text(f"{prefix}_h", f"**{heading}**")] +
+                              [text(f"{prefix}_{i}", f"- {line}") for i, line in enumerate(lines)]))
 
     body.append(text("title", f"### {c['title']}"))
     if c.get("headline"):
@@ -218,14 +219,14 @@ def messages(surface: str, c: dict) -> list[dict]:
     rows = c.get("rows") or []
     if rows:
         heading = "Proof" + (f" · {c['check']}" if c.get("check") else " · no check yet")
-        body.append(group("proof", "List", [text("proof-h", f"**{heading}**")] + [
-            text(f"row-{r['n']}", f"{VERDICT_MARK.get(r['verdict'] or '', '·')} **{r['n']}** "
+        body.append(group("proof", "List", [text("proof_h", f"**{heading}**")] + [
+            text(f"row_{r['n']}", f"{VERDICT_MARK.get(r['verdict'] or '', '·')} **{r['n']}** "
                                   f"{r['verdict'] or 'not checked'}: {r['claim']}") for r in rows]))
     items("defects", "Open defects", c.get("defects") or [])
     items("maybes", "Maybes", c.get("maybes") or [])
     if c["state"] == "waiting":
         items("options", "Options", [f"{o['letter']}. {o['label']}: {o['say']}" for o in c.get("options") or []])
-        body.append(text("reason-help", "A reason is required for any answer but approve, and goes to the record."
+        body.append(text("reason_help", "A reason is required for any answer but approve, and goes to the record."
                          if c.get("wait_point") else "Your reply goes to the builder with the option you pick.",
                          "caption"))
         comps.append({"id": "reason", "component": "TextField", "label": "Reason" if c.get("wait_point") else "Reply",
@@ -237,13 +238,13 @@ def messages(surface: str, c: dict) -> list[dict]:
                                        if c.get("wait_point") else [{"letter": "A", "label": "Send reply"}])
         for i, o in enumerate(options):
             yes = bool(c.get("wait_point")) and i == 0
-            comps.append({"id": f"opt-{o['letter']}-label", "component": "Text",
+            comps.append({"id": f"opt_{o['letter']}_label", "component": "Text",
                           "text": ("Approve: " if yes else f"{o['letter']}. ") + o["label"]})
-            comps.append({"id": f"opt-{o['letter']}", "component": "Button", "child": f"opt-{o['letter']}-label",
+            comps.append({"id": f"opt_{o['letter']}", "component": "Button", "child": f"opt_{o['letter']}_label",
                           "variant": "primary" if i == 0 else "default",
                           "action": {"event": {"name": "answer", "context": {
                               "letter": o["letter"], "approve": yes, "reason": {"@path": "/reason"}}}}})
-            buttons.append(f"opt-{o['letter']}")
+            buttons.append(f"opt_{o['letter']}")
         body.append(group("buttons", "Row", buttons, justify="start"))
     elif c["state"] == "answered":
         body.append(text("answered", f"Answered: {c['answer']}" if c.get("answer") else

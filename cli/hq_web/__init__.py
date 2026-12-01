@@ -153,7 +153,7 @@ class Timeline:
             self.message("assistant", reason)
         found = cards.card(code, reason)
         if found:
-            self.card = {"id": f"card-{self.run_id}", **found, **(details or {}), "enriched": details is not None}
+            self.card = {"id": f"card_{self.run_id}".replace("-", "_"), **found, **(details or {}), "enriched": details is not None}
             self.show_card()
         result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
         if self.status == "failed":
