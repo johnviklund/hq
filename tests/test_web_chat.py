@@ -226,3 +226,48 @@ def test_issue_refs_are_explicit_and_line_level():
     text = "see org/two#42 and https://github.com/org/demo/issues/7\nnot other/x#1, #9 or org/two#42 again"
     assert chat.issue_refs(text, repos) == [("org/two", 42), ("org/demo", 7)]
     assert chat.issue_refs("next: #9", ["org/demo"]) == [("org/demo", 9)]
+
+
+def test_permission_modes_defaults_and_live_switch(chats, tmp_path):
+    config = tmp_path / "config" / "hq"
+    config.mkdir(parents=True)
+    (config / "factories.yml").write_text(yaml.safe_dump({"chat_permissions": "auto-read"}))
+    chats.start()
+    state = chats.call("GET", "/api/state")[1]
+    assert state["default_permissions"] == "auto-read"
+    assert state["factories"][0]["seat"] == {"harness": "claude-code", "model": "m-spec", "vendor": "anthropic",
+                                             "effort": "high"}
+    # auto-read approves read permissions automatically, with no blocking card, and asks on edits.
+    c = chats.call("POST", "/api/chats", {"text": "read-permission check"})[1]
+    assert c["permissions"] == "auto-read" and c["seat"]["model"] == "m-spec"
+    evs = chats.chat_events(c["id"], finished(1))
+    assert not snapshots(evs)
+    assert any(e["type"] == "CUSTOM" and e["name"] == "chat.permission" for e in evs)
+    # An edit still waits on a permission card; switching the chat to auto approves it immediately.
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "needs permission"})
+    evs = chats.chat_events(c["id"], lambda evs: snapshots(evs))
+    [(card_id, card)] = snapshots(evs).items()
+    assert card["kind"] == "permission" and card["state"] == "waiting"
+    assert chats.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "bogus"})[0] == 400
+    code, updated = chats.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "auto"})
+    assert code == 202 and updated["permissions"] == "auto"
+    evs = chats.chat_events(c["id"], finished(2))
+    assert snapshots(evs)[card_id]["state"] == "answered"
+    # A subsequent edit auto-approves with no new card.
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "needs permission again"})
+    evs = chats.chat_events(c["id"], finished(3))
+    assert len(snapshots(evs)) == 1
+
+
+def test_cli_chat_permissions_overrides_config(chats, tmp_path):
+    config = tmp_path / "config" / "hq"
+    config.mkdir(parents=True)
+    (config / "factories.yml").write_text(yaml.safe_dump({"chat_permissions": "ask"}))
+    chats.start("--chat-permissions", "auto")
+    assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
+    c = chats.call("POST", "/api/chats", {"text": "needs permission"})[1]
+    assert c["permissions"] == "auto"
+    evs = chats.chat_events(c["id"], finished(1))
+    assert not snapshots(evs)
+    assert {"outcome": "selected", "optionId": "allow"} in [line.get("permission", {}).get("outcome")
+                                                           for line in chats.acp()]

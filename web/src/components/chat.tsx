@@ -4,12 +4,13 @@ import * as React from "react"
 
 import { A2uiCard } from "@/components/a2ui-card"
 import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { isYes, post, threadPath } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
-import { ArrowUpIcon, BotIcon, CheckIcon, LoaderIcon, WrenchIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, LoaderIcon, WrenchIcon } from "lucide-react"
 
 /** The timeline at a server path: an issue's `threadPath(id)` or a chat's `chatPath(id)`. */
 export function useTimeline(path: string): Timeline {
@@ -149,22 +150,148 @@ export function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
   )
 }
 
-export function Chat({ scope, timeline, empty, children }: { scope: Scope; timeline: Timeline; empty: string; children: React.ReactNode }) {
-  const end = React.useRef<HTMLDivElement>(null)
-  React.useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" })
-  }, [timeline.items.length])
+function isActivity(item: Item): boolean {
+  if (item.kind === "tool" || item.kind === "note") return true
+  return item.kind === "card" && item.content.kind === "permission" && item.content.state !== "waiting"
+}
+
+type Segment = { kind: "item"; item: Item } | { kind: "activity"; id: string; items: Item[] }
+
+function groupItems(items: Item[]): Segment[] {
+  const out: Segment[] = []
+  for (const item of items) {
+    if (isActivity(item)) {
+      const prev = out[out.length - 1]
+      if (prev && prev.kind === "activity") prev.items.push(item)
+      else out.push({ kind: "activity", id: `${item.kind}-${item.id}`, items: [item] })
+    } else {
+      out.push({ kind: "item", item })
+    }
+  }
+  return out
+}
+
+function ActivityGroup({ scope, items }: { scope: Scope; items: Item[] }) {
+  const tools = items.filter((i): i is Extract<Item, { kind: "tool" }> => i.kind === "tool")
+  const approvals = items.filter((i) => i.kind === "note" || i.kind === "card").length
+  const runningTool = [...tools].reverse().find((t) => t.status === "running")
+  const parts: string[] = []
+  if (tools.length > 0) parts.push(`${tools.length} tool call${tools.length === 1 ? "" : "s"}`)
+  if (approvals > 0) parts.push(`${approvals} approval${approvals === 1 ? "" : "s"}`)
+  const summary = runningTool
+    ? `Running ${runningTool.name} · ${parts.join(" · ")}`
+    : parts.join(" · ") || `${items.length} updates`
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto" data-testid="timeline">
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 p-3 md:p-4">
-          {timeline.items.length === 0 && <p className="text-sm text-muted-foreground">{empty}</p>}
-          {timeline.items.map((item) => (
-            <Entry key={`${item.kind}-${item.id}`} scope={scope} item={item} />
-          ))}
-          <div ref={end} />
+    <Collapsible data-testid="activity-group" className="group/activity rounded-lg border bg-muted/30 text-xs">
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-muted-foreground hover:text-foreground"
+        >
+          <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]/activity:rotate-90" />
+          {runningTool ? (
+            <LoaderIcon className="size-3.5 shrink-0 animate-spin text-foreground" />
+          ) : (
+            <CheckIcon className="size-3.5 shrink-0 text-emerald-600" />
+          )}
+          <span className="truncate">{summary}</span>
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-1.5 border-t px-3 py-2">
+        {items.map((item) => (
+          <Entry key={`${item.kind}-${item.id}`} scope={scope} item={item} />
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+function RunningIndicator({ timeline }: { timeline: Timeline }) {
+  if (!timeline.running) return null
+  const waitingPerm = timeline.items.some((i) => i.kind === "card" && i.content.kind === "permission" && i.content.state === "waiting")
+  const runningTool = [...timeline.items].reverse().find((i): i is Extract<Item, { kind: "tool" }> => i.kind === "tool" && i.status === "running")
+  if (waitingPerm) {
+    return (
+      <div data-testid="thinking-indicator" className="flex items-center gap-2 text-xs text-amber-600">
+        <CircleAlertIcon className="size-4 shrink-0" />
+        <span>Waiting for your permission decision…</span>
+      </div>
+    )
+  }
+  return (
+    <div data-testid="thinking-indicator" className="flex items-center gap-2 text-xs text-muted-foreground">
+      <LoaderIcon className="size-4 shrink-0 animate-spin" />
+      <span className="truncate">{runningTool ? `Running ${runningTool.name}…` : "Thinking…"}</span>
+    </div>
+  )
+}
+
+export function Chat({ scope, timeline, empty, children }: { scope: Scope; timeline: Timeline; empty: string; children: React.ReactNode }) {
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const pinnedRef = React.useRef(true)
+  const [scrolledUp, setScrolledUp] = React.useState(false)
+
+  const scrollToBottom = React.useCallback((smooth = false) => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" })
+  }, [])
+
+  const onScroll = React.useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    pinnedRef.current = nearBottom
+    setScrolledUp(!nearBottom)
+  }, [])
+
+  React.useEffect(() => {
+    if (pinnedRef.current) scrollToBottom()
+  }, [timeline, scrollToBottom])
+
+  React.useEffect(() => {
+    const target = contentRef.current
+    if (!target || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) scrollToBottom()
+    })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [scrollToBottom])
+
+  const segments = React.useMemo(() => groupItems(timeline.items), [timeline.items])
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto" data-testid="timeline">
+        <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-4 p-3 md:p-4">
+          {timeline.items.length === 0 && !timeline.running && <p className="text-sm text-muted-foreground">{empty}</p>}
+          {segments.map((seg) =>
+            seg.kind === "activity" ? (
+              <ActivityGroup key={`act-${seg.id}`} scope={scope} items={seg.items} />
+            ) : (
+              <Entry key={`${seg.item.kind}-${seg.item.id}`} scope={scope} item={seg.item} />
+            ),
+          )}
+          <RunningIndicator timeline={timeline} />
         </div>
       </div>
+      {scrolledUp && (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            pinnedRef.current = true
+            setScrolledUp(false)
+            scrollToBottom(true)
+          }}
+          className="absolute right-4 bottom-24 z-10 rounded-full shadow-md"
+        >
+          <ArrowDownIcon className="size-3.5" /> Latest
+        </Button>
+      )}
       <div className={cn("border-t bg-background")}>{children}</div>
     </div>
   )

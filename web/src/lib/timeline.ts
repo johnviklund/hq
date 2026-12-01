@@ -74,6 +74,8 @@ export function apply(prev: Timeline, e: Any): Timeline {
         step.detail = [v.cli, v.model, v.effort].filter(Boolean).join(" · ")
       } else if (e.name === "conductor.permission") {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: `Permission ${e.value?.decision ?? ""}: ${e.value?.option_id ?? ""}` })
+      } else if (e.name === "chat.permission") {
+        t.items.push({ kind: "note", id: `${t.items.length}`, text: `Auto-allowed (${e.value?.mode ?? "auto"}): ${e.value?.title ?? "tool"}` })
       } else if (e.name === "conductor.cancel") {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: "Cancelling: conductor got SIGTERM" })
       }

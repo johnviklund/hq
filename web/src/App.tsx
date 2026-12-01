@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { getJSON, post, threadPath, type ChatSummary, type Issue, type State, type ThreadSummary } from "@/lib/api"
+import { getJSON, post, threadPath, type ChatSummary, type Issue, type PermissionMode, type State, type ThreadSummary } from "@/lib/api"
 import { SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
@@ -76,6 +76,8 @@ export default function App() {
   const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
   const [issues, setIssues] = React.useState<{ items: Issue[]; errors: string[] }>({ items: [], errors: [] })
   const [selected, setSelected] = React.useState<string | null>(fromHash)
+  const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
+  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "ask"
 
   const load = React.useCallback(() => {
     getJSON<typeof state>("/api/state").then(setState).catch(() => {})
@@ -115,7 +117,8 @@ export default function App() {
   )
   const actions = React.useMemo(
     () => ({
-      specChat: async (target: string) => opened(await post<ChatSummary>("/api/chats", { issue: target })),
+      specChat: async (target: string) =>
+        opened(await post<ChatSummary>("/api/chats", { issue: target, permissions: effectivePermissions })),
       startRun: async (target: string, factory: string) => {
         try {
           await start(target, factory)
@@ -126,7 +129,7 @@ export default function App() {
         }
       },
     }),
-    [opened, start, select],
+    [opened, start, select, effectivePermissions],
   )
   const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
 
@@ -148,9 +151,21 @@ export default function App() {
         />
         <SidebarInset className="h-svh overflow-hidden">
           {selected === "new" ? (
-            <NewChat factories={state.factories} onCreated={opened} />
+            <NewChat
+              factories={state.factories}
+              permissions={effectivePermissions}
+              onPermissionsChange={setPermissions}
+              onCreated={opened}
+            />
           ) : selected?.startsWith("chat_") ? (
-            <LiveChat key={selected} id={selected} summary={chat} factory={state.factories.find((f) => f.id === chat?.factory)} onStatus={load} />
+            <LiveChat
+              key={selected}
+              id={selected}
+              summary={chat}
+              factory={state.factories.find((f) => f.id === chat?.factory)}
+              onStatus={load}
+              onPermissionsChange={setPermissions}
+            />
           ) : selected ? (
             <Thread key={selected} id={selected} onStatus={load} />
           ) : (
