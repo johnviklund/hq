@@ -48,15 +48,20 @@ export function useJSON<T>(path: string) {
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
+  // Only the newest request may set the state: a slow answer for a query the page has left, such as Everyone after
+  // a switch back to Mine, is dropped.
+  const latest = React.useRef(0)
   const reload = React.useCallback(
     (refresh = false) => {
+      const id = ++latest.current
+      const mine = () => id === latest.current
       setLoading(true)
       setError(null)
       const url = refresh ? `${path}${path.includes("?") ? "&" : "?"}refresh=1` : path
       return getJSON<T>(url)
-        .then(setData)
-        .catch((e: Error) => setError(e.message))
-        .finally(() => setLoading(false))
+        .then((d) => mine() && setData(d))
+        .catch((e: Error) => mine() && setError(e.message))
+        .finally(() => mine() && setLoading(false))
     },
     [path],
   )
