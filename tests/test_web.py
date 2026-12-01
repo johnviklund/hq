@@ -190,6 +190,17 @@ def test_cancel_sends_sigterm_and_leaves_no_process(web, monkeypatch):
     assert web.call("POST", "/api/threads/org/demo/9/cancel", {})[0] == 409
 
 
+
+def test_stopping_the_server_stops_its_runs(web, monkeypatch):
+    monkeypatch.setenv("STUB_SLOW", "1")
+    web.start()
+    web.call("POST", "/api/threads", {"target": "org/demo#11"})
+    web.events("org/demo#11", lambda evs: "TOOL_CALL_START" in types(evs))
+    web.stop()
+    log = web.signals.read_text().split()
+    pid = int(log[log.index("PID") + 1])
+    assert "SIGTERM" in log and not os.path.exists(f"/proc/{pid}")
+
 def test_two_runs_stay_apart_and_survive_a_restart(web, monkeypatch):
     monkeypatch.setenv("STUB_PAUSE", "1")
     web.start()
