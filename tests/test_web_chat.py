@@ -1,0 +1,202 @@
+"""hq web: live conductor chats over ACP across local factories (#165)."""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+import yaml
+from test_conduct import HQ, branch, target_repo
+from test_web import finished, types, web  # noqa: F401 - web is a pytest fixture, used by name
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
+from hq_web import cards, chat
+
+STUB = Path(__file__).resolve().parent / "acp_stub.py"
+SEAT = {"schema_version": 1, "seats": {"spec": {"model": "m-spec", "vendor": "anthropic", "effort": "high"}}}
+
+
+def factory(work: Path, name: str, repo: str) -> Path:
+    """A factory folder beside its repo's checkout, with a spec seat."""
+    root = work / f"factory-{name}"
+    root.mkdir(parents=True)
+    (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": name, "gate_label": "needs-human",
+                                                 "gate_column": "Escalated", "repos": [repo]}))
+    (root / "roster.yml").write_text(yaml.safe_dump(SEAT))
+    target_repo(work / repo.split("/")[1], repo)
+    return root
+
+
+@pytest.fixture
+def chats(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
+    """hq web with a second factory, `two` connecting org/two, and the stub ACP server as claude-agent-acp."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "claude-agent-acp").write_text(f"#!/bin/sh\nexec {sys.executable} {STUB} \"$@\"\n")
+    (bin_dir / "claude-agent-acp").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_ACP_LOG", str(tmp_path / "acp.jsonl"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (web.root / "roster.yml").write_text(yaml.safe_dump(SEAT))
+    web.two = factory(web.root.parent, "two", "org/two")
+    web.acp = lambda: [json.loads(line) for line in (tmp_path / "acp.jsonl").read_text().splitlines()] \
+        if (tmp_path / "acp.jsonl").exists() else []
+
+    def chat_events(cid, until, timeout=15):
+        got, req = [], urllib.request.Request(f"{web.url}/api/chats/{cid}/events")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            deadline = time.time() + timeout
+            for raw in r:
+                if raw.startswith(b"data: "):
+                    got.append(json.loads(raw[6:]))
+                    if until(got):
+                        return got
+                assert time.time() < deadline, got
+        raise AssertionError(got)
+    web.chat_events = chat_events
+    return web
+
+
+def snapshots(evs):
+    return {e["messageId"]: e["content"] for e in evs if e["type"] == "ACTIVITY_SNAPSHOT"}
+
+
+def buttons(content):
+    return [c for m in content["messages"] if "updateComponents" in m
+            for c in m["updateComponents"]["components"] if c["component"] == "Button"]
+
+
+def test_factories_from_config_file_and_flags(chats, tmp_path):
+    three = factory(tmp_path / "else", "three", "org/three")
+    config = tmp_path / "config" / "hq"
+    config.mkdir(parents=True)
+    (config / "factories.yml").write_text(yaml.safe_dump({"factories": [str(chats.two), str(chats.root),
+                                                                        str(tmp_path / "gone")]}))
+    chats.start("--factory", str(three), "--factory", str(chats.two))
+    found = chats.call("GET", "/api/state")[1]["factories"]
+    assert [(f["name"], f["active"]) for f in found] == [("inst", True), ("two", False), ("three", False)]
+    assert found[1]["root"] == str(chats.two) and found[2]["repos"] == ["org/three"]
+    bad = subprocess.run([sys.executable, str(HQ), "web", "--port", "0", "--no-open", "--factory", str(tmp_path)],
+                         cwd=chats.root, capture_output=True, text=True, timeout=10)
+    assert bad.returncode != 0 and "--factory" in bad.stderr and "serving" not in bad.stdout
+
+
+def test_chat_streams_in_the_chosen_factory_and_starts_the_run(chats, monkeypatch):
+    monkeypatch.setenv("STUB_ACP_REPLY", "Triage: {text}. Next is org/two#42, see\nhttps://github.com/org/demo/issues/5")
+    chats.start("--factory", str(chats.two))
+    two = chats.call("GET", "/api/state")[1]["factories"][1]["id"]
+    code, c = chats.call("POST", "/api/chats", {"factory": two, "text": "what next?"})
+    assert code == 201 and c["factory"] == two
+    evs = chats.chat_events(c["id"], finished(1))
+    assert types(evs)[:5] == ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
+                              "TOOL_CALL_START"]
+    assert {"TOOL_CALL_END", "TOOL_CALL_RESULT", "RUN_FINISHED"} <= set(types(evs))
+    said = "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
+    assert said.startswith("what next?Triage: what next?")
+    [start] = snapshots(evs).values()  # org/demo is not this factory's repo
+    assert start["kind"] == "start" and buttons(start)[0]["action"]["event"]["context"] == \
+        {"target": "org/two#42", "factory": two}
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and then?"})[0] == 202
+    evs = chats.chat_events(c["id"], finished(2))
+    assert len(snapshots(evs)) == 1  # one Start run card per issue
+    acp = chats.acp()
+    assert {line["cwd"] for line in acp} == {str(chats.two)} and len({line["pid"] for line in acp}) == 1
+    new = next(line for line in acp if line.get("method") == "session/new")
+    assert new["params"]["_meta"]["claudeCode"]["options"] == {"model": "m-spec", "effort": "high"}
+
+    code, t = chats.call("POST", "/api/threads", {"target": "org/two#42", "factory": two})
+    assert code == 202 and t["id"] == "org/two#42" and t["factory"] == two
+    chats.events("org/two#42", finished(1))
+    worktree = chats.root.parent.parent / "state" / "hq" / "worktrees" / "org" / "two" / "42"
+    assert branch(worktree) == "jflow/42"
+
+
+def test_cancel_stops_the_turn_and_the_acp_server(chats):
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "slow, please"})[1]
+    chats.chat_events(c["id"], lambda evs: "TOOL_CALL_START" in types(evs))
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "again"})[0] == 409
+    assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
+    evs = chats.chat_events(c["id"], finished(1))
+    assert evs[-1]["result"]["status"] == "cancelled" and evs[-1]["outcome"] == {"type": "cancelled"}
+    assert types(evs).count("TOOL_CALL_START") == types(evs).count("TOOL_CALL_END")
+    acp = chats.acp()
+    assert any(line.get("method") == "session/cancel" for line in acp)
+    time.sleep(0.5)
+    assert not os.path.exists(f"/proc/{acp[0]['pid']}")
+    assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 409
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "hello"})[0] == 202  # a new server
+    chats.chat_events(c["id"], finished(2))
+    assert len({line["pid"] for line in chats.acp()}) == 2
+
+
+def test_permission_card_waits_for_the_pick(chats):
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "needs permission"})[1]
+    evs = chats.chat_events(c["id"], lambda evs: snapshots(evs))
+    [(card_id, card)] = snapshots(evs).items()
+    assert card["kind"] == "permission" and card["state"] == "waiting"
+    assert [b["action"]["event"]["context"]["option"] for b in buttons(card)] == ["allow", "reject"]
+    assert chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": card_id, "option": "maybe"})[0] == 409
+    assert chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": card_id, "option": "allow"})[0] == 202
+    evs = chats.chat_events(c["id"], finished(1))
+    assert evs[-1]["result"]["status"] == "idle" and snapshots(evs)[card_id]["state"] == "answered"
+    assert not buttons(snapshots(evs)[card_id])
+    assert {"outcome": "selected", "optionId": "allow"} in [line.get("permission", {}).get("outcome") for line in
+                                                           chats.acp()]
+    # Cancel settles an open request as cancelled, and the agent hears it.
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "permission again"})
+    chats.chat_events(c["id"], lambda evs: len(snapshots(evs)) == 2)
+    chats.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    evs = chats.chat_events(c["id"], finished(2))
+    assert list(snapshots(evs).values())[-1]["state"] == "cancelled"
+    assert any(line.get("permission") == {"outcome": {"outcome": "cancelled"}} for line in chats.acp())
+
+
+def test_spec_in_chat_opens_a_chat_for_the_issue(chats):
+    chats.start()
+    code, c = chats.call("POST", "/api/chats", {"issue": "org/demo#12"})
+    assert code == 201 and c["issue"] == "org/demo#12" and c["factory"] == "inst"
+    evs = chats.chat_events(c["id"], finished(1))
+    assert next(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT") == \
+        "jflow spec https://github.com/org/demo/issues/12"
+    [start] = snapshots(evs).values()
+    assert buttons(start)[0]["action"]["event"]["context"]["target"] == "org/demo#12"
+    spec = cards.card(2, "Write the spec first: jflow spec #12. no spec.md.")
+    [button] = [x for x in cards.messages("card_x", {"id": "card_x", **spec, "target": "org/demo#12"})[1]
+                ["updateComponents"]["components"] if x["component"] == "Button"]
+    assert button["action"]["event"] == {"name": "spec_chat", "context": {"target": "org/demo#12"}}
+
+
+def test_chats_live_in_memory_behind_the_same_guards(chats):
+    before = {p for p in chats.root.parent.rglob("*") if ".git" not in p.parts}
+    chats.start("--factory", str(chats.two))
+    one = chats.call("POST", "/api/chats", {"text": "first factory"})[1]
+    two = chats.call("POST", "/api/chats", {"factory": "two", "text": "second factory"})[1]
+    for c, text in ((one, "first factory"), (two, "second factory")):
+        evs = chats.chat_events(c["id"], finished(1))  # a reload replays the same history
+        said = "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
+        assert said == f"{text}You said: {text}"
+    assert {c["id"] for c in chats.call("GET", "/api/state")[1]["chats"]} == {one["id"], two["id"]}
+    assert {p for p in chats.root.parent.rglob("*") if ".git" not in p.parts} == before
+    assert chats.call("POST", "/api/chats", {"text": "x"}, {"Origin": "http://evil.example"})[0] == 403
+    assert chats.call("GET", f"/api/chats/{one['id']}/events", headers={"Host": "evil.example"})[0] == 403
+    req = urllib.request.Request(f"{chats.url}/api/chats/{one['id']}/messages", data=b"text=x", method="POST",
+                                 headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 415
+    assert chats.call("POST", "/api/chats/chat_000000000000/messages", {"text": "x"})[0] == 404
+    pid = chats.acp()[0]["pid"]
+    chats.stop()
+    assert not os.path.exists(f"/proc/{pid}")
+
+
+def test_issue_refs_are_explicit_and_line_level():
+    repos = ["org/demo", "org/two"]
+    text = "see org/two#42 and https://github.com/org/demo/issues/7\nnot other/x#1, #9 or org/two#42 again"
+    assert chat.issue_refs(text, repos) == [("org/two", 42), ("org/demo", 7)]
+    assert chat.issue_refs("next: #9", ["org/demo"]) == [("org/demo", 9)]
