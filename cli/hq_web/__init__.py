@@ -32,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import cards
+
 HOST = "127.0.0.1"
 DIST = Path(__file__).resolve().parent / "dist"
 # The built page's types, fixed here: mimetypes reads the system's table, which may lack .woff2 or map .js oddly.
@@ -75,6 +77,8 @@ class Timeline:
         self.proc: subprocess.Popen | None = None
         self.run_id, self.steps, self.tools = None, [], []
         self.status, self.question, self.wait_point = "new", None, False
+        self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
+        self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
         self.replay([line for line in lines if line.get("step") == "conductor"])
 
     # ---------------------------------------------------------------- the AG-UI event sequence
@@ -88,10 +92,42 @@ class Timeline:
         mid = f"msg-{uuid.uuid4().hex[:12]}"
         self.push(event("TEXT_MESSAGE_START", messageId=mid, role=role),
                   event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=text), event("TEXT_MESSAGE_END", messageId=mid))
+        if role == "user" and self.card and self.card["state"] == "answered" and not self.card["answer"]:
+            self.card["answer"] = text
+            self.show_card()
+
+    # ---------------------------------------------------------------- A2UI cards, as AG-UI activity snapshots
+
+    def show_card(self):
+        """The card as an AG-UI ACTIVITY_SNAPSHOT of A2UI v1.0 messages; a later one with the same id replaces it."""
+        c = self.card
+        self.push(event("ACTIVITY_SNAPSHOT", messageId=c["id"], activityType="a2ui-surface", replace=True, content={
+            "state": c["state"], "kind": c["kind"], "messages": cards.messages(c["id"], c)}))
+
+    def enrich(self):
+        """Add the Proof rows and newest verdicts to the newest card, once, off the caller's thread: GitHub may be
+        slow or unreachable, and then the card stays as the stop text built it."""
+        with self.cond:
+            c = self.card
+            if c is None or c.get("enriched") or c["kind"] == "spec" or self.details_for is None:
+                return
+            c["enriched"] = True
+            fetch = self.details_for
+
+        def run():
+            found = fetch()
+            if found:
+                with self.cond:
+                    c.update(found)
+                    self.show_card()
+        threading.Thread(target=run, daemon=True).start()
 
     def start_run(self, run_id: str):
         self.run_id, self.steps, self.tools, self.status, self.question = run_id, [], [], "running", None
         self.push(event("RUN_STARTED", threadId=self.id, runId=run_id))
+        if self.card and self.card["state"] == "waiting":  # a new run answers or supersedes the waiting card
+            self.card["state"] = "answered"
+            self.show_card()
 
     def start_step(self, name: str, details: dict | None = None):
         self.end_step()  # conductor runs one step at a time
@@ -112,6 +148,10 @@ class Timeline:
         self.question = reason if self.status == "waiting" else None
         if reason:
             self.message("assistant", reason)
+        found = cards.card(code, reason)
+        if found:
+            self.card = {"id": f"card-{self.run_id}", **found}
+            self.show_card()
         result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
         if self.status == "failed":
             self.push(event("RUN_ERROR", message=reason or f"conductor exited {code}", code=str(code), metadata=result))
@@ -210,6 +250,7 @@ class Timeline:
         with self.cond:
             self.proc = None
             self.finish(code, reason)
+        self.enrich()
 
     def cancel(self):
         with self.cond:
@@ -258,8 +299,17 @@ class Console:
         key = f"{repo}#{number}"
         with self.lock:
             if key not in self.threads:
-                self.threads[key] = Timeline(repo, number, self.logs(repo).get(number, []) if lines is None else lines)
+                t = Timeline(repo, number, self.logs(repo).get(number, []) if lines is None else lines)
+                t.details_for = lambda: cards.details(repo, number, self.worktree(repo, number))
+                self.threads[key] = t
             return self.threads[key]
+
+    def worktree(self, repo: str, number: int) -> Path | None:
+        """The issue's jflow/N worktree when it exists, for its local `.jflow/` files."""
+        try:
+            return self.h.jflow_worktree(self.h.find_checkout(self.root, repo), repo, number, create=False)[0]
+        except (self.h.HqError, OSError, subprocess.SubprocessError):
+            return None
 
     def state(self) -> dict:
         repos = self.repos()
@@ -410,6 +460,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        t.enrich()
         sent = 0
         try:
             while True:
