@@ -19,7 +19,9 @@ also its first instance, the factory that builds hq itself. How it is built is i
 Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
-lightweight and run jflow alone from local files.
+lightweight and run jflow alone from local files. `hq web` is a page on the person's own machine
+where they start, watch, cancel and answer conductor runs across the repos, with no terminal.
+GitHub stays the record: the page keeps no data of its own.
 
 ### Every change proved
 A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
@@ -93,8 +95,8 @@ within it. Instances share the engine and the skills, and nothing else.
 
 This list holds for now and changes as the factory does.
 
-- A custom web UI, until the factory flow works end to end. Until then GitHub Issues, PRs and a
-  GitHub Project Kanban do the job.
+- A web UI beyond the local `hq web` console: no hosted page, remote access, team logins or
+  second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
 - Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.
 - A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
