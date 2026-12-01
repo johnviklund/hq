@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>85e29da</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f4f8ec3</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -154,8 +154,10 @@ also its first instance, the factory that builds hq itself. How it is built is i
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
 lightweight and run jflow alone from local files. <code>hq web</code> is a page on the person's own machine
-where they start, watch, cancel and answer conductor runs across the repos, with no terminal.
-GitHub stays the record: the page keeps no data of its own.</p>
+that shows each of their local factories. There they chat live with a factory's conductor to write
+a spec or triage an issue, and start, watch, cancel and answer conductor runs across the repos, with
+no terminal. Git and GitHub stay the record: the page keeps no data of its own, and a chat lasts
+only while the page runs.</p>
 <h3 id="every-change-proved">Every change proved</h3>
 <p>A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
 as the running app, the rendered page, the finished report, or the produced media, against a spec
@@ -165,7 +167,7 @@ the proof receipt attached and no agent scratch files in teammates' diffs. A def
 shipping is traced back to the run that shipped it.</p>
 <h3 id="one-conductor-per-factory">One conductor per factory</h3>
 <p>You talk to one conductor for the whole factory, through whatever interface you use: a terminal, an
-editor or a chat assistant. From the instance it writes specs with you, ranks the issues across
+editor, a chat assistant or the live chat in <code>hq web</code>. From the instance it writes specs with you, ranks the issues across
 every connected repository, takes the next ready issue, picks how heavy a process the task needs,
 runs it in an isolated worktree in the right repository, and drives it to a ready pull request.
 Small work takes a short path; risky work gets extra review. You never change repository to move
@@ -216,8 +218,8 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
   stands in the way of a better architecture.</li>
 </ul><h2 id="not-building">Not building</h2><p>This list holds for now and changes as the factory does.</p>
 <ul>
-<li>A web UI beyond the local <code>hq web</code> console: no hosted page, remote access, team logins or
-  second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.</li>
+<li>A web UI beyond the local <code>hq web</code> console: no hosted page, remote access, team logins, stored
+  chat transcripts or second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.</li>
 <li>Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.</li>
 <li>A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
@@ -231,7 +233,8 @@ within it. Instances share the engine and the skills, and nothing else.</p><h2 i
 <li>When the engine moves out of this repository, so that the first instance holds only its own
   definition.</li>
 <li>Whether one conductor should later talk to the conductors of several factories. Today each
-  factory has its own, and nothing sits above them.</li>
+  factory has its own, and nothing sits above them: <code>hq web</code> shows the local factories side by
+  side, and the person picks which conductor to chat with.</li>
 </ul></section><section class="group" id="design" aria-labelledby="design-h"><p class="eyebrow" id="design-h">Design</p><div class="lead"><p>How hq is built. The desired state is in <a href="#product">PRODUCT.md</a>, the decisions behind this design
 and their reasons are in <a href="https://github.com/johnviklund/hq/blob/main/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, and the order of the work is in
 hq's <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>, with the <code>next</code> label first. Item numbers
@@ -747,8 +750,9 @@ lane.</p><h2 id="how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</h2>
 </table></div><h2 id="target-state-one-factory-one-conductor">Target state: one factory, one conductor</h2><p>You talk to one conductor for the whole factory. It works from the instance across every connected
 repo, so specifying, ranking and following work never means changing repo.</p>
 <p>One person can run a factory alone. A team of 5 to 10 people, each working in some of its repos,
-can run the same one. Someone with several factories talks to each one's conductor; a conductor
-above them is a later question, listed in <code>PRODUCT.md</code>.</p>
+can run the same one. Someone with several factories talks to each one's conductor, in a terminal or
+in <code>hq web</code>, which lists every local factory; a conductor above them is a later question, listed in
+<code>PRODUCT.md</code>.</p>
 <p>Brian Armstrong described the same shape on 7 Nov 2026:</p>
 <ul>
 <li>one lead agent per area of focus, and a chief of staff agent over them. Here the conductor is the
@@ -1071,8 +1075,8 @@ the pages pass a few thousand.</p>
 <p>The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
 kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, preferences, dual-mode
 <code>jflow</code> and the Engine/Instance split.</p><h2 id="ui">UI</h2><p>GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
-the record. The one custom UI is <code>hq web</code>, a console for conductor runs on the person's own
-machine:</p>
+the record. The one custom UI is <code>hq web</code>, a console for conductor runs and live conductor chats on
+the person's own machine:</p>
 <ul>
 <li><code>hq web</code> serves on <code>127.0.0.1</code> only, port 8765 by default, with no flag to bind anything else.
   It uses only the Python standard library, so it adds no runtime dependency.</li>
@@ -1097,6 +1101,27 @@ machine:</p>
 <li>Approve on a wait-point card sends <code>yes</code>. Any other option needs a reason, which goes to the
   decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
   reload or restart an answered card has no buttons. The text composer stays as a fallback.</li>
+<li>One <code>hq web</code> serves every local factory: the active <code>--root</code>, the folders listed under
+  <code>factories:</code> in <code>~/.config/hq/factories.yml</code> (under <code>$XDG_CONFIG_HOME</code> when set) and each
+  <code>--factory PATH</code>. Each must hold a valid <code>hq.yml</code>; a bad <code>--factory</code> stops the server, and a bad
+  line in the file is skipped with a warning. An issue runs in one factory, since it has one
+  <code>jflow/&lt;N&gt;</code> worktree: the one a request names, else the first that connects its repo. Once it
+  has a run, a request for another factory is refused. A view per factory, with its issues and runs
+  grouped, comes next (#166).</li>
+<li>New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
+  the first message, which binds the chat to it. The server runs that factory's <code>spec</code> seat from
+  <code>roster.yml</code>, or from <code>.jflow/config.json</code> without a roster, as an ACP session in the factory's
+  root, with the same ACP servers conductor uses. It streams each turn as AG-UI events over SSE.
+  Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
+  the ACP server's process group; the next message starts a new one.</li>
+<li>A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
+  option. A turn that names a factory's issue as <code>owner/repo#N</code> or an issue URL, or <code>#N</code> when the
+  factory connects one repo, ends with a Start run card that starts conductor and opens the run. The
+  No spec yet card has a Spec in chat button, which opens a chat that sends <code>jflow spec</code> for the
+  issue.</li>
+<li>Chats live in the server's memory only: no database and no transcript on disk. A reload replays
+  every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
+  chat leads to land in git and GitHub as before.</li>
 </ul>
 <p>The overview page,
 <code>docs/overview.html</code>, is a view rebuilt from <code>PRODUCT.md</code> and this file; it leaves the issues out
