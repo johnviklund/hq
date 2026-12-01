@@ -20,8 +20,10 @@ Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across 
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
 lightweight and run jflow alone from local files. `hq web` is a page on the person's own machine
-where they start, watch, cancel and answer conductor runs across the repos, with no terminal.
-GitHub stays the record: the page keeps no data of its own.
+that shows each of their local factories. There they chat live with a factory's conductor to write
+a spec or triage an issue, and start, watch, cancel and answer conductor runs across the repos, with
+no terminal. Git and GitHub stay the record: the page keeps no data of its own, and a chat lasts
+only while the page runs.
 
 ### Every change proved
 A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
@@ -33,7 +35,7 @@ shipping is traced back to the run that shipped it.
 
 ### One conductor per factory
 You talk to one conductor for the whole factory, through whatever interface you use: a terminal, an
-editor or a chat assistant. From the instance it writes specs with you, ranks the issues across
+editor, a chat assistant or the live chat in `hq web`. From the instance it writes specs with you, ranks the issues across
 every connected repository, takes the next ready issue, picks how heavy a process the task needs,
 runs it in an isolated worktree in the right repository, and drives it to a ready pull request.
 Small work takes a short path; risky work gets extra review. You never change repository to move
@@ -95,8 +97,8 @@ within it. Instances share the engine and the skills, and nothing else.
 
 This list holds for now and changes as the factory does.
 
-- A web UI beyond the local `hq web` console: no hosted page, remote access, team logins or
-  second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
+- A web UI beyond the local `hq web` console: no hosted page, remote access, team logins, stored
+  chat transcripts or second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
 - Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.
 - A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
@@ -112,4 +114,5 @@ This list holds for now and changes as the factory does.
 - When the engine moves out of this repository, so that the first instance holds only its own
   definition.
 - Whether one conductor should later talk to the conductors of several factories. Today each
-  factory has its own, and nothing sits above them.
+  factory has its own, and nothing sits above them: `hq web` shows the local factories side by
+  side, and the person picks which conductor to chat with.
