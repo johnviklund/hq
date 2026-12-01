@@ -233,3 +233,5 @@ def test_defect_sweep_workflow_runs_daily_and_skips_without_its_token():
     steps = job["steps"]
     assert steps[0]["if"] == "env.GH_TOKEN == ''" and all("GH_TOKEN != ''" in s["if"] for s in steps[1:])
     assert any("hq.py sweep" in s.get("run", "") for s in steps)
+    assert any("hq.py decisions sync" in s.get("run", "") for s in steps)  # queue-decisions row 7
+    assert "scores/decisions.jsonl" in steps[-1]["run"]
