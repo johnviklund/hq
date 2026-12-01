@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-01 — `hq web` is a localhost console for conductor runs
+- **By:** John, in the spec of #159
+- **What:** the rule that hq builds no custom web UI is lifted for one page. `hq web` serves a React page on `127.0.0.1` where the human starts, watches, cancels and answers conductor runs across the connected repos. It streams conductor's `--events json` output as AG-UI events over SSE, logs every answer to `scores/decisions.jsonl`, and rebuilds past runs from `conductor.jsonl`. Its source is in `web/` and its built files ship in the wheel under `cli/hq_web/dist/`. It binds no other address, keeps no database, and has no logins.
+- **Why:** with live conductor steps (`conductor#18`), the cross-repo feed (#78) and the decision log (#86) in place, the human still watched log files and reran `hq conduct --answer` by hand. A page on the human's own machine removes that work, and git, `conductor.jsonl`, `scores/decisions.jsonl` and GitHub stay the record.
+- **See:** #159, #160 for the wait-point cards that build on it.
+
 ## 2026-11-30 — The venture pipeline moves to its own instance, `johnviklund/business-factory`
 - **By:** John, in the spec of #135
 - **What:** the open `stage:idea` issues and the files that serve only them leave hq for the private instance `johnviklund/business-factory`: `WORKFLOW.md`, `TEAM.md`, `routing.yml`, `labels.yml`, `rubrics/`, `skills/`, `overlays/`, `templates/business-repo/`, `evals/`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` and `.github/workflows/evidence.yml`. hq drops the `HQ_SKIP_LABELS` variable and the venture-only labels. `routing.yml` becomes optional: `hq check all` and `hq route --suggest` work without it and still check `.jflow/config.json`, while `hq check routing`, `hq route <type>` and `hq docs` keep working where an instance has one. Links in older entries to the moved files are now plain code spans.
