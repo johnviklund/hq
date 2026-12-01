@@ -15,6 +15,14 @@ repo = sys.argv[sys.argv.index("--repo") + 1]
 open(os.path.join(repo, "stub-was-here"), "w").write("x")
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+if os.environ.get("STUB_CLOG"):  # conductor's own log lines for this run, where the real one writes them
+    import subprocess
+    git_dir = subprocess.run(["git", "-C", repo, "rev-parse", "--absolute-git-dir"], capture_output=True,
+                             text=True).stdout.strip()
+    clog = os.path.join(git_dir, "jflow", sys.argv[1].rsplit("/", 1)[1])
+    os.makedirs(clog, exist_ok=True)
+    with open(os.path.join(clog, "conductor.jsonl"), "a") as f:
+        f.write(os.environ["STUB_CLOG"])
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 """
 
@@ -250,3 +258,22 @@ def test_conduct_records_answers_and_never_forwards_reason(ws, monkeypatch):  # 
     records = [json.loads(line) for line in log.read_text().splitlines()]
     assert [(r["decision"], r["reason"], r["target"]) for r in records] == [
         ("reject", "split into two PRs", "#12"), ("approve", "looks safe", "#12")]
+
+
+@pytest.mark.parametrize("answer, clog, code, want", [
+    # check-1 defect 1: conductor refuses any wait-point answer but yes, so ok is a rejection
+    ("ok", {"event": "stop", "exit": 2, "reason": "Not approved: the answer was not yes"}, 2, "reject"),
+    # check-1 defect 2: the yes was committed before a later step failed, so it still counts
+    ("yes", {"event": "answer", "point": "gate"}, 1, "approve"),
+    ("A", {"event": "answer", "point": None, "words": "A"}, 0, "answer"),
+])
+def test_conduct_records_what_conductor_logged(ws, monkeypatch, answer, clog, code, want):
+    inst = instance(ws, repos=["org/demo"])
+    target_repo(ws / "work" / "demo", "org/demo")
+    monkeypatch.setenv("STUB_CLOG", json.dumps({"v": 1, "step": "conductor", **clog}) + "\n")
+    monkeypatch.setenv("STUB_EXIT", str(code))
+    if answer != "yes":
+        assert conduct(ws, inst, "org/demo#12", "--answer", answer).returncode == 1 and not stub_calls(ws)
+    assert conduct(ws, inst, "org/demo#12", "--answer", answer, "--reason", "why").returncode == code
+    [record] = [json.loads(line) for line in (inst / "scores" / "decisions.jsonl").read_text().splitlines()]
+    assert (record["decision"], record["reason"]) == (want, "why")

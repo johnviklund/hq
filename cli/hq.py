@@ -1470,8 +1470,7 @@ def apply_gate(repo: str, number: int, result: dict) -> None:
 
 DECISIONS_LOG = Path("scores") / "decisions.jsonl"
 DECISION_FIELDS = ("v", "id", "at", "repo", "target", "kind", "decision", "reason", "actor", "context", "source")
-YES_ANSWERS = {"y", "yes", "ok", "okay", "approve", "approved", "lgtm", "go", "proceed"}
-NO_ANSWERS = {"n", "no", "nope", "reject", "rejected", "stop", "deny"}
+YES_ANSWERS = ("yes", "y")  # conductor's only consent at a wait point; any other answer stops it
 QUOTED_RE = re.compile(r"[\"“]([^\"”]*)[\"”]")
 DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
@@ -1546,9 +1545,20 @@ def log_decisions(path: Path, records: list[dict]) -> list[dict]:
     return new
 
 
-def answer_decision(answer: str) -> str:
-    word = answer.strip().lower().rstrip(".!")
-    return "approve" if word in YES_ANSWERS else "reject" if word in NO_ANSWERS else "answer"
+def conductor_decisions(lines: list[dict], answer: str) -> list[tuple[str, dict]]:
+    """(decision, context) for each answer conductor took, from the log lines it wrote in one run: a wait-point
+    yes, a reply sent to the builder, or a wait-point refusal of a non-yes answer. A run that failed before
+    taking the answer wrote none of them."""
+    found = []
+    for line in lines:
+        if line.get("step") != "conductor":
+            continue
+        if line.get("event") == "answer":
+            found.append(("approve" if line.get("point") else "answer",
+                          {"answer": answer, "point": line.get("point")}))
+        elif line.get("event") == "stop" and str(line.get("reason", "")).startswith("Not approved"):
+            found.append(("reject", {"answer": answer, "exit_code": line.get("exit")}))
+    return found
 
 
 def wait_point_record(line: str, repo: str, target: str, source: str, id: str, at: str | None = None,
@@ -1610,12 +1620,20 @@ def github_decisions(nwo: str) -> list[dict]:
                 trust[login] = False
         return trust[login]
 
-    def applied(number, c):
-        """The gate bot's first reply after the comment says it acted; no reply (no gate yet) counts as applied."""
-        later = [d for d in by_issue[number] if (d["created_at"], d["id"]) > (c["created_at"], c["id"])
-                 and (d.get("user") or {}).get("login") in WORKFLOW_BOTS
-                 and re.match(r"(Approved|Rejected) by @|Only @|There's no `|Say why", d.get("body") or "")]
-        return not later or bool(re.match(r"(Approved|Rejected) by @", later[0]["body"]))
+    # The gate workflow answers every /approve or /reject on an issue once, in order (one run per issue at a
+    # time), so the n-th gate reply answers the n-th command. A command with no reply came before the gate existed.
+    refused = set()
+    for thread in by_issue.values():
+        pending = []
+        for d in thread:
+            body = (d.get("body") or "").strip()
+            if (d.get("user") or {}).get("login") in WORKFLOW_BOTS:
+                if pending and re.match(r"(Approved|Rejected) by @|Only @|There's no `|Say why", body):
+                    cid = pending.pop(0)
+                    if not re.match(r"(Approved|Rejected) by @", body):
+                        refused.add(cid)
+            elif GATE_CMD_RE.match(body):
+                pending.append(d["id"])
 
     records = []
     for c in comments:
@@ -1624,7 +1642,7 @@ def github_decisions(nwo: str) -> list[dict]:
         m = GATE_CMD_RE.match(body.strip())
         if m:
             cmd, reason = m[1].lower(), m[2].strip()
-            if login.lower() != owner or (cmd == "reject" and not reason) or not applied(number, c):
+            if login.lower() != owner or (cmd == "reject" and not reason) or c["id"] in refused:
                 continue
             records.append(decision_record(nwo, f"#{number}", "gate", cmd, reason, login,
                                            {"line": body.strip().splitlines()[0]}, c.get("html_url") or base,
@@ -2127,11 +2145,14 @@ def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
     reason = (a.reason or "").strip()
-    decision = answer_decision(a.answer) if a.answer is not None else None
-    if decision == "reject" and not reason:
-        raise HqError(f"--answer {a.answer} needs --reason: say why, so the decision is recorded with it")
+    if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
+        raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
     conductor = find_conductor(a.conductor)
     worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
+    # conductor's own log for this issue: it runs in GitHub mode, so the log sits in the worktree's git dir.
+    clog = Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").strip()) / "jflow" / str(number) / \
+        "conductor.jsonl"
+    seen = len(read_jsonl(clog)) if clog.is_file() else 0
     print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
     args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
     for flag in ("config", "jflow", "answer"):
@@ -2139,11 +2160,16 @@ def cmd_conduct(a):
             args += [f"--{flag}", getattr(a, flag)]
     sys.stdout.flush()
     code = subprocess.run(args).returncode
-    if decision and code in (0, 2):  # 0 or 2 (stopped again) means conductor took the answer
+    if a.answer is not None:
+        new = read_jsonl(clog)[seen:] if clog.is_file() else []
+        taken = conductor_decisions(new, a.answer)
+        if not new and code in (0, 2):  # a conductor that keeps no log: 0 or 2 means it took the answer
+            yes = a.answer.strip().lower() in YES_ANSWERS
+            taken = [("approve" if yes else "reject" if code == 2 else "answer", {"answer": a.answer, "exit_code": code})]
         user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
-        log_decisions(root / DECISIONS_LOG, [decision_record(
-            repo, f"#{number}", "answer", decision, reason, user, {"answer": a.answer, "exit_code": code},
-            "hq conduct")])
+        log_decisions(root / DECISIONS_LOG, [decision_record(repo, f"#{number}", "answer", decision, reason, user,
+                                                             context, "hq conduct")
+                                             for decision, context in taken])
     raise SystemExit(code)
 
 
