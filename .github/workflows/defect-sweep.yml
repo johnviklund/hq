@@ -1,6 +1,7 @@
 name: defect-sweep
 # Daily `hq sweep`: logs escaped defects for the jflow runs in hq.yml repos whose seven days after done have
-# closed, then commits scores/sweeps.jsonl and any .jflow/ run.jsonl it appended to.
+# closed, then `hq decisions sync` adds new /approve, /reject and jflow wait-point answers to scores/decisions.jsonl.
+# Commits scores/sweeps.jsonl, scores/decisions.jsonl and any .jflow/ run.jsonl the sweep appended to.
 # Needs the secret HQ_SWEEP_TOKEN: a token that reads every hq.yml repo and comments on their issues and
 # pull requests. Without it the job skips.
 on:
@@ -28,12 +29,16 @@ jobs:
         run: |
           pip install --quiet pyyaml
           python3 cli/hq.py sweep
+      # Runs after a failed sweep too: the two logs are independent.
+      - name: Sync decisions
+        if: ${{ !cancelled() && env.GH_TOKEN != '' }}
+        run: python3 cli/hq.py decisions sync
       # Runs after a partial failure too, so the runs that were swept stay swept.
       - name: Commit the sweep
         if: ${{ !cancelled() && env.GH_TOKEN != '' }}
         run: |
-          for path in scores/sweeps.jsonl .jflow; do [ -e "$path" ] && git add -A -- "$path"; done
+          for path in scores/sweeps.jsonl scores/decisions.jsonl .jflow; do [ -e "$path" ] && git add -A -- "$path"; done
           if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -qm "Record the daily defect sweep"
+            commit -qm "Record the daily defect sweep and decisions"
           git push
