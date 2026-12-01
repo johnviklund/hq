@@ -10,8 +10,11 @@ The local factories are the active --root, the folders in ~/.config/hq/factories
 thread belongs to the first factory that connects its repo, unless a request names the factory.
 
 HTTP endpoints, all JSON but the page and the streams:
-  GET  /api/state                            the factories, the active one's repos, every known thread and chat
-  GET  /api/issues                           `hq feed` items of the connected repos, and per-repo errors
+  GET  /api/state                            the factories, the active one's repos, every factory's threads and chats
+  GET  /api/issues                           `hq feed` items of the active factory's repos, and per-repo errors
+  GET  /api/inbox?everyone=1&refresh=1       waiting runs and every factory's `hq queue` items, and per-repo errors
+  GET  /api/settings                         the factories and their sources, skipped entries, bind URL and flags
+  GET  /api/factories/<id>/<view>?backlog=1&refresh=1   one factory's read-only view, from views.VIEWS
   POST /api/threads {target, factory?}       start conductor for owner/repo#N, repo#N or an issue URL
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
@@ -40,9 +43,9 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from . import cards, chat
+from . import cards, chat, views
 from .chat import Busy
 
 HOST = "127.0.0.1"
@@ -53,6 +56,7 @@ WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a 
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
+VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission|permissions)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
@@ -92,6 +96,7 @@ class Timeline:
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
         self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
         self.factory: dict | None = None  # the local factory whose root runs and logs this issue
+        self.starting = False  # a start request holds the thread from binding its factory until conductor runs
         self.replay([line for line in lines if line.get("step") == "conductor"])
 
     # ---------------------------------------------------------------- the AG-UI event sequence
@@ -300,6 +305,9 @@ class Console:
     def __init__(self, h, a, factories: list[dict], default_permissions: str = "ask"):
         self.h, self.a, self.factories = h, a, factories
         self.default_permissions = default_permissions
+        self.skipped: list[dict] = []  # factories.yml entries discover() skipped, with why
+        self.url, self.allowed_hosts = "", set()
+        self.cache: dict = {}  # GitHub reads by key, as (time, value), for FEED_TTL seconds
         self.active = next(f for f in factories if f["active"])
         self.root = self.active["root"]
         self.threads: dict[str, Timeline] = {}
@@ -361,13 +369,24 @@ class Console:
         except (self.h.HqError, OSError, subprocess.SubprocessError):
             return None
 
-    def state(self) -> dict:
-        repos = self.repos()
-        for repo in repos:
-            for number, lines in self.logs(self.root, repo).items():
-                self.thread(self.active, repo, number, lines)
+    def load_threads(self) -> list[Timeline]:
+        """Every factory's conductor runs from its repos' logs, then the threads and runs this server started. An
+        issue logged in two factories' checkouts shows under the first factory, as `locate` picks it."""
+        for f in self.factories:
+            try:
+                repos = self.h.connected_repos(f["root"])
+            except self.h.HqError:
+                continue
+            for repo in repos:
+                for number, lines in self.logs(f["root"], repo).items():
+                    self.thread(f, repo, number, lines)
         with self.lock:
-            threads, chats = list(self.threads.values()), list(self.chats.values())
+            return list(self.threads.values())
+
+    def state(self) -> dict:
+        threads = self.load_threads()
+        with self.lock:
+            chats = list(self.chats.values())
         factories = []
         for f in self.factories:
             try:
@@ -375,9 +394,83 @@ class Console:
             except self.h.HqError:
                 connected = []
             factories.append({"id": f["id"], "name": f["name"], "root": str(f["root"]), "active": f["active"],
-                              "repos": connected, "seat": chat.seat_info(self.h, f["root"])})
-        return {"factories": factories, "repos": repos, "threads": [t.summary() for t in threads],
+                              "source": f.get("source"), "repos": connected, "seat": chat.seat_info(self.h, f["root"])})
+        return {"factories": factories, "repos": self.repos(), "threads": [t.summary() for t in threads],
                 "chats": [c.summary() for c in chats], "default_permissions": self.default_permissions}
+
+    # ---------------------------------------------------------------- read-only views
+
+    def cached(self, key, refresh: bool, read):
+        """read()'s value, kept FEED_TTL seconds: each read calls GitHub once per repo."""
+        hit = self.cache.get(key)
+        if refresh or hit is None or time.time() - hit[0] > FEED_TTL:
+            hit = self.cache[key] = (time.time(), read())
+        return hit[1]
+
+    def login(self) -> str:
+        return self.h.gh("api", "user", parse_json=True)["login"]
+
+    def factory_queue(self, f: dict) -> tuple[list[dict], list[str]]:
+        """A factory's `hq queue` items for everyone, each with its factory, and per-repo errors."""
+        label, column = views.gate(self.h, f["root"])
+        repos = self.h.connected_repos(f["root"])
+        found = [self.repo_queue(f, repo, label, column) for repo in repos]
+        return self.h.ranked([i for items, _ in found for i in items], repos, [column, "Review"]), \
+            [e for _, e in found if e]
+
+    def repo_queue(self, f: dict, repo: str, label: str, column: str) -> tuple[list[dict], str | None]:
+        try:
+            return [dict(i, factory=f["id"]) for i in self.h.queue_items(repo, label, column)], None
+        except Exception as e:  # noqa: BLE001 - one repo's GitHub failure leaves the others listed
+            return [], self.h.redact(f"{f['name']}: {repo}: {getattr(e, 'stderr', '') or e}".strip())
+
+    def inbox(self, everyone: bool, refresh: bool) -> dict:
+        """What waits on the human: every factory's waiting conductor runs, and each factory's `hq queue` items for
+        the logged-in GitHub user, or for everyone. A repo GitHub fails on is an error beside the rest."""
+        h = self.h
+        waiting = [t.summary() for t in self.load_threads() if t.status == "waiting"]
+        items, errors, person = [], [], None
+        for f in self.factories:
+            more, why = self.cached(("queue", f["id"]), refresh, lambda f=f: self.factory_queue(f))
+            items += more
+            errors += why
+        if not everyone:
+            try:
+                person = self.cached("login", refresh, self.login)
+            except Exception as e:  # noqa: BLE001 - without a login the inbox still lists the waiting runs
+                errors.append(h.redact(f"GitHub login: {getattr(e, 'stderr', '') or e}".strip()))
+                items = []
+            else:
+                items = [i for i in items if h.waits_on(i, person.casefold())]
+        return h.redact_data({"person": person, "everyone": everyone, "runs": waiting, "items": items,
+                              "errors": errors})
+
+    def settings(self) -> dict:
+        a = self.a
+        return self.h.redact_data({
+            "url": self.url, "allowed_hosts": sorted(self.allowed_hosts),
+            "factories_file": str(chat.factories_file()),
+            "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
+                           "active": f["active"]} for f in self.factories],
+            "skipped": self.skipped, "default_permissions": self.default_permissions,
+            "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
+                ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
+                ("--chat-permissions", "chat_permissions"))}})
+
+    def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
+        """One factory's read-only view; NotFound for an unknown factory or view."""
+        f = next((f for f in self.factories if f["id"] == fid), None)
+        if f is None or name not in views.VIEWS:
+            raise NotFound(f"no view {name} for factory {fid}")
+        h, root = self.h, f["root"]
+        if name == "overview":
+            runs = [t.summary() for t in self.load_threads() if t.factory is f]
+            data = views.overview(h, root, runs)
+        elif name == "queue":
+            data = self.cached(("feed", fid, backlog), refresh, lambda: views.queue(h, root, backlog))
+        else:
+            data = getattr(views, name)(h, root)
+        return h.redact_data({"factory": {"id": f["id"], "name": f["name"], "root": str(root)}, **data})
 
     # ---------------------------------------------------------------- live chats
 
@@ -436,17 +529,29 @@ class Console:
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
         t = self.thread(factory, repo, number)
         with t.cond:
+            # The thread stays held from here until conductor runs, so two requests in two factories can neither
+            # both bind it nor both set up its worktree: the second gets Busy, HTTP 409 (#170).
+            busy = t.proc is not None or t.starting
             if t.factory is not factory:
                 # One issue has one jflow/N worktree, so it runs in one factory; a thread with no history may move.
-                if t.events or t.proc is not None:
+                if t.events or busy:
                     raise Busy(f"{t.id} runs in the {t.factory['name']} factory, not {factory['name']}")
                 t.factory = factory
                 t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
-            root = t.factory["root"]
-            if t.proc is not None:
+            if busy:
                 raise Busy(f"{t.id} is already running")
             if answer is not None and t.status != "waiting":
                 raise Busy(f"{t.id} is not stopped for an answer")
+            t.starting = True
+        try:
+            self.launch(t, t.factory["root"], repo, number, answer, reason)
+        finally:
+            with t.cond:
+                t.starting = False
+        return t
+
+    def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
+        h = self.h
         conductor = h.find_conductor(self.a.conductor)
         worktree, _ = h.jflow_worktree(h.find_checkout(root, repo), repo, number)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
@@ -462,7 +567,6 @@ class Console:
                 h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
         clog = h.conductor_log(worktree, number)
         t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip())
-        return t
 
     def stop_all(self):
         with self.lock:
@@ -510,6 +614,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.state())
             if path == "/api/issues":
                 return self.reply(200, c.issues())
+            query = parse_qs(urlsplit(self.path).query)
+            refresh = query.get("refresh") == ["1"]
+            if path == "/api/inbox":
+                return self.reply(200, c.inbox(query.get("everyone") == ["1"], refresh))
+            if path == "/api/settings":
+                return self.reply(200, c.settings())
+            m = VIEW_PATH.match(path)
+            if m:
+                return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
                 return self.stream(c.thread(*c.locate(f"{m[1]}#{m[2]}")))
@@ -619,12 +732,14 @@ def serve(h, a):
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
     perms = chat.default_permissions(h, getattr(a, "chat_permissions", None))
-    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or []), perms)
+    skipped: list[dict] = []
+    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped), perms)
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console
     server.allowed_hosts = allowed
     url = f"http://{HOST}:{server.server_address[1]}/"
+    console.skipped, console.url, console.allowed_hosts = skipped, url, allowed
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
     if not a.no_open:
         webbrowser.open(url)

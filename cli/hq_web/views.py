@@ -1,0 +1,261 @@
+"""hq web's read-only factory views: Overview, Queue, Setup, Quality, Improvement and Settings.
+
+Each view reads one factory's own files, git and GitHub through the same `hq` functions the CLI uses, and writes
+nothing: no store of its own, no `hq scores index`, no replay, no decisions sync. A missing or stale file is an empty
+state with the command that would make it. The server redacts every view with `redact_data` before sending it.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
+LESSON_CHARS = 4000  # a lesson page's text shown in the view; the page itself stays in the brain
+DECISIONS_SHOWN = 500
+
+
+def gate(h, root: Path) -> tuple[str, str]:
+    """The factory's gate label and column from its own hq.yml, else the engine defaults."""
+    cfg = h.load_instance(root)
+    return cfg.get("gate_label") or h.DEFAULT_GATE_LABEL, cfg.get("gate_column") or h.DEFAULT_GATE_COLUMN
+
+
+def purpose(root: Path) -> str | None:
+    """PRODUCT.md's first paragraph of prose, or None without one."""
+    path = root / "PRODUCT.md"
+    if not path.is_file():
+        return None
+    for block in path.read_text(encoding="utf-8", errors="replace").split("\n\n"):
+        text = " ".join(line.strip() for line in block.strip().splitlines())
+        if text and not text.startswith(("#", "<!--", "|", "-", "```")):
+            return text
+    return None
+
+
+def modified(path: Path) -> str:
+    return dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------- Quality
+
+def scorecard(h, root: Path) -> dict:
+    """The Seats, Repos, Runs and Judge scores tables `hq scores scorecard` writes, from .hq/scores.db read-only."""
+    db = root / ".hq" / "scores.db"
+    if not db.is_file():
+        return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
+    try:
+        rows, repo_rows, skipped = h.scores_read(db)
+        t = h.scores_tables(rows, repo_rows, None)
+        judges = h.judge_table(db, None)
+    except h.HqError as e:
+        return {"error": str(e)}
+    tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Runs")]
+    if judges[1]:
+        tables.append({"title": "Judge scores", "headers": judges[0], "rows": judges[1]})
+    total = t["Repos"][1][-1]  # the Total row: name, scored runs, corrections, corrections per change
+    return {"tables": tables, "skipped": skipped, "indexed_at": modified(db),
+            "median_sessions": t["footer"].split(": ", 1)[1] or None, "corrections_per_change": total[3]}
+
+
+def benchmarks(h, root: Path) -> dict:
+    """Each replay result arm's score and its verdict against the incumbent, and the check-seat gate."""
+    if not (root / "benchmarks").is_dir():
+        return {"missing": "No benchmarks/ folder: this factory has no check-seat benchmark gate."}
+    try:
+        groups = h.bench_groups(root)
+        ref = json.loads((root / "benchmarks" / "incumbent.json").read_text(encoding="utf-8"))
+        try:
+            incumbent, stale = h.bench_incumbent(root, groups), None
+        except ValueError as e:  # the seed changed since the incumbent was measured: no bar to compare with
+            incumbent, stale = None, str(e)
+        arms = []
+        for run in sorted((root / "benchmarks").glob("results/*/run.json")):
+            for arm, seat in json.loads(run.read_text(encoding="utf-8"))["arms"].items():
+                score = h.bench_score(run.parent, arm, groups)
+                reason = h.bench_verdict(score, incumbent) if incumbent else stale
+                arms.append({"result": run.parent.name, "arm": arm, "seat": seat, **score,
+                             "verdict": None if incumbent is None else "fail" if reason else "pass",
+                             "reason": reason})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return {"error": f"benchmarks: cannot read: {e}"}
+    errors = h.check_benchmarks(root)
+    return {"groups": len(groups), "incumbent": {"result": ref.get("result"), "arm": ref.get("arm"),
+                                                 "score": incumbent, "stale": stale},
+            "arms": arms, "gate": "fail" if errors else "pass", "gate_errors": errors}
+
+
+def quality(h, root: Path) -> dict:
+    return {"scorecard": scorecard(h, root), "benchmarks": benchmarks(h, root)}
+
+
+# ---------------------------------------------------------------- Setup
+
+def seat_chain(seat) -> list[dict]:
+    """A seat and its fallbacks, first to last."""
+    chain = []
+    while isinstance(seat, dict):
+        chain.append({k: seat.get(k) for k in ("role", "harness", "model", "vendor", "effort", "reason") if k in seat})
+        seat = seat.get("fallback")
+    return chain
+
+
+def names(h, values) -> list[str]:
+    """Secret names only: an entry that is not a name such as GH_TOKEN is never shown."""
+    return [v if isinstance(v, str) and h.SECRET_NAME_RE.fullmatch(v) else "[not a secret name]"
+            for v in values or [] if isinstance(values, list)]
+
+
+def agents(h, root: Path) -> dict:
+    """roster.yml's seats, per-repo overrides, roles, harnesses, tools and secret names; else .jflow/config.json."""
+    if not (root / "roster.yml").is_file():
+        config = root / ".jflow" / "config.json"
+        if not config.is_file():
+            return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
+        try:
+            seats = json.loads(config.read_text(encoding="utf-8")).get("seats") or {}
+        except (ValueError, AttributeError) as e:
+            return {"source": ".jflow/config.json", "error": f".jflow/config.json: cannot read: {type(e).__name__}"}
+        return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS
+                                                          if isinstance(seats.get(step), dict)}}
+    try:
+        roster = h.load_roster(root)
+    except h.HqError as e:
+        return {"source": "roster.yml", "error": str(e)}
+    roles, role_errors = h.load_roles(root)
+    harnesses, harness_errors = h.load_harnesses(root)
+    seats = roster.get("seats") if isinstance(roster.get("seats"), dict) else {}
+    repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
+    return {
+        "source": "roster.yml",
+        "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS if isinstance(seats.get(step), dict)},
+        "overrides": {str(repo): {step: seat_chain(seat) for step, seat in (entry.get("seats") or {}).items()}
+                      for repo, entry in repos.items() if isinstance(entry, dict)},
+        "roles": {name: {"job": r.get("job"), "steps": r.get("steps"), "skill": r.get("skill")}
+                  for name, r in roles.items()},
+        "harnesses": {name: {"name": x.get("name"), "command": x.get("command"), "pays_from": x.get("pays_from"),
+                             "wake": x.get("wake"), "models": x.get("models"), "secrets": names(h, x.get("secrets"))}
+                      for name, x in harnesses.items()},
+        "tools": [str(t) for t in roster.get("tools") or [] if isinstance(roster.get("tools"), list)],
+        "secrets": names(h, roster.get("secrets")),
+        "errors": role_errors + harness_errors,
+    }
+
+
+def lanes(h, root: Path) -> dict:
+    cfg = h.load_instance(root)
+    if isinstance(cfg.get("lanes"), dict):
+        return {"source": "hq.yml", "lanes": cfg["lanes"], "default_lane": cfg.get("default_lane")}
+    return {"source": "engine defaults: hq.yml sets no lanes", "lanes": h.DEFAULT_LANES,
+            "default_lane": h.DEFAULT_LANE}
+
+
+def setup(h, root: Path) -> dict:
+    return {"agents": agents(h, root), "lanes": lanes(h, root)}
+
+
+# ---------------------------------------------------------------- Improvement
+
+def lessons(h, root: Path) -> dict:
+    """The brain's wiki/lessons pages, from the brain `hq brain` finds for this factory: a factory without
+    `env_paths: true` reads only its hq.yml `brain`, never $HQ_BRAIN or ../hq-brain."""
+    brain = h.configured_brain(root)
+    if not brain:
+        return {"brain": None, "lessons": [], "missing": "No hq-brain for this factory: set `brain` in its hq.yml"
+                + ("" if h.shares_env(root) else ", or `env_paths: true` to use $HQ_BRAIN and ../hq-brain") + "."}
+    pages = []
+    for path in sorted((Path(brain) / "wiki" / "lessons").glob("*.md")):
+        if path.name == "README.md":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            fm, body = h.split_front_matter(text)
+        except h.yaml.YAMLError:
+            fm, body = None, text
+        heading = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), None)
+        title = (fm.get("title") if isinstance(fm, dict) else None) or heading or path.stem
+        pages.append({"name": path.stem, "title": str(title), "text": body.strip()[:LESSON_CHARS]})
+    return {"brain": brain, "lessons": pages}
+
+
+def decisions(h, root: Path) -> dict:
+    """scores/decisions.jsonl, newest first."""
+    path = root / h.DECISIONS_LOG
+    if not path.is_file():
+        return {"records": [], "missing": "No scores/decisions.jsonl yet: answers and `hq decisions sync` write it."}
+    records = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    records.reverse()  # the log appends, so the file's end is newest; the sort keeps that order within one time
+    records.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
+    return {"records": records[:DECISIONS_SHOWN], "total": len(records)}
+
+
+def improvement(h, root: Path) -> dict:
+    return {"lessons": lessons(h, root), "decisions": decisions(h, root)}
+
+
+# ---------------------------------------------------------------- Settings
+
+def triggers(on) -> list[str]:
+    if isinstance(on, str):
+        return [on]
+    if isinstance(on, (list, dict)):
+        return [str(t) for t in on]
+    return []
+
+
+def workflows(h, root: Path) -> list[dict]:
+    out = []
+    folder = root / ".github" / "workflows"
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            data = h.yaml.safe_load(text)
+        except h.yaml.YAMLError:
+            data = None
+        data = data if isinstance(data, dict) else {}
+        # YAML 1.1 reads a bare `on:` key as true.
+        out.append({"file": path.name, "name": data.get("name"), "triggers": triggers(data.get("on", data.get(True))),
+                    "yaml": text})
+    return out
+
+
+def checkout(h, root: Path, repo: str) -> dict:
+    try:
+        return {"repo": repo, "checkout": str(h.find_checkout(root, repo)), "error": None}
+    except h.HqError as e:
+        return {"repo": repo, "checkout": None, "error": str(e).splitlines()[0]}
+
+
+def settings(h, root: Path) -> dict:
+    cfg = h.load_instance(root)
+    switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
+    return {"repos": [checkout(h, root, repo) for repo in h.connected_repos(root)], "switches": switches, "workflows": workflows(h, root)}
+
+
+# ---------------------------------------------------------------- Overview and Queue
+
+def overview(h, root: Path, runs: list[dict]) -> dict:
+    """The factory's purpose, repos, runs, benchmark gate and the scores index's medians."""
+    score = scorecard(h, root)
+    bench = root / "benchmarks"
+    gate_errors = h.check_benchmarks(root) if bench.is_dir() else None
+    return {"purpose": purpose(root), "repos": h.connected_repos(root),
+            "runs": {s: sum(r["status"] == s for r in runs) for s in ("running", "waiting")},
+            "benchmarks": "none" if gate_errors is None else "fail" if gate_errors else "pass",
+            "benchmark_errors": gate_errors or [],
+            "median_sessions": score.get("median_sessions"), "corrections_per_change": score.get("corrections_per_change"),
+            "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
+
+
+def queue(h, root: Path, backlog: bool) -> dict:
+    """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
+    repos, errors = h.connected_repos(root), []
+    columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors)
+    return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
