@@ -2158,9 +2158,7 @@ def cmd_conduct(a):
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
     conductor = find_conductor(a.conductor)
     worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
-    # conductor's own log for this issue: it runs in GitHub mode, so the log sits in the worktree's git dir.
-    clog = Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").strip()) / "jflow" / str(number) / \
-        "conductor.jsonl"
+    clog = conductor_log(worktree, number)
     seen = len(read_jsonl(clog)) if clog.is_file() else 0
     print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
     args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
@@ -2170,16 +2168,33 @@ def cmd_conduct(a):
     sys.stdout.flush()
     code = subprocess.run(args).returncode
     if a.answer is not None:
-        new = read_jsonl(clog)[seen:] if clog.is_file() else []
-        taken = conductor_decisions(new, a.answer)
-        if not new and code in (0, 2):  # a conductor that keeps no log: 0 or 2 means it took the answer
-            yes = a.answer.strip().lower() in YES_ANSWERS
-            taken = [("approve" if yes else "reject" if code == 2 else "answer", {"answer": a.answer, "exit_code": code})]
-        user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
-        log_decisions(root / DECISIONS_LOG, [decision_record(repo, f"#{number}", "answer", decision, reason, user,
-                                                             context, "hq conduct")
-                                             for decision, context in taken])
+        log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
+                   "hq conduct")
     raise SystemExit(code)
+
+
+
+def cmd_web(a):
+    import hq_web  # only hq web loads the server
+
+    hq_web.serve(sys.modules[__name__], a)
+
+def conductor_log(worktree: Path, number: int) -> Path:
+    """conductor's own log for an issue: it runs in GitHub mode, so the log sits in the worktree's git dir."""
+    return Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").strip()) / "jflow" / str(number) / \
+        "conductor.jsonl"
+
+
+def log_answer(root: Path, repo: str, number: int, answer: str, reason: str, new: list[dict], code: int,
+               source: str) -> list[dict]:
+    """Log the answers conductor took in one run, from the log lines it wrote then, to scores/decisions.jsonl."""
+    taken = conductor_decisions(new, answer)
+    if not new and code in (0, 2):  # a conductor that keeps no log: 0 or 2 means it took the answer
+        yes = answer.strip().lower() in YES_ANSWERS
+        taken = [("approve" if yes else "reject" if code == 2 else "answer", {"answer": answer, "exit_code": code})]
+    user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+    return log_decisions(root / DECISIONS_LOG, [decision_record(repo, f"#{number}", "answer", decision, reason, user,
+                                                                context, source) for decision, context in taken])
 
 
 def cmd_route(a):
@@ -3724,6 +3739,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason", help="why, recorded with the answer in scores/decisions.jsonl; never passed to "
                                      "conductor. Needed for a no")
     sp.set_defaults(fn=cmd_conduct)
+
+    sp = sub.add_parser("web", help="serve a page on 127.0.0.1 to start, watch, cancel and answer conductor runs "
+                                    "across the connected repos")
+    sp.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765; 0 picks a free one)")
+    sp.add_argument("--no-open", action="store_true", help="do not open the page in the browser")
+    sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
+    sp.add_argument("--config", help="passed to conductor")
+    sp.add_argument("--jflow", help="passed to conductor")
+    sp.set_defaults(fn=cmd_web)
 
     sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, or all")
     sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "all"])

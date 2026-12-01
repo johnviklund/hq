@@ -1,0 +1,432 @@
+"""hq web: a localhost page to start, watch, cancel and answer conductor runs across the connected repos.
+
+Standard library only. The server binds 127.0.0.1 and nothing else. Each issue is one AG-UI thread, `owner/repo#N`:
+a conductor invocation is one AG-UI run in it. Live runs stream from `conductor.py --events json`; past runs come back
+from conductor's own log, `<git-dir>/jflow/<N>/conductor.jsonl` in the issue's jflow/N worktree, so a reload or a
+restart of the server keeps every timeline. Git, conductor.jsonl, scores/decisions.jsonl and GitHub stay the record.
+
+HTTP endpoints, all JSON but the page and the stream:
+  GET  /api/state                            connected repos and every known thread with its status
+  GET  /api/issues                           `hq feed` items of the connected repos, and per-repo errors
+  POST /api/threads {target}                 start conductor for owner/repo#N, repo#N or an issue URL
+  GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
+  POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
+  POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
+"""
+from __future__ import annotations
+
+import collections
+import contextlib
+import json
+import mimetypes
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HOST = "127.0.0.1"
+DIST = Path(__file__).resolve().parent / "dist"
+WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a wait point
+GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
+FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
+THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
+STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
+
+
+def event(kind: str, **fields) -> dict:
+    return {"type": kind, "timestamp": int(time.time() * 1000), **fields}
+
+
+class Busy(Exception):
+    """The request does not fit the thread's state: 409."""
+
+
+class Timeline:
+    """One issue's AG-UI timeline and, while conductor runs, its process. Every change notifies `cond`."""
+
+    def __init__(self, repo: str, number: int, lines: list[dict]):
+        self.repo, self.number, self.id = repo, number, f"{repo}#{number}"
+        self.cond = threading.Condition()
+        self.events: list[dict] = []
+        self.proc: subprocess.Popen | None = None
+        self.run_id, self.steps, self.tools = None, [], []
+        self.status, self.question, self.wait_point = "new", None, False
+        self.replay([line for line in lines if line.get("step") == "conductor"])
+
+    # ---------------------------------------------------------------- the AG-UI event sequence
+
+    def push(self, *events: dict):
+        with self.cond:
+            self.events += events
+            self.cond.notify_all()
+
+    def message(self, role: str, text: str):
+        mid = f"msg-{uuid.uuid4().hex[:12]}"
+        self.push(event("TEXT_MESSAGE_START", messageId=mid, role=role),
+                  event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=text), event("TEXT_MESSAGE_END", messageId=mid))
+
+    def start_run(self, run_id: str):
+        self.run_id, self.steps, self.tools, self.status, self.question = run_id, [], [], "running", None
+        self.push(event("RUN_STARTED", threadId=self.id, runId=run_id))
+
+    def start_step(self, name: str, details: dict | None = None):
+        self.end_step()  # conductor runs one step at a time
+        self.steps.append(name)
+        self.push(event("STEP_STARTED", stepName=name), *([event("CUSTOM", name="hq.step", value=details)] if details else []))
+
+    def end_step(self):
+        for tid in self.tools:
+            self.push(event("TOOL_CALL_END", toolCallId=tid))
+        self.tools = []
+        if self.steps:
+            self.push(event("STEP_FINISHED", stepName=self.steps.pop()))
+
+    def finish(self, code: int, reason: str):
+        self.end_step()
+        self.status = STATUS.get(code, "failed")
+        self.wait_point = self.status == "waiting" and WAIT_MARK in reason
+        self.question = reason if self.status == "waiting" else None
+        if reason:
+            self.message("assistant", reason)
+        self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id,
+                        result={"status": self.status, "exit": code, "question": self.question,
+                                "wait_point": self.wait_point}))
+        self.run_id = None
+
+    def conductor_event(self, line: dict):
+        """One `--events json` line from a live conductor as AG-UI events."""
+        kind, step = line.get("event"), str(line.get("step") or "step")
+        tid = f"{step}-{line.get('n')}-{line.get('tool_id')}"
+        if kind == "step_start":
+            self.start_step(step, {k: line.get(k) for k in ("step", "n", "cli", "model", "effort")})
+        elif kind == "step_end":
+            self.end_step()
+        elif kind == "tool_start" and self.steps and tid not in self.tools:
+            self.tools.append(tid)
+            self.push(event("TOOL_CALL_START", toolCallId=tid,
+                            toolCallName=str(line.get("title") or line.get("kind") or "tool")))
+        elif kind == "tool_end" and tid in self.tools:
+            self.tools.remove(tid)
+            self.push(event("TOOL_CALL_END", toolCallId=tid),
+                      event("TOOL_CALL_RESULT", messageId=f"result-{tid}", toolCallId=tid,
+                            content=str(line.get("status") or "done")))
+        else:  # tool_update, permission, cancel and anything newer: the page shows what it knows
+            self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
+
+    def replay(self, lines: list[dict]):
+        """Past conductor runs from its log: each invocation's lines end with its stop line."""
+        for i, line in enumerate(lines):
+            kind = line.get("event")
+            if self.run_id is None:
+                self.start_run(f"log-{i}")
+            if kind == "start":
+                self.start_step(str(line.get("for") or "step"), {k: line.get(k) for k in ("model", "effort", "cli")})
+            elif kind in ("end", "interrupted"):
+                self.end_step()
+            elif kind == "answer":
+                self.message("user", str(line.get("words") or "yes"))
+            elif kind == "stop":
+                self.finish(int(line.get("exit") or 0), str(line.get("reason") or ""))
+            else:
+                self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
+        if self.run_id is not None:
+            self.finish(-1, "conductor's log has no stop line for this run: it may still run in a terminal, "
+                            "or it was killed.")
+            self.status = "stale"
+
+    # ---------------------------------------------------------------- the process
+
+    def summary(self) -> dict:
+        return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
+                "question": self.question, "wait_point": self.wait_point, "active": self.proc is not None}
+
+    def launch(self, args: list[str], log, done, answer: str | None):
+        """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
+        exit code)` runs once it exits."""
+        with self.cond:
+            if self.proc is not None:
+                raise Busy(f"{self.id} is already running")
+            seen = len(log())
+            self.start_run(f"run-{uuid.uuid4().hex[:12]}")
+            if answer is not None:
+                self.message("user", answer)
+            self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+        threading.Thread(target=self.pump, args=(self.proc, log, seen, done), daemon=True).start()
+
+    def pump(self, proc: subprocess.Popen, log, seen: int, done):
+        tail = collections.deque(maxlen=40)
+        drain = threading.Thread(target=lambda: tail.extend(proc.stderr), daemon=True)
+        drain.start()
+        for raw in proc.stdout:
+            try:
+                line = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(line, dict):
+                with self.cond:
+                    self.conductor_event(line)
+        code = proc.wait()
+        drain.join(5)
+        kill_group(proc)
+        new = log()[seen:]
+        stop = next((line for line in reversed(new) if line.get("event") == "stop"), None)
+        reason = str(stop.get("reason") or "") if stop else "".join(tail).strip()
+        try:
+            done(new, code)
+        except Exception as e:  # noqa: BLE001 - a failed decision log must still end the run on the page
+            reason += f"\nhq web could not log the answer: {e}"
+        with self.cond:
+            self.proc = None
+            self.finish(code, reason)
+
+    def cancel(self):
+        with self.cond:
+            proc = self.proc
+            if proc is None:
+                raise Busy(f"{self.id} is not running")
+        proc.send_signal(signal.SIGTERM)
+        threading.Thread(target=reap, args=(proc,), daemon=True).start()
+
+
+def kill_group(proc: subprocess.Popen):
+    """SIGKILL what is left of conductor's own process group; its ACP servers have their own and it stops those."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def reap(proc: subprocess.Popen):
+    """Give a conductor sent SIGTERM GRACE seconds to stop its step, then kill its process group."""
+    try:
+        proc.wait(GRACE)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+
+
+class Console:
+    """The server's state: the instance, its threads by id and the cached feed."""
+
+    def __init__(self, h, a, root: Path):
+        self.h, self.a, self.root = h, a, root
+        self.threads: dict[str, Timeline] = {}
+        self.lock = threading.Lock()
+        self.feed, self.feed_at = None, 0.0
+
+    def repos(self) -> list[str]:
+        return self.h.connected_repos(self.root)
+
+    def logs(self, repo: str) -> dict:
+        """conductor.jsonl lines by issue number from the repo's checkout and its worktrees; {} without a checkout."""
+        try:
+            checkout = self.h.find_checkout(self.root, repo)
+        except self.h.HqError:
+            return {}
+        return self.h.checkout_runs(checkout)[1]
+
+    def thread(self, repo: str, number: int, lines: list[dict] | None = None) -> Timeline:
+        key = f"{repo}#{number}"
+        with self.lock:
+            if key not in self.threads:
+                self.threads[key] = Timeline(repo, number, self.logs(repo).get(number, []) if lines is None else lines)
+            return self.threads[key]
+
+    def state(self) -> dict:
+        repos = self.repos()
+        for repo in repos:
+            for number, lines in self.logs(repo).items():
+                self.thread(repo, number, lines)
+        with self.lock:
+            threads = list(self.threads.values())
+        return {"repos": repos, "threads": [t.summary() for t in threads]}
+
+    def issues(self) -> dict:
+        if self.feed is None or time.time() - self.feed_at > FEED_TTL:
+            gate_label, gate_column = self.h.gate_settings(self.a)
+            found = [self.repo_issues(repo, gate_label, gate_column) for repo in self.repos()]
+            self.feed = self.h.redact_data({"items": [i for items, _ in found for i in items],
+                                            "errors": [e for _, e in found if e]})
+            self.feed_at = time.time()
+        return self.feed
+
+    def repo_issues(self, repo: str, gate_label: str, gate_column: str) -> tuple[list[dict], str | None]:
+        """A repo's open issues from `hq feed`, or why they could not be read."""
+        try:
+            items = self.h.feed_repo(self.root, repo, gate_label, gate_column)[0]
+        except Exception as e:  # noqa: BLE001 - one repo's GitHub or checkout failure leaves the others listed
+            return [], self.h.redact(f"{repo}: {getattr(e, 'stderr', '') or e}".strip())
+        return [{k: i.get(k) for k in ("repo", "kind", "number", "title", "url", "column")}
+                for i in items if i["kind"] == "issue"], None
+
+    def run(self, target: str, answer: str | None = None, reason: str = "") -> Timeline:
+        h = self.h
+        repo, number = h.resolve_target(self.root, target)
+        if answer is not None:
+            if not answer.strip():
+                raise h.HqError("the answer is blank")
+            if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
+                raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
+        t = self.thread(repo, number)
+        with t.cond:
+            if t.proc is not None:
+                raise Busy(f"{t.id} is already running")
+            if answer is not None and t.status != "waiting":
+                raise Busy(f"{t.id} is not stopped for an answer")
+        conductor = h.find_conductor(self.a.conductor)
+        worktree, _ = h.jflow_worktree(h.find_checkout(self.root, repo), repo, number)
+        args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
+                "--events", "json"]
+        for flag in ("config", "jflow"):
+            if getattr(self.a, flag):
+                args += [f"--{flag}", getattr(self.a, flag)]
+        if answer is not None:
+            args += ["--answer", answer.strip()]
+
+        def done(new, code):
+            if answer is not None:
+                h.log_answer(self.root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
+        clog = h.conductor_log(worktree, number)
+        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip())
+        return t
+
+    def stop_all(self):
+        with self.lock:
+            procs = [t.proc for t in self.threads.values() if t.proc is not None]
+        for proc in procs:
+            proc.send_signal(signal.SIGTERM)
+        for proc in procs:
+            reap(proc)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "hq-web"
+
+    def log_message(self, format, *args):  # the terminal shows the URL and errors, not each request
+        pass
+
+    def reply(self, code: int, body, kind: str = "application/json"):
+        data = json.dumps(body).encode() if kind == "application/json" else body
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def local(self) -> bool:
+        """The Host is this server, so a DNS-rebound name cannot reach it; a cross-site Origin is refused too."""
+        port = self.server.server_address[1]
+        ok = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host") in ok and (origin is None or urlsplit(origin).netloc in ok)
+
+    def do_GET(self):
+        if not self.local():
+            return self.reply(403, {"error": "hq web answers only http://127.0.0.1 and http://localhost"})
+        path = urlsplit(self.path).path
+        c = self.server.console
+        try:
+            if path == "/api/state":
+                return self.reply(200, c.state())
+            if path == "/api/issues":
+                return self.reply(200, c.issues())
+            m = THREAD_PATH.match(path)
+            if m and m[3] == "events":
+                repo, number = c.h.resolve_target(c.root, f"{m[1]}#{m[2]}")
+                return self.stream(c.thread(repo, number))
+        except c.h.HqError as e:
+            return self.reply(404, {"error": c.h.redact(str(e))})
+        if path.startswith("/api/"):
+            return self.reply(404, {"error": f"no such endpoint {path}"})
+        self.static(path)
+
+    def do_POST(self):
+        c = self.server.console
+        if not self.local():
+            return self.reply(403, {"error": "hq web answers only http://127.0.0.1 and http://localhost"})
+        # A cross-site form cannot send JSON without a CORS preflight, which this server never answers.
+        if self.headers.get_content_type() != "application/json":
+            return self.reply(415, {"error": "send application/json"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self.reply(400, {"error": "the body is not a JSON object"})
+        path = urlsplit(self.path).path
+        m = THREAD_PATH.match(path)
+        try:
+            if path == "/api/threads":
+                return self.reply(202, c.run(str(body.get("target") or "")).summary())
+            if m and m[3] == "answer":
+                t = c.run(f"{m[1]}#{m[2]}", str(body.get("answer") or ""), str(body.get("reason") or ""))
+                return self.reply(202, t.summary())
+            if m and m[3] == "cancel":
+                repo, number = c.h.resolve_target(c.root, f"{m[1]}#{m[2]}")
+                t = c.thread(repo, number)
+                t.cancel()
+                return self.reply(202, t.summary())
+        except Busy as e:
+            return self.reply(409, {"error": str(e)})
+        except c.h.HqError as e:
+            return self.reply(400, {"error": c.h.redact(str(e))})
+        self.reply(404, {"error": f"no such endpoint {path}"})
+
+    def stream(self, t: Timeline):
+        """Server-sent events: every AG-UI event of the thread so far, then each new one as it comes."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        sent = 0
+        try:
+            while True:
+                with t.cond:
+                    if sent >= len(t.events):
+                        t.cond.wait(15)
+                    batch = t.events[sent:]
+                sent += len(batch)
+                self.wfile.write("".join(f"data: {json.dumps(e)}\n\n" for e in batch).encode() if batch
+                                 else b": keep-alive\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def static(self, path: str):
+        if not (DIST / "index.html").is_file():
+            return self.reply(503, b"hq web: this hq has no built page (cli/hq_web/dist); build it with npm run "
+                                   b"build in web/\n", "text/plain; charset=utf-8")
+        file = (DIST / path.lstrip("/")).resolve()
+        if DIST not in file.parents or not file.is_file():
+            file = DIST / "index.html"  # the page routes in the browser
+        kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        self.reply(200, file.read_bytes(), kind + ("; charset=utf-8" if kind.startswith("text/") or
+                                                   kind.endswith("javascript") else ""))
+
+
+def serve(h, a):
+    """`hq web`: serve the console on 127.0.0.1 until Ctrl-C, then SIGTERM any conductor still running."""
+    root = h.find_root(a.root).resolve()
+    h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
+    console = Console(h, a, root)
+    server = ThreadingHTTPServer((HOST, a.port), Handler)
+    server.daemon_threads = True
+    server.console = console
+    url = f"http://{HOST}:{server.server_address[1]}/"
+    print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
+    if not a.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        console.stop_all()
