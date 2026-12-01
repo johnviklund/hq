@@ -593,8 +593,24 @@ kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, prefere
 
 ## UI
 
-hq builds no custom web UI until the factory flow works end to end. Until then GitHub Issues, pull
-requests and a GitHub Project Kanban are the visual queue and review UI. The overview page,
+GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
+the record. The one custom UI is `hq web`, a console for conductor runs on the person's own
+machine:
+
+- `hq web` serves on `127.0.0.1` only, port 8765 by default, with no flag to bind anything else.
+  It uses only the Python standard library, so it adds no runtime dependency.
+- The page is a React app built with Vite, Tailwind CSS and shadcn/ui, wired to `@ag-ui/client`.
+  Its source sits in `web/`; the built files are committed in `cli/hq_web/dist/` and ship in the
+  wheel, so an installed `hq` needs no Node.
+- Each issue is one AG-UI thread. The server runs `conductor.py --events json` in the issue's
+  `jflow/<N>` worktree, as `hq conduct` does, and streams its steps and tool calls as AG-UI events
+  over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with `--answer` and is
+  logged to `scores/decisions.jsonl`; any answer but yes needs a reason.
+- The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
+  `conductor.jsonl`, so a reload or a restart loses no timeline. Stopping the server stops its
+  runs.
+
+The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
 so it can be shared on its own.
 

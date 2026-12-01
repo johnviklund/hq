@@ -1,0 +1,103 @@
+// One issue's timeline, from its AG-UI event stream: history first, then live events.
+import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client"
+import { EventType, type BaseEvent } from "@ag-ui/core"
+
+export type Tool = { id: string; name: string; status: string }
+export type Item =
+  | { kind: "run"; id: string }
+  | { kind: "step"; id: string; name: string; detail: string; done: boolean; tools: Tool[] }
+  | { kind: "message"; id: string; role: string; text: string }
+  | { kind: "note"; id: string; text: string }
+
+export type Timeline = {
+  items: Item[]
+  running: boolean
+  status: string
+  question: string | null
+  waitPoint: boolean
+}
+
+export const empty: Timeline = { items: [], running: false, status: "new", question: null, waitPoint: false }
+
+type Any = BaseEvent & Record<string, any>
+
+function lastStep(items: Item[]) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.kind === "step") return item
+    if (item.kind === "run") return undefined
+  }
+  return undefined
+}
+
+/** The timeline after one event. Mutates a copy, so React sees a new object. */
+export function apply(prev: Timeline, e: Any): Timeline {
+  const t: Timeline = { ...prev, items: prev.items.map((i) => (i.kind === "step" ? { ...i, tools: [...i.tools] } : { ...i })) }
+  const step = lastStep(t.items)
+  switch (e.type) {
+    case EventType.RUN_STARTED:
+      t.items.push({ kind: "run", id: e.runId })
+      Object.assign(t, { running: true, status: "running", question: null, waitPoint: false })
+      break
+    case EventType.STEP_STARTED:
+      t.items.push({ kind: "step", id: `${t.items.length}`, name: e.stepName, detail: "", done: false, tools: [] })
+      break
+    case EventType.STEP_FINISHED:
+      if (step) step.done = true
+      break
+    case EventType.TOOL_CALL_START:
+      step?.tools.push({ id: e.toolCallId, name: e.toolCallName, status: "running" })
+      break
+    case EventType.TOOL_CALL_END:
+    case EventType.TOOL_CALL_RESULT: {
+      const tool = step?.tools.find((x) => x.id === e.toolCallId)
+      if (tool) tool.status = e.type === EventType.TOOL_CALL_RESULT ? String(e.content) : tool.status === "running" ? "done" : tool.status
+      break
+    }
+    case EventType.TEXT_MESSAGE_START:
+      t.items.push({ kind: "message", id: e.messageId, role: e.role ?? "assistant", text: "" })
+      break
+    case EventType.TEXT_MESSAGE_CONTENT: {
+      const msg = t.items.find((i) => i.kind === "message" && i.id === e.messageId)
+      if (msg && msg.kind === "message") msg.text += e.delta
+      break
+    }
+    case EventType.CUSTOM:
+      if (e.name === "hq.step" && step) {
+        const v = e.value ?? {}
+        step.detail = [v.cli, v.model, v.effort].filter(Boolean).join(" · ")
+      } else if (e.name === "conductor.permission") {
+        t.items.push({ kind: "note", id: `${t.items.length}`, text: `Permission ${e.value?.decision ?? ""}: ${e.value?.option_id ?? ""}` })
+      } else if (e.name === "conductor.cancel") {
+        t.items.push({ kind: "note", id: `${t.items.length}`, text: "Cancelling: conductor got SIGTERM" })
+      }
+      break
+    case EventType.RUN_FINISHED: {
+      const r = e.result ?? {}
+      Object.assign(t, { running: false, status: r.status ?? "finished", question: r.question ?? null, waitPoint: !!r.wait_point })
+      break
+    }
+    case EventType.RUN_ERROR:
+      Object.assign(t, { running: false, status: e.metadata?.status ?? "failed", question: null, waitPoint: false })
+      break
+  }
+  return t
+}
+
+/** Follow a thread's events until `signal` aborts; `onReset` runs before each (re)connect replays the history. */
+export function follow(path: string, signal: AbortSignal, onReset: () => void, onEvent: (e: Any) => void) {
+  const connect = () => {
+    if (signal.aborted) return
+    onReset()
+    const sub = transformHttpEventStream(runHttpRequest(() => fetch(`${path}/events`, { signal })))
+      .pipe(verifyEvents())
+      .subscribe({
+        next: (e) => onEvent(e as Any),
+        // The server stopped or restarted: reconnect, and the history replays from conductor's log.
+        error: () => setTimeout(connect, 1500),
+        complete: () => setTimeout(connect, 1500),
+      })
+    signal.addEventListener("abort", () => sub.unsubscribe(), { once: true })
+  }
+  connect()
+}
