@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>cb9fecb</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>85e29da</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1086,6 +1086,17 @@ machine:</p>
 <li>The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
   <code>conductor.jsonl</code>, so a reload or a restart loses no timeline. Stopping the server stops its
   runs.</li>
+<li>Each conductor stop is an A2UI v1.0 card, sent as an AG-UI <code>ACTIVITY_SNAPSHOT</code> with
+  <code>activityType</code> <code>a2ui-surface</code>. The 4 wait points, the 4 human blockers and the missing spec each
+  get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
+  Catalog, so any A2UI 1.0 client can render them; the page renders them with <code>@a2ui/react</code>.</li>
+<li>A card shows the stop's question and options, the Proof rows with the newest check's verdicts,
+  and open defects and Maybes. The server reads these from the worktree's <code>.jflow/</code> files or the
+  trusted <code>jflow:spec</code> and <code>jflow:receipt</code> comments. When GitHub is unreachable, the card shows
+  conductor's stop text alone.</li>
+<li>Approve on a wait-point card sends <code>yes</code>. Any other option needs a reason, which goes to the
+  decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
+  reload or restart an answered card has no buttons. The text composer stays as a fallback.</li>
 </ul>
 <p>The overview page,
 <code>docs/overview.html</code>, is a view rebuilt from <code>PRODUCT.md</code> and this file; it leaves the issues out
