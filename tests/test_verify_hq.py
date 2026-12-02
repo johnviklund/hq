@@ -67,6 +67,9 @@ def test_two_cycles_and_two_instances_side_by_side(control):
     assert one["url"] != two["url"]
     p, plan = control("click", "--id", one["id"], "--role", "button", "--name", "Start run", "--dry-run")
     assert p.returncode == 0 and plan["would"]["verb"] == "click" and plan["spawned"] == 0, p.stdout
+    p, body = control("shot", "--id", one["id"], "--out", str(Path(one["scratch"]).parent), "--name",
+                      str(Path(one["scratch"]) / "lost"))
+    assert p.returncode == 1 and "file name stem" in body["error"], p.stdout
     inside = Path(one["scratch"]) / "evidence"
     p, body = control("ui", "runs", "--out", str(inside))
     assert p.returncode == 1 and "scratch folder" in body["error"] and not inside.exists()

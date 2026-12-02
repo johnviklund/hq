@@ -36,3 +36,5 @@ for permission first.
 ## Gotchas
 - An issue of another factory's repo never gets a Start run card in this chat.
 - The sidebar's Start run button and a card's Start run button share a name: scope to the card.
+- Once its turn ends, an answered permission card folds into the turn's collapsed `N tool call · 1 approval`
+  group (test id `activity-group`): open it before asserting on the card.
