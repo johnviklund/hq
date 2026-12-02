@@ -81,7 +81,7 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {backend?.backend === "t3" && (
-            <Button variant="outline" size="sm" data-testid="open-in-t3" onClick={openInT3}>
+            <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" onClick={openInT3}>
               <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
             </Button>
           )}
