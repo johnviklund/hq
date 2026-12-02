@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -89,6 +90,9 @@ def cmd_down(a) -> int:
 
 
 def cmd_drive(a) -> int:
+    if a.command in ("shot", "snapshot") and not re.fullmatch(r"[\w-][\w.-]*", a.name):
+        raise hv.Fail(f"--name {a.name!r} is a file name stem, not a path: letters, digits, dot, dash, underscore; "
+                      "put the folder in --out")
     inst = hv.find(a.id)
     job = {"verb": a.command, "instance": inst, **{k: v for k, v in vars(a).items()
                                                   if k not in ("func", "command", "id", "dry_run") and v is not None}}

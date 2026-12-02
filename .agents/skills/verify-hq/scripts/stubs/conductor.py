@@ -96,8 +96,6 @@ def step(name, tool):
 signal.signal(signal.SIGTERM, term)
 if 60 <= number < 70:
     stop(2, f"Write the spec first: jflow spec #{number}. The issue has no spec comment yet.")
-if answer is not None:
-    log("answer", point="approach", words=answer)
 if 50 <= number < 60:
     if answer is None:
         write("spec.md", SPEC)
@@ -107,6 +105,7 @@ if 50 <= number < 60:
                 "- Row 2, BLOCKED: needs a staging key\n\n"
                 "**➡️ A. Supply the key** (recommended): I add it and check again.\n\n"
                 "**B. Accept row 2 unproved**: the run goes on without it.\n\nReply A or B.\n" + ANSWER)
+    log("answer", point="blocked", words=answer)
     step("fix", f"Fix {number}")
     write("receipts/check-2.md", RECEIPT.format(n=2, row2="PROVED", why="`curl staging/health` returned 200"))
     stop(0, "Check results: check-2 proved every row. Nothing next: done.")
@@ -115,8 +114,9 @@ if answer is None:
     step("build", f"Read {number}")
     stop(2, f"The human decides: ⏸️ Approve the approach in notes.md for Ask first: issue #{number}.\n\n"
             "**➡️ A. Yes** (recommended): go on.\n\n**B. No**: stop.\n\nReply A or B.\n" + APPROVE)
-if answer.lower() not in ("yes", "y"):
+if answer.lower() not in ("yes", "y"):  # as conductor: a refused answer is not logged as taken
     stop(2, "Not approved: the answer was not yes, so nothing was recorded.")
+log("answer", point="approach", words=answer)
 step("check", f"Check {number}")
 write("receipts/check-1.md", RECEIPT.format(n=1, row2="PROVED", why="`curl staging/health` returned 200"))
 stop(0, "Check results: check-1 proved every row. Nothing next: done.")

@@ -401,6 +401,8 @@ def chat(s: Scenario):
     s.capture("permission-waiting")
     s.attempt("Allow answers the card and the turn ends",
               lambda: (s.card("permission").get_by_role("button", name="Allow").click(), s.status("idle"),
+                       page.get_by_test_id("activity-group").filter(has_text="approval").last
+                       .get_by_role("button").first.click(),  # the settled card folds into the turn's activity
                        expect(s.card("permission")).to_have_attribute("data-state", "answered"),
                        expect(s.card("permission").get_by_role("button")).to_have_count(0)))
     picked = [line["permission"] for line in s.jsonl("logs/acp.jsonl") if "permission" in line]
