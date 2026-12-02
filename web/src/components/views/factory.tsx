@@ -1,5 +1,6 @@
-// One factory's six read-only views: Overview, Queue, Setup, Quality, Improvement and Settings. Each reads
+// One factory's six views: Overview, Queue, Setup, Quality, Improvement and Settings. Each reads
 // /api/factories/<id>/<view>, which reads the factory's own files, git, GitHub and .hq/scores.db and writes nothing.
+// Settings and Setup also edit hq.yml and roster.yml through config-forms.tsx, which saves only through git.
 import * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
@@ -10,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { VIEW_LABELS, type Factory, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
+import { AgentsForm, LanesForm, SettingsForm, type Roster } from "./config-forms"
 import { ItemTable } from "./global"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
@@ -37,6 +39,7 @@ type Agents = Missing & {
   tools?: string[]
   secrets?: string[]
   errors?: string[]
+  roster?: Roster
 }
 type Lanes = { source: string; default_lane: string | null; lanes: Record<string, { description?: string; steps?: string[]; effort?: string }> }
 type Scorecard = Missing & { tables?: Table[]; skipped?: number; indexed_at?: string }
@@ -202,22 +205,42 @@ function QueueView({ factory, actions }: { factory: Factory; actions: QueueActio
   )
 }
 
-function AgentsTab({ data }: { data: Agents }) {
+type Saving = { factory: Factory; onSaved: () => void }
+
+function AgentsTab({ data, factory, onSaved }: { data: Agents } & Saving) {
   if (data.missing || (data.error && !data.seats)) return <MissingState data={data} />
+  const editable = data.source === "roster.yml" && data.roster && data.roles && data.harnesses
   const seats = Object.entries(data.seats ?? {})
   const overrides = Object.entries(data.overrides ?? {}).flatMap(([repo, steps]) =>
     Object.entries(steps).map(([step, chain]) => [repo, step, seatText(chain[0]), chain[0]?.reason]),
   )
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">From {data.source}</p>
+      <p className="text-sm text-muted-foreground">
+        From {data.source}
+        {!editable && ". Read-only: hq web edits seats only in a roster.yml."}
+      </p>
       <Warnings title="Problems in the seat files" items={data.errors ?? []} />
-      <DataTable
-        label="Seats"
-        headers={["Step", "Role", "Harness", "Model", "Vendor", "Effort", "Fallbacks"]}
-        rows={seats.map(([step, [s, ...rest]]) => [step, s.role, s.harness, s.model, s.vendor, s.effort, rest.map(seatText).join(" → ")])}
-      />
-      {overrides.length > 0 && <DataTable label="Per-repo seats" headers={["Repo", "Step", "Seat", "Reason"]} rows={overrides} />}
+      {editable ? (
+        <AgentsForm
+          key={JSON.stringify(data.roster)}
+          factory={factory.id}
+          roster={data.roster!}
+          roles={data.roles!}
+          harnesses={data.harnesses!}
+          repos={factory.repos}
+          onSaved={onSaved}
+        />
+      ) : (
+        <>
+          <DataTable
+            label="Seats"
+            headers={["Step", "Role", "Harness", "Model", "Vendor", "Effort", "Fallbacks"]}
+            rows={seats.map(([step, [s, ...rest]]) => [step, s.role, s.harness, s.model, s.vendor, s.effort, rest.map(seatText).join(" → ")])}
+          />
+          {overrides.length > 0 && <DataTable label="Per-repo seats" headers={["Repo", "Step", "Seat", "Reason"]} rows={overrides} />}
+        </>
+      )}
       {data.roles && (
         <Section title="Roles">
           <DataTable
@@ -266,17 +289,11 @@ function AgentsTab({ data }: { data: Agents }) {
   )
 }
 
-function LanesTab({ data }: { data: Lanes }) {
+function LanesTab({ data, factory, onSaved }: { data: Lanes } & Saving) {
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        From {data.source}. Default lane: {data.default_lane ?? "none"}
-      </p>
-      <DataTable
-        label="Lanes"
-        headers={["Lane", "Description", "Steps", "Effort"]}
-        rows={Object.entries(data.lanes).map(([name, l]) => [name, l.description, (l.steps ?? []).join(" → "), l.effort])}
-      />
+      <p className="text-sm text-muted-foreground">From {data.source}. A save writes them to hq.yml.</p>
+      <LanesForm key={JSON.stringify(data)} factory={factory.id} lanes={data.lanes} defaultLane={data.default_lane} onSaved={onSaved} />
     </div>
   )
 }
@@ -366,18 +383,19 @@ function DecisionsTab({ data }: { data: Improvement["decisions"] }) {
   )
 }
 
-function SettingsView({ data }: { data: ViewData<Settings> }) {
+function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } & Saving) {
+  const repos = data.repos.map((r) => r.repo)
   return (
     <>
-      <Section title="Connected repos">
+      <Section title="hq.yml">
+        <SettingsForm key={JSON.stringify([data.switches, repos])} factory={factory.id} switches={data.switches} repos={repos} onSaved={onSaved} />
+      </Section>
+      <Section title="Local checkouts">
         <DataTable
           label="Connected repos"
           headers={["Repo", "Local checkout"]}
           rows={data.repos.map((r) => [r.repo, r.checkout ?? `missing: ${r.error}`])}
         />
-      </Section>
-      <Section title="hq.yml switches">
-        <DataTable label="hq.yml switches" headers={["Key", "Value"]} rows={Object.entries(data.switches)} />
       </Section>
       <Section title="Workflows">
         {data.workflows.length ? (
@@ -432,13 +450,20 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
   const state = useJSON<ViewData<Overview & { agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks } & Improvement & Settings>>(
     `/api/factories/${factory.id}/${view}`,
   )
+  const saving = { factory, onSaved: () => void state.reload() }
   return (
     <Loaded state={state}>
       {(data) =>
         view === "overview" ? (
           <OverviewView data={data} />
         ) : view === "setup" ? (
-          <Tabbed data={data} tabs={[["Agents", (d) => <AgentsTab data={d.agents} />], ["Lanes", (d) => <LanesTab data={d.lanes} />]]} />
+          <Tabbed
+            data={data}
+            tabs={[
+              ["Agents", (d) => <AgentsTab data={d.agents} {...saving} />],
+              ["Lanes", (d) => <LanesTab data={d.lanes} {...saving} />],
+            ]}
+          />
         ) : view === "quality" ? (
           <Tabbed
             data={data}
@@ -450,7 +475,7 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
             tabs={[["Lessons", (d) => <LessonsTab data={d.lessons} />], ["Decisions", (d) => <DecisionsTab data={d.decisions} />]]}
           />
         ) : (
-          <SettingsView data={data} />
+          <SettingsView data={data} {...saving} />
         )
       }
     </Loaded>
