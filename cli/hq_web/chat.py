@@ -58,7 +58,7 @@ def read_factories_config(h) -> dict:
     except (OSError, UnicodeError, h.yaml.YAMLError) as e:
         raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
     if not isinstance(data, dict):
-        raise h.HqError(f"{file}: must be a mapping with `factories:` or `chat_permissions:`")
+        raise h.HqError(f"{file}: must be a mapping with `factories:`, `chat_permissions:` or `t3:`")
     return data
 
 
@@ -102,7 +102,7 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None)
             paths = data["factories"]
             if not isinstance(paths, list):
                 raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
-        elif "chat_permissions" in data:
+        elif "chat_permissions" in data or "t3" in data:
             paths = []
         else:
             raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")

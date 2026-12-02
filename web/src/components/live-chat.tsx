@@ -9,8 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Textarea } from "@/components/ui/textarea"
-import { chatPath, formatSeat, post, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
-import { ArrowUpIcon, LoaderIcon, ShieldCheckIcon, SquareIcon } from "lucide-react"
+import { chatPath, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
+import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon } from "lucide-react"
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
   ask: "Ask each time",
@@ -107,11 +107,13 @@ function Header({ children }: { children: React.ReactNode }) {
 /** A new chat: pick the factory and permission level, then the first message binds the chat to them. */
 export function NewChat({
   factories,
+  backend,
   permissions,
   onPermissionsChange,
   onCreated,
 }: {
   factories: Factory[]
+  backend?: ChatBackend
   permissions: PermissionMode
   onPermissionsChange: (mode: PermissionMode) => void
   onCreated: (chat: ChatSummary) => void
@@ -161,6 +163,7 @@ export function NewChat({
             <p className="truncate text-xs text-muted-foreground" title={chosen.root}>
               {chosen.root}
               {seatText ? ` · ${seatText}` : ""}
+              {` · ${formatBackend(backend)}`}
             </p>
           )}
         </div>
@@ -181,12 +184,14 @@ export function LiveChat({
   id,
   summary,
   factory,
+  backend,
   onStatus,
   onPermissionsChange,
 }: {
   id: string
   summary?: ChatSummary
   factory?: Factory
+  backend?: ChatBackend
   onStatus: () => void
   onPermissionsChange: (mode: PermissionMode) => void
 }) {
@@ -240,7 +245,17 @@ export function LiveChat({
             {seatText}
           </Badge>
         )}
+        {summary?.backend === "t3" && (
+          <Badge variant="outline" data-testid="chat-backend" className="hidden shrink-0 font-normal xl:inline-flex">
+            {formatBackend(backend)}
+          </Badge>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {summary?.t3?.url && (
+            <Button variant="outline" size="sm" data-testid="open-in-t3" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
+              <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
+            </Button>
+          )}
           {summary && <PermissionSelect value={perm} onChange={changePermissions} compact />}
           {timeline.running && (
             <Button variant="outline" size="sm" onClick={cancel}>
