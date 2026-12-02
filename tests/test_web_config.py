@@ -146,13 +146,14 @@ def override(fac, **seat):
 
 @pytest.mark.parametrize("edits, error", [
     (lambda f: {"hq.yml": {"default_lane": None}}, "hq.yml: default_lane must name one of lanes"),
+    (lambda f: {"hq.yml": {"repos": 2}}, "hq.yml: repos must be a list of owner/name"),
     (lambda f: override(f), "roster.yml repos.org/demo.seats.build: a per-repo seat needs a reason"),
     (lambda f: roster_edit(f, model="claude-nope-9"), "harness 'claude-code' does not offer model 'claude-nope-9'"),
     (lambda f: {"roster.yml": {"secrets": ["PROJECT_TOKEN", TOKEN]}}, "looks like it contains a secret"),
     (lambda f: {"hq.yml": {"gate_label": TOKEN}}, "hq.yml:"),
     (lambda f: roster_edit(f, "check", model="gpt-6.2-sol"),
      "roster.yml seats.check: check seat openai:gpt-6.2-sol:high fails the benchmark gate"),
-], ids=["no-default-lane", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
+], ids=["no-default-lane", "repos-not-a-list", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
         "failing-check-seat"])
 def test_a_failing_check_is_400_and_writes_nothing(fac, edits, error):
     call = serve(fac)
@@ -218,3 +219,20 @@ def test_config_writes_keep_the_local_guards_and_redact_errors(fac, monkeypatch)
     code, body = call("inst", {"edits": edits, "mode": "pr"})
     assert code == 400 and "gh pr create failed" in body["error"] and TOKEN not in json.dumps(body)
     assert state(fac) == before
+
+
+def test_a_failed_local_commit_puts_the_files_back(fac):
+    hook = fac / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+    hook.chmod(0o755)
+    before, text = state(fac), (fac / "hq.yml").read_text()
+    code, body = serve(fac)("inst", {"edits": {"hq.yml": {"gate_label": "other"}}, "mode": "commit"})
+    assert code == 400 and "refused by the hook" in body["error"]
+    assert state(fac) == before and (fac / "hq.yml").read_text() == text
+
+
+def test_a_renamed_factory_shows_its_new_name(fac):
+    call = serve(fac)
+    assert call("inst", {"edits": {"hq.yml": {"name": "renamed"}}})[0] == 200
+    [f] = call.server.console.state()["factories"]
+    assert (f["id"], f["name"]) == ("inst", "renamed")

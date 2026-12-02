@@ -82,8 +82,9 @@ function Field({ label, value, onChange, placeholder, testid, className }: {
 const bool = (v: unknown) => (v === true ? "true" : v === false ? "false" : undefined)
 const unbool = (v?: string) => (v === undefined ? null : v === "true")
 
-/** POST one save, keeping the server's list of `hq check` errors; the caller reloads its view after a local commit so the form shows what git now holds. */
-function useSave(factory: string, onSaved: () => void) {
+/** POST one save, keeping the server's list of `hq check` errors. A local commit reloads the view, which remounts
+ * the form with what git now holds, so the caller keeps this state above the form and the result stays shown. */
+export function useSave(factory: string, onSaved: () => void) {
   const [busy, setBusy] = React.useState<null | "commit" | "pr">(null)
   const [saved, setSaved] = React.useState<Saved | null>(null)
   const [failed, setFailed] = React.useState<{ error: string; errors: string[] } | null>(null)
@@ -113,7 +114,9 @@ function useSave(factory: string, onSaved: () => void) {
 }
 
 /** The two ways to save, and what the last save did. */
-function SaveBar({ what, changed, state, edits }: { what: string; changed: boolean; state: ReturnType<typeof useSave>; edits: () => Edits }) {
+export type SaveState = ReturnType<typeof useSave>
+
+function SaveBar({ what, changed, state, edits }: { what: string; changed: boolean; state: SaveState; edits: () => Edits }) {
   const { busy, saved, failed, save } = state
   return (
     <div className="space-y-3 rounded-lg border bg-muted/30 p-3" data-testid="save-bar">
@@ -164,7 +167,7 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
 const TEXT_SWITCHES = ["name", "gate_label", "gate_column"] as const
 const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
 
-export function SettingsForm({ factory, switches, repos, onSaved }: { factory: string; switches: Record<string, unknown>; repos: string[]; onSaved: () => void }) {
+export function SettingsForm({ switches, repos, state }: { switches: Record<string, unknown>; repos: string[]; state: SaveState }) {
   const initial = React.useMemo(
     () => ({
       values: {
@@ -178,7 +181,6 @@ export function SettingsForm({ factory, switches, repos, onSaved }: { factory: s
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
-  const state = useSave(factory, onSaved)
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
@@ -240,7 +242,7 @@ export function SettingsForm({ factory, switches, repos, onSaved }: { factory: s
 type LaneRow = { name: string; description: string; steps: string; effort?: string }
 type Lane = { description?: string; steps?: string[]; effort?: string }
 
-export function LanesForm({ factory, lanes, defaultLane, onSaved }: { factory: string; lanes: Record<string, Lane>; defaultLane: string | null; onSaved: () => void }) {
+export function LanesForm({ lanes, defaultLane, state }: { lanes: Record<string, Lane>; defaultLane: string | null; state: SaveState }) {
   const initial = React.useMemo(
     () => ({
       rows: Object.entries(lanes).map(([name, l]) => ({ name, description: l.description ?? "", steps: (l.steps ?? []).join(", "), effort: l.effort })) as LaneRow[],
@@ -249,7 +251,6 @@ export function LanesForm({ factory, lanes, defaultLane, onSaved }: { factory: s
     [lanes, defaultLane],
   )
   const [form, setForm] = React.useState(initial)
-  const state = useSave(factory, onSaved)
   const setRow = (i: number, patch: Partial<LaneRow>) => setForm((f) => ({ ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) }))
   const edits = (): Edits => ({
     "hq.yml": {
@@ -344,13 +345,12 @@ function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true,
 
 type Override = { repo: string; step: string; seat: Seat }
 
-export function AgentsForm({ factory, roster, roles, harnesses, repos, onSaved }: {
-  factory: string
+export function AgentsForm({ roster, roles, harnesses, repos, state }: {
   roster: Roster
   roles: Roles
   harnesses: Harnesses
   repos: string[]
-  onSaved: () => void
+  state: SaveState
 }) {
   const initial = React.useMemo(
     () => ({
@@ -364,7 +364,6 @@ export function AgentsForm({ factory, roster, roles, harnesses, repos, onSaved }
     [roster],
   )
   const [form, setForm] = React.useState(initial)
-  const state = useSave(factory, onSaved)
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }))
   const setOverride = (i: number, patch: Partial<Override>) => set("overrides", form.overrides.map((o, j) => (j === i ? { ...o, ...patch } : o)))
   const edits = (): Edits => {

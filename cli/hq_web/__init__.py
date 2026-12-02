@@ -491,6 +491,7 @@ class Console:
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
         result = config.save(self.h, f["root"], edits, mode)
         self.cache.clear()  # gate settings and connected repos may have changed
+        f["name"] = str(self.h.load_instance(f["root"]).get("name") or f["name"])  # the id stays, so links hold
         return self.h.redact_data(result)
 
     # ---------------------------------------------------------------- live chats
