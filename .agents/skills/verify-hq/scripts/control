@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""control: launch, check, drive and screenshot `hq web` against local stubs, with no live GitHub or model calls.
+
+Every command prints JSON and exits 0 only on success. Secrets in any output or saved file become ***."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
+
+SCENARIOS = ("runs", "cards", "chat", "views", "t3")
+BROWSER_PY = hv.SCRIPTS / "browser.py"
+
+ROOT_HELP = """examples:
+  control up                          start an isolated hq web and headless Chromium; prints its id and URL
+  control doctor                      check the instance is worth driving
+  control open inbox                  load a route (a URL hash: inbox, org/demo/7, f/inst/overview, chat/<id>)
+  control click --role button --name "Start run"
+  control fill --role textbox --name "Issue to run" --value demo#7
+  control wait --text waiting         wait until the page shows a text
+  control shot --out /tmp/ev --name start-run
+  control snapshot --out /tmp/ev --name start-run
+  control down                        stop what up started; evidence stays
+  control ui all --out /tmp/ev        run the five scenario proofs, each on its own instance
+
+`control COMMAND --help` shows each command's own examples."""
+UI_HELP = """examples:
+  control ui runs --out /tmp/ev       start, watch, answer, cancel and the decision log
+  control ui cards --out /tmp/ev      A2UI stop cards and their settlement after reload
+  control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating, permission cards
+  control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
+  control ui t3 --out /tmp/ev         T3-backed chat and Open in T3 Code against a local MCP stub
+  control ui all --out /tmp/ev        all five in one invocation
+  control ui all --dry-run            what would run, starting nothing"""
+
+
+def runner() -> list[str]:
+    """The Python that runs Playwright: $VERIFY_HQ_PYTHON when set, else uv with Playwright in a throwaway env."""
+    given = os.environ.get("VERIFY_HQ_PYTHON")
+    return [given] if given else ["uv", "run", "-q", "--isolated", "--no-project", "--with", "playwright", "python"]
+
+
+def out_dir(given: str | None) -> Path:
+    out = Path(given) if given else hv.EVIDENCE / time.strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    return out.resolve()
+
+
+def browser(job: dict, tmpdir: str) -> dict:
+    """Run one browser.py job and return its JSON; a crash becomes ok: false with the masked stderr."""
+    env = dict(os.environ, TMPDIR=tmpdir)
+    proc = subprocess.run([*runner(), str(BROWSER_PY), json.dumps(job)], capture_output=True, text=True, env=env,
+                          cwd=tmpdir, stdin=subprocess.DEVNULL, timeout=900)
+    try:
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        tail = hv.mask((proc.stderr or proc.stdout)[-2000:])
+        hint = " (no Playwright? set VERIFY_HQ_PYTHON to a Python that has it)" if "playwright" in tail.lower() else ""
+        return {"ok": False, "error": f"browser.py exited {proc.returncode}{hint}: {tail}"}
+
+
+def cmd_up(a) -> int:
+    if a.dry_run:
+        return hv.emit(hv.plan(a.port, not a.no_browser, a.t3))
+    inst = hv.up(a.port, not a.no_browser, a.t3, a.browser)
+    return hv.emit({"ok": True, "id": inst["id"], "url": inst["url"], "cdp": inst.get("cdp"),
+                    "t3_url": inst.get("t3_url"), "pids": inst["pids"], "tmpdir": inst["tmpdir"],
+                    "scratch": inst["scratch"], "next": f"control doctor --id {inst['id']}"})
+
+
+def cmd_doctor(a) -> int:
+    return hv.emit(hv.doctor(hv.find(a.id)))
+
+
+def cmd_status(a) -> int:
+    return hv.emit({"ok": True, "instances": [{k: i.get(k) for k in ("id", "url", "pids", "started")}
+                                              for i in hv.instances()]})
+
+
+def cmd_down(a) -> int:
+    targets = hv.instances() if a.all else [hv.find(a.id)]
+    if a.dry_run:
+        return hv.emit({"ok": True, "dry_run": True, "would_stop": [{"id": i["id"], "pids": i["pids"],
+                                                                     "scratch": i["scratch"]} for i in targets]})
+    results = [hv.teardown(i) for i in targets]
+    return hv.emit({"ok": all(r["ok"] for r in results), "stopped": results,
+                    "note": "evidence folders are never removed"})
+
+
+def cmd_drive(a) -> int:
+    inst = hv.find(a.id)
+    if "cdp" not in inst:
+        raise hv.Fail(f"instance {inst['id']} has no browser: it was started with --no-browser")
+    job = {"verb": a.command, "instance": inst, **{k: v for k, v in vars(a).items()
+                                                  if k not in ("func", "command", "id") and v is not None}}
+    if a.command in ("shot", "snapshot"):
+        job["out"] = str(out_dir(a.out))
+    return hv.emit(browser(job, inst["tmpdir"]))
+
+
+def cmd_ui(a) -> int:
+    chosen = list(SCENARIOS) if a.scenario == "all" else [a.scenario]
+    if a.dry_run:
+        return hv.emit({"ok": True, "dry_run": True, "spawned": 0, "scenarios": chosen,
+                        "per_scenario": hv.plan(0, True, False)["would"] + ["drive it in Chromium",
+                                                                              "stop it with down"],
+                        "t3": "the t3 scenario also starts the local T3 MCP stub", "playwright": " ".join(runner())})
+    out = out_dir(a.out)
+    results = {}
+    for name in chosen:
+        try:
+            inst = hv.up(0, True, name == "t3", a.browser)
+        except hv.Fail as e:
+            results[name] = {"ok": False, "error": str(e)}
+            continue
+        try:
+            results[name] = browser({"verb": "ui", "scenario": name, "instance": inst,
+                                     "out": str(out / name)}, inst["tmpdir"])
+            results[name]["tmpdir"] = inst["tmpdir"]
+        finally:
+            results[name]["down"] = hv.teardown(inst)
+    errors = sum(len(r.get("console_errors", [])) for r in results.values())
+    tmpdirs = sorted({r["tmpdir"] for r in results.values() if r.get("tmpdir")})
+    report = {"ok": all(r.get("ok") for r in results.values()) and errors == 0, "out": str(out),
+              "tmpdir": {"given": os.environ.get("TMPDIR"), "effective": tmpdirs,
+                         "max_length": max((len(t) for t in tmpdirs), default=0)},
+              "console_errors": errors, "passed": [n for n, r in results.items() if r.get("ok")],
+              "failed": [n for n, r in results.items() if not r.get("ok")], "scenarios": results}
+    (out / "report.json").write_text(json.dumps(hv.mask_data(report), indent=2))
+    return hv.emit(report)
+
+
+def locator_args(p):
+    p.add_argument("--role", help="ARIA role, with --name: button, textbox, link, combobox, option, tab")
+    p.add_argument("--name", help="accessible name for --role")
+    p.add_argument("--testid", help="a data-testid, such as nav-settings or open-in-t3")
+    p.add_argument("--text", help="visible text")
+    p.add_argument("--exact", action="store_true", help="match --name or --text exactly")
+
+
+def main(argv=None) -> int:
+    fmt = argparse.RawDescriptionHelpFormatter
+    ap = argparse.ArgumentParser(prog="control", description=__doc__, epilog=ROOT_HELP, formatter_class=fmt)
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    def command(name, func, helptext, epilog):
+        p = sub.add_parser(name, help=helptext, description=helptext, epilog="example:\n  " + epilog
+                           if not epilog.startswith("examples") else epilog, formatter_class=fmt)
+        p.set_defaults(func=func)
+        return p
+
+    p = command("up", cmd_up, "start an isolated hq web (and headless Chromium) on its own ports",
+                "control up --port 0        # --dry-run prints the plan and starts nothing")
+    p.add_argument("--port", type=int, default=0, help="hq web's port; 0 picks a free one")
+    p.add_argument("--t3", action="store_true", help="also start the local T3 MCP stub and point hq web at it")
+    p.add_argument("--no-browser", action="store_true", help="start hq web only, for API-level checks")
+    p.add_argument("--browser", help="the Chromium binary (default $VERIFY_HQ_BROWSER, then /usr/bin/chromium)")
+    p.add_argument("--dry-run", action="store_true", help="print what would start; create and spawn nothing")
+    p = command("doctor", cmd_doctor, "read-only: PIDs alive, port owned, API answering, build unchanged",
+                "control doctor --id hqv-abc123")
+    p.add_argument("--id")
+    command("status", cmd_status, "list the instances up has started", "control status")
+    p = command("down", cmd_down, "stop only what up started and remove its scratch folder; evidence stays",
+                "control down --id hqv-abc123        # --all stops every recorded instance")
+    p.add_argument("--id")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="print what would stop; stop nothing")
+    for name, helptext, example in (
+            ("open", "load a route: a URL hash such as inbox, new, org/demo/7, f/inst/queue, chat/<id>",
+             "control open f/inst/overview"),
+            ("click", "click an element by role and name, test id or text",
+             'control click --role button --name "Start run"'),
+            ("fill", "type a value into an element by role and name, test id or text",
+             'control fill --role textbox --name "Issue to run" --value demo#7'),
+            ("wait", "wait until a text or element is visible",
+             "control wait --text waiting --timeout 20"),
+            ("shot", "save a screenshot to --out", "control shot --out /tmp/ev --name inbox --full"),
+            ("snapshot", "save the page's ARIA text snapshot to --out", "control snapshot --out /tmp/ev --name inbox")):
+        p = command(name, cmd_drive, helptext, example)
+        p.add_argument("--id")
+        if name == "open":
+            p.add_argument("route", help="URL hash without #, or a path starting with /")
+            p.add_argument("--width", type=int, help="viewport width in px, such as 390 for a phone")
+        if name in ("click", "fill", "wait"):
+            locator_args(p)
+            p.add_argument("--timeout", type=float, default=15, help="seconds to wait for the element")
+        if name == "fill":
+            p.add_argument("--value", required=True)
+            p.add_argument("--submit", action="store_true", help="press Enter after typing")
+        if name in ("shot", "snapshot"):
+            p.add_argument("--out", help="evidence folder (default .verify-evidence/<time>)")
+            p.add_argument("--name", default=name, help="file name stem")
+        if name == "shot":
+            p.add_argument("--full", action="store_true", help="the whole scrollable page")
+    p = command("ui", cmd_ui, "run a scenario proof on its own instance, then stop it", UI_HELP)
+    p.add_argument("scenario", choices=[*SCENARIOS, "all"])
+    p.add_argument("--out", help="evidence folder (default .verify-evidence/<time>)")
+    p.add_argument("--browser", help="the Chromium binary")
+    p.add_argument("--dry-run", action="store_true", help="print the plan; start nothing")
+    a = ap.parse_args(argv)
+    try:
+        return a.func(a)
+    except hv.Fail as e:
+        return hv.emit({"ok": False, "error": str(e)})
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,536 @@
+"""verify-hq's browser side, run by `control` under `uv run --with playwright`: the generic drive verbs on an instance's
+Chromium, and the five `ui` scenarios. It connects over the DevTools port `control up` opened and starts no server.
+
+Called as `browser.py '<job JSON>'`; prints one JSON line. Every saved text and printed line is masked."""
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
+from playwright.sync_api import expect, sync_playwright  # noqa: E402 - after the path above
+
+TIMEOUT = 20_000  # ms for each wait on the page
+DESKTOP, PHONE = {"width": 1440, "height": 900}, {"width": 390, "height": 844}
+
+
+class Session:
+    """The instance's page, with every console error and uncaught page error collected."""
+
+    def __init__(self, pw, inst: dict):
+        self.inst, self.url = inst, inst["url"]
+        self.browser = pw.chromium.connect_over_cdp(inst["cdp"])
+        self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+        self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
+        self.page.set_default_timeout(TIMEOUT)
+        expect.set_options(timeout=TIMEOUT)
+        self.errors: list[str] = []
+        self.page.on("console", lambda m: m.type == "error" and self.errors.append(hv.mask(f"console: {m.text}")))
+        self.page.on("pageerror", lambda e: self.errors.append(hv.mask(f"pageerror: {e}")))
+
+    def go(self, route: str):
+        self.page.goto(self.url + (route if route.startswith("/") else f"/#{route}"))
+        self.page.wait_for_load_state()
+        time.sleep(0.3)  # the app reads the hash and fetches its view
+
+
+def locate(page, a: dict):
+    if a.get("testid"):
+        loc = page.get_by_test_id(a["testid"])
+    elif a.get("role"):
+        loc = page.get_by_role(a["role"], name=a.get("name"), exact=bool(a.get("exact")))
+    elif a.get("text"):
+        loc = page.get_by_text(a["text"], exact=bool(a.get("exact")))
+    else:
+        raise hv.Fail("name the element: --role R --name N, --testid T or --text T")
+    return loc
+
+
+def drive(pw, job: dict) -> dict:
+    """One generic verb on the instance's open page."""
+    s = Session(pw, job["instance"])
+    page, verb, out = s.page, job["verb"], {"ok": True, "verb": job["verb"]}
+    if verb == "open":
+        if job.get("width"):
+            page.set_viewport_size({"width": job["width"], "height": 844 if job["width"] < 600 else 900})
+        s.go(job["route"])
+    elif verb in ("click", "fill", "wait"):
+        loc = locate(page, job)
+        out["matches"] = loc.count()
+        loc = loc.first
+        loc.wait_for(state="visible", timeout=job.get("timeout", 15) * 1000)
+        if verb == "click":
+            loc.click()
+        elif verb == "fill":
+            loc.fill(job["value"])
+            if job.get("submit"):
+                loc.press("Enter")
+        time.sleep(0.5)
+    elif verb == "shot":
+        path = Path(job["out"]) / f"{job.get('name') or 'shot'}.png"
+        page.screenshot(path=str(path), full_page=bool(job.get("full")))
+        out["file"] = str(path)
+    elif verb == "snapshot":
+        path = Path(job["out"]) / f"{job.get('name') or 'snapshot'}.txt"
+        path.write_text(hv.mask(f"url: {page.url}\n\n{page.locator('body').aria_snapshot()}\n"))
+        out["file"] = str(path)
+    out.update(url=page.url, console_errors=s.errors)
+    return out
+
+
+# ---------------------------------------------------------------- scenarios
+
+class Scenario(Session):
+    """A scenario's checks and evidence: each check names what it proved; each capture saves a screenshot and an
+    ARIA text snapshot named after the scenario and the step."""
+
+    def __init__(self, pw, inst: dict, name: str, out: str):
+        super().__init__(pw, inst)
+        self.name, self.out = name, Path(out)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.checks: list[dict] = []
+        self.evidence: list[str] = []
+        self.page.set_viewport_size(DESKTOP)
+        self.scratch = Path(inst["scratch"])
+
+    def check(self, name: str, ok, detail=None) -> bool:
+        self.checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        return bool(ok)
+
+    def attempt(self, name: str, fn) -> bool:
+        """A check that passes when fn() returns without raising and does not return False."""
+        try:
+            value = fn()
+        except Exception as e:  # noqa: BLE001 - any failure is this check's failure, reported with its first line
+            return self.check(name, False, hv.mask(str(e).strip().splitlines()[0][:400] if str(e).strip() else repr(e)))
+        return self.check(name, value is not False, value if isinstance(value, (str, int, list, dict)) else None)
+
+    def capture(self, step: str):
+        stem = f"{len(self.evidence) + 1:02d}-{self.name}-{step}"
+        self.page.screenshot(path=str(self.out / f"{stem}.png"))
+        (self.out / f"{stem}.txt").write_text(hv.mask(
+            f"feature: {self.name}\nstep: {step}\nurl: {self.page.url}\n\n{self.page.locator('body').aria_snapshot()}\n"))
+        self.evidence.append(stem)
+
+    # the server and its files, read beside the page
+    def api(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        req = urllib.request.Request(self.url + path, method=method, headers={"Content-Type": "application/json"},
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"null")
+
+    def thread(self, tid: str) -> dict:
+        return next((t for t in self.api("GET", "/api/state")[1]["threads"] if t["id"] == tid), {})
+
+    def chat_summary(self, cid: str) -> dict:
+        return next((c for c in self.api("GET", "/api/state")[1]["chats"] if c["id"] == cid), {})
+
+    def events(self, path: str, runs: int, timeout: float = 20) -> list[dict]:
+        """A thread's or chat's AG-UI events over SSE, read until `runs` runs have finished."""
+        got, deadline = [], time.time() + timeout
+        with urllib.request.urlopen(self.url + path, timeout=timeout) as r:
+            for raw in r:
+                if raw.startswith(b"data: "):
+                    got.append(json.loads(raw[6:]))
+                    if sum(e["type"] in ("RUN_FINISHED", "RUN_ERROR") for e in got) >= runs:
+                        return got
+                if time.time() > deadline:
+                    break
+        raise AssertionError(f"{runs} finished runs not seen in {timeout}s at {path}")
+
+    def jsonl(self, rel: str) -> list:
+        path = self.scratch / rel
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+    def decisions(self) -> list[dict]:
+        return self.jsonl("work/inst/scores/decisions.jsonl")
+
+    def wait_until(self, fn, timeout: float = 20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            value = fn()
+            if value:
+                return value
+            time.sleep(0.2)
+        raise AssertionError("timed out")
+
+    # the page's own handles
+    def status(self, text: str):
+        expect(self.page.get_by_test_id("status")).to_contain_text(text)
+
+    def start_from_sidebar(self, target: str, route: str):
+        self.page.get_by_role("textbox", name="Issue to run", exact=True).fill(target)
+        self.page.get_by_role("button", name="Start run", exact=True).click()
+        self.page.wait_for_url(re.compile(rf"#{re.escape(route)}$"))
+
+    def card(self, kind: str):
+        return self.page.locator(f'[data-kind="card"][data-card="{kind}"]').last
+
+    def send_message(self, text: str):
+        self.page.get_by_role("textbox", name="Your message").fill(text)
+        self.page.get_by_role("button", name="Send message").click()
+
+    def chat_id(self) -> str:
+        self.page.wait_for_url(re.compile(r"#chat/chat_[0-9a-f]+$"))
+        return self.page.url.rsplit("/", 1)[1]
+
+    def set_issue(self, repo: str, number: int, labels: list[str]):
+        """Relabel an issue in the stub gh's seed, as if someone changed it on GitHub."""
+        seed = self.scratch / "gh-seed.json"
+        data = json.loads(seed.read_text())
+        for i in data["issues"][repo]:
+            if i["number"] == number:
+                i["labels"] = [{"name": n} for n in labels]
+        seed.write_text(json.dumps(data))
+
+    def result(self) -> dict:
+        ok = all(c["ok"] for c in self.checks) and not self.errors and bool(self.checks)
+        return {"ok": ok, "checks": self.checks, "console_errors": self.errors, "evidence": self.evidence,
+                "out": str(self.out)}
+
+
+def runs(s: Scenario):
+    """Start, watch, answer at a wait point, refuse a blank reason, answer no with a reason, cancel, and the log."""
+    page = s.page
+    s.go("inbox")
+    s.attempt("Inbox loads", lambda: expect(page.get_by_role("heading", name="Waiting runs")).to_be_visible())
+    s.attempt("start org/demo#7 from the sidebar", lambda: s.start_from_sidebar("demo#7", "org/demo/7"))
+    s.attempt("the build step streams with its tool call",
+              lambda: (expect(page.locator('[data-kind="step"][data-step="build"]')).to_be_visible(),
+                       expect(page.locator('[data-kind="tool"]', has_text="Read 7").first).to_be_visible()))
+    s.attempt("the run stops at the approach wait point", lambda: s.status("waiting"))
+    evs = s.events("/api/threads/org/demo/7/events", 1)
+    kinds = [e["type"] for e in evs]
+    s.check("AG-UI stream has step, tool call and result events",
+            {"STEP_STARTED", "TOOL_CALL_START", "TOOL_CALL_RESULT", "STEP_FINISHED"} <= set(kinds), kinds[:12])
+    s.check("the stop is a wait point", evs[-1].get("result", {}).get("wait_point") is True, evs[-1].get("result"))
+    s.capture("waiting")
+
+    before = len(s.decisions())
+    card = s.card("approach")
+    s.attempt("a blank reason is refused on the card",
+              lambda: (card.get_by_role("button", name="B. No").click(),
+                       expect(card).to_contain_text("Write a reason first")))
+    composer = page.get_by_role("form", name="Answer")
+    s.attempt("the composer needs a reason for no",
+              lambda: (composer.get_by_role("textbox", name="Your answer").fill("no"),
+                       expect(composer.get_by_role("textbox", name="Reason")).to_be_visible(),
+                       expect(composer.get_by_role("button", name="Send answer")).to_be_disabled()))
+    code, body = s.api("POST", "/api/threads/org/demo/7/answer", {"answer": "no", "reason": "  "})
+    s.check("the server refuses a blank reason with 400", code == 400, body)
+    s.check("nothing is logged for a refused answer", len(s.decisions()) == before, len(s.decisions()))
+    s.capture("blank-reason-refused")
+    composer.get_by_role("textbox", name="Your answer").fill("")
+
+    s.attempt("approve on the card runs check and finishes",
+              lambda: (card.get_by_role("button", name="Approve: Yes").click(), s.status("finished")))
+    approve = [d for d in s.decisions() if d.get("target") == "#7"]
+    s.check("scores/decisions.jsonl records the approve", [(d["decision"], d["source"]) for d in approve] ==
+            [("approve", "hq web")], approve)
+    s.capture("approved")
+
+    s.attempt("start org/demo#8 and stop at its wait point",
+              lambda: (s.start_from_sidebar("demo#8", "org/demo/8"), s.status("waiting")))
+    s.attempt("answer no with a reason from the composer",
+              lambda: (composer.get_by_role("textbox", name="Your answer").fill("no"),
+                       composer.get_by_role("textbox", name="Reason").fill("the approach is too big"),
+                       composer.get_by_role("button", name="Send answer").click(),
+                       expect(page.locator('[data-kind="run"]')).to_have_count(2), s.status("waiting")))
+    reject = s.wait_until(lambda: [d for d in s.decisions() if d.get("target") == "#8"])
+    s.check("scores/decisions.jsonl records the reject with its reason",
+            [(d["decision"], d["reason"], d["context"]["answer"]) for d in reject] ==
+            [("reject", "the approach is too big", "no")], reject)
+    s.capture("rejected-with-reason")
+
+    s.attempt("start the slow org/demo#91 and watch its tool call",
+              lambda: (s.start_from_sidebar("demo#91", "org/demo/91"),
+                       expect(page.locator('[data-kind="tool"]', has_text="Read 91").first).to_be_visible()))
+    s.capture("slow-running")
+
+    def signal_lines() -> dict:
+        """The slow stub's `PID n` and `SIGTERM n` lines, by word."""
+        log = s.scratch / "logs" / "signals.log"
+        return {k: int(v) for k, v in (line.split() for line in log.read_text().splitlines())} if log.is_file() else {}
+    pid = s.wait_until(lambda: signal_lines().get("PID"))
+    s.attempt("Cancel stops the run", lambda: (page.get_by_role("button", name="Cancel", exact=True).click(),
+                                               s.status("cancelled")))
+    s.attempt("the stub conductor got SIGTERM and its process is gone",
+              lambda: (s.wait_until(lambda: signal_lines().get("SIGTERM") == pid and not hv.alive(pid), 15),
+                       {"pid": pid}))
+    s.capture("cancelled")
+
+    page.reload()
+    s.attempt("after a reload the cancelled run still shows", lambda: s.status("cancelled"))
+    statuses = {t: s.thread(t).get("status") for t in ("org/demo#7", "org/demo#8", "org/demo#91")}
+    s.check("the server keeps each run's status", statuses ==
+            {"org/demo#7": "finished", "org/demo#8": "waiting", "org/demo#91": "cancelled"}, statuses)
+    s.check("the decision log holds the seed, the approve and the reject", len(s.decisions()) == before + 2,
+            len(s.decisions()))
+
+
+def cards(s: Scenario):
+    """A2UI stop cards: a wait point with Proof rows, a human blocker, no spec yet, check results, settlement."""
+    page = s.page
+    s.go("inbox")
+    s.attempt("start org/demo#7", lambda: (s.start_from_sidebar("demo#7", "org/demo/7"), s.status("waiting")))
+    card = s.card("approach")
+    s.attempt("the approach card waits with its Proof rows and two buttons",
+              lambda: (expect(card).to_have_attribute("data-state", "waiting"),
+                       expect(card).to_contain_text("Approve the approach"),
+                       expect(card).to_contain_text("The health endpoint answers 200"),
+                       expect(card.get_by_role("button")).to_have_count(2)))
+    s.capture("wait-point-card")
+    s.attempt("approving shows the finished check's results card",
+              lambda: (card.get_by_role("button", name="Approve: Yes").click(), s.status("finished"),
+                       expect(s.card("results")).to_contain_text("PROVED"),
+                       expect(s.card("results")).to_contain_text("check-1")))
+    page.reload()
+    s.attempt("after a reload the approved card is settled with no buttons",
+              lambda: (expect(s.card("approach")).to_have_attribute("data-state", "answered"),
+                       expect(s.card("approach")).to_contain_text("Answered: yes"),
+                       expect(s.card("approach").get_by_role("button")).to_have_count(0),
+                       expect(s.card("results").get_by_role("button")).to_have_count(0)))
+    s.capture("settled-after-reload")
+
+    s.attempt("start org/demo#51 and stop at a human blocker",
+              lambda: (s.start_from_sidebar("demo#51", "org/demo/51"), s.status("waiting")))
+    blocker = s.card("blocked")
+    s.attempt("the blocker card shows the BLOCKED row and its options",
+              lambda: (expect(blocker).to_contain_text("Rows no fix can prove"),
+                       expect(blocker).to_contain_text("BLOCKED"),
+                       expect(blocker.get_by_role("button", name="A. Supply the key")).to_be_visible()))
+    s.capture("blocker-card")
+    s.attempt("the blocker needs a reply before any option",
+              lambda: (blocker.get_by_role("button", name="A. Supply the key").click(),
+                       expect(blocker).to_contain_text("Write a reason first")))
+    s.attempt("a reply answers the blocker and the fix finishes",
+              lambda: (blocker.get_by_role("textbox").fill("the key is in the vault"),
+                       blocker.get_by_role("button", name="A. Supply the key").click(), s.status("finished"),
+                       expect(s.card("results")).to_contain_text("check-2")))
+    logged = [d for d in s.decisions() if d.get("target") == "#51"]
+    s.check("the blocker answer is logged with its reason",
+            [d["reason"] for d in logged] == ["the key is in the vault"], logged)
+    page.reload()
+    s.attempt("after a reload the blocker card is settled",
+              lambda: (expect(s.card("blocked")).to_have_attribute("data-state", "answered"),
+                       expect(s.card("blocked").get_by_role("button")).to_have_count(0)))
+    s.capture("blocker-settled")
+
+    s.attempt("start org/demo#61, which has no spec", lambda: (s.start_from_sidebar("demo#61", "org/demo/61"),
+                                                               s.status("waiting")))
+    spec = s.card("spec")
+    s.attempt("the No spec yet card offers Spec in chat",
+              lambda: (expect(spec).to_contain_text("No spec yet"), expect(spec).to_contain_text("jflow spec #61"),
+                       expect(spec.get_by_role("button", name="Spec in chat")).to_be_visible()))
+    s.capture("no-spec-card")
+    s.attempt("Spec in chat opens a live chat that asks for the spec",
+              lambda: (spec.get_by_role("button", name="Spec in chat").click(), s.chat_id(),
+                       expect(page.locator('[data-role="user"]').first)
+                       .to_have_text("jflow spec https://github.com/org/demo/issues/61")))
+    cid = page.url.rsplit("/", 1)[1]
+    s.check("the chat is bound to the issue", s.chat_summary(cid).get("issue") == "org/demo#61",
+            s.chat_summary(cid))
+    s.capture("spec-in-chat")
+
+
+MARKDOWN = ("Render **bold** and `code` <img src=x onerror=\"window.__xss=1\"> "
+            "[bad](javascript:window.__xss=2) and [docs](https://example.com/docs)")
+
+
+def chat(s: Scenario):
+    """Factory switching, safe Markdown, literal user text, Start run gating across turns, permission cards."""
+    page = s.page
+    s.go("new")
+    s.attempt("pick the two factory in New chat",
+              lambda: (page.get_by_role("combobox", name="Factory").click(),
+                       page.get_by_role("option", name="two", exact=True).click(),
+                       expect(page.get_by_role("combobox", name="Factory")).to_contain_text("two")))
+    s.attempt("send a Markdown message", lambda: s.send_message(MARKDOWN))
+    cid = s.chat_id()
+    s.attempt("the reply streams and the chat goes idle", lambda: s.status("idle"))
+    s.check("the chat runs in the two factory", s.chat_summary(cid).get("factory") == "two", s.chat_summary(cid))
+    cwd = {line.get("cwd") for line in s.jsonl("logs/acp.jsonl")}
+    s.check("its ACP server ran in the two factory's folder", cwd == {str(Path(s.inst["factories"]["two"]).resolve())}
+            or cwd == {s.inst["factories"]["two"]}, sorted(c for c in cwd if c))
+    reply = page.locator('[data-role="assistant"] [data-markdown]').last
+    s.attempt("the reply renders Markdown tags",
+              lambda: (expect(reply.locator("strong", has_text="bold")).to_have_count(1),
+                       expect(reply.locator("code", has_text="code")).to_have_count(1)))
+    s.attempt("raw HTML and javascript: links are blocked",
+              lambda: (expect(reply.locator("img")).to_have_count(0),
+                       expect(reply.locator('a[href^="javascript"]')).to_have_count(0),
+                       expect(reply.get_by_role("link", name="docs")).to_have_attribute("rel", "noopener noreferrer")))
+    s.check("no injected script ran", page.evaluate("typeof window.__xss") == "undefined")
+    s.attempt("the human's message stays literal text",
+              lambda: (expect(page.locator('[data-role="user"]').first).to_contain_text("**bold**"),
+                       expect(page.locator('[data-role="user"]').first).to_contain_text("<img src=x")))
+    s.capture("markdown-two-factory")
+
+    s.go("new")
+    s.attempt("switch back to the inst factory and ask about #11",
+              lambda: (page.get_by_role("combobox", name="Factory").click(),
+                       page.get_by_role("option", name="inst", exact=True).click(),
+                       s.send_message("look at #11")))
+    cid2 = s.chat_id()
+    s.attempt("the first turn ends with no Start run card for the unready #11",
+              lambda: (s.status("idle"), expect(page.locator('[data-card="start"]')).to_have_count(0)))
+    s.check("the second chat runs in inst", s.chat_summary(cid2).get("factory") == "inst", s.chat_summary(cid2))
+    s.capture("not-ready-no-start")
+    s.set_issue("org/demo", 11, ["ready-for-agent"])
+    s.attempt("once #11 is open and ready-for-agent, a later turn offers Start run",
+              lambda: (s.send_message("anything else?"), s.status("idle"),
+                       expect(s.card("start")).to_contain_text("org/demo#11")))
+    s.capture("ready-start-run")
+
+    s.attempt("a permission request shows a waiting card with its options",
+              lambda: (s.send_message("needs permission"),
+                       expect(s.card("permission")).to_have_attribute("data-state", "waiting"),
+                       expect(s.card("permission").get_by_role("button", name="Allow")).to_be_visible(),
+                       expect(s.card("permission").get_by_role("button", name="Reject")).to_be_visible()))
+    s.capture("permission-waiting")
+    s.attempt("Allow answers the card and the turn ends",
+              lambda: (s.card("permission").get_by_role("button", name="Allow").click(), s.status("idle"),
+                       expect(s.card("permission")).to_have_attribute("data-state", "answered"),
+                       expect(s.card("permission").get_by_role("button")).to_have_count(0)))
+    picked = [line["permission"] for line in s.jsonl("logs/acp.jsonl") if "permission" in line]
+    s.check("the agent heard allow", {"outcome": "selected", "optionId": "allow"} in
+            [p.get("outcome") for p in picked], picked)
+    s.capture("permission-answered")
+    s.attempt("Start run on the card opens the issue's run",
+              lambda: (s.card("start").get_by_role("button", name="Start run").click(),
+                       page.wait_for_url(re.compile(r"#org/demo/11$")), s.status("waiting")))
+    s.capture("started-from-chat")
+
+
+VIEWS = {  # route: texts the seeded instance shows there
+    "inbox": ["Waiting runs", "org/demo#7", "Decide the release date"],
+    "activity": ["org/demo#7"],
+    "settings": ["Factories", "two", "Server"],
+    "f/inst/overview": ["A factory that ships the demo app.", "Connected repos"],
+    "f/inst/queue": ["Decide the release date", "Add a health endpoint"],
+    "f/inst/setup": ["m-spec"],
+    "f/inst/quality": ["No .hq/scores.db yet"],
+    "f/inst/improvement": ["No hq-brain for this factory"],
+    "f/inst/settings": ["org/demo", "inst CI"],
+    "f/two/overview": ["A second factory for the two app.", "org/two"],
+    "f/two/queue": ["Review the release notes", "Ship the second factory's first task"],
+    "f/two/setup": ["m-spec"],
+    "f/two/quality": ["No .hq/scores.db yet"],
+    "f/two/improvement": ["No hq-brain for this factory"],
+    "f/two/settings": ["org/two", "two CI"],
+}
+
+
+def views(s: Scenario):
+    """Inbox, Activity, Settings and the six views of both factories, at 1440 px and 390 px."""
+    page = s.page
+    code, _ = s.api("POST", "/api/threads", {"target": "demo#7"})
+    s.check("seed a waiting run", code == 202 and s.wait_until(lambda: s.thread("org/demo#7").get("status") ==
+                                                               "waiting"), code)
+    for size in (DESKTOP, PHONE):
+        page.set_viewport_size(size)
+        for route, texts in VIEWS.items():
+            s.go(route)
+            main = page.locator("main")
+            s.attempt(f"{route} at {size['width']} px shows {texts}",
+                      lambda main=main, texts=texts: [expect(main).to_contain_text(t) for t in texts] and True)
+            if route.endswith("/improvement"):
+                s.attempt(f"{route} Decisions tab at {size['width']} px lists the seeded decision",
+                          lambda main=main: (page.get_by_role("tab", name="Decisions").click(),
+                                   expect(main).to_contain_text("seeded decision")))
+            s.capture(f"{size['width']}-{route.replace('/', '-')}")
+
+
+def t3(s: Scenario):
+    """T3-backed live chat, Open in T3 Code on a chat and on an issue run, and Settings naming the T3 backend."""
+    page = s.page
+    base = s.inst["t3_url"].rsplit("/", 1)[0]
+    s.context.route(re.compile(rf"^{re.escape(base)}/threads/.*"),
+                    lambda r: r.fulfill(status=200, content_type="text/html", body="<title>T3 stub</title>ok"))
+    s.go("new")
+    s.attempt("send a chat message", lambda: s.send_message("what next?"))
+    cid = s.chat_id()
+    s.attempt("the T3 thread's reply streams in", lambda: (
+        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 1: Next is org/demo#7."),
+        s.status("idle")))
+    s.attempt("the chat shows the T3 backend", lambda: expect(page.get_by_test_id("chat-backend"))
+              .to_contain_text("T3 Code"))
+    s.attempt("a second turn streams in the same thread", lambda: (
+        s.send_message("and then?"), s.status("idle"),
+        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 2: Next is org/demo#7.")))
+    calls = s.jsonl("logs/t3.jsonl")
+    sends = [a["threadId"] for n, a in calls if n == "t3_thread_send"]
+    s.check("both turns went to one T3 thread", len(sends) == 2 and len(set(sends)) == 1, sends)
+    s.capture("t3-chat")
+    summary = s.chat_summary(cid)
+    want_chat = (summary.get("t3") or {}).get("url")
+    s.check("the chat has a T3 link", bool(want_chat) and want_chat.startswith(base + "/threads/"), summary.get("t3"))
+    with s.context.expect_page() as popup:
+        page.get_by_test_id("open-in-t3").click()
+    tab = popup.value
+    tab.wait_for_load_state()
+    s.check("Open in T3 Code on the chat opens its thread", tab.url == want_chat, tab.url)
+    tab.close()
+
+    s.go("inbox")
+    s.attempt("start org/demo#7", lambda: (s.start_from_sidebar("demo#7", "org/demo/7"), s.status("waiting")))
+    with s.context.expect_page() as popup:
+        page.get_by_test_id("open-in-t3").click()
+    tab = popup.value
+    tab.wait_for_url(re.compile(r"/threads/"), timeout=TIMEOUT)
+    code, again = s.api("POST", "/api/threads/org/demo/7/t3", {})
+    s.check("Open in T3 Code on the run opens the issue's own thread",
+            code == 200 and again.get("reused") and tab.url == again.get("url") and tab.url != want_chat,
+            {"opened": tab.url, "server": again, "chat": want_chat})
+    tab.close()
+    s.capture("t3-issue-run")
+
+    s.go("settings")
+    endpoint = base.split("//", 1)[1]
+    s.attempt("Settings names the T3 backend and its endpoint",
+              lambda: (expect(page.locator("main")).to_contain_text("T3 Code"),
+                       expect(page.locator("main")).to_contain_text(endpoint)))
+    s.check("no token on the page", all(v not in page.content() for v in hv.secrets()))
+    s.capture("t3-settings")
+
+
+SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "t3": t3}
+
+
+def ui(pw, job: dict) -> dict:
+    s = Scenario(pw, job["instance"], job["scenario"], job["out"])
+    try:
+        SCENARIO[job["scenario"]](s)
+    except Exception as e:  # noqa: BLE001 - a crash fails the scenario with what it got to, and its last screen
+        s.check("scenario ran to the end", False, hv.mask(f"{type(e).__name__}: {e}"[:600]))
+        with contextlib.suppress(Exception):  # the page may be gone; the failed check already says why
+            s.capture("crash")
+    return s.result()
+
+
+def main() -> int:
+    job = json.loads(sys.argv[1])
+    try:
+        with sync_playwright() as pw:
+            out = ui(pw, job) if job["verb"] == "ui" else drive(pw, job)
+    except hv.Fail as e:
+        out = {"ok": False, "error": str(e)}
+    except Exception as e:  # noqa: BLE001 - one JSON line, whatever broke
+        out = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:800]}"}
+    print(json.dumps(hv.mask_data(out)))
+    return 0 if out.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
