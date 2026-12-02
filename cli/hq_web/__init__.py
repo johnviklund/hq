@@ -22,6 +22,9 @@ HTTP endpoints, all JSON but the page and the streams:
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
   POST /api/threads/<owner>/<repo>/<N>/t3 {factory?}   T3 Code's thread for the issue run, launched once (t3.py)
+  POST /api/t3/login                         start a T3 Code OAuth sign-in: {authorize_url} for the browser (t3_auth.py)
+  GET  /api/t3/callback?code&state&iss       where T3 Code's authorization server sends the browser back; an HTML page
+  POST /api/t3/logout                        revoke and forget the stored T3 Code sign-in
   POST /api/chats {factory?, text?, issue?, permissions?}  start a live chat, with its first message or an issue to spec
   GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
   POST /api/chats/<id>/messages {text}       send the next message
@@ -35,6 +38,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import html
 import json
 import mimetypes
 import os
@@ -524,6 +528,17 @@ class Console:
                 raise NotFound(f"no chat {cid}; chats live until hq web stops")
             return self.chats[cid]
 
+    def bridge(self) -> t3.Bridge:
+        if self.t3 is None:
+            raise self.h.HqError("T3 Code is not configured: set --t3-url, $HQ_T3_URL or t3.url in factories.yml")
+        return self.t3
+
+    def t3_login(self) -> dict:
+        return {"authorize_url": self.bridge().login(self.url + "api/t3/callback")}
+
+    def t3_logout(self) -> dict:
+        return dict(self.bridge().logout(), chat_backend=self.backend())
+
     def open_in_t3(self, target: str, fid: str | None) -> dict:
         """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, seeded with the run's
         context and no turn; the same thread on every later call while this server runs."""
@@ -657,6 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.inbox(query.get("everyone") == ["1"], refresh))
             if path == "/api/settings":
                 return self.reply(200, c.settings())
+            if path == "/api/t3/callback":
+                return self.t3_callback(c, query)
             m = VIEW_PATH.match(path)
             if m:
                 return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))
@@ -692,6 +709,10 @@ class Handler(BaseHTTPRequestHandler):
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
+            if path == "/api/t3/login":
+                return self.reply(200, c.t3_login())
+            if path == "/api/t3/logout":
+                return self.reply(200, c.t3_logout())
             if path == "/api/threads":
                 return self.reply(202, c.run(str(body.get("target") or ""), fid=str(body.get("factory") or "") or None)
                                   .summary())
@@ -734,6 +755,16 @@ class Handler(BaseHTTPRequestHandler):
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})
+
+    def t3_callback(self, c: Console, query: dict):
+        """The browser's return from T3 Code's sign-in: a short page to close, never a token."""
+        try:
+            c.bridge().callback(query)
+            code, text = 200, "hq web is signed in to T3 Code. Close this tab and go back to Settings."
+        except (c.h.HqError, t3.T3Error) as e:
+            code, text = 400, f"hq web did not sign in: {c.h.redact(str(e))}"
+        self.reply(code, f"<!doctype html><title>hq web: T3 Code sign-in</title><p>{html.escape(text)}</p>".encode(),
+                   "text/html; charset=utf-8")
 
     def stream(self, t: Timeline | chat.Chat):
         """Server-sent events: every AG-UI event of the thread or chat so far, then each new one as it comes."""
@@ -792,7 +823,10 @@ def serve(h, a):
     console.skipped, console.url, console.allowed_hosts = skipped, url, allowed
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
     if bridge:
-        print(f"hq web: live chats run in T3 Code at {bridge.summary()['endpoint']}", flush=True)
+        auth = bridge.creds.status()
+        print(f"hq web: live chats run in T3 Code at {bridge.summary()['endpoint']}" +
+              ("" if auth["signed_in"] else "; not signed in yet: Sign in under Settings or run `hq t3 login`"),
+              flush=True)
     if not a.no_open:
         webbrowser.open(url)
     for signum in (signal.SIGTERM, signal.SIGHUP):

@@ -3,20 +3,39 @@ JSON or SSE, and an Mcp-Session-Id. Each sent message plays one scripted turn ov
 
 `mode` picks the script: "reply" streams text, a tool call and the reply's text; "slow" never ends until interrupted;
 "waiting" stops on a pending question; "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
-echoes the token. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch.
-`calls` logs every tools/call as (name, arguments)."""
+echoes the token; "never" accepts a message but starts no run; "failed" fails the thread before a run starts.
+`page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
+tools/call as (name, arguments).
+
+With `oauth=True` the stub is also its own OAuth 2.1 authorization server, as T3 Code is: RFC 9728 and RFC 8414
+metadata, RFC 7591 registration, an authorize endpoint that consents at once and redirects with code, state and iss,
+a token endpoint that checks PKCE S256, redirect_uri and resource, and RFC 7009 revocation, logged in `revoked`.
+/mcp then takes only the access tokens it issued and has not expired; `expire()` expires them all. With
+`refresh=False` it issues no refresh tokens."""
+import base64
+import hashlib
 import json
+import secrets
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 ENV = "env-1"
 
 
 class Stub:
-    def __init__(self, token: str, mode: str = "reply", sse: bool = False, reply: str = "Next is org/demo#7."):
+    def __init__(self, token: str = "", mode: str = "reply", sse: bool = False, reply: str = "Next is org/demo#7.",
+                 oauth: bool = False, refresh: bool = True, revocation: bool = True):
         self.token, self.mode, self.sse, self.reply = token, mode, sse, reply
+        self.oauth, self.refresh, self.revocation = oauth, refresh, revocation
+        self.clients: dict[str, dict] = {}
+        self.codes: dict[str, dict] = {}
+        self.access: set[str] = set()
+        self.refresh_tokens: dict[str, str] = {}  # refresh token to client_id
+        self.revoked: list[dict] = []
+        self.token_requests: list[dict] = []
         self.page = None
         self.projects_page = None
         self.text_cap = None
@@ -33,11 +52,17 @@ class Stub:
                 pass
 
             def do_POST(self):
+                if urlsplit(self.path).path.startswith("/auth/"):
+                    return stub.oauth_post(self)
                 stub.handle(self)
+
+            def do_GET(self):
+                stub.oauth_get(self)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp"
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.url, self.issuer = self.base + "/mcp", self.base + "/auth"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
@@ -54,8 +79,11 @@ class Stub:
 
     def handle(self, r):
         body = json.loads(r.rfile.read(int(r.headers.get("Content-Length") or 0)))
-        if r.headers.get("Authorization") != f"Bearer {self.token}" or self.mode == "401":
-            return self.send(r, 401, f"bad credentials {self.token}".encode(), "text/plain")
+        presented = (r.headers.get("Authorization") or "").removeprefix("Bearer ")
+        ok = presented in self.access if self.oauth else presented == self.token
+        if not ok or self.mode == "401":
+            return self.send(r, 401, f"bad credentials {presented or self.token}".encode(), "text/plain", {
+                "WWW-Authenticate": f'Bearer resource_metadata="{self.base}/.well-known/oauth-protected-resource/mcp"'})
         headers = {}
         if body.get("method") == "initialize":
             sid = uuid.uuid4().hex
@@ -91,6 +119,94 @@ class Stub:
         r.end_headers()
         r.wfile.write(data)
 
+    # ---------------------------------------------------------------- OAuth
+
+    def expire(self):
+        """Every access token issued so far stops working, as when they expire."""
+        self.access.clear()
+
+    def metadata(self) -> dict:
+        found = {"issuer": self.issuer, "authorization_endpoint": self.issuer + "/authorize",
+                 "token_endpoint": self.issuer + "/token", "registration_endpoint": self.issuer + "/register",
+                 "code_challenge_methods_supported": ["S256"], "response_types_supported": ["code"],
+                 "authorization_response_iss_parameter_supported": True}
+        if self.revocation:
+            found["revocation_endpoint"] = self.issuer + "/revoke"
+        return found
+
+    def oauth_get(self, r):
+        parts = urlsplit(r.path)
+        q = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        if not self.oauth:
+            return self.send(r, 404, b"not found", "text/plain")
+        if parts.path == "/.well-known/oauth-protected-resource/mcp":
+            return self.json(r, 200, {"resource": self.url, "authorization_servers": [self.issuer],
+                                      "scopes_supported": ["mcp"], "bearer_methods_supported": ["header"]})
+        if parts.path == "/.well-known/oauth-authorization-server/auth":
+            return self.json(r, 200, self.metadata())
+        if parts.path == "/auth/authorize":
+            client = self.clients.get(q.get("client_id", ""))
+            problems = [k for k, ok in (
+                ("client_id", client is not None),
+                ("redirect_uri", client is not None and q.get("redirect_uri") in client["redirect_uris"]),
+                ("response_type", q.get("response_type") == "code"),
+                ("code_challenge_method", q.get("code_challenge_method") == "S256"),
+                ("code_challenge", len(q.get("code_challenge", "")) >= 43), ("state", bool(q.get("state"))),
+                ("resource", q.get("resource") == self.url), ("scope", q.get("scope") == "mcp")) if not ok]
+            if problems:
+                return self.json(r, 400, {"error": "invalid_request", "error_description": ", ".join(problems)})
+            code = secrets.token_urlsafe(16)
+            self.codes[code] = q
+            back = q["redirect_uri"] + "?" + urlencode({"code": code, "state": q["state"], "iss": self.issuer})
+            return self.send(r, 302, b"", "text/plain", {"Location": back})
+        self.send(r, 404, b"not found", "text/plain")
+
+    def oauth_post(self, r):
+        raw = r.rfile.read(int(r.headers.get("Content-Length") or 0)).decode()
+        path = urlsplit(r.path).path
+        if path == "/auth/register":
+            body = json.loads(raw)
+            uris = body.get("redirect_uris") or []
+            if not uris or not all(u.startswith("http://127.0.0.1:") for u in uris) or \
+                    body.get("token_endpoint_auth_method") != "none":
+                return self.json(r, 400, {"error": "invalid_client_metadata"})
+            cid = f"client-{len(self.clients) + 1}"
+            self.clients[cid] = {"redirect_uris": uris}
+            return self.json(r, 201, {"client_id": cid, "redirect_uris": uris, "token_endpoint_auth_method": "none"})
+        form = {k: v[0] for k, v in parse_qs(raw).items()}
+        if path == "/auth/revoke":
+            self.revoked.append(form)
+            self.access.discard(form.get("token"))
+            self.refresh_tokens.pop(form.get("token"), None)
+            return self.send(r, 200, b"", "application/json")
+        if path != "/auth/token":
+            return self.send(r, 404, b"not found", "text/plain")
+        self.token_requests.append({k: v for k, v in form.items() if k == "grant_type"})
+        if form.get("resource") != self.url or form.get("client_id") not in self.clients:
+            return self.json(r, 400, {"error": "invalid_target"})
+        if form.get("grant_type") == "authorization_code":
+            q = self.codes.pop(form.get("code", ""), None)
+            verifier = form.get("code_verifier", "")
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+            if not q or q["client_id"] != form["client_id"] or q["redirect_uri"] != form.get("redirect_uri") or \
+                    q["code_challenge"] != challenge:
+                return self.json(r, 400, {"error": "invalid_grant"})
+        elif form.get("grant_type") == "refresh_token":
+            if self.refresh_tokens.pop(form.get("refresh_token", ""), None) != form["client_id"]:
+                return self.json(r, 400, {"error": "invalid_grant"})
+        else:
+            return self.json(r, 400, {"error": "unsupported_grant_type"})
+        access = f"at-{secrets.token_urlsafe(24)}"
+        self.access.add(access)
+        reply = {"access_token": access, "token_type": "Bearer", "expires_in": 3600}
+        if self.refresh:
+            reply["refresh_token"] = f"rt-{secrets.token_urlsafe(24)}"
+            self.refresh_tokens[reply["refresh_token"]] = form["client_id"]
+        self.json(r, 200, reply)
+
+    def json(self, r, code, body):
+        self.send(r, code, json.dumps(body).encode(), "application/json")
+
     # ---------------------------------------------------------------- tools
 
     def t3_environment_read(self, args):
@@ -124,6 +240,9 @@ class Stub:
         t["turns"] += 1
         t["run"], t["status"] = f"run-{t['turns']}", "running"
         n = t["turns"]
+        if self.mode in ("never", "failed"):  # the message is taken, but no run starts
+            t["run"], t["status"], t["script"] = None, "failed" if self.mode == "failed" else "idle", []
+            return {"threadId": args["threadId"]}
         user = {"type": "user_message", "status": "completed", "itemId": f"u{n}", "text": args["message"]}
         text = f"Turn {n}: {self.reply}"
         half = len(text) // 2

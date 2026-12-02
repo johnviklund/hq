@@ -507,7 +507,44 @@ def t3(s: Scenario):
     s.capture("t3-settings")
 
 
-SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "t3": t3}
+def t3_auth(s: Scenario):
+    """Settings signs hq web in to an OAuth T3 Code stub without a restart, a chat runs, then Sign out forgets it."""
+    page = s.page
+    file = Path(s.inst["scratch"]) / "config" / "hq" / "t3-auth.json"
+    state = page.get_by_test_id("t3-auth-state")
+    s.go("settings")
+    s.attempt("Settings starts signed out", lambda: expect(state).to_have_text("Signed out"))
+    s.capture("t3-signed-out")
+    with s.context.expect_page() as popup:
+        page.get_by_test_id("t3-sign-in").click()
+    tab = popup.value
+    s.attempt("the sign-in tab comes back to hq web signed in",
+              lambda: expect(tab.locator("body")).to_contain_text("signed in to T3 Code"))
+    tab.close()
+    s.attempt("Settings shows the OAuth sign-in", lambda: expect(state).to_have_text("Signed in with OAuth"))
+    s.capture("t3-signed-in")
+    entries = json.loads(file.read_text()) if file.is_file() else {}
+    tokens = [v for e in entries.values() for k, v in e.items() if k in ("access_token", "refresh_token")]
+    s.check("the tokens are in t3-auth.json, mode 0600", bool(tokens) and file.stat().st_mode & 0o777 == 0o600,
+            sorted(entries))
+    s.go("new")
+    s.attempt("a chat streams its reply with no restart", lambda: (
+        s.send_message("what next?"), s.status("idle"),
+        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 1: Next is org/demo#7.")))
+    seen = page.content() + json.dumps([s.api("GET", "/api/settings"), s.api("GET", "/api/state")])
+    s.go("settings")
+    seen += page.content()
+    s.check("no token on the page or in the API", bool(tokens) and not any(t in seen for t in tokens))
+    s.attempt("Sign out signs out", lambda: (page.get_by_test_id("t3-sign-out").click(),
+                                             expect(state).to_have_text("Signed out")))
+    s.go("settings")
+    page.reload()
+    s.attempt("a reload still shows signed out", lambda: expect(state).to_have_text("Signed out"))
+    s.check("Sign out cleared t3-auth.json", json.loads(file.read_text()) == {})
+    s.capture("t3-signed-out-again")
+
+
+SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "t3": t3, "t3-auth": t3_auth}
 
 
 def ui(pw, job: dict) -> dict:

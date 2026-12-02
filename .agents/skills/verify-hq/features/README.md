@@ -7,7 +7,7 @@ more), is proved with its commands, their stdout, stderr and exit code, and the 
 
 ## Baseline preconditions
 
-- `control up` (add `--t3` for T3 Code), then `control doctor` exits 0.
+- `control up` (add `--t3` for T3 Code, `--t3-oauth` for T3 Code signed out), then `control doctor` exits 0.
 - Seeded factories: `inst`, the active one, connects `org/demo`; `two` connects `org/two`. Each has a
   `roster.yml` spec seat `m-spec`, a `PRODUCT.md` purpose, a `ci.yml` workflow, lanes and one seeded decision.
 - The stub `gh` serves these open issues, logged in as `tester`:
@@ -50,6 +50,6 @@ more), is proved with its commands, their stdout, stderr and exit code, and the 
 - [Stop cards](cards.md): the A2UI cards for wait points, blockers, a missing spec and check results.
 - [Live chat](chat.md): factory switching, safe Markdown, Start run gating and permission cards.
 - [Views](views.md): Inbox, Activity, Settings and the six views of each factory, on desktop and phone.
-- [T3 Code](t3.md): T3-backed live chats and Open in T3 Code.
+- [T3 Code](t3.md): T3-backed live chats, Open in T3 Code, and the OAuth sign-in.
 
 Last maintained: 2026-12-02 @ f4e0761

@@ -22,7 +22,7 @@ Playwright. Chromium also needs Unix sockets: a sandbox that blocks `socket(AF_U
 
 ```sh
 S=.agents/skills/verify-hq/scripts
-$S/control up              # add --t3 for the T3 Code stub, --no-browser for API-only work
+$S/control up              # add --t3 for the T3 Code stub, --t3-oauth for it signed out, --no-browser for API-only work
 ```
 
 Ready is exit 0 and JSON with `"ok": true`, the instance `id`, its `url` (hq web on a free 127.0.0.1 port) and
@@ -52,7 +52,7 @@ $S/control wait --text waiting
 $S/control click --role button --name "Approve: Yes"
 ```
 
-`$S/control ui <runs|cards|chat|views|t3|all> --out DIR` runs a whole scenario proof on its own fresh instance
+`$S/control ui <runs|cards|chat|views|t3|t3-auth|all> --out DIR` runs a whole scenario proof on its own fresh instance
 and stops it after; its JSON lists every check, the console errors and the evidence files.
 
 ## Evidence
@@ -85,6 +85,6 @@ groups `up` started, by recorded PID, never by name, then removes the scratch fo
 | `scripts/browser.py` | run by `control` under `uv run --with playwright` | the drive verbs and the `ui` scenarios |
 | `scripts/stubs/conductor.py` | passed to `hq web --conductor` | a conductor whose issue number picks its stop |
 | `scripts/stubs/gh.py` | `gh` on the instance's PATH | serves `gh api` reads from `<scratch>/gh-seed.json` |
-| `scripts/stubs/t3.py` | started by `up --t3` | the repo's `tests/t3_stub.py` as a process |
+| `scripts/stubs/t3.py` | started by `up --t3` or `up --t3-oauth` | the repo's `tests/t3_stub.py` as a process |
 
 The ACP agent is the repo's `tests/acp_stub.py`, on the instance's PATH as `claude-agent-acp`.

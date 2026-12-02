@@ -2181,6 +2181,33 @@ def cmd_web(a):
 
     hq_web.serve(sys.modules[__name__], a)
 
+
+def cmd_t3(a):
+    """`hq t3 login` and `hq t3 logout`: the OAuth sign-in hq web uses for T3 Code's MCP endpoint."""
+    from urllib.parse import urlsplit
+
+    from hq_web import chat, t3, t3_auth
+
+    h = sys.modules[__name__]
+    found = t3.settings(h, a.url, chat.read_factories_config(h))
+    if not found:
+        raise HqError("name T3 Code's MCP endpoint: --url, $HQ_T3_URL or t3.url in ~/.config/hq/factories.yml")
+    url, host = found["url"], urlsplit(found["url"]).netloc
+    try:
+        if a.t3_cmd == "login":
+            t3_auth.cli_login(url, not a.no_open, sys.stdout)
+            print(f"hq is signed in to T3 Code at {host}; the tokens are in {t3_auth.auth_file()}")
+            return
+        done = t3_auth.logout(url)
+    except t3_auth.AuthError as e:
+        raise HqError(str(e)) from None
+    if not done["signed_out"]:
+        print(f"hq was not signed in to T3 Code at {host}")
+        return
+    print(f"hq signed out of T3 Code at {host}" + ("; T3 Code revoked the tokens" if done["revoked"] else ""))
+    if done["warning"]:
+        print(f"hq t3 logout: {done['warning']}", file=sys.stderr)
+
 def conductor_log(worktree: Path, number: int) -> Path:
     """conductor's own log for an issue: it runs in GitHub mode, so the log sits in the worktree's git dir."""
     return Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").strip()) / "jflow" / str(number) / \
@@ -3780,12 +3807,23 @@ def build_parser() -> argparse.ArgumentParser:
                          "(default: ~/.config/hq/factories.yml chat_permissions, else ask)")
     sp.add_argument("--t3-url", metavar="URL",
                     help="T3 Code's HTTP MCP endpoint: live chats run as T3 Code threads and runs open in T3 Code "
-                         "(default: $HQ_T3_URL, else factories.yml t3.url, else direct ACP). The token comes only "
-                         "from $HQ_T3_TOKEN or the variable t3.token_env names")
+                         "(default: $HQ_T3_URL, else factories.yml t3.url, else direct ACP). The token comes from "
+                         "$HQ_T3_TOKEN or the variable t3.token_env names, else from `hq t3 login`")
     sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
     sp.add_argument("--config", help="passed to conductor")
     sp.add_argument("--jflow", help="passed to conductor")
     sp.set_defaults(fn=cmd_web)
+
+    sp = sub.add_parser("t3", help="sign hq in to or out of T3 Code's MCP endpoint with OAuth, for hq web")
+    tsub = sp.add_subparsers(dest="t3_cmd", required=True)
+    for name, text in (("login", "sign in through the browser and store the tokens in ~/.config/hq/t3-auth.json"),
+                       ("logout", "revoke and forget the stored tokens")):
+        tp = tsub.add_parser(name, help=text)
+        tp.add_argument("--url", metavar="URL", help="T3 Code's MCP endpoint (default: $HQ_T3_URL, else factories.yml "
+                                                     "t3.url)")
+        if name == "login":
+            tp.add_argument("--no-open", action="store_true", help="print the sign-in URL without opening a browser")
+    sp.set_defaults(fn=cmd_t3)
 
     sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, or all")
     sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "all"])

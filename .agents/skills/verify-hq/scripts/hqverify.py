@@ -293,16 +293,19 @@ def wait_for(check, what: str, log: Path | None = None):
     raise Fail(f"{what} was not ready after {WAIT}s; its log ends: {tail}")
 
 
-def up(port: int = 0, browser: bool = True, t3: bool = False, browser_bin: str | None = None) -> dict:
-    """Seed a scratch instance and start its processes; on any failure stop what started and raise Fail."""
+def up(port: int = 0, browser: bool = True, t3: bool | str = False, browser_bin: str | None = None) -> dict:
+    """Seed a scratch instance and start its processes; on any failure stop what started and raise Fail. t3 is
+    True for the T3 MCP stub with a token in $HQ_T3_TOKEN, "oauth" for the stub as an OAuth server and no token."""
     if port and not port_free(port):
         raise Fail(f"port {port} busy: run `control down` or pass --port 0 for a free one")
     chromium = browser_path(browser_bin) if browser else None
     scratch = Path(tempfile.mkdtemp(prefix="hqv-", dir=short_tmp()))
     inst = {"id": scratch.name, "scratch": str(scratch), "tmpdir": str(scratch / "tmp"), "pids": {},
             "revision": revision(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    token = (os.environ.get("HQ_T3_TOKEN") or DUMMY_T3_TOKEN) if t3 else None
+    token = (os.environ.get("HQ_T3_TOKEN") or DUMMY_T3_TOKEN) if t3 is True else None
     env = child_env(scratch, token)
+    if t3 == "oauth":  # the stub is its own OAuth server and hq web starts signed out
+        env["VERIFY_HQ_T3_OAUTH"] = "1"
     try:
         seed(scratch, env)
         logs = scratch / "logs"
