@@ -267,7 +267,7 @@ export function GlobalSettings() {
               />
             </Section>
             {s.chat_backend.backend === "t3" && s.chat_backend.auth && (
-              <T3SignIn backend={s.chat_backend} auth={s.chat_backend.auth} reload={() => settings.reload()} />
+              <T3SignIn backend={s.chat_backend} auth={s.chat_backend.auth} reload={settings.reload} />
             )}
           </>
         )}
