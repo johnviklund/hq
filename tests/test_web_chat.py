@@ -16,6 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
 from hq_web import cards, chat
 
 STUB = Path(__file__).resolve().parent / "acp_stub.py"
+GH_STUB = """import json, os, sys
+open(os.environ["STUB_GH_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
+issues = json.load(open(os.environ["STUB_GH_ISSUES"]))
+path = sys.argv[-1].split("/")
+if sys.argv[1] != "api" or len(path) != 5 or path[3] != "issues" or f"{path[1]}/{path[2]}#{path[4]}" not in issues:
+    sys.exit("gh: not found")
+print(json.dumps(issues[f"{path[1]}/{path[2]}#{path[4]}"]))
+"""
+READY = {"state": "open", "labels": [{"name": "ready-for-agent"}]}
 SEAT = {"schema_version": 1, "seats": {"spec": {"model": "m-spec", "vendor": "anthropic", "effort": "high"}}}
 
 
@@ -33,13 +42,20 @@ def factory(work: Path, name: str, repo: str) -> Path:
 
 @pytest.fixture
 def chats(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
-    """hq web with a second factory, `two` connecting org/two, and the stub ACP server as claude-agent-acp."""
+    """hq web with a second factory, `two` connecting org/two, the stub ACP server as claude-agent-acp, and a stub
+    gh that answers `gh api repos/R/issues/N` from `web.issues({"R#N": issue})`: org/two#42, org/demo#12 and #7 ready."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "claude-agent-acp").write_text(f"#!/bin/sh\nexec {sys.executable} {STUB} \"$@\"\n")
     (bin_dir / "claude-agent-acp").chmod(0o755)
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n{GH_STUB}")
+    (bin_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("STUB_ACP_LOG", str(tmp_path / "acp.jsonl"))
+    monkeypatch.setenv("STUB_GH_LOG", str(tmp_path / "gh.jsonl"))
+    monkeypatch.setenv("STUB_GH_ISSUES", str(tmp_path / "issues.json"))
+    web.issues = lambda found: (tmp_path / "issues.json").write_text(json.dumps(found))
+    web.issues({f"{repo}#{n}": READY for repo, n in [("org/two", 42), ("org/demo", 12), ("org/demo", 7)]})
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     (web.root / "roster.yml").write_text(yaml.safe_dump(SEAT))
     web.two = factory(web.root.parent, "two", "org/two")
@@ -271,3 +287,46 @@ def test_cli_chat_permissions_overrides_config(chats, tmp_path):
     assert not snapshots(evs)
     assert {"outcome": "selected", "optionId": "allow"} in [line.get("permission", {}).get("outcome")
                                                            for line in chats.acp()]
+
+
+def starts(evs):
+    return [buttons(s)[0]["action"]["event"]["context"]["target"] for s in snapshots(evs).values()
+            if s["kind"] == "start"]
+
+
+GATE = {"org/demo#10": READY, "org/demo#11": {"state": "open", "labels": [{"name": "todo"}]},
+        "org/demo#12": {"state": "closed", "labels": [{"name": "ready-for-agent"}]},
+        "org/demo#13": {"state": "open", "labels": ["ready-for-agent"], "pull_request": {"url": "x"}}}
+
+
+def test_start_run_only_for_open_ready_issues(chats, monkeypatch):
+    monkeypatch.setenv("STUB_ACP_REPLY", "Open: #10, #11, #12 and #13.")
+    chats.issues(GATE)
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "which?"})[1]
+    assert starts(chats.chat_events(c["id"], finished(1))) == ["org/demo#10"]
+
+
+def test_spec_in_chat_waits_for_ready_for_agent(chats, tmp_path):
+    chats.issues({"org/demo#12": {"state": "open", "labels": []}})
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"issue": "org/demo#12"})[1]
+    assert starts(chats.chat_events(c["id"], finished(1))) == []
+    chats.issues({"org/demo#12": READY})
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "spec is posted"})
+    assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#12"]
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "org/demo#12 again"})
+    assert starts(chats.chat_events(c["id"], finished(3))) == ["org/demo#12"]
+    asked = [json.loads(line)[-1] for line in (tmp_path / "gh.jsonl").read_text().splitlines()]
+    assert asked == ["repos/org/demo/issues/12"] * 2  # never asked again once offered
+
+
+def test_a_failing_gh_skips_the_card_and_ends_the_turn(chats, monkeypatch):
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is #10.")
+    monkeypatch.setenv("STUB_GH_ISSUES", "/nonexistent/issues.json")  # the stub gh then exits non-zero
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "next?"})[1]
+    evs = chats.chat_events(c["id"], finished(1))
+    assert starts(evs) == [] and "RUN_ERROR" not in types(evs)
+    assert evs[-1]["result"]["status"] == "idle"
+    assert "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT").endswith("Next is #10.")

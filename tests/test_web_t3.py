@@ -273,3 +273,12 @@ def test_stopping_hq_web_interrupts_a_running_t3_turn(bridge):
     bridge.chat_events(c["id"], lambda evs: "TOOL_CALL_START" in types(evs))
     bridge.stop()
     assert {a["threadId"] for a in stub.args("t3_thread_interrupt")} == {"t-1"}  # the turn may send it too
+
+
+def test_t3_chat_gets_start_run_only_for_ready_issues(bridge):
+    from test_web_chat import GATE, starts
+    bridge.issues(GATE)
+    stub = bridge.stub(reply="Open: #10, #11, #12 and #13.")
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "which?"})[1]
+    assert starts(bridge.chat_events(c["id"], finished(1))) == ["org/demo#10"]

@@ -7,10 +7,13 @@ in server memory only: nothing about it is written to disk, so a server restart 
 
 ACP `session/request_permission` becomes an A2UI permission card that waits for the human's pick. A turn that names a
 connected repo's issue of the chat's factory as `owner/repo#N`, a GitHub issue URL, or `#N` when the factory connects
-one repo, ends with an A2UI "Start run" card for it; so does the first turn of a chat opened from a "No spec yet" card.
+one repo, ends with an A2UI "Start run" card for it once GitHub says it is an open issue labelled `ready-for-agent`; so
+does a chat opened from a "No spec yet" card. An issue that is not ready yet, or that GitHub cannot be asked about, gets
+no card and is asked about again after each later turn, until it gets its one card.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import itertools
 import json
@@ -37,6 +40,7 @@ ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "
 ACP_BY_VENDOR = {"anthropic": ["claude-agent-acp"], "openai": ["codex-acp"], "google": ["agy", "acp", "--stdio"]}
 HARNESS_BY_BIN = {"claude-agent-acp": "claude-code", "codex-acp": "codex", "agy": "antigravity",
                   "copilot": "copilot-cli"}
+READY_LABEL = "ready-for-agent"
 ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b"
                        r"|(?<![\w/#])#(\d+)\b")
 
@@ -286,6 +290,28 @@ def issue_refs(text: str, repos: list[str]) -> list[tuple[str, int]]:
     return found
 
 
+def ready(target: tuple[str, int]) -> bool:
+    """True when GitHub says repo#N is an open issue, not a pull request, labelled ready-for-agent. False on anything
+    else, a failed or slow gh included, so a card never waits longer than cards.GH_TIMEOUT."""
+    repo, number = target
+    try:
+        issue = cards.gh("api", f"repos/{repo}/issues/{number}")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+    if not isinstance(issue, dict) or issue.get("state") != "open" or issue.get("pull_request"):
+        return False
+    return any((label.get("name") if isinstance(label, dict) else label) == READY_LABEL
+               for label in issue.get("labels") or [])
+
+
+def ready_issues(targets: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """The targets that are ready to run, asked about all at once, in order."""
+    if not targets:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        return [t for t, ok in zip(targets, pool.map(ready, targets)) if ok]
+
+
 class Chat:
     """One live chat: its AG-UI events, its ACP server and session while it runs, and its open permission cards.
     Every change notifies `cond`."""
@@ -402,6 +428,14 @@ class Chat:
         self.finish(cancelled, error)
 
     def finish(self, cancelled: bool, error: str | None):
+        found: list[tuple[str, int]] = []
+        if not cancelled and not error:  # GitHub is asked outside the lock, so the chat stays readable meanwhile
+            with self.cond:
+                found = issue_refs(self.text, self.repos)
+                if self.issue and self.issue not in found:
+                    found.insert(0, self.issue)
+                found = [t for t in found if t not in self.offered]
+            found = ready_issues(found)
         with self.cond:
             self.end_text()
             for tid in list(self.tools):
@@ -409,9 +443,6 @@ class Chat:
             self.tools = {}
             self.settle_permissions("cancelled" if cancelled else "closed")
             if not cancelled and not error:
-                found = issue_refs(self.text, self.repos)
-                if self.issue and not self.offered:
-                    found.insert(0, self.issue)
                 for repo, number in found:
                     if (repo, number) not in self.offered:
                         self.offered.add((repo, number))
