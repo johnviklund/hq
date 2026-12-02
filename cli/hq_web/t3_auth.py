@@ -89,8 +89,8 @@ def _request(url: str, form: dict | None = None, json_body: dict | None = None, 
             found = json.loads(e.read(2000) or b"{}")
         except ValueError:
             found = {}
-        code = found.get("error") if isinstance(found, dict) and isinstance(found.get("error"), str) else ""
-        raise AuthError(f"{host} answered HTTP {e.code}" + (f" ({code[:60]})" if code else "")) from None
+        code = _code(found.get("error") if isinstance(found, dict) else None)
+        raise AuthError(f"{host} answered HTTP {e.code}" + (f" ({code})" if code else "")) from None
     except (urllib.error.URLError, OSError) as e:
         raise AuthError(f"cannot reach {host}: {getattr(e, 'reason', None) or e}") from None
     if not body.strip():
@@ -102,6 +102,17 @@ def _request(url: str, form: dict | None = None, json_body: dict | None = None, 
     if not isinstance(found, dict):
         raise AuthError(f"{host} answered something that is not a JSON object")
     return found
+
+
+# The OAuth error codes of RFC 6749, 7009, 7591 and 8707: the only server error text hq repeats, since a server may
+# put a token in the error field.
+CODES = {"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+         "invalid_scope", "access_denied", "unsupported_response_type", "server_error", "temporarily_unavailable",
+         "unsupported_token_type", "invalid_redirect_uri", "invalid_client_metadata", "invalid_target"}
+
+
+def _code(error) -> str:
+    return error if isinstance(error, str) and error in CODES else ""
 
 
 def _well_known(url: str, name: str) -> str:
@@ -221,7 +232,7 @@ class Login:
         if ("iss" in one or self.meta["iss_required"]) and one.get("iss") != self.meta["issuer"]:
             raise AuthError("the sign-in came back from the wrong issuer, so hq ignored it")
         if one.get("error"):
-            raise AuthError(f"T3 Code refused the sign-in: {str(one['error'])[:60]}")
+            raise AuthError("T3 Code refused the sign-in" + (f": {_code(one['error'])}" if _code(one["error"]) else ""))
         if not one.get("code"):
             raise AuthError("the sign-in came back with no authorization code")
         entry = dict(self.client, issuer=self.meta["issuer"], resource=self.meta["resource"],
@@ -293,7 +304,7 @@ class Credentials:
         self._mtime: float | None = -1.0
 
     def _remember(self, *values):
-        self.seen.update(v for v in values if isinstance(v, str) and len(v) >= 4)
+        self.seen.update(v for v in values if isinstance(v, str) and v)
 
     def entry(self) -> dict | None:
         """The stored entry, read again whenever the file changes: a `hq t3 login` in a terminal counts at once."""
