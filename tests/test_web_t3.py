@@ -282,3 +282,146 @@ def test_t3_chat_gets_start_run_only_for_ready_issues(bridge):
     bridge.start("--t3-url", stub.url)
     c = bridge.call("POST", "/api/chats", {"text": "which?"})[1]
     assert starts(bridge.chat_events(c["id"], finished(1))) == ["org/demo#10"]
+
+
+# ---------------------------------------------------------------- OAuth sign-in (#181)
+
+def auth_entries():
+    file = Path(os.environ["XDG_CONFIG_HOME"]) / "hq" / "t3-auth.json"
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def secrets_of(stub):
+    """Every token the OAuth stub has issued, for leak checks."""
+    return list(stub.access) + list(stub.refresh_tokens) + [f["token"] for f in stub.revoked]
+
+
+def consent(authorize_url):
+    """The browser's part: open the authorize URL, which consents at once and redirects to the callback."""
+    with urllib.request.urlopen(authorize_url, timeout=10) as r:
+        return r.status, r.read().decode()
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def callback_of(authorize_url):
+    """The redirect the authorization server sends, without following it."""
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.build_opener(NoRedirect).open(authorize_url, timeout=10)
+    return e.value.headers["Location"]
+
+
+def test_cli_login_and_logout_store_and_revoke_tokens_outside_git(bridge, monkeypatch):
+    monkeypatch.delenv("HQ_T3_TOKEN")
+    stub = bridge.stub(oauth=True)
+    login = subprocess.Popen([sys.executable, str(HQ), "t3", "login", "--url", stub.url, "--no-open"], cwd=bridge.root,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    url = next(line for line in login.stdout if line.startswith("http"))
+    assert consent(url.strip())[0] == 200
+    out, err = login.communicate(timeout=15)
+    assert login.returncode == 0, err
+    file = Path(os.environ["XDG_CONFIG_HOME"]) / "hq" / "t3-auth.json"
+    assert file.stat().st_mode & 0o777 == 0o600
+    [entry] = auth_entries().values()
+    assert list(auth_entries()) == [stub.url] and entry["access_token"] in stub.access
+    assert not any(s in out + err + url for s in secrets_of(stub))
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=bridge.root, capture_output=True, text=True).stdout == ""
+    out = subprocess.run([sys.executable, str(HQ), "t3", "logout", "--url", stub.url], cwd=bridge.root,
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0 and "revoked" in out.stdout, out.stderr
+    assert {f["token_type_hint"] for f in stub.revoked} == {"access_token", "refresh_token"}
+    assert auth_entries() == {} and not stub.access
+
+
+def test_hq_web_signs_in_from_settings_refreshes_and_signs_out(bridge, monkeypatch):
+    monkeypatch.delenv("HQ_T3_TOKEN")
+    stub = bridge.stub(oauth=True)
+    bridge.start("--t3-url", stub.url)
+    auth = bridge.call("GET", "/api/settings")[1]["chat_backend"]["auth"]
+    assert auth["signed_in"] is False and auth["source"] is None
+    c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
+    evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
+    assert "hq t3 login" in evs[-1]["message"]
+    # Sign in the way Settings does: the page opens authorize_url, T3 Code sends the browser back to hq web.
+    code, body = bridge.call("POST", "/api/t3/login", {})
+    assert code == 200
+    status, page = consent(body["authorize_url"])
+    assert status == 200 and "signed in" in page
+    auth = bridge.call("GET", "/api/settings")[1]["chat_backend"]["auth"]
+    assert auth["signed_in"] is True and auth["source"] == "oauth"
+    c = bridge.call("POST", "/api/chats", {"text": "what next?"})[1]
+    assert said(bridge.chat_events(c["id"], finished(1))).endswith("Turn 1: Next is org/demo#7.")
+    assert bridge.call("POST", "/api/threads/org/demo/42/t3", {})[0] == 200
+    first = auth_entries()[stub.url]["access_token"]
+    stub.expire()  # T3 Code answers 401 to the stored token: one refresh, then the retry works
+    assert bridge.call("POST", "/api/threads/org/demo/43/t3", {})[0] == 200
+    assert bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and then?"})[0] == 202
+    assert said(bridge.chat_events(c["id"], finished(2))).endswith("Turn 2: Next is org/demo#7.")
+    second = auth_entries()[stub.url]
+    assert second["access_token"] != first and second["access_token"] in stub.access
+    entries = auth_entries()  # an expired token is refreshed before it is sent
+    entries[stub.url]["expires_at"] = 1
+    (Path(os.environ["XDG_CONFIG_HOME"]) / "hq" / "t3-auth.json").write_text(json.dumps(entries))
+    refreshes = len(stub.token_requests)
+    assert bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "more"})[0] == 202
+    assert bridge.chat_events(c["id"], finished(3))[-1]["result"]["status"] == "idle"
+    assert len(stub.token_requests) == refreshes + 1 and auth_entries()[stub.url]["expires_at"] > 1
+    entries = auth_entries()  # no refresh token: the turn ends naming the way back in
+    del entries[stub.url]["refresh_token"]
+    (Path(os.environ["XDG_CONFIG_HOME"]) / "hq" / "t3-auth.json").write_text(json.dumps(entries))
+    stub.expire()
+    assert bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "again"})[0] == 202
+    evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
+    assert "HTTP 401" in evs[-1]["message"] and "hq t3 login" in evs[-1]["message"]
+    code, out = bridge.call("POST", "/api/t3/logout", {})
+    assert code == 200 and out["revoked"] and out["chat_backend"]["auth"]["signed_in"] is False
+    assert stub.revoked and stub.url not in auth_entries()
+    seen = json.dumps([evs, bridge.call("GET", "/api/settings"), bridge.call("GET", "/api/state"), out, body])
+    assert not any(s in seen for s in [*secrets_of(stub), first, second["access_token"], second["refresh_token"]])
+
+
+def test_sign_in_rejects_a_wrong_state_or_issuer_and_cross_site_requests(bridge, monkeypatch):
+    monkeypatch.delenv("HQ_T3_TOKEN")
+    stub = bridge.stub(oauth=True)
+    bridge.start("--t3-url", stub.url)
+    for path in ("/api/t3/login", "/api/t3/logout"):
+        assert bridge.call("POST", path, {}, headers={"Origin": "https://evil.example"})[0] == 403
+        req = urllib.request.Request(bridge.url + path, data=b"x=1", method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        assert e.value.code == 415
+    back = callback_of(bridge.call("POST", "/api/t3/login", {})[1]["authorize_url"])
+    for bad in (back.replace("state=", "state=x"), back.replace("iss=", "iss=x"),
+                back.replace("iss=", "other=")):  # the server says it sends iss, so a missing one fails too
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(bad, timeout=10)
+        assert e.value.code == 400 and "ignored" in e.value.read().decode()
+    assert auth_entries() == {}
+    with urllib.request.urlopen(back, timeout=10) as r:  # the untouched redirect still signs in
+        assert r.status == 200
+    assert auth_entries()[stub.url]["access_token"] in stub.access
+
+
+@pytest.mark.parametrize("mode, why", [("never", "did not start the turn within"),
+                                       ("failed", "failed the thread before the turn started")])
+def test_a_turn_that_never_starts_ends_with_run_error(bridge, monkeypatch, mode, why):
+    import threading
+    monkeypatch.setattr(t3, "STARTUP", 0.5)
+    stub = bridge.stub(mode=mode)
+    b = t3.Bridge(t3.settings(hq, stub.url, {"t3": {"environment_id": ENV}}), hq.redact)
+    c = t3.T3Chat(b, {"id": "inst", "root": Path(bridge.root)}, [], {"harness": "claude-code", "model": "m"}, None,
+                  "t", "ask")
+    c.send("hello")
+    done = threading.Event()
+    threading.Thread(target=lambda: (c.cond.acquire(), c.cond.wait_for(lambda: c.run_id is None, 10),
+                                     c.cond.release(), done.set()), daemon=True).start()
+    assert done.wait(10)
+    assert c.events[-1]["type"] == "RUN_ERROR" and why in c.events[-1]["message"] and c.status != "running"
+
+
+def test_the_default_startup_timeout_is_30_seconds():
+    assert t3.STARTUP == 30

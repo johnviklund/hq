@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
 
-SCENARIOS = ("runs", "cards", "chat", "views", "t3")
+SCENARIOS = ("runs", "cards", "chat", "views", "t3", "t3-auth")
 BROWSER_PY = hv.SCRIPTS / "browser.py"
 
 ROOT_HELP = """examples:
@@ -29,7 +29,7 @@ ROOT_HELP = """examples:
   control shot --out /tmp/ev --name start-run
   control snapshot --out /tmp/ev --name start-run
   control down                        stop what up started; evidence stays
-  control ui all --out /tmp/ev        run the five scenario proofs, each on its own instance
+  control ui all --out /tmp/ev        run the six scenario proofs, each on its own instance
 
 `control COMMAND --help` shows each command's own examples."""
 UI_HELP = """examples:
@@ -38,7 +38,8 @@ UI_HELP = """examples:
   control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating, permission cards
   control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
   control ui t3 --out /tmp/ev         T3-backed chat and Open in T3 Code against a local MCP stub
-  control ui all --out /tmp/ev        all five in one invocation
+  control ui t3-auth --out /tmp/ev    Settings signs in to an OAuth T3 stub, chats, then signs out
+  control ui all --out /tmp/ev        all six in one invocation
   control ui all --dry-run            what would run, starting nothing"""
 
 
@@ -63,8 +64,8 @@ def browser(job: dict, tmpdir: str) -> dict:
 
 def cmd_up(a) -> int:
     if a.dry_run:
-        return hv.emit(hv.plan(a.port, not a.no_browser, a.t3))
-    inst = hv.up(a.port, not a.no_browser, a.t3, a.browser)
+        return hv.emit(hv.plan(a.port, not a.no_browser, a.t3 or a.t3_oauth))
+    inst = hv.up(a.port, not a.no_browser, "oauth" if a.t3_oauth else a.t3, a.browser)
     return hv.emit({"ok": True, "id": inst["id"], "url": inst["url"], "cdp": inst.get("cdp"),
                     "t3_url": inst.get("t3_url"), "pids": inst["pids"], "tmpdir": inst["tmpdir"],
                     "scratch": inst["scratch"], "next": f"control doctor --id {inst['id']}"})
@@ -113,12 +114,12 @@ def cmd_ui(a) -> int:
         return hv.emit({"ok": True, "dry_run": True, "spawned": 0, "scenarios": chosen,
                         "per_scenario": hv.plan(0, True, False)["would"] + ["drive it in Chromium",
                                                                               "stop it with down"],
-                        "t3": "the t3 scenario also starts the local T3 MCP stub", "playwright": " ".join(runner())})
+                        "t3": "the t3 and t3-auth scenarios also start the local T3 MCP stub", "playwright": " ".join(runner())})
     out = hv.evidence_dir(a.out)
     results = {}
     for name in chosen:
         try:
-            inst = hv.up(0, True, name == "t3", a.browser)
+            inst = hv.up(0, True, "oauth" if name == "t3-auth" else name == "t3", a.browser)
         except hv.Fail as e:
             results[name] = {"ok": False, "error": str(e)}
             continue
@@ -162,6 +163,8 @@ def main(argv=None) -> int:
                 "control up --port 0        # --dry-run prints the plan and starts nothing")
     p.add_argument("--port", type=int, default=0, help="hq web's port; 0 picks a free one")
     p.add_argument("--t3", action="store_true", help="also start the local T3 MCP stub and point hq web at it")
+    p.add_argument("--t3-oauth", action="store_true", help="as --t3, with the stub as T3 Code's OAuth server and no "
+                                                          "token: hq web starts signed out")
     p.add_argument("--no-browser", action="store_true", help="start hq web only, for API-level checks")
     p.add_argument("--browser", help="the Chromium binary (default $VERIFY_HQ_BROWSER, then /usr/bin/chromium)")
     p.add_argument("--dry-run", action="store_true", help="print what would start; create and spawn nothing")
