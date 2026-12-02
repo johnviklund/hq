@@ -26,7 +26,17 @@ export type Factory = {
 }
 
 /** Where live chats run: direct ACP, or T3 Code threads over its HTTP MCP endpoint. Never holds the token. */
-export type ChatBackend = { backend: "acp" | "t3"; endpoint?: string; open_mode?: "web" | "desktop"; web_url?: string; token_env?: string }
+export type ChatBackend = {
+  backend: "acp" | "t3"
+  endpoint?: string
+  open_mode?: "web" | "desktop"
+  web_url?: string
+  token_env?: string
+  auth?: T3Auth
+}
+
+/** Whether hq web holds a T3 Code token: from the environment variable, or the OAuth sign-in stored in `file`. */
+export type T3Auth = { signed_in: boolean; source: "env" | "oauth" | null; token_env: string; file: string }
 
 export function formatBackend(b?: ChatBackend | null): string {
   if (!b || b.backend !== "t3") return "Direct ACP"

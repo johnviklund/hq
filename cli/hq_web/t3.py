@@ -6,8 +6,10 @@ on Cancel with t3_thread_interrupt, and streams the turn by polling t3_thread_re
 Code action that launches one thread on its jflow/N worktree, or the repo root, and reuses it for the server's life.
 Without a URL nothing here runs and chats stay direct ACP (chat.py).
 
-The bearer token comes only from the environment variable `token_env` names, $HQ_T3_TOKEN by default: an inline
-token stops hq web before it serves, and every error drops the token's characters. Thread mappings live in memory.
+The bearer token comes from the environment variable `token_env` names, $HQ_T3_TOKEN by default, when it is set;
+else from the OAuth sign-in `hq t3 login` or Settings stored outside git (t3_auth.py). hq web serves while signed out.
+An inline token stops hq web before it serves, and every error drops the characters of every token it has used.
+Thread mappings live in memory.
 """
 from __future__ import annotations
 
@@ -17,13 +19,14 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import chat
+from . import chat, t3_auth
 
 URL_ENV, TOKEN_ENV = "HQ_T3_URL", "HQ_T3_TOKEN"
 KEYS = ("url", "web_url", "open_mode", "thread_url_template", "environment_id", "token_env")
@@ -36,6 +39,8 @@ EFFORT_OPTION = {"claudeAgent": "effort", "codex": "reasoningEffort", "antigravi
 MAX_CHARS_PER_ITEM = 20000  # T3 Code's t3_thread_read defaults to 500 chars unless maxCharsPerItem is set
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
+DETAIL_READ = 65536  # bytes of an HTTP error body read, so a long token echoed in it is redacted whole
+STARTUP = 30  # seconds a sent message gets to start a T3 run before the turn ends with an error
 DONE = ("completed", "failed", "cancelled", "interrupted")
 HOLD = 80  # characters of an open message held back past the token's length, so a secret split across two reads
 # is redacted whole: the configured token at any length, and hq.redact's patterns up to HOLD characters
@@ -80,9 +85,6 @@ def settings(h, flag_url: str | None, data: dict) -> dict | None:
     token_env = str(block.get("token_env") or TOKEN_ENV)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
         raise h.HqError(f"{file}: t3.token_env must name an environment variable, not hold a value")
-    token = os.environ.get(token_env) or ""
-    if not token:
-        raise h.HqError(f"T3 Code at {urlsplit(url).netloc}: set ${token_env} to its MCP bearer token")
     mode = str(block.get("open_mode") or "web")
     if mode not in OPEN_MODES:
         raise h.HqError(f"{file}: t3.open_mode {mode!r}: use {' or '.join(OPEN_MODES)}")
@@ -94,30 +96,70 @@ def settings(h, flag_url: str | None, data: dict) -> dict | None:
         raise h.HqError(f"{file}: t3.thread_url_template must contain {{threadId}}")
     env = str(block.get("environment_id") or "") or None
     return {"url": url, "web_url": web, "open_mode": mode, "thread_url_template": template, "environment_id": env,
-            "token_env": token_env, "token": token}
+            "token_env": token_env}
 
 
 # ---------------------------------------------------------------- the MCP client
 
 class Mcp:
     """A JSON-RPC 2.0 client for one Streamable HTTP MCP endpoint: Bearer auth, JSON or SSE replies, and the
-    Mcp-Session-Id the server hands out at initialize. Safe to call from many threads."""
+    Mcp-Session-Id the server hands out at initialize. Safe to call from many threads. A 401 renews an OAuth
+    sign-in once and retries; when it cannot, the error says how to sign in again."""
 
-    def __init__(self, url: str, token: str, redact):
-        self.url, self.token, self._redact = url, token, redact
+    def __init__(self, url: str, creds: t3_auth.Credentials, redact):
+        self.url, self.creds, self._redact = url, creds, redact
         self.session: str | None = None
         self.ready, self.ids, self.lock = False, itertools.count(1), threading.Lock()
 
     def redact(self, text: str) -> str:
-        return self._redact(text.replace(self.token, "[redacted]") if self.token else text)
+        for secret in self.creds.secrets():
+            text = text.replace(secret, "[redacted]")
+        return self._redact(text)
+
+    def hold(self) -> int:
+        """Characters of an open message to hold back, so a secret split across two reads is redacted whole."""
+        return HOLD + max((len(s) for s in self.creds.secrets()), default=0)
 
     def post(self, message: dict, timeout: float = TIMEOUT):
+        host = urlsplit(self.url).netloc
+        try:
+            token = self.creds.token()
+        except t3_auth.AuthError as e:
+            raise T3Error(self.redact(f"T3 Code MCP at {host}: {e}")) from None
+        if not token:
+            raise T3Error(f"T3 Code MCP at {host}: hq is not signed in; sign in with `hq t3 login` or Sign in under "
+                          f"Settings, or set ${self.creds.token_env}")
+        try:
+            return self.send(message, token, timeout)
+        except urllib.error.HTTPError as e:
+            detail = self.detail(e)
+            why = f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else "")
+            if e.code != 401:
+                raise T3Error(self.redact(why)) from None
+        try:  # 401: renew an OAuth sign-in once, then retry
+            renewed = self.creds.refresh(token)
+        except t3_auth.AuthError as e:
+            raise T3Error(self.redact(f"{why}; {e}")) from None
+        if not renewed:
+            raise T3Error(self.redact(why))
+        try:
+            return self.send(message, self.creds.token() or "", timeout)
+        except urllib.error.HTTPError as e:
+            detail = self.detail(e)
+            raise T3Error(self.redact(f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else "") +
+                                      (f"; {t3_auth.RELOGIN}" if e.code == 401 else ""))) from None
+
+    def detail(self, e: urllib.error.HTTPError) -> str:
+        """The start of an error body, redacted whole before it is cut: a token cut in half would pass redaction."""
+        return self.redact(e.read(DETAIL_READ).decode("utf-8", "replace")).strip()[:300]
+
+    def send(self, message: dict, token: str, timeout: float):
+        """One POST; HTTPError passes up to post(), other failures become T3Error."""
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-                   "Authorization": f"Bearer {self.token}"}
+                   "Authorization": f"Bearer {token}"}
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         req = urllib.request.Request(self.url, data=json.dumps(message).encode(), headers=headers, method="POST")
-        host = urlsplit(self.url).netloc
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 self.session = r.headers.get("Mcp-Session-Id") or self.session
@@ -127,11 +169,11 @@ class Mcp:
                     return self.sse(r, message["id"])
                 body = r.read()
                 return json.loads(body) if body.strip() else None
-        except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "replace").strip()
-            raise T3Error(self.redact(f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else ""))) from None
+        except urllib.error.HTTPError:
+            raise
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise T3Error(self.redact(f"T3 Code MCP at {host}: {getattr(e, 'reason', None) or e}")) from e
+            raise T3Error(self.redact(f"T3 Code MCP at {urlsplit(self.url).netloc}: "
+                                      f"{getattr(e, 'reason', None) or e}")) from e
 
     @staticmethod
     def sse(r, rid: int):
@@ -201,7 +243,9 @@ class Bridge:
     """T3 Code for one hq web server: its environment, a project per folder, links, and the issue runs' threads."""
 
     def __init__(self, cfg: dict, redact):
-        self.cfg, self.mcp = cfg, Mcp(cfg["url"], cfg["token"], redact)
+        self.creds = t3_auth.Credentials(cfg["url"], cfg["token_env"])
+        self.cfg, self.mcp = cfg, Mcp(cfg["url"], self.creds, redact)
+        self.logins: dict[str, t3_auth.Login] = {}  # Settings sign-ins waiting for the browser, by state
         self.env: str | None = cfg["environment_id"]
         self.projects: dict[str, str] = {}
         self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId, for this server's life
@@ -209,9 +253,44 @@ class Bridge:
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
 
     def summary(self) -> dict:
-        """What the page shows: never the token, nor the variable's value."""
+        """What the page shows: never a token, nor the variable's value."""
         return {"backend": "t3", "endpoint": urlsplit(self.cfg["url"]).netloc, "open_mode": self.cfg["open_mode"],
-                "web_url": self.cfg["web_url"], "token_env": self.cfg["token_env"]}
+                "web_url": self.cfg["web_url"], "token_env": self.cfg["token_env"], "auth": self.creds.status()}
+
+    def login(self, redirect_uri: str) -> str:
+        """Start a Settings sign-in: the authorization URL for the browser to open."""
+        try:
+            login = t3_auth.Login(self.cfg["url"], redirect_uri)
+        except t3_auth.AuthError as e:
+            raise T3Error(self.mcp.redact(str(e))) from None
+        with self.lock:
+            while len(self.logins) >= 8:  # a few abandoned sign-ins at most
+                self.logins.pop(next(iter(self.logins)))
+            self.logins[login.state] = login
+        return login.authorize_url
+
+    def callback(self, query: dict):
+        """The browser is back from T3 Code's authorization server; T3Error and nothing stored on a mismatch."""
+        state = (query.get("state") or [""])[0]
+        with self.lock:
+            login = self.logins.get(state)
+        if login is None:
+            raise T3Error("no sign-in from this hq web is waiting for that state, so hq ignored it")
+        try:
+            login.finish(query)
+        except t3_auth.AuthError as e:
+            raise T3Error(self.mcp.redact(str(e))) from None
+        with self.lock:
+            self.logins.pop(state, None)
+        self.mcp.ready = False  # the next call initializes a session with the new token
+
+    def logout(self) -> dict:
+        try:
+            done = t3_auth.logout(self.cfg["url"])
+        except t3_auth.AuthError as e:
+            raise T3Error(self.mcp.redact(str(e))) from None
+        self.mcp.ready = False
+        return dict(done, warning=self.mcp.redact(done["warning"]) if done["warning"] else None)
 
     def call(self, name: str, arguments: dict) -> dict:
         return self.mcp.call(name, arguments)
@@ -342,8 +421,9 @@ class T3Chat(chat.Chat):
         self.finish(self.cancelling, error)
 
     def follow(self) -> bool:
-        """Stream the turn from t3_thread_read until it ends; True when T3 Code waits on the human."""
-        started = False
+        """Stream the turn from t3_thread_read until it ends; True when T3 Code waits on the human. T3Error when no
+        run starts within STARTUP seconds, or the thread has failed before one did."""
+        started, deadline = False, time.monotonic() + STARTUP
         while not self.cancelling:
             after, open_at, found = self.position, [], {}
             while True:  # every page before the turn's state counts: the last page may hold its end
@@ -378,6 +458,10 @@ class T3Chat(chat.Chat):
                 if status == "failed":
                     raise T3Error("the T3 Code turn failed; Open in T3 Code shows why")
                 return False
+            elif status == "failed":
+                raise T3Error("T3 Code failed the thread before the turn started; Open in T3 Code shows why")
+            elif time.monotonic() > deadline:
+                raise T3Error(f"T3 Code did not start the turn within {STARTUP} seconds; Open in T3 Code shows why")
             with self.cond:
                 self.cond.wait(POLL)
         return False
@@ -390,7 +474,7 @@ class T3Chat(chat.Chat):
         if kind == "assistant_message":
             text = self.bridge.mcp.redact(str(i.get("text") or ""))
             if status and status not in DONE:
-                text = text[:max(0, len(text) - HOLD - len(self.bridge.mcp.token))]
+                text = text[:max(0, len(text) - self.bridge.mcp.hold())]
             delta = text[self.seen.get(iid, 0):]
             if delta:
                 if self.message_id is None or self.messages.get(iid) != self.message_id:

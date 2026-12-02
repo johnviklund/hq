@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { formatBackend, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type State } from "@/lib/api"
+import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type State, type T3Auth } from "@/lib/api"
 import { ExternalLinkIcon } from "lucide-react"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
@@ -260,16 +260,114 @@ export function GlobalSettings() {
                     ? [
                         ["T3 Code endpoint", s.chat_backend.endpoint ?? ""],
                         ["T3 Code open mode", s.chat_backend.open_mode ?? "web"],
-                        ["T3 Code token", "from $" + (s.chat_backend.token_env ?? "HQ_T3_TOKEN")],
                       ]
                     : []),
                   ...Object.entries(s.overrides).map(([flag, v]) => [flag, v ?? "not set"]),
                 ]}
               />
             </Section>
+            {s.chat_backend.backend === "t3" && s.chat_backend.auth && (
+              <T3SignIn backend={s.chat_backend} auth={s.chat_backend.auth} reload={settings.reload} />
+            )}
           </>
         )}
       </Loaded>
     </Page>
+  )
+}
+
+/** T3 Code's sign-in: its state, and Sign in or Sign out without restarting hq web. Never shows a token. */
+function T3SignIn({ backend, auth, reload }: { backend: ChatBackend; auth: T3Auth; reload: () => void }) {
+  const [busy, setBusy] = React.useState(false)
+  const [waiting, setWaiting] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  // While the sign-in tab is open, look again every 2 seconds until hq web holds a token, for up to 5 minutes.
+  React.useEffect(() => {
+    if (!waiting) return
+    if (auth.signed_in) {
+      setWaiting(false)
+      return
+    }
+    const tick = window.setInterval(reload, 2000)
+    const stop = window.setTimeout(() => setWaiting(false), 300_000)
+    return () => {
+      window.clearInterval(tick)
+      window.clearTimeout(stop)
+    }
+  }, [waiting, auth.signed_in, reload])
+  const signIn = async () => {
+    const tab = window.open("about:blank", "_blank")
+    setBusy(true)
+    setError(null)
+    try {
+      const found = await post<{ authorize_url: string }>("/api/t3/login", {})
+      if (tab) tab.location.href = found.authorize_url
+      else window.open(found.authorize_url, "_blank")
+      setWaiting(true)
+    } catch (e) {
+      tab?.close()
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const signOut = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const done = await post<{ warning: string | null }>("/api/t3/logout", {})
+      if (done.warning) setError(done.warning)
+      reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const variable = "$" + auth.token_env
+  const state =
+    auth.source === "env"
+      ? `Signed in with ${variable}`
+      : auth.signed_in
+        ? "Signed in with OAuth"
+        : waiting
+          ? "Waiting for the sign-in tab"
+          : "Signed out"
+  const token =
+    auth.source === "env"
+      ? `from ${variable}, which overrides the sign-in`
+      : auth.signed_in
+        ? `stored in ${auth.file}`
+        : "none"
+  return (
+    <Section
+      title="T3 Code"
+      actions={
+        auth.source === "oauth" ? (
+          <Button variant="outline" size="sm" data-testid="t3-sign-out" onClick={signOut} disabled={busy}>
+            Sign out
+          </Button>
+        ) : (
+          <Button size="sm" data-testid="t3-sign-in" onClick={signIn} disabled={busy}>
+            Sign in
+          </Button>
+        )
+      }
+    >
+      <DataTable
+        label="T3 Code"
+        headers={["Setting", "Value"]}
+        rows={[
+          ["Endpoint", backend.endpoint ?? ""],
+          ["Open mode", backend.open_mode ?? "web"],
+          ["Sign-in", state],
+          ["Token", token],
+        ]}
+      />
+      <p data-testid="t3-auth-state" className="sr-only">
+        {state}
+      </p>
+      {error && <Warnings title="T3 Code sign-in" items={[error]} />}
+    </Section>
   )
 }

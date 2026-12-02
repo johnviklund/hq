@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-02 — hq signs in to T3 Code with MCP OAuth, and stores the tokens outside git
+- **By:** John, in the spec of #181
+- **What:** `hq t3 login`, `hq t3 logout` and Sign in and Sign out under `hq web` Settings run the MCP OAuth 2.1 flow against T3 Code's `/mcp` endpoint: discovery, dynamic client registration, and an authorization code grant with PKCE S256, `state`, `resource` and `iss` checks. Tokens live in `$XDG_CONFIG_HOME/hq/t3-auth.json`, mode `0600`, keyed by `/mcp` URL, and refresh once on expiry or a 401. `hq web` now starts without a token. `$HQ_T3_TOKEN`, or the variable `t3.token_env` names, still overrides the stored sign-in, and inline tokens still stop the server. A T3 turn whose run does not start within 30 seconds ends with an error. This changes the token rule of [2026-12-02 — `hq web` can run live chats as T3 Code threads, and opens runs in T3 Code](#2026-12-02--hq-web-can-run-live-chats-as-t3-code-threads-and-opens-runs-in-t3-code), which read the token only from the environment.
+- **Why:** local T3 Code refuses a `t3 auth session issue` token on `/mcp` with `invalid_mcp_credential`: it takes only OAuth MCP credentials. A turn that never started left the chat running until someone cancelled it.
+- **See:** #181, #176.
+
 ## 2026-12-02 — `hq web` can run live chats as T3 Code threads, and opens runs in T3 Code
 - **By:** John, in the spec of #176
 - **What:** `hq web` gets an optional T3 Code bridge over T3 Code's HTTP MCP endpoint, through a small standard-library MCP client. Set by `--t3-url`, `$HQ_T3_URL` or the `t3:` block of `~/.config/hq/factories.yml`, it runs each new live chat as a T3 Code thread, so the chat in `hq web` and the thread in T3 Code are one session. An **Open in T3 Code** action on each chat and each `jflow/<N>` issue run opens the matching thread, launched on the run's worktree when needed. The token comes only from `$HQ_T3_TOKEN`, or the variable `t3.token_env` names; an inline token stops the server. Direct ACP stays the zero-config default, and thread mappings stay in memory.
