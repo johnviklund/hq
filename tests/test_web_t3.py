@@ -425,3 +425,31 @@ def test_a_turn_that_never_starts_ends_with_run_error(bridge, monkeypatch, mode,
 
 def test_the_default_startup_timeout_is_30_seconds():
     assert t3.STARTUP == 30
+
+
+@pytest.mark.parametrize("token", ["K" * 407, "Zq"])  # check-1 defect 1: cut before redaction, or too short to remember
+def test_a_401_echoing_a_long_or_short_token_leaks_none_of_it(bridge, monkeypatch, token):
+    monkeypatch.setenv("HQ_T3_TOKEN", token)
+    stub = Stub(token, mode="401")
+    try:
+        bridge.start("--t3-url", stub.url)
+        c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
+        evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
+    finally:
+        stub.close()
+    assert "HTTP 401" in evs[-1]["message"] and token[:8] not in evs[-1]["message"]
+
+
+def test_logout_never_repeats_a_token_a_revocation_error_echoes(bridge, monkeypatch):  # check-1 defect 2
+    from hq_web import t3_auth
+    from urllib.parse import parse_qs, urlsplit
+    monkeypatch.delenv("HQ_T3_TOKEN")
+    stub = bridge.stub(oauth=True)
+    login = t3_auth.Login(stub.url, "http://127.0.0.1:9/callback")
+    stub.clients[login.client["client_id"]]["redirect_uris"].append("http://127.0.0.1:9/callback")
+    entry = login.finish(parse_qs(urlsplit(callback_of(login.authorize_url)).query))
+    stub.revoke_echo = True
+    out = subprocess.run([sys.executable, str(HQ), "t3", "logout", "--url", stub.url], cwd=bridge.root,
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0 and "HTTP 401" in out.stderr and auth_entries() == {}
+    assert entry["refresh_token"] not in out.stdout + out.stderr and entry["access_token"] not in out.stdout + out.stderr

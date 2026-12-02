@@ -35,6 +35,7 @@ class Stub:
         self.access: set[str] = set()
         self.refresh_tokens: dict[str, str] = {}  # refresh token to client_id
         self.revoked: list[dict] = []
+        self.revoke_echo = False  # revocation answers 401 with the token as its error
         self.token_requests: list[dict] = []
         self.page = None
         self.projects_page = None
@@ -175,6 +176,8 @@ class Stub:
             return self.json(r, 201, {"client_id": cid, "redirect_uris": uris, "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(raw).items()}
         if path == "/auth/revoke":
+            if self.revoke_echo:
+                return self.json(r, 401, {"error": form.get("token")})
             self.revoked.append(form)
             self.access.discard(form.get("token"))
             self.refresh_tokens.pop(form.get("token"), None)

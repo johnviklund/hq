@@ -39,6 +39,7 @@ EFFORT_OPTION = {"claudeAgent": "effort", "codex": "reasoningEffort", "antigravi
 MAX_CHARS_PER_ITEM = 20000  # T3 Code's t3_thread_read defaults to 500 chars unless maxCharsPerItem is set
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
+DETAIL_READ = 65536  # bytes of an HTTP error body read, so a long token echoed in it is redacted whole
 STARTUP = 30  # seconds a sent message gets to start a T3 run before the turn ends with an error
 DONE = ("completed", "failed", "cancelled", "interrupted")
 HOLD = 80  # characters of an open message held back past the token's length, so a secret split across two reads
@@ -131,7 +132,7 @@ class Mcp:
         try:
             return self.send(message, token, timeout)
         except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "replace").strip()
+            detail = self.detail(e)
             why = f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else "")
             if e.code != 401:
                 raise T3Error(self.redact(why)) from None
@@ -144,9 +145,13 @@ class Mcp:
         try:
             return self.send(message, self.creds.token() or "", timeout)
         except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "replace").strip()
+            detail = self.detail(e)
             raise T3Error(self.redact(f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else "") +
                                       (f"; {t3_auth.RELOGIN}" if e.code == 401 else ""))) from None
+
+    def detail(self, e: urllib.error.HTTPError) -> str:
+        """The start of an error body, redacted whole before it is cut: a token cut in half would pass redaction."""
+        return self.redact(e.read(DETAIL_READ).decode("utf-8", "replace")).strip()[:300]
 
     def send(self, message: dict, token: str, timeout: float):
         """One POST; HTTPError passes up to post(), other failures become T3Error."""
