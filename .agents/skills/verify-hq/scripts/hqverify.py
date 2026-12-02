@@ -54,7 +54,12 @@ def mask(text: str) -> str:
 
 
 def mask_data(data):
-    return json.loads(mask(json.dumps(data)))
+    """Mask each string before any JSON encoding, so an escaped quote or backslash cannot hide a secret."""
+    if isinstance(data, dict):
+        return {mask_data(k): mask_data(v) for k, v in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [mask_data(v) for v in data]
+    return mask(data) if isinstance(data, str) else data
 
 
 def emit(data: dict) -> int:
@@ -363,6 +368,20 @@ def up(port: int = 0, browser: bool = True, t3: bool = False, browser_bin: str |
 
 def instances() -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted(REGISTRY.glob("*.json"))] if REGISTRY.is_dir() else []
+
+
+def evidence_dir(given: str | None) -> Path:
+    """The evidence folder, created: outside every scratch folder, because `down` removes those whole."""
+    out = (Path(given) if given else EVIDENCE / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    scratches = [Path(i["scratch"]).resolve() for i in instances()]
+    with contextlib.suppress(Fail):
+        scratches += [p.resolve() for p in short_tmp().glob("hqv-*")]
+    inside = next((s for s in scratches if out == s or s in out.parents), None)
+    if inside:
+        raise Fail(f"--out {out} is inside the scratch folder {inside}, which `control down` removes: "
+                   "pass a folder outside it, or leave --out out for .verify-evidence/")
+    out.mkdir(parents=True, exist_ok=True)
+    return out
 
 
 def find(iid: str | None) -> dict:
