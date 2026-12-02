@@ -334,6 +334,7 @@ class Chat:
         self.text = ""  # the turn's agent text, for its issue references
         self.cards: dict[str, dict] = {}  # A2UI cards by id; a permission card's "wait" is set when it is settled
         self.offered: set[tuple[str, int]] = set()
+        self.unready: list[tuple[str, int]] = [issue] if issue else []  # named, not offered yet: asked about again
         self.live = True  # False while session/load replays the history, which the page already shows
 
     def summary(self) -> dict:
@@ -431,11 +432,16 @@ class Chat:
         found: list[tuple[str, int]] = []
         if not cancelled and not error:  # GitHub is asked outside the lock, so the chat stays readable meanwhile
             with self.cond:
-                found = issue_refs(self.text, self.repos)
-                if self.issue and self.issue not in found:
-                    found.insert(0, self.issue)
-                found = [t for t in found if t not in self.offered]
-            found = ready_issues(found)
+                named = self.unready + [t for t in issue_refs(self.text, self.repos) if t not in self.unready]
+                named = [t for t in named if t not in self.offered]
+            found = ready_issues(named)
+            with self.cond:
+                self.unready = [t for t in named if t not in found]
+                cancelled, client = self.cancelling, None  # a Cancel during the lookup still cancels the turn
+                if cancelled:
+                    client, self.client = self.client, None
+            if client:
+                client.close()  # as a cancelled turn does: the next message starts a new ACP server
         with self.cond:
             self.end_text()
             for tid in list(self.tools):
