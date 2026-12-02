@@ -6,6 +6,7 @@ import { A2uiCard } from "@/components/a2ui-card"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
+import { Markdown } from "@/components/markdown"
 import { Textarea } from "@/components/ui/textarea"
 import { isYes, openT3, post, threadPath } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
@@ -26,7 +27,9 @@ export function useTimeline(path: string): Timeline {
 /** Where a timeline's cards belong: an issue's thread or a live chat. */
 export type Scope = { thread: string } | { chat: string }
 
-function Message({ role, text }: { role: string; text: string }) {
+/** One message. Only a live chat's assistant replies render Markdown: the human's words and conductor's stop text
+ * keep their literal syntax and line breaks. */
+function Message({ role, text, markdown }: { role: string; text: string; markdown: boolean }) {
   if (role === "user") {
     return (
       <div data-role="user" className="flex justify-end">
@@ -39,7 +42,13 @@ function Message({ role, text }: { role: string; text: string }) {
       <div className="flex size-8 shrink-0 items-center justify-center rounded-full ring-1 ring-border">
         <BotIcon className="size-4" />
       </div>
-      <div className="min-w-0 flex-1 pt-1 text-sm whitespace-pre-wrap break-words">{text}</div>
+      {markdown ? (
+        <div className="min-w-0 flex-1 pt-1 text-sm">
+          <Markdown text={text} />
+        </div>
+      ) : (
+        <div className="min-w-0 flex-1 pt-1 text-sm whitespace-pre-wrap break-words">{text}</div>
+      )}
     </div>
   )
 }
@@ -68,7 +77,7 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
         </div>
       )
     case "message":
-      return <Message role={item.role} text={item.text} />
+      return <Message role={item.role} text={item.text} markdown={"chat" in scope} />
     case "note":
       return <p className="text-xs text-muted-foreground">{item.text}</p>
     case "notice":
