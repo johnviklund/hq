@@ -252,7 +252,7 @@ export function LiveChat({
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {summary?.t3?.url && (
-            <Button variant="outline" size="sm" data-testid="open-in-t3" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
+            <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
               <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
             </Button>
           )}
