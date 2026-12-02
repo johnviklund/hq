@@ -65,6 +65,11 @@ def test_two_cycles_and_two_instances_side_by_side(control):
             assert not any(v in text for v in SENTINELS.values())
     (_, one), (_, two) = control("up", "--no-browser"), control("up", "--no-browser")
     assert one["url"] != two["url"]
+    p, plan = control("click", "--id", one["id"], "--role", "button", "--name", "Start run", "--dry-run")
+    assert p.returncode == 0 and plan["would"]["verb"] == "click" and plan["spawned"] == 0, p.stdout
+    inside = Path(one["scratch"]) / "evidence"
+    p, body = control("ui", "runs", "--out", str(inside))
+    assert p.returncode == 1 and "scratch folder" in body["error"] and not inside.exists()
     p, _ = control("doctor")
     assert p.returncode == 1 and "pass --id" in p.stdout
     control("down", "--id", one["id"])
@@ -79,6 +84,12 @@ def test_masking():
     finally:
         del os.environ["VERIFY_HQ_SAMPLE_TOKEN"]
     assert text == "a ***, ***, Bearer *** and ?token=***&n=1"
+    os.environ["VERIFY_HQ_SAMPLE_TOKEN"] = 'quo"ted\\secret'
+    try:
+        assert hqverify.mask_data({"tmp": '/x/quo"ted\\secret', "list": ['quo"ted\\secret']}) == \
+            {"tmp": "/x/***", "list": ["***"]}
+    finally:
+        del os.environ["VERIFY_HQ_SAMPLE_TOKEN"]
 
 
 def test_skill_layout_and_wiring():

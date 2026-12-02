@@ -9,7 +9,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
@@ -46,12 +45,6 @@ def runner() -> list[str]:
     """The Python that runs Playwright: $VERIFY_HQ_PYTHON when set, else uv with Playwright in a throwaway env."""
     given = os.environ.get("VERIFY_HQ_PYTHON")
     return [given] if given else ["uv", "run", "-q", "--isolated", "--no-project", "--with", "playwright", "python"]
-
-
-def out_dir(given: str | None) -> Path:
-    out = Path(given) if given else hv.EVIDENCE / time.strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
-    return out.resolve()
 
 
 def browser(job: dict, tmpdir: str) -> dict:
@@ -97,12 +90,16 @@ def cmd_down(a) -> int:
 
 def cmd_drive(a) -> int:
     inst = hv.find(a.id)
+    job = {"verb": a.command, "instance": inst, **{k: v for k, v in vars(a).items()
+                                                  if k not in ("func", "command", "id", "dry_run") and v is not None}}
+    if a.dry_run:
+        job.pop("instance")
+        return hv.emit({"ok": True, "dry_run": True, "spawned": 0, "id": inst["id"], "url": inst["url"],
+                        "would": job, "browser": "cdp" in inst, "note": "no browser call is made, no file written"})
     if "cdp" not in inst:
         raise hv.Fail(f"instance {inst['id']} has no browser: it was started with --no-browser")
-    job = {"verb": a.command, "instance": inst, **{k: v for k, v in vars(a).items()
-                                                  if k not in ("func", "command", "id") and v is not None}}
     if a.command in ("shot", "snapshot"):
-        job["out"] = str(out_dir(a.out))
+        job["out"] = str(hv.evidence_dir(a.out))
     return hv.emit(browser(job, inst["tmpdir"]))
 
 
@@ -113,7 +110,7 @@ def cmd_ui(a) -> int:
                         "per_scenario": hv.plan(0, True, False)["would"] + ["drive it in Chromium",
                                                                               "stop it with down"],
                         "t3": "the t3 scenario also starts the local T3 MCP stub", "playwright": " ".join(runner())})
-    out = out_dir(a.out)
+    out = hv.evidence_dir(a.out)
     results = {}
     for name in chosen:
         try:
@@ -186,6 +183,7 @@ def main(argv=None) -> int:
             ("snapshot", "save the page's ARIA text snapshot to --out", "control snapshot --out /tmp/ev --name inbox")):
         p = command(name, cmd_drive, helptext, example)
         p.add_argument("--id")
+        p.add_argument("--dry-run", action="store_true", help="print the action; touch neither page nor files")
         if name == "open":
             p.add_argument("route", help="URL hash without #, or a path starting with /")
             p.add_argument("--width", type=int, help="viewport width in px, such as 390 for a phone")
