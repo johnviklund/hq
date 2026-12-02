@@ -35,6 +35,7 @@ PROVIDER = {"claude-code": "claudeAgent", "codex": "codex", "antigravity": "anti
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
 DONE = ("completed", "failed", "cancelled", "interrupted")
+HOLD = 80  # characters of an open message held back, so a secret split across two reads is redacted whole
 SILENT = ("user_message", "reasoning", "checkpoint", "notification")  # items the chat already shows or never shows
 
 
@@ -202,6 +203,7 @@ class Bridge:
         self.projects: dict[str, str] = {}
         self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId, for this server's life
         self.lock = threading.Lock()
+        self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
 
     def summary(self) -> dict:
         """What the page shows: never the token, nor the variable's value."""
@@ -269,14 +271,13 @@ class Bridge:
 
     def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, draft: str) -> dict:
         """The issue run's T3 thread and its link: launched on the first call, the same thread after."""
-        with self.lock:
+        with self.opening:
             tid = self.issue_threads.get(key)
-        reused = tid is not None
-        if not tid:
-            number = key.rsplit("#", 1)[1]
-            tid = self.launch(folder, f"jflow/{number} {key}", seat, RUNTIME["ask"], worktree, draft)
-            with self.lock:
-                tid = self.issue_threads.setdefault(key, tid)
+            reused = tid is not None
+            if not tid:
+                number = key.rsplit("#", 1)[1]
+                tid = self.issue_threads[key] = self.launch(folder, f"jflow/{number} {key}", seat, RUNTIME["ask"],
+                                                            worktree, draft)
         return {"threadId": tid, "url": self.link(tid), "reused": reused,
                 "workspace": str(worktree) if worktree else "root"}
 
@@ -303,10 +304,13 @@ class T3Chat(chat.Chat):
         error, waiting = None, False
         try:
             if self.thread_id is None:
-                tid = self.bridge.launch(self.factory["root"], self.title, self.seat, RUNTIME[self.permissions])
+                mode = self.permissions
+                tid = self.bridge.launch(self.factory["root"], self.title, self.seat, RUNTIME[mode])
                 with self.cond:
                     self.thread_id = tid
                     self.cond.notify_all()
+                if self.permissions != mode:  # changed while the thread launched
+                    self.configure(self.permissions)
             if not self.cancelling:
                 self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
                                                     "threadId": self.thread_id, "message": text})
@@ -314,9 +318,7 @@ class T3Chat(chat.Chat):
         except T3Error as e:
             error = None if self.cancelling else str(e)
         if self.cancelling and self.thread_id:
-            with contextlib.suppress(T3Error):  # the turn ends as cancelled on the page either way
-                self.bridge.call("t3_thread_interrupt", {"environmentId": self.bridge.environment(),
-                                                         "threadId": self.thread_id})
+            self.interrupt()
         if waiting and not self.cancelling:
             with self.cond:
                 self.end_text()
@@ -330,22 +332,27 @@ class T3Chat(chat.Chat):
         """Stream the turn from t3_thread_read until it ends; True when T3 Code waits on the human."""
         started = False
         while not self.cancelling:
-            found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
-                                                        "threadId": self.thread_id, "view": "activity",
-                                                        "afterPosition": self.position})
-            thread = found.get("thread") or {}
-            items = [i for i in found.get("items") or [] if isinstance(i, dict)]
-            with self.cond:
-                for item in items:
-                    started = self.item(item) or started
-            # An open item comes back on the next read with more text; a settled one never again.
-            open_at = [int(i["position"]) for i in items if isinstance(i.get("position"), int)
-                       and i.get("status") not in DONE]
-            nxt = found.get("nextPosition")
+            after, open_at, found = self.position, [], {}
+            while True:  # every page before the turn's state counts: the last page may hold its end
+                found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
+                                                            "threadId": self.thread_id, "view": "activity",
+                                                            "afterPosition": after})
+                items = [i for i in found.get("items") or [] if isinstance(i, dict)]
+                with self.cond:
+                    for item in items:
+                        started = self.item(item) or started
+                # An open item comes back on the next read with more text; a settled one never again.
+                open_at += [int(i["position"]) for i in items if isinstance(i.get("position"), int)
+                            and i.get("status") not in DONE]
+                nxt = found.get("nextPosition")
+                if not found.get("hasMore") or not isinstance(nxt, int) or nxt <= after:
+                    break
+                after = nxt
             if open_at:
                 self.position = min(open_at) - 1
             elif isinstance(nxt, int):
                 self.position = nxt
+            thread = found.get("thread") or {}
             status = str(thread.get("status") or "")
             if status == "waiting":
                 return True
@@ -355,9 +362,8 @@ class T3Chat(chat.Chat):
                 if status == "failed":
                     raise T3Error("the T3 Code turn failed; Open in T3 Code shows why")
                 return False
-            if not found.get("hasMore"):
-                with self.cond:
-                    self.cond.wait(POLL)
+            with self.cond:
+                self.cond.wait(POLL)
         return False
 
     def item(self, i: dict) -> bool:
@@ -366,7 +372,10 @@ class T3Chat(chat.Chat):
         if not iid or kind in SILENT:
             return kind == "user_message"
         if kind == "assistant_message":
-            delta = str(i.get("text") or "")[self.seen.get(iid, 0):]
+            text = self.bridge.mcp.redact(str(i.get("text") or ""))
+            if status and status not in DONE:
+                text = text[:max(0, len(text) - HOLD)]
+            delta = text[self.seen.get(iid, 0):]
             if delta:
                 if self.message_id is None or self.messages.get(iid) != self.message_id:
                     self.end_text()  # a tool call between two parts of one T3 message splits it on the page
@@ -381,7 +390,7 @@ class T3Chat(chat.Chat):
         if iid not in self.tools and iid not in self.seen:
             self.end_text()
             self.seen[iid] = 0
-            self.tools[iid] = str(i.get("title") or kind or "tool")
+            self.tools[iid] = self.bridge.mcp.redact(str(i.get("title") or kind or "tool"))
             self.push(chat.event("TOOL_CALL_START", toolCallId=f"{self.run_id}_{iid}", toolCallName=self.tools[iid]))
         if iid in self.tools and status in DONE:
             del self.tools[iid]
@@ -389,6 +398,31 @@ class T3Chat(chat.Chat):
             self.push(chat.event("TOOL_CALL_END", toolCallId=aid),
                       chat.event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=status))
         return True
+
+    def configure(self, mode: str):
+        self.bridge.call("t3_thread_configure", {"environmentId": self.bridge.environment(),
+                                                 "threadId": self.thread_id, "runtimeMode": RUNTIME[mode]})
+
+    def set_permissions(self, mode: str):
+        """Change the T3 thread's runtimeMode too once it exists; a T3Error leaves the chat's mode as it was."""
+        if self.thread_id and mode != self.permissions:
+            self.configure(mode)
+        super().set_permissions(mode)
+
+    def interrupt(self):
+        with contextlib.suppress(T3Error):  # the turn ends as cancelled on the page either way
+            self.bridge.call("t3_thread_interrupt", {"environmentId": self.bridge.environment(),
+                                                     "threadId": self.thread_id})
+
+    def stop(self):
+        """hq web is stopping: interrupt a running T3 turn, so no agent goes on unwatched."""
+        with self.cond:
+            running = self.run_id is not None
+            self.cancelling = self.cancelling or running
+            self.cond.notify_all()
+        self.settle_permissions("cancelled")
+        if running and self.thread_id:
+            self.interrupt()
 
     def cancel(self):
         """Stop following the turn; the turn's thread then sends t3_thread_interrupt and ends it as cancelled."""

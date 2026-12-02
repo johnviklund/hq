@@ -122,7 +122,7 @@ def test_cancel_interrupts_the_t3_thread_and_the_next_turn_reuses_it(bridge):
     evs = bridge.chat_events(c["id"], finished(1))
     assert evs[-1]["result"]["status"] == "cancelled" and evs[-1]["outcome"] == {"type": "cancelled"}
     assert types(evs).count("TOOL_CALL_START") == types(evs).count("TOOL_CALL_END")
-    assert [a["threadId"] for a in stub.args("t3_thread_interrupt")] == ["t-1"]
+    assert {a["threadId"] for a in stub.args("t3_thread_interrupt")} == {"t-1"}  # the turn may send it too
     stub.mode = "reply"
     assert bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "again"})[0] == 202
     evs = bridge.chat_events(c["id"], finished(2))
@@ -182,3 +182,56 @@ def test_open_links(monkeypatch, block, want):
     monkeypatch.delenv("HQ_T3_URL", raising=False)
     b = t3.Bridge(t3.settings(hq, "http://127.0.0.1:9/mcp", {"t3": dict(block, environment_id="E")}), hq.redact)
     assert b.link("T") == want
+
+
+def test_a_permission_change_reconfigures_the_launched_thread(bridge):
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hi", "permissions": "auto"})[1]
+    bridge.chat_events(c["id"], finished(1))
+    assert bridge.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "ask"})[0] == 202
+    assert stub.args("t3_thread_configure") == [{"environmentId": ENV, "threadId": "t-1",
+                                                 "runtimeMode": "approval-required"}]
+
+
+def test_a_token_in_t3_activity_never_reaches_the_page(bridge):
+    stub = bridge.stub(reply=f"the env holds {TOKEN} and more text after it")
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hi"})[1]
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert TOKEN not in json.dumps(evs) and "SECRETVALUE" not in json.dumps(evs)
+    assert said(evs).endswith("the env holds [redacted] and more text after it")
+
+
+def test_every_page_is_read_before_the_turn_ends(bridge):
+    stub = bridge.stub()
+    stub.page = 1
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hi"})[1]
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert said(evs) == "hiTurn 1: Next is org/demo#7." and len(snapshots(evs)) == 1
+
+
+def test_two_quick_opens_launch_one_thread(bridge):
+    import threading
+    stub = bridge.stub()
+    stub.launch_delay = 1.0
+    bridge.start("--t3-url", stub.url)
+    got = []
+    clicks = [threading.Thread(target=lambda: got.append(bridge.call("POST", "/api/threads/org/demo/42/t3", {})))
+              for _ in range(2)]
+    for t in clicks:
+        t.start()
+    for t in clicks:
+        t.join(15)
+    assert [code for code, _ in got] == [200, 200] and len({body["threadId"] for _, body in got}) == 1
+    assert stub.names().count("t3_thread_launch") == 1
+
+
+def test_stopping_hq_web_interrupts_a_running_t3_turn(bridge):
+    stub = bridge.stub(mode="slow")
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "slow, please"})[1]
+    bridge.chat_events(c["id"], lambda evs: "TOOL_CALL_START" in types(evs))
+    bridge.stop()
+    assert {a["threadId"] for a in stub.args("t3_thread_interrupt")} == {"t-1"}  # the turn may send it too
