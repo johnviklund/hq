@@ -1,0 +1,245 @@
+"""hq web's multi-factory console: the read-only factory views, the global Inbox and Settings, and one start per issue
+across factories (#166)."""
+import argparse
+import json
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+import hq
+import pytest
+import yaml
+from test_web import web  # noqa: F401 - web is a pytest fixture, used by name
+from test_web_chat import factory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
+import hq_web
+from hq_web import chat
+
+REPO = Path(__file__).resolve().parent.parent
+TOKEN = "ghp_" + "b2" * 20
+
+
+def console(web_client, *extra: Path) -> hq_web.Console:
+    a = argparse.Namespace(root=str(web_client.root), conductor=str(web_client.root.parent.parent / "stub.py"),
+                           config=None, jflow=None, chat_permissions=None, gate_label=None, gate_column=None)
+    skipped = []
+    c = hq_web.Console(hq, a, chat.discover(hq, web_client.root.resolve(), [str(p) for p in extra], skipped))
+    c.skipped = skipped
+    return c
+
+
+@pytest.fixture
+def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
+    """Factory A, `inst`, with a roster, lanes, a workflow and decisions holding a secret, benchmarks, a scores index
+    and a brain from $HQ_BRAIN; factory B, `two`, with .jflow/config.json only, env_paths false and no brain."""
+    a = web.root
+    cfg = yaml.safe_load((a / "hq.yml").read_text())
+    cfg.update(env_paths=True, jev=False, lanes={"jflow": {"description": "code", "steps": ["spec", "done"]}},
+               default_lane="jflow")
+    (a / "hq.yml").write_text(yaml.safe_dump(cfg))
+    (a / "PRODUCT.md").write_text("# Inst\n\nA factory that ships the demo app.\n")
+    for name in ("roster.yml", "agents", "harnesses", "benchmarks"):
+        (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, a / name)
+    (a / ".github" / "workflows").mkdir(parents=True)
+    (a / ".github" / "workflows" / "ci.yml").write_text(f"name: CI\non: [push, pull_request]\nenv:\n  token: {TOKEN}\n")
+    (a / "scores").mkdir()
+    (a / "scores" / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
+        {"v": 1, "at": "2026-11-01T00:00:00+00:00", "decision": "approve", "reason": "old"},
+        {"v": 1, "at": "2026-11-02T00:00:00+00:00", "decision": "reject", "reason": f"leaked {TOKEN}"}]))
+    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "slug": "s", "status": "done",
+                                          "healthy": 1, "builder_model": "m", "builder_effort": "medium",
+                                          "sessions": 3, "checks": 1, "fix_rounds": 0, "corrections": 2}
+    hq.scores_write(a, [run], [{"key": "g", "short": "demo", "name": "org/demo"}], 0)
+    brain = tmp_path / "brain"
+    (brain / "raw").mkdir(parents=True)
+    (brain / "wiki" / "lessons").mkdir(parents=True)
+    (brain / "wiki" / "lessons" / "small-diffs.md").write_text("---\ntitle: Small diffs\n---\nKeep diffs small.\n")
+    monkeypatch.setenv("HQ_BRAIN", str(brain))
+    b = factory(a.parent, "two", "org/two")
+    (b / "roster.yml").unlink()
+    (b / "hq.yml").write_text((b / "hq.yml").read_text() + "env_paths: false\n")
+    (b / ".jflow").mkdir()
+    (b / ".jflow" / "config.json").write_text(json.dumps(
+        {"schema_version": 1, "seats": {"build": {"model": "m-b", "vendor": "anthropic", "effort": "medium"}}}))
+    shutil.copytree(brain, a.parent / "hq-brain")  # ../hq-brain beside B: B must not read it either
+    web.two = b
+    return web
+
+
+def files(root: Path) -> dict:
+    return {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts}
+
+
+def test_every_view_reads_and_writes_nothing(two, tmp_path):
+    c = console(two, two.two)
+    assert [f["id"] for f in c.factories] == ["inst", "two"]
+    before = files(tmp_path)
+    for f in ("inst", "two"):
+        for name in hq_web.views.VIEWS:
+            if name != "queue":
+                assert c.view(f, name, False, False)["factory"]["id"] == f
+    assert files(tmp_path) == before
+    assert not (two.two / ".hq").exists()
+    with pytest.raises(hq_web.NotFound):
+        c.view("inst", "nope", False, False)
+
+
+def test_setup_and_settings_read_roster_lanes_repos_and_workflows(two):
+    c = console(two, two.two)
+    a, b = (c.view(f, "setup", False, False) for f in ("inst", "two"))
+    roster = yaml.safe_load((REPO / "roster.yml").read_text())
+    assert a["agents"]["source"] == "roster.yml"
+    assert a["agents"]["seats"]["check"][0]["model"] == roster["seats"]["check"]["model"]
+    assert a["agents"]["seats"]["build"][1]["harness"] == roster["seats"]["build"]["fallback"]["harness"]
+    assert set(a["agents"]["roles"]) == {p.stem for p in (REPO / "agents").glob("*.yml")}
+    assert a["agents"]["secrets"] == roster["secrets"] and a["agents"]["tools"] == roster["tools"]
+    assert a["lanes"] == {"source": "hq.yml", "lanes": {"jflow": {"description": "code", "steps": ["spec", "done"]}},
+                          "default_lane": "jflow"}
+    assert b["agents"] == {"source": ".jflow/config.json",
+                           "seats": {"build": [{"model": "m-b", "vendor": "anthropic", "effort": "medium"}]}}
+    assert b["lanes"]["source"].startswith("engine defaults")
+    s = c.view("inst", "settings", False, False)
+    assert s["repos"] == [{"repo": "org/demo", "checkout": str(two.checkout.resolve()), "error": None}]
+    assert s["switches"]["env_paths"] is True and "repos" not in s["switches"]
+    [flow] = s["workflows"]
+    assert (flow["file"], flow["name"], flow["triggers"]) == ("ci.yml", "CI", ["push", "pull_request"])
+    assert TOKEN not in json.dumps(s) and "[redacted]" in flow["yaml"]
+
+
+def test_quality_matches_the_cli_and_b_is_empty(two, capsys):
+    c = console(two, two.two)
+    q = c.view("inst", "quality", False, False)
+    assert hq.main(["--root", str(two.root), "scores", "scorecard"]) == 0
+    page = (two.root / "docs" / "scorecard.md").read_text()
+    for t in q["scorecard"]["tables"]:
+        assert "\n".join(hq.md_table(t["headers"], t["rows"])) in page
+    assert q["scorecard"]["median_sessions"] == "3"
+    bench = q["benchmarks"]
+    assert bench["gate"] == "pass" and hq.check_benchmarks(two.root) == []
+    by_arm = {(x["result"], x["arm"]): x for x in bench["arms"]}
+    assert by_arm[("2026-11-08", "sol-high")]["verdict"] == "pass"
+    assert all(x["verdict"] == ("fail" if x["reason"] else "pass") for x in bench["arms"])
+    empty = c.view("two", "quality", False, False)
+    assert "missing" in empty["scorecard"] and "missing" in empty["benchmarks"]
+    assert not (two.two / ".hq").exists()
+    overview = c.view("inst", "overview", False, False)
+    assert (overview["purpose"], overview["benchmarks"], overview["median_sessions"], overview["corrections_per_change"]) \
+        == ("A factory that ships the demo app.", "pass", "3", 2)
+
+
+def test_improvement_keeps_each_factory_to_its_own_brain(two):
+    c = console(two, two.two)
+    a, b = (c.view(f, "improvement", False, False) for f in ("inst", "two"))
+    assert [p["title"] for p in a["lessons"]["lessons"]] == ["Small diffs"]
+    assert [r["reason"] for r in a["decisions"]["records"]] == ["leaked [redacted]", "old"]
+    assert b["lessons"]["brain"] is None and b["lessons"]["lessons"] == []
+    assert "Small diffs" not in json.dumps(b) and TOKEN not in json.dumps([a, b])
+
+
+def gh_world(monkeypatch, fail="org/two"):
+    issues = {"org/demo": [
+        {"number": 1, "title": "Mine", "labels": [{"name": "needs-human"}], "assignees": [{"login": "solo"}],
+         "user": {"login": "x"}, "html_url": "u1"},
+        {"number": 2, "title": "Theirs", "labels": [{"name": "needs-human"}], "assignees": [{"login": "other"}],
+         "user": {"login": "x"}, "html_url": "u2"}]}
+    pulls = {"org/demo": [{"number": 5, "title": "Ready PR", "draft": False, "body": "", "labels": [],
+                           "head": {"ref": "t"}, "user": {"login": "solo"}, "assignees": [],
+                           "requested_reviewers": [], "requested_teams": [], "html_url": "u5"}]}
+
+    def gh_paged(path, *fields):
+        nwo = "/".join(path.split("/")[1:3])
+        if nwo == fail:
+            raise hq.HqError(f"gh api repos/{nwo} failed: HTTP 502 {TOKEN}")
+        return (issues if path.split("/")[3] == "issues" else pulls).get(nwo, [])
+
+    monkeypatch.setattr(hq, "gh_paged", gh_paged)
+    monkeypatch.setattr(hq, "gh", lambda *args, parse_json=False: {"login": "solo"})
+
+
+def test_inbox_joins_waiting_runs_and_queues_and_survives_a_failed_repo(two, monkeypatch):
+    gh_world(monkeypatch)
+    c = console(two, two.two)
+    c.thread(c.factories[1], "org/two", 9, [{"step": "conductor", "event": "stop", "exit": 2, "reason": "approve?"}])
+    mine = c.inbox(False, False)
+    assert [r["id"] for r in mine["runs"]] == ["org/two#9"] and mine["runs"][0]["factory"] == "two"
+    assert mine["person"] == "solo"
+    assert [(i["factory"], i["kind"], i["number"]) for i in mine["items"]] == [("inst", "issue", 1), ("inst", "pr", 5)]
+    assert len(mine["errors"]) == 1 and mine["errors"][0].startswith("two: org/two:") and TOKEN not in mine["errors"][0]
+    everyone = c.inbox(True, False)
+    assert [i["number"] for i in everyone["items"]] == [1, 2, 5] and everyone["person"] is None
+
+
+def test_queue_is_the_ranked_feed_with_per_repo_errors(two, monkeypatch):
+    gh_world(monkeypatch, fail="org/none")
+    monkeypatch.setattr(hq, "github_records", lambda *a: ({}, []))
+    c = console(two, two.two)
+    q = c.view("inst", "queue", False, False)
+    assert q["columns"][0] == "Escalated" and q["errors"] == []
+    assert [(i["column"], i["number"]) for i in q["items"]] == [("Escalated", 1), ("Escalated", 2), ("Review", 5)]
+    gh_world(monkeypatch, fail="org/demo")
+    assert c.view("inst", "queue", False, False) == q  # cached for FEED_TTL seconds
+    broken = c.view("inst", "queue", True, True)
+    assert broken["items"] == [] and broken["errors"][0].startswith("org/demo:") and TOKEN not in broken["errors"][0]
+
+
+def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "hq").mkdir(parents=True)
+    (tmp_path / "config" / "hq" / "factories.yml").write_text(yaml.safe_dump({"factories": [str(two.two),
+                                                                                            str(tmp_path / "gone")]}))
+    c = console(two)
+    s = c.settings()
+    assert [(f["id"], f["source"]) for f in s["factories"]] == [("inst", "--root"), ("two", "factories.yml")]
+    assert [x["entry"] for x in s["skipped"]] == [str(tmp_path / "gone")] and "no hq.yml" in s["skipped"][0]["warning"]
+    assert s["overrides"]["--conductor"].endswith("stub.py") and s["overrides"]["--jflow"] is None
+
+
+def test_two_factories_starting_one_issue_launch_once(web, monkeypatch):  # noqa: F811 - the fixture, by name
+    monkeypatch.setenv("STUB_PAUSE", "1")
+    both = factory(web.root.parent, "both", "org/demo")
+    c = console(web, both)
+    made, real = [], hq.jflow_worktree
+
+    def slow(*args, **kw):
+        made.append(args)
+        time.sleep(0.5)  # setup is slow, so the second request comes while the first holds the thread
+        return real(*args, **kw)
+    monkeypatch.setattr(hq, "jflow_worktree", slow)
+    results, gate = {}, threading.Barrier(2)
+
+    def start(fid):
+        gate.wait()
+        try:
+            results[fid] = c.run("org/demo#7", fid=fid).factory["id"]
+        except hq_web.Busy as e:
+            results[fid] = e
+    workers = [threading.Thread(target=start, args=(f,)) for f in ("inst", "both")]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join(10)
+    won = [f for f, r in results.items() if isinstance(r, str)]
+    assert len(won) == 1 and results[won[0]] == won[0] and len(made) == 1
+    [lost] = [r for r in results.values() if isinstance(r, Exception)]
+    assert "runs in the" in str(lost) or "already running" in str(lost)
+    t = c.threads["org/demo#7"]
+    deadline = time.time() + 15
+    while t.proc is not None and time.time() < deadline:
+        time.sleep(0.1)
+    assert [e["type"] for e in t.events].count("RUN_STARTED") == 1 and t.factory["id"] == won[0]
+
+
+def test_new_endpoints_answer_locally_only(two):
+    two.start("--factory", str(two.two))
+    paths = ["/api/inbox", "/api/settings", *[f"/api/factories/{f}/{v}" for f in ("inst", "two")
+                                              for v in hq_web.views.VIEWS if v != "queue"]]
+    for path in paths:
+        assert two.call("GET", path)[0] == 200, path
+        assert two.call("GET", path, headers={"Host": "evil.example"})[0] == 403, path
+        assert two.call("GET", path, headers={"Origin": "http://evil.example"})[0] == 403, path
+    assert two.call("GET", "/api/factories/nope/overview")[0] == 404
+    state = two.call("GET", "/api/state")[1]
+    assert [(f["id"], f["source"]) for f in state["factories"]] == [("inst", "--root"), ("two", "--factory")]

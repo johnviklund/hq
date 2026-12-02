@@ -15,7 +15,15 @@ export type PermissionMode = "ask" | "auto-read" | "auto"
 
 export type SeatInfo = { harness: string; model: string; vendor: string; effort: string }
 
-export type Factory = { id: string; name: string; root: string; active: boolean; repos: string[]; seat?: SeatInfo | null }
+export type Factory = {
+  id: string
+  name: string
+  root: string
+  active: boolean
+  source?: string
+  repos: string[]
+  seat?: SeatInfo | null
+}
 
 export type ChatSummary = {
   id: string
@@ -42,6 +50,35 @@ export function formatSeat(seat?: SeatInfo | null): string {
 }
 
 export type Issue = { repo: string; number: number; title: string; url: string; column: string }
+
+/** A `hq feed` or `hq queue` item: an issue or a pull request, with its open jflow run in the feed. */
+export type FeedItem = Issue & {
+  kind: "issue" | "pr"
+  author?: string | null
+  assignees?: string[]
+  pulls?: number[]
+  draft?: boolean
+  order?: number | null
+  factory?: string
+  run?: { stage: string | null; at: string | null; seat: string | null; check: Record<string, number> | null; reason: string | null } | null
+}
+
+export type Inbox = { person: string | null; everyone: boolean; runs: ThreadSummary[]; items: FeedItem[]; errors: string[] }
+
+/** A factory's read-only views, in sidebar order. */
+export const VIEWS = ["overview", "queue", "setup", "quality", "improvement", "settings"] as const
+export type ViewName = (typeof VIEWS)[number]
+export const VIEW_LABELS: Record<ViewName, string> = {
+  overview: "Overview",
+  queue: "Queue",
+  setup: "Setup",
+  quality: "Quality",
+  improvement: "Improvement",
+  settings: "Settings",
+}
+
+/** One factory view's JSON: the factory it is for, then the view's own fields. */
+export type ViewData<T> = { factory: { id: string; name: string; root: string } } & T
 
 export async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path)
