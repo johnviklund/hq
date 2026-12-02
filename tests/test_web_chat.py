@@ -16,8 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
 from hq_web import cards, chat
 
 STUB = Path(__file__).resolve().parent / "acp_stub.py"
-GH_STUB = """import json, os, sys
+GH_STUB = """import json, os, sys, time
 open(os.environ["STUB_GH_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
+time.sleep(float(os.environ.get("STUB_GH_PAUSE", "0")))
 issues = json.load(open(os.environ["STUB_GH_ISSUES"]))
 path = sys.argv[-1].split("/")
 if sys.argv[1] != "api" or len(path) != 5 or path[3] != "issues" or f"{path[1]}/{path[2]}#{path[4]}" not in issues:
@@ -330,3 +331,29 @@ def test_a_failing_gh_skips_the_card_and_ends_the_turn(chats, monkeypatch):
     assert starts(evs) == [] and "RUN_ERROR" not in types(evs)
     assert evs[-1]["result"]["status"] == "idle"
     assert "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT").endswith("Next is #10.")
+
+
+def test_a_named_issue_gets_its_card_once_ready_on_a_later_turn(chats, monkeypatch):
+    monkeypatch.setenv("STUB_ACP_REPLY", "Noted: {text}")
+    chats.issues({"org/demo#11": {"state": "open", "labels": []}})
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "look at #11"})[1]
+    assert starts(chats.chat_events(c["id"], finished(1))) == []
+    chats.issues({"org/demo#11": READY})
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "anything else?"})
+    assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#11"]
+
+
+def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tmp_path):
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is #10.")
+    monkeypatch.setenv("STUB_GH_PAUSE", "2")
+    chats.issues({"org/demo#10": READY})
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "next?"})[1]
+    deadline = time.time() + 10
+    while not (tmp_path / "gh.jsonl").exists():
+        assert time.time() < deadline
+        time.sleep(0.05)
+    assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
+    evs = chats.chat_events(c["id"], finished(1))
+    assert starts(evs) == [] and evs[-1]["result"]["status"] == "cancelled"
