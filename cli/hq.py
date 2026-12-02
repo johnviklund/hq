@@ -1043,7 +1043,8 @@ def check_roster(root: Path) -> tuple[list[str], list[str]]:
     if not isinstance(repos, dict):
         errors.append("roster.yml: repos must map owner/name to per-repo seats")
         repos = {}
-    connected = {r.casefold() for r in load_instance(root).get("repos") or [] if isinstance(r, str)}
+    listed = load_instance(root).get("repos")  # check_instance reports a repos that is not a list
+    connected = {r.casefold() for r in listed if isinstance(r, str)} if isinstance(listed, list) else set()
     merged = {"": seats}  # each repo's seats after its overrides, for the vendor independence check
     for repo, entry in repos.items():
         where = f"roster.yml repos.{repo}"
@@ -1108,7 +1109,8 @@ def own_repo(root: Path) -> str | None:
     origin = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
                             capture_output=True, text=True).stdout.strip()
     m = ORIGIN_RE.search(origin)
-    repos = load_instance(root).get("repos") or []
+    repos = load_instance(root).get("repos")
+    repos = repos if isinstance(repos, list) else []
     return next((r for r in repos if m and isinstance(r, str) and r.casefold() == m.group(1).casefold()), None)
 
 

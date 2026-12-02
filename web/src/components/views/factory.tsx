@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { VIEW_LABELS, type Factory, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SettingsForm, type Roster } from "./config-forms"
+import { AgentsForm, LanesForm, SettingsForm, useSave, type Roster } from "./config-forms"
 import { ItemTable } from "./global"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
@@ -208,6 +208,7 @@ function QueueView({ factory, actions }: { factory: Factory; actions: QueueActio
 type Saving = { factory: Factory; onSaved: () => void }
 
 function AgentsTab({ data, factory, onSaved }: { data: Agents } & Saving) {
+  const state = useSave(factory.id, onSaved)
   if (data.missing || (data.error && !data.seats)) return <MissingState data={data} />
   const editable = data.source === "roster.yml" && data.roster && data.roles && data.harnesses
   const seats = Object.entries(data.seats ?? {})
@@ -224,12 +225,11 @@ function AgentsTab({ data, factory, onSaved }: { data: Agents } & Saving) {
       {editable ? (
         <AgentsForm
           key={JSON.stringify(data.roster)}
-          factory={factory.id}
           roster={data.roster!}
           roles={data.roles!}
           harnesses={data.harnesses!}
           repos={factory.repos}
-          onSaved={onSaved}
+          state={state}
         />
       ) : (
         <>
@@ -290,10 +290,11 @@ function AgentsTab({ data, factory, onSaved }: { data: Agents } & Saving) {
 }
 
 function LanesTab({ data, factory, onSaved }: { data: Lanes } & Saving) {
+  const state = useSave(factory.id, onSaved)
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">From {data.source}. A save writes them to hq.yml.</p>
-      <LanesForm key={JSON.stringify(data)} factory={factory.id} lanes={data.lanes} defaultLane={data.default_lane} onSaved={onSaved} />
+      <LanesForm key={JSON.stringify(data)} lanes={data.lanes} defaultLane={data.default_lane} state={state} />
     </div>
   )
 }
@@ -385,10 +386,11 @@ function DecisionsTab({ data }: { data: Improvement["decisions"] }) {
 
 function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } & Saving) {
   const repos = data.repos.map((r) => r.repo)
+  const state = useSave(factory.id, onSaved)
   return (
     <>
       <Section title="hq.yml">
-        <SettingsForm key={JSON.stringify([data.switches, repos])} factory={factory.id} switches={data.switches} repos={repos} onSaved={onSaved} />
+        <SettingsForm key={JSON.stringify([data.switches, repos])} switches={data.switches} repos={repos} state={state} />
       </Section>
       <Section title="Local checkouts">
         <DataTable

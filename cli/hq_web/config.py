@@ -154,19 +154,17 @@ def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
     branch = f"hq-config/{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}" if mode == "pr" else None
     git(h, root, "worktree", "add", "--quiet", *(["-b", branch] if branch else ["--detach"]), str(tree), "HEAD")
     try:
-        changed = prepare(h, tree, texts)
-        errors, warnings = h.check_root(tree, "all")
+        try:
+            changed = prepare(h, tree, texts)
+            errors, warnings = h.check_root(tree, "all")
+        except (TypeError, AttributeError, KeyError, ValueError) as e:  # a JSON shape no check expected
+            errors = [f"hq check all cannot read the proposed config: {type(e).__name__}: {e}"]
         if errors:
             raise Invalid(errors)
         result = {"mode": mode, "files": changed, "warnings": warnings,
                   "reminder": SYNC_REMINDER if "roster.yml" in texts else None}
         if mode == "commit":
-            for name in changed:  # the checks above refused uncommitted edits to these files
-                dest = root / name
-                dest.parent.mkdir(exist_ok=True)
-                shutil.copyfile(tree / name, dest)
-            git(h, root, "add", "--", *changed)
-            git(h, root, "commit", "--quiet", "-m", message(changed), "--", *changed)
+            commit(h, root, tree, changed)
             result["commit"] = git(h, root, "rev-parse", "HEAD").stdout.strip()
             result["branch"] = git(h, root, "branch", "--show-current").stdout.strip() or None
         else:
@@ -177,6 +175,26 @@ def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
         if branch:  # pushed, or never meant to be: the local branch would only linger
             git(h, root, "branch", "-D", branch, check=False)
+
+
+def commit(h, root: Path, tree: Path, changed: list[str]):
+    """Copy the checked files into the checkout and commit them there. refuse_dirty made them match HEAD with nothing
+    staged, so a failed commit, such as a pre-commit hook that exits 1, puts them back to HEAD and unstages them."""
+    try:
+        for name in changed:
+            dest = root / name
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copyfile(tree / name, dest)
+        git(h, root, "add", "--", *changed)
+        git(h, root, "commit", "--quiet", "-m", message(changed), "--", *changed)
+    except BaseException:
+        git(h, root, "reset", "--quiet", "--", *changed, check=False)
+        for name in changed:
+            if git(h, root, "cat-file", "-e", f"HEAD:{name}", check=False).returncode:
+                (root / name).unlink(missing_ok=True)  # new in this save: HEAD has no such file
+            else:
+                git(h, root, "checkout", "HEAD", "--", name, check=False)
+        raise
 
 
 def pull_request(h, root: Path, tree: Path, branch: str, changed: list[str]) -> dict:
