@@ -1,0 +1,220 @@
+"""hq web edits a factory's hq.yml and roster.yml only through `hq check all` and git: a local commit or a pull
+request (#167)."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import hq
+import pytest
+import yaml
+from test_conduct import target_repo
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
+import hq_web
+from hq_web import chat, config
+
+REPO = Path(__file__).resolve().parent.parent
+TOKEN = "ghp_" + "c3" * 20
+LANES = {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"},
+         "direct": {"description": "small", "steps": ["one session"]}}
+# Logs each call's argv to $STUB_GH_LOG; `pr create` prints a URL, or fails with $STUB_GH_FAIL on stderr.
+GH = """import json, os, sys
+with open(os.environ["STUB_GH_LOG"], "a") as out:
+    out.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.environ.get("STUB_GH_FAIL"):
+    sys.exit(print(os.environ["STUB_GH_FAIL"], file=sys.stderr) or 1)
+print("https://github.com/org/inst/pull/7")
+"""
+
+
+def git(path, *args):
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def fac(tmp_path, monkeypatch):
+    """A git-backed factory, org/inst, that connects itself and org/demo, with REPO's roster, roles, harnesses and
+    benchmarks, and its own .jflow/config.json in sync. origin fetches from GitHub and pushes to a local bare repo;
+    a stub gh is on PATH."""
+    for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                       "GIT_COMMITTER_EMAIL": "t@t", "STUB_GH_LOG": str(tmp_path / "gh.jsonl")}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("HQ_ROOT", raising=False)
+    monkeypatch.delenv("STUB_GH_FAIL", raising=False)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n{GH}")
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    work = tmp_path / "work"
+    demo = target_repo(work / "demo", "org/demo")
+    (demo / ".jflow").mkdir()
+    (demo / ".jflow" / "config.json").write_text('{"sibling": true}\n')
+    root = work / "inst"
+    root.mkdir()
+    (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "inst", "gate_label": "needs-human",
+                                                 "gate_column": "Escalated", "repos": ["org/inst", "org/demo"],
+                                                 "default_lane": "jflow", "lanes": LANES}, sort_keys=False))
+    for name in ("roster.yml", "agents", "harnesses", "benchmarks"):
+        (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
+    (root / ".jflow").mkdir()
+    (root / ".jflow" / "config.json").write_text(
+        json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst"), indent=2) + "\n")
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
+                 ["remote", "set-url", "--push", "origin", str(bare)], ["add", "."], ["commit", "-qm", "init"]):
+        git(root, *args)
+    assert hq.check_root(root, "all")[0] == []
+    return root
+
+
+def roster_edit(root, step="build", **seat):
+    seats = yaml.safe_load((root / "roster.yml").read_text())["seats"]
+    seats[step] = {**seats[step], **seat}
+    return {"roster.yml": {"seats": seats}}
+
+
+def state(root):
+    return git(root, "rev-parse", "HEAD"), git(root, "status", "--porcelain"), git(root, "worktree", "list")
+
+
+def serve(root, *extra):
+    a = argparse.Namespace(root=str(root), conductor=None, config=None, jflow=None, chat_permissions=None)
+    c = hq_web.Console(hq, a, chat.discover(hq, root.resolve(), [str(p) for p in extra], []))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), hq_web.Handler)
+    server.console, server.allowed_hosts = c, set()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    def call(fid, body, headers=None, raw=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/factories/{fid}/config", method="POST",
+                                     data=raw if raw is not None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+    call.server = server
+    return call
+
+
+@pytest.mark.parametrize("edits", [
+    {"hq.yml": {"gate_label": "waits-on-human", "jev": False, "brain": "../brain",
+                "repos": ["org/inst", "org/demo", "org/extra"]}},
+    {"hq.yml": {"lanes": {**LANES, "design": {"description": "UI only", "steps": ["design"], "effort": "low"}},
+                "default_lane": "design"}},
+    {"roster.yml": {"tools": ["gh", "git"], "secrets": ["PROJECT_TOKEN"]}},
+], ids=["switches-and-repos", "lanes", "tools-and-secret-names"])
+def test_a_valid_save_is_one_local_commit_that_passes_check_all(fac, edits):
+    before = git(fac, "rev-parse", "HEAD")
+    result = config.save(hq, fac, edits, "commit")
+    [name] = edits
+    assert result["files"] == [name] and result["branch"] == "main"
+    assert git(fac, "rev-parse", "HEAD^") == before and result["commit"] == git(fac, "rev-parse", "HEAD")
+    assert git(fac, "show", "--name-only", "--format=", "HEAD").split() == [name]
+    data = yaml.safe_load((fac / name).read_text())
+    assert all(data[k] == v for k, v in edits[name].items())
+    assert state(fac)[1] == "" and hq.check_root(fac, "all")[0] == []
+    assert git(fac, "ls-remote", str(fac.parent.parent / "origin.git")) == ""  # never pushed
+    assert len(state(fac)[2].splitlines()) == 1 and not (fac / ".hq").exists()  # no worktree left, no store
+
+
+def test_a_seat_edit_syncs_the_factorys_own_jflow_config_and_no_sibling(fac):
+    sibling = (fac.parent / "demo" / ".jflow" / "config.json").read_text()
+    result = config.save(hq, fac, roster_edit(fac, model="claude-sonnet-5-5"), "commit")
+    assert result["files"] == ["roster.yml", ".jflow/config.json"] and "hq seats sync" in result["reminder"]
+    assert sorted(git(fac, "show", "--name-only", "--format=", "HEAD").split()) == [".jflow/config.json", "roster.yml"]
+    assert json.loads((fac / ".jflow" / "config.json").read_text())["seats"]["build"]["model"] == "claude-sonnet-5-5"
+    assert hq.check_root(fac, "all")[0] == [] and state(fac)[1] == ""
+    assert (fac.parent / "demo" / ".jflow" / "config.json").read_text() == sibling
+
+
+def override(fac, **seat):
+    build = yaml.safe_load((fac / "roster.yml").read_text())["seats"]["build"]
+    return {"roster.yml": {"repos": {"org/demo": {"seats": {"build": {**build, **seat}}}}}}
+
+
+@pytest.mark.parametrize("edits, error", [
+    (lambda f: {"hq.yml": {"default_lane": None}}, "hq.yml: default_lane must name one of lanes"),
+    (lambda f: override(f), "roster.yml repos.org/demo.seats.build: a per-repo seat needs a reason"),
+    (lambda f: roster_edit(f, model="claude-nope-9"), "harness 'claude-code' does not offer model 'claude-nope-9'"),
+    (lambda f: {"roster.yml": {"secrets": ["PROJECT_TOKEN", TOKEN]}}, "looks like it contains a secret"),
+    (lambda f: {"hq.yml": {"gate_label": TOKEN}}, "hq.yml:"),
+    (lambda f: roster_edit(f, "check", model="gpt-6.2-sol"),
+     "roster.yml seats.check: check seat openai:gpt-6.2-sol:high fails the benchmark gate"),
+], ids=["no-default-lane", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
+        "failing-check-seat"])
+def test_a_failing_check_is_400_and_writes_nothing(fac, edits, error):
+    call = serve(fac)
+    before = state(fac)
+    jflow = (fac / ".jflow" / "config.json").read_text()
+    for mode in ("commit", "pr"):
+        code, body = call("inst", {"edits": edits(fac), "mode": mode})
+        assert code == 400 and any(error in e for e in body["errors"]), body
+        assert TOKEN not in json.dumps(body)
+        assert state(fac) == before and (fac / ".jflow" / "config.json").read_text() == jflow
+    assert git(fac, "branch", "--list", "hq-config/*") == "" and not (fac.parent.parent / "gh.jsonl").exists()
+
+
+def test_a_factory_without_roster_yml_cannot_get_one(fac):
+    git(fac, "rm", "-q", "roster.yml")
+    git(fac, "commit", "-qm", "seats from .jflow/config.json only")
+    jflow, before = (fac / ".jflow" / "config.json").read_text(), state(fac)
+    code, body = serve(fac)("inst", {"edits": {"roster.yml": {"tools": ["gh"]}}})
+    assert code == 400 and "no committed roster.yml" in body["error"]
+    assert not (fac / "roster.yml").exists() and (fac / ".jflow" / "config.json").read_text() == jflow
+    assert state(fac) == before
+
+
+@pytest.mark.parametrize("dirty", ["edit", "stage"])
+def test_a_local_commit_refuses_dirty_config_or_a_staged_index(fac, dirty):
+    if dirty == "edit":
+        (fac / "hq.yml").write_text((fac / "hq.yml").read_text() + "# mine\n")
+    else:
+        (fac / "notes.txt").write_text("mine\n")
+        git(fac, "add", "notes.txt")
+    before, text = state(fac), (fac / "hq.yml").read_text()
+    code, body = serve(fac)("inst", {"edits": {"hq.yml": {"gate_label": "other"}}, "mode": "commit"})
+    assert code == 409 and ("hq.yml has uncommitted edits" if dirty == "edit" else "staged changes (notes.txt)") \
+        in body["error"]
+    assert state(fac) == before and (fac / "hq.yml").read_text() == text
+
+
+def test_a_pull_request_comes_from_a_temporary_worktree(fac):
+    (fac / "hq.yml").write_text((fac / "hq.yml").read_text() + "# an unrelated edit\n")
+    before, text = state(fac), (fac / "hq.yml").read_text()
+    code, body = serve(fac)("inst", {"edits": roster_edit(fac, model="claude-sonnet-5-5"), "mode": "pr"})
+    assert code == 200 and body["url"] == "https://github.com/org/inst/pull/7", body
+    assert state(fac) == before and (fac / "hq.yml").read_text() == text and git(fac, "branch", "--show-current") == "main"
+    bare = fac.parent.parent / "origin.git"
+    [ref] = git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+    assert ref == body["branch"] and git(bare, "rev-parse", ref) == body["commit"]
+    assert sorted(git(bare, "show", "--name-only", "--format=", ref).split()) == [".jflow/config.json", "roster.yml"]
+    assert "claude-sonnet-5-5" in git(bare, "show", f"{ref}:roster.yml")
+    [argv] = [json.loads(line) for line in (fac.parent.parent / "gh.jsonl").read_text().splitlines()]
+    assert argv[:4] == ["pr", "create", "--head", ref] and argv[argv.index("--base") + 1] == "main"
+    assert git(fac, "branch", "--list", "hq-config/*") == ""
+
+
+def test_config_writes_keep_the_local_guards_and_redact_errors(fac, monkeypatch):
+    call = serve(fac)
+    edits, before = {"hq.yml": {"gate_label": "other"}}, state(fac)
+    assert call("inst", {"edits": edits}, {"Origin": "http://evil.example"})[0] == 403
+    assert call("inst", {"edits": edits}, {"Host": "evil.example"})[0] == 403
+    assert call("inst", None, {"Content-Type": "text/plain"}, raw=json.dumps({"edits": edits}).encode())[0] == 415
+    assert call("nope", {"edits": edits})[0] == 404
+    assert state(fac) == before
+    monkeypatch.setenv("STUB_GH_FAIL", f"auth failed for {TOKEN}")
+    code, body = call("inst", {"edits": edits, "mode": "pr"})
+    assert code == 400 and "gh pr create failed" in body["error"] and TOKEN not in json.dumps(body)
+    assert state(fac) == before

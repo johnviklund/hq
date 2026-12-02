@@ -2236,6 +2236,50 @@ def cmd_docs(a):
         print("TEAM.md generated tables already up to date")
 
 
+def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
+    """`hq check <what>` on an instance root, without printing: (errors, warnings). `all` is every check, which
+    hq web also runs on a proposed config before it writes it."""
+    errors, warnings = [], []
+    if what == "all" and (root / "hq.yml").exists():
+        errors += check_instance(root, lanes=True)
+    if what == "all":
+        errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
+        errors += check_decisions(root)
+    if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
+        e, w = check_roster(root)
+        errors += e or check_own_seats(root)
+        warnings += w
+    elif what == "all":
+        errors += check_secrets(root, seat_files(root))
+    if what == "all" and any((root / "projects").glob("*/project.yml")):
+        errors.append("projects/ is no longer used; list the connected repos as owner/name under hq.yml repos "
+                      "and delete projects/")
+    if what == "all" and (root / "learnings").is_dir():
+        errors.append("learnings/ is no longer used; lessons live in hq-brain wiki/lessons/ (`hq learn`), "
+                      "so move them there and delete learnings/")
+    if what in ("knowledge", "all"):
+        errors += check_knowledge(root)
+    if what in ("routing", "all"):
+        e, w = check_routing(root, optional=what == "all")
+        errors += e
+        warnings += w
+        if not e and (root / "routing.yml").exists() and (root / "TEAM.md").exists():  # TEAM.md renders from a routing.yml that passed
+            old, new = render_team(root)
+            if old != new:
+                errors.append("TEAM.md generated tables are out of date; run `hq docs`")
+    if what == "skills" or (what == "all" and (root / "skills" / "j-skills.yml").exists()):
+        errors += check_skills(root)
+    if what in ("benchmarks", "all"):
+        errors += check_benchmarks(root)
+    if what == "all":
+        for r in sorted((root / "rubrics").glob("*.md")):
+            try:
+                load_rubric(root, r.stem)
+            except HqError as e:  # noqa: PERF203 - each rubric's error is collected, so the try stays per rubric
+                errors.append(str(e))
+    return errors, warnings
+
+
 def cmd_check(a):
     if a.what == "pr":
         body = read_text_arg(a.body_file)
@@ -2245,45 +2289,7 @@ def cmd_check(a):
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
     else:
-        root = find_root(a.root)
-        errors, warnings = [], []
-        if a.what == "all" and (root / "hq.yml").exists():
-            errors += check_instance(root, lanes=True)
-        if a.what == "all":
-            errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
-            errors += check_decisions(root)
-        if a.what == "seats" or (a.what == "all" and (root / "roster.yml").exists()):
-            e, w = check_roster(root)
-            errors += e or check_own_seats(root)
-            warnings += w
-        elif a.what == "all":
-            errors += check_secrets(root, seat_files(root))
-        if a.what == "all" and any((root / "projects").glob("*/project.yml")):
-            errors.append("projects/ is no longer used; list the connected repos as owner/name under hq.yml repos "
-                          "and delete projects/")
-        if a.what == "all" and (root / "learnings").is_dir():
-            errors.append("learnings/ is no longer used; lessons live in hq-brain wiki/lessons/ (`hq learn`), "
-                          "so move them there and delete learnings/")
-        if a.what in ("knowledge", "all"):
-            errors += check_knowledge(root)
-        if a.what in ("routing", "all"):
-            e, w = check_routing(root, optional=a.what == "all")
-            errors += e
-            warnings += w
-            if not e and (root / "routing.yml").exists() and (root / "TEAM.md").exists():  # TEAM.md renders from a routing.yml that passed
-                old, new = render_team(root)
-                if old != new:
-                    errors.append("TEAM.md generated tables are out of date; run `hq docs`")
-        if a.what == "skills" or (a.what == "all" and (root / "skills" / "j-skills.yml").exists()):
-            errors += check_skills(root)
-        if a.what in ("benchmarks", "all"):
-            errors += check_benchmarks(root)
-        if a.what == "all":
-            for r in sorted((root / "rubrics").glob("*.md")):
-                try:
-                    load_rubric(root, r.stem)
-                except HqError as e:  # noqa: PERF203 - each rubric's error is collected, so the try stays per rubric
-                    errors.append(str(e))
+        errors, warnings = check_root(find_root(a.root), a.what)
         for w in warnings:
             print(redact(f"warning: {w}"))
     if errors:
