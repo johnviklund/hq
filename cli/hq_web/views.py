@@ -1,8 +1,9 @@
-"""hq web's read-only factory views: Overview, Queue, Setup, Quality, Improvement and Settings.
+"""hq web's factory views: Overview, Queue, Setup, Quality, Improvement and Settings.
 
 Each view reads one factory's own files, git and GitHub through the same `hq` functions the CLI uses, and writes
 nothing: no store of its own, no `hq scores index`, no replay, no decisions sync. A missing or stale file is an empty
 state with the command that would make it. The server redacts every view with `redact_data` before sending it.
+Settings and Setup also edit hq.yml and roster.yml, through config.py and git only.
 """
 from __future__ import annotations
 
@@ -139,6 +140,9 @@ def agents(h, root: Path) -> dict:
         "tools": [str(t) for t in roster.get("tools") or [] if isinstance(roster.get("tools"), list)],
         "secrets": names(h, roster.get("secrets")),
         "errors": role_errors + harness_errors,
+        # The editable keys as roster.yml writes them, for Setup's form; the server redacts them like the rest.
+        "roster": {k: roster[k] for k in ("seats", "repos", "different_vendors", "other_vendor", "tools", "secrets")
+                   if k in roster},
     }
 
 

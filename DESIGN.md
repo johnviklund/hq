@@ -637,7 +637,7 @@ the person's own machine:
   as a warning, and the rest stays listed. Activity lists every run and chat, filtered by factory
   and status. Settings shows each factory and where it came from, skipped `factories.yml` entries,
   the bind URL, `--allow-host` entries and the flags passed to conductor.
-- A factory folder holds six read-only views. Overview shows the `PRODUCT.md` purpose, repos, runs,
+- A factory folder holds six views. Overview shows the `PRODUCT.md` purpose, repos, runs,
   the benchmark gate and the scores index's medians. Queue is the factory's ranked `hq feed`, with a
   Backlog toggle and Start run and Spec in chat for each issue. Setup reads `roster.yml`, `agents/`,
   `harnesses/` or `.jflow/config.json`, and the lanes. Quality reads `.hq/scores.db` and
@@ -647,6 +647,19 @@ the person's own machine:
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
   Host and Origin.
+- Settings and Setup also edit the factory's config with shadcn form controls: Settings the
+  `hq.yml` switches and `repos`, Setup Lanes the `lanes` and `default_lane`, and Setup Agents the
+  `roster.yml` seats, fallbacks, per-repo seats with their reason, `different_vendors`,
+  `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A save applies the
+  edited keys to the files at `HEAD` in a temporary linked git worktree. There it syncs the
+  factory's own `.jflow/config.json` when `roster.yml` changed and the factory connects itself, and
+  runs full `hq check all`, the benchmark seat gate included. A failing check returns its redacted
+  errors and writes nothing. A passing save is a local commit of only those files on the
+  checked-out branch, never pushed, refused while they hold uncommitted edits or anything is
+  staged; or a new branch pushed from the worktree with a pull request opened by `gh`, which leaves
+  the checkout alone. Git is the only store: comments and hand formatting in an edited file are not
+  kept, a factory without `roster.yml` has read-only seats, and sibling repos wait for
+  `hq seats sync`.
 - New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's `spec` seat from
   `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's
