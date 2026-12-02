@@ -194,13 +194,18 @@ def test_a_permission_change_reconfigures_the_launched_thread(bridge):
                                                  "runtimeMode": "approval-required"}]
 
 
-def test_a_token_in_t3_activity_never_reaches_the_page(bridge):
-    stub = bridge.stub(reply=f"the env holds {TOKEN} and more text after it")
-    bridge.start("--t3-url", stub.url)
-    c = bridge.call("POST", "/api/chats", {"text": "hi"})[1]
-    evs = bridge.chat_events(c["id"], finished(1))
-    assert TOKEN not in json.dumps(evs) and "SECRETVALUE" not in json.dumps(evs)
-    assert said(evs).endswith("the env holds [redacted] and more text after it")
+def test_a_token_in_t3_activity_never_reaches_the_page(bridge, monkeypatch):
+    long = "L" * 128  # the reply's first, open read ends 110 characters into it (check-2 defect 1)
+    monkeypatch.setenv("HQ_T3_TOKEN", long)
+    stub = Stub(long, reply=f"{long}{'t' * 100}")
+    try:
+        bridge.start("--t3-url", stub.url)
+        c = bridge.call("POST", "/api/chats", {"text": "hi"})[1]
+        evs = bridge.chat_events(c["id"], finished(1))
+    finally:
+        stub.close()
+    assert "LLLL" not in json.dumps(evs)
+    assert said(evs) == f"hiTurn 1: [redacted]{'t' * 100}"
 
 
 def test_every_page_is_read_before_the_turn_ends(bridge):

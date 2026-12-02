@@ -35,7 +35,8 @@ PROVIDER = {"claude-code": "claudeAgent", "codex": "codex", "antigravity": "anti
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
 DONE = ("completed", "failed", "cancelled", "interrupted")
-HOLD = 80  # characters of an open message held back, so a secret split across two reads is redacted whole
+HOLD = 80  # characters of an open message held back past the token's length, so a secret split across two reads
+# is redacted whole: the configured token at any length, and hq.redact's patterns up to HOLD characters
 SILENT = ("user_message", "reasoning", "checkpoint", "notification")  # items the chat already shows or never shows
 
 
@@ -374,7 +375,7 @@ class T3Chat(chat.Chat):
         if kind == "assistant_message":
             text = self.bridge.mcp.redact(str(i.get("text") or ""))
             if status and status not in DONE:
-                text = text[:max(0, len(text) - HOLD)]
+                text = text[:max(0, len(text) - HOLD - len(self.bridge.mcp.token))]
             delta = text[self.seen.get(iid, 0):]
             if delta:
                 if self.message_id is None or self.messages.get(iid) != self.message_id:
