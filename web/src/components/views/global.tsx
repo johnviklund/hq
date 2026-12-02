@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import type { FeedItem, Factory, Inbox as InboxData, State } from "@/lib/api"
+import { formatBackend, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type State } from "@/lib/api"
 import { ExternalLinkIcon } from "lucide-react"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
@@ -224,6 +224,7 @@ type SettingsData = {
   factories: { id: string; name: string; root: string; source: string; active: boolean }[]
   skipped: { entry: string; warning: string }[]
   default_permissions: string
+  chat_backend: ChatBackend
   overrides: Record<string, string | null>
 }
 
@@ -254,6 +255,14 @@ export function GlobalSettings() {
                   ["--allow-host", s.allowed_hosts.join(", ") || "none"],
                   ["Factories file", s.factories_file],
                   ["Default chat permissions", s.default_permissions],
+                  ["Chat backend", formatBackend(s.chat_backend)],
+                  ...(s.chat_backend.backend === "t3"
+                    ? [
+                        ["T3 Code endpoint", s.chat_backend.endpoint ?? ""],
+                        ["T3 Code open mode", s.chat_backend.open_mode ?? "web"],
+                        ["T3 Code token", "from $" + (s.chat_backend.token_env ?? "HQ_T3_TOKEN")],
+                      ]
+                    : []),
                   ...Object.entries(s.overrides).map(([flag, v]) => [flag, v ?? "not set"]),
                 ]}
               />

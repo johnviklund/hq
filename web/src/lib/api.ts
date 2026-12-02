@@ -25,6 +25,21 @@ export type Factory = {
   seat?: SeatInfo | null
 }
 
+/** Where live chats run: direct ACP, or T3 Code threads over its HTTP MCP endpoint. Never holds the token. */
+export type ChatBackend = { backend: "acp" | "t3"; endpoint?: string; open_mode?: "web" | "desktop"; web_url?: string; token_env?: string }
+
+export function formatBackend(b?: ChatBackend | null): string {
+  if (!b || b.backend !== "t3") return "Direct ACP"
+  return ["T3 Code", b.endpoint, b.open_mode].filter(Boolean).join(" · ")
+}
+
+/** Open a T3 Code link: a web link in a new tab, a t3-thread:// link in the desktop app. */
+export function openT3(url: string, tab?: Window | null) {
+  if (tab) tab.location.href = url
+  else if (url.startsWith("t3-thread:")) window.location.href = url
+  else window.open(url, "_blank", "noopener")
+}
+
 export type ChatSummary = {
   id: string
   factory: string
@@ -34,6 +49,8 @@ export type ChatSummary = {
   active: boolean
   seat?: SeatInfo | null
   permissions?: PermissionMode
+  backend?: "acp" | "t3"
+  t3?: { threadId: string | null; url: string | null }
 }
 
 export type State = {
@@ -42,6 +59,7 @@ export type State = {
   threads: ThreadSummary[]
   chats: ChatSummary[]
   default_permissions?: PermissionMode
+  chat_backend?: ChatBackend
 }
 
 export function formatSeat(seat?: SeatInfo | null): string {

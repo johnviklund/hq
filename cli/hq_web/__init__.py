@@ -19,12 +19,15 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
+  POST /api/threads/<owner>/<repo>/<N>/t3 {factory?}   T3 Code's thread for the issue run, launched once (t3.py)
   POST /api/chats {factory?, text?, issue?, permissions?}  start a live chat, with its first message or an issue to spec
   GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
   POST /api/chats/<id>/messages {text}       send the next message
   POST /api/chats/<id>/cancel                ACP session/cancel, then stop the chat's ACP server
   POST /api/chats/<id>/permission {card, option}   answer a permission card
   POST /api/chats/<id>/permissions {mode}    set the chat's permission mode: ask, auto-read or auto
+
+With T3 Code configured (t3.py), new live chats run as T3 Code threads, and both they and issue runs open in T3 Code.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import cards, chat, views
+from . import cards, chat, t3, views
 from .chat import Busy
 
 HOST = "127.0.0.1"
@@ -55,7 +58,7 @@ TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".w
 WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a wait point
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
-THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel)$")
+THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission|permissions)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
@@ -302,8 +305,8 @@ def reap(proc: subprocess.Popen):
 class Console:
     """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
-    def __init__(self, h, a, factories: list[dict], default_permissions: str = "ask"):
-        self.h, self.a, self.factories = h, a, factories
+    def __init__(self, h, a, factories: list[dict], default_permissions: str = "ask", bridge: t3.Bridge | None = None):
+        self.h, self.a, self.factories, self.t3 = h, a, factories, bridge
         self.default_permissions = default_permissions
         self.skipped: list[dict] = []  # factories.yml entries discover() skipped, with why
         self.url, self.allowed_hosts = "", set()
@@ -396,7 +399,11 @@ class Console:
             factories.append({"id": f["id"], "name": f["name"], "root": str(f["root"]), "active": f["active"],
                               "source": f.get("source"), "repos": connected, "seat": chat.seat_info(self.h, f["root"])})
         return {"factories": factories, "repos": self.repos(), "threads": [t.summary() for t in threads],
-                "chats": [c.summary() for c in chats], "default_permissions": self.default_permissions}
+                "chats": [c.summary() for c in chats], "default_permissions": self.default_permissions,
+                "chat_backend": self.backend()}
+
+    def backend(self) -> dict:
+        return self.t3.summary() if self.t3 else {"backend": "acp"}
 
     # ---------------------------------------------------------------- read-only views
 
@@ -452,10 +459,10 @@ class Console:
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"]} for f in self.factories],
-            "skipped": self.skipped, "default_permissions": self.default_permissions,
+            "skipped": self.skipped, "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
-                ("--chat-permissions", "chat_permissions"))}})
+                ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})
 
     def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
         """One factory's read-only view; NotFound for an unknown factory or view."""
@@ -489,7 +496,8 @@ class Console:
             raise h.HqError("write a message first")
         seat = chat.spec_seat(h, factory["root"], bound[0] if bound else None)
         title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
-        c = chat.Chat(factory, h.connected_repos(factory["root"]), seat, bound, title, mode)
+        args = (factory, h.connected_repos(factory["root"]), seat, bound, title, mode)
+        c = t3.T3Chat(self.t3, *args) if self.t3 else chat.Chat(*args)
         with self.lock:
             self.chats[c.id] = c
         c.send(text.strip())
@@ -500,6 +508,22 @@ class Console:
             if cid not in self.chats:
                 raise NotFound(f"no chat {cid}; chats live until hq web stops")
             return self.chats[cid]
+
+    def open_in_t3(self, target: str, fid: str | None) -> dict:
+        """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, seeded with the run's
+        context and no turn; the same thread on every later call while this server runs."""
+        if self.t3 is None:
+            raise self.h.HqError("T3 Code is not configured: set --t3-url, $HQ_T3_URL or t3.url in factories.yml")
+        factory, repo, number = self.locate(target, fid)
+        t = self.thread(factory, repo, number)
+        root = t.factory["root"]
+        worktree = self.worktree(root, repo, number)
+        worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
+        folder = self.h.find_checkout(root, repo)
+        status = f"conductor's last run is {t.status}" + (f": {t.question}" if t.question else "")
+        draft = (f"jflow/{number} for https://github.com/{repo}/issues/{number}, from hq web's {t.factory['name']} "
+                 f"factory. Worktree: {worktree or 'none yet; this thread is on the repo root'}. {status}.")
+        return self.t3.open_issue(t.id, folder, chat.spec_seat(self.h, root, repo), worktree, draft)
 
     def issues(self) -> dict:
         if self.feed is None or time.time() - self.feed_at > FEED_TTL:
@@ -675,6 +699,8 @@ class Handler(BaseHTTPRequestHandler):
             if m and m[3] == "answer":
                 t = c.run(f"{m[1]}#{m[2]}", str(body.get("answer") or ""), str(body.get("reason") or ""))
                 return self.reply(202, t.summary())
+            if m and m[3] == "t3":
+                return self.reply(200, c.open_in_t3(f"{m[1]}#{m[2]}", str(body.get("factory") or "") or None))
             if m and m[3] == "cancel":
                 t = c.thread(*c.locate(f"{m[1]}#{m[2]}"))
                 t.cancel()
@@ -685,6 +711,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": str(e)})
         except c.h.HqError as e:
             return self.reply(400, {"error": c.h.redact(str(e))})
+        except t3.T3Error as e:
+            return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})
 
     def stream(self, t: Timeline | chat.Chat):
@@ -732,8 +760,10 @@ def serve(h, a):
     h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
     perms = chat.default_permissions(h, getattr(a, "chat_permissions", None))
+    found = t3.settings(h, getattr(a, "t3_url", None), chat.read_factories_config(h))  # before serving: no inline token
+    bridge = t3.Bridge(found, h.redact) if found else None
     skipped: list[dict] = []
-    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped), perms)
+    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped), perms, bridge)
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console
@@ -741,6 +771,8 @@ def serve(h, a):
     url = f"http://{HOST}:{server.server_address[1]}/"
     console.skipped, console.url, console.allowed_hosts = skipped, url, allowed
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
+    if bridge:
+        print(f"hq web: live chats run in T3 Code at {bridge.summary()['endpoint']}", flush=True)
     if not a.no_open:
         webbrowser.open(url)
     for signum in (signal.SIGTERM, signal.SIGHUP):

@@ -661,6 +661,25 @@ the person's own machine:
 - Chats live in the server's memory only: no database and no transcript on disk. A reload replays
   every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
   chat leads to land in git and GitHub as before.
+- T3 Code is an optional chat backend, off unless configured; with no T3 settings, chats stay
+  direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
+  HTTP MCP endpoint. The block's keys are `url`, `web_url`, `open_mode` (`web` or `desktop`),
+  `thread_url_template` (default `/threads/{environmentId}/{threadId}`), `environment_id` and
+  `token_env`. The bearer token comes only from the environment variable `token_env` names,
+  `$HQ_T3_TOKEN` by default. An inline token, or credentials in the URL, stops the server before
+  it serves, and no response or error repeats the token.
+- With T3 Code configured, each new chat is one T3 Code thread in the factory's T3 project, which the
+  server registers when T3 Code has none. The thread runs the factory's `spec` seat, with `ask`,
+  `auto-read` and `auto` mapped to T3's `approval-required`, `auto-accept-edits` and `full-access`.
+  The server sends each message with `t3_thread_send`, streams the turn by polling `t3_thread_read`
+  into the same AG-UI events, and sends `t3_thread_interrupt` on Cancel. MCP cannot approve a T3
+  permission prompt, so a turn that waits on one ends with a notice that links to the thread.
+- **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
+  run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
+  with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
+  opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
+  `t3-thread://v2/` in the desktop app. Thread mappings live in server memory only. Settings and the
+  chat header show the backend, the endpoint host and the open mode.
 
 The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
