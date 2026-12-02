@@ -436,10 +436,11 @@ class Chat:
                 named = [t for t in named if t not in self.offered]
             found = ready_issues(named)
             with self.cond:
-                self.unready = [t for t in named if t not in found]
                 cancelled, client = self.cancelling, None  # a Cancel during the lookup still cancels the turn
                 if cancelled:
                     client, self.client = self.client, None
+                # An issue leaves the list only with its card, which a cancelled turn does not show.
+                self.unready = named if cancelled else [t for t in named if t not in found]
             if client:
                 client.close()  # as a cancelled turn does: the next message starts a new ACP server
         with self.cond:

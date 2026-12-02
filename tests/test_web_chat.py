@@ -345,11 +345,11 @@ def test_a_named_issue_gets_its_card_once_ready_on_a_later_turn(chats, monkeypat
 
 
 def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tmp_path):
-    monkeypatch.setenv("STUB_ACP_REPLY", "Next is #10.")
+    monkeypatch.setenv("STUB_ACP_REPLY", "Noted: {text}")
     monkeypatch.setenv("STUB_GH_PAUSE", "2")
     chats.issues({"org/demo#10": READY})
     chats.start()
-    c = chats.call("POST", "/api/chats", {"text": "next?"})[1]
+    c = chats.call("POST", "/api/chats", {"text": "start #10"})[1]
     deadline = time.time() + 10
     while not (tmp_path / "gh.jsonl").exists():
         assert time.time() < deadline
@@ -357,3 +357,5 @@ def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tm
     assert chats.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
     evs = chats.chat_events(c["id"], finished(1))
     assert starts(evs) == [] and evs[-1]["result"]["status"] == "cancelled"
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and now?"})
+    assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#10"]  # the reply names no issue
