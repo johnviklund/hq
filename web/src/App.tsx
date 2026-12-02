@@ -11,8 +11,8 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { getJSON, post, threadPath, VIEWS, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
-import { SquareIcon } from "lucide-react"
+import { getJSON, openT3, post, threadPath, VIEWS, type ChatBackend, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { ExternalLinkIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
 // live chat, `#f/<factory>/<view>` for a factory's view, and `#new`, `#inbox`, `#activity` or `#settings`. The
@@ -32,7 +32,7 @@ const fromHash = () => {
 const toHash = (id: string) =>
   GLOBAL.includes(id) ? id : id.startsWith("chat_") ? `chat/${id}` : id.startsWith("f:") ? id.replace(/:/g, "/") : id.replace("#", "/")
 
-function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
+function Thread({ id, factory, backend, onStatus }: { id: string; factory?: string | null; backend?: ChatBackend; onStatus: () => void }) {
   const timeline = useTimeline(threadPath(id))
   // The sidebar polls every 2 s; a status change here refreshes it at once.
   React.useEffect(() => {
@@ -45,6 +45,19 @@ function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
     try {
       await post(`${threadPath(id)}/cancel`, {})
     } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  // A web link opens in a tab made during the click, so the browser lets it through after the server answers.
+  const openInT3 = async () => {
+    setError(null)
+    const tab = backend?.open_mode === "desktop" ? null : window.open("about:blank", "_blank")
+    if (tab) tab.opener = null
+    try {
+      const found = await post<{ url: string }>(`${threadPath(id)}/t3`, factory ? { factory } : {})
+      openT3(found.url, tab)
+    } catch (e) {
+      tab?.close()
       setError((e as Error).message)
     }
   }
@@ -66,11 +79,18 @@ function Thread({ id, onStatus }: { id: string; onStatus: () => void }) {
           <StatusIcon status={timeline.status as ThreadSummary["status"]} />
           {timeline.status}
         </span>
-        {timeline.running && (
-          <Button variant="outline" size="sm" className="ml-auto" onClick={cancel}>
-            <SquareIcon /> Cancel
-          </Button>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {backend?.backend === "t3" && (
+            <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" onClick={openInT3}>
+              <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
+            </Button>
+          )}
+          {timeline.running && (
+            <Button variant="outline" size="sm" onClick={cancel}>
+              <SquareIcon /> Cancel
+            </Button>
+          )}
+        </div>
         {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
       </header>
       <Chat scope={{ thread: id }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
@@ -158,6 +178,7 @@ export default function App() {
           {selected === "new" ? (
             <NewChat
               factories={state.factories}
+              backend={state.chat_backend}
               permissions={effectivePermissions}
               onPermissionsChange={setPermissions}
               onCreated={opened}
@@ -168,6 +189,7 @@ export default function App() {
               id={selected}
               summary={chat}
               factory={state.factories.find((f) => f.id === chat?.factory)}
+              backend={state.chat_backend}
               onStatus={load}
               onPermissionsChange={setPermissions}
             />
@@ -182,7 +204,13 @@ export default function App() {
               <div className="p-6 text-sm text-muted-foreground">Loading the factory…</div>
             )
           ) : selected && selected !== "inbox" ? (
-            <Thread key={selected} id={selected} onStatus={load} />
+            <Thread
+              key={selected}
+              id={selected}
+              factory={state.threads.find((t) => t.id === selected)?.factory}
+              backend={state.chat_backend}
+              onStatus={load}
+            />
           ) : (
             <Inbox state={state} onOpen={select} />
           )}
