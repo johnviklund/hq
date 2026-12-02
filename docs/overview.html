@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>40e3d52</code>, 2026-12-02.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>6677985</code>, 2026-12-02.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1131,13 +1131,19 @@ the person's own machine:</p>
   the first message, which binds the chat to it. The server runs that factory's <code>spec</code> seat from
   <code>roster.yml</code>, or from <code>.jflow/config.json</code> without a roster, as an ACP session in the factory's
   root, with the same ACP servers conductor uses. It streams each turn as AG-UI events over SSE.
-  Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
+  The page renders the agent's replies as Markdown through <code>@a2ui/markdown-it</code>: markdown-it with
+  raw HTML off and unsafe link schemes refused, then DOMPurify, and every link opens in a new tab
+  with <code>rel="noopener noreferrer"</code>. The human's messages and conductor's run text stay plain text,
+  so their literal syntax and line breaks show as written. Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.</li>
 <li>A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as <code>owner/repo#N</code> or an issue URL, or <code>#N</code> when the
-  factory connects one repo, ends with a Start run card that starts conductor and opens the run. The
-  No spec yet card has a Spec in chat button, which opens a chat that sends <code>jflow spec</code> for the
-  issue.</li>
+  factory connects one repo, ends with a Start run card that starts conductor and opens the run.
+  The card comes only once GitHub says the issue is open, is not a pull request and carries
+  <code>ready-for-agent</code>. An issue that is not ready, or that <code>gh</code> cannot be asked about, gets no card
+  and is asked about again after each later turn, until it gets its one card. The No spec yet
+  card has a Spec in chat button, which opens a chat that sends <code>jflow spec</code> for the issue; that
+  chat's Start run card waits for <code>ready-for-agent</code> the same way.</li>
 <li>Chats live in the server's memory only: no database and no transcript on disk. A reload replays
   every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
   chat leads to land in git and GitHub as before.</li>
