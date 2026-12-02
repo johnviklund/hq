@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-02 — Start run on a live chat's card continues conductor in that chat
+- **By:** John, in the spec of #189
+- **What:** the Start run button on a live chat's A2UI card no longer starts a separate conductor run through `POST /api/threads`. It calls `POST /api/chats/<id>/start`, which settles the card on the server and sends `conductor https://github.com/<owner>/<repo>/issues/<N>` as the chat's next turn, on the chat's own ACP session or T3 Code thread. A settled card has no button and refuses a repeat with 409; a click while the chat answers gets 409 and leaves the card waiting. Queue and sidebar Start run still start their own run thread.
+- **Why:** with T3 Code, the spec stayed in the chat's T3 thread while conductor ran in an `hq web` run thread that T3 Code never showed, so the work split in two right after the spec.
+- **See:** #189, which changes the Start run action of [2026-12-01 — `hq web` chats live with each local factory's conductor](#2026-12-01--hq-web-chats-live-with-each-local-factorys-conductor).
+
 ## 2026-12-02 — hq signs in to T3 Code with MCP OAuth, and stores the tokens outside git
 - **By:** John, in the spec of #181
 - **What:** `hq t3 login`, `hq t3 logout` and Sign in and Sign out under `hq web` Settings run the MCP OAuth 2.1 flow against T3 Code's `/mcp` endpoint: discovery, dynamic client registration, and an authorization code grant with PKCE S256, `state`, `resource` and `iss` checks. Tokens live in `$XDG_CONFIG_HOME/hq/t3-auth.json`, mode `0600`, keyed by `/mcp` URL, and refresh once on expiry or a 401. `hq web` now starts without a token. `$HQ_T3_TOKEN`, or the variable `t3.token_env` names, still overrides the stored sign-in, and inline tokens still stop the server. A T3 turn whose run does not start within 30 seconds ends with an error. This changes the token rule of [2026-12-02 — `hq web` can run live chats as T3 Code threads, and opens runs in T3 Code](#2026-12-02--hq-web-can-run-live-chats-as-t3-code-threads-and-opens-runs-in-t3-code), which read the token only from the environment.

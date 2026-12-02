@@ -9,7 +9,8 @@ ACP `session/request_permission` becomes an A2UI permission card that waits for 
 connected repo's issue of the chat's factory as `owner/repo#N`, a GitHub issue URL, or `#N` when the factory connects
 one repo, ends with an A2UI "Start run" card for it once GitHub says it is an open issue labelled `ready-for-agent`; so
 does a chat opened from a "No spec yet" card. An issue that is not ready yet, or that GitHub cannot be asked about, gets
-no card and is asked about again after each later turn, until it gets its one card.
+no card and is asked about again after each later turn, until it gets its one card. Start run continues conductor in
+the same chat: the card settles and `conductor <issue URL>` is the chat's next turn, on the same session or T3 thread.
 """
 from __future__ import annotations
 
@@ -367,6 +368,20 @@ class Chat:
                       event("TEXT_MESSAGE_END", messageId=mid))
         threading.Thread(target=self.turn, args=(text,), daemon=True).start()
 
+    def start_run(self, card_id: str):
+        """The human's Start run on a waiting Start run card: settle the card and continue conductor in this chat,
+        as its next turn. Busy, the card still waiting, while a turn runs; Busy for a card already started."""
+        with self.cond:
+            c = self.cards.get(card_id)
+            if not c or c["kind"] != "start" or c["state"] != "waiting":
+                raise Busy(f"{card_id} is not a waiting Start run card")
+            if self.run_id is not None:
+                raise Busy(f"{self.id} is already answering: start the run once it is done")
+            repo, number = c["target"].rsplit("#", 1)
+            c["state"] = "started"
+            self.show(c)
+            self.send(f"conductor https://github.com/{repo}/issues/{number}")
+
     def connect(self) -> Acp:
         args, meta, extra = launch(self.seat)
         root = self.factory["root"]
@@ -454,7 +469,7 @@ class Chat:
                     if (repo, number) not in self.offered:
                         self.offered.add((repo, number))
                         c = {"id": cards.surface_id("start", self.id, repo, number), "kind": "start",
-                             "state": "waiting", "target": f"{repo}#{number}", "factory": self.factory["id"],
+                             "state": "waiting", "target": f"{repo}#{number}",
                              "factory_name": self.factory["name"]}
                         self.cards[c["id"]] = c
                         self.show(c)

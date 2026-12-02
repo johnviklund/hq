@@ -349,7 +349,8 @@ MARKDOWN = ("Render **bold** and `code` <img src=x onerror=\"window.__xss=1\"> "
 
 
 def chat(s: Scenario):
-    """Factory switching, safe Markdown, literal user text, Start run gating across turns, permission cards."""
+    """Factory switching, safe Markdown, literal user text, Start run gating across turns, permission cards, and
+    Start run continuing conductor in the same chat."""
     page = s.page
     s.go("new")
     s.attempt("pick the two factory in New chat",
@@ -409,10 +410,35 @@ def chat(s: Scenario):
     s.check("the agent heard allow", {"outcome": "selected", "optionId": "allow"} in
             [p.get("outcome") for p in picked], picked)
     s.capture("permission-answered")
-    s.attempt("Start run on the card opens the issue's run",
+    threads = [t["id"] for t in s.api("GET", "/api/state")[1]["threads"]]
+    s.attempt("Start run on the card continues conductor in this chat",
               lambda: (s.card("start").get_by_role("button", name="Start run").click(),
-                       page.wait_for_url(re.compile(r"#org/demo/11$")), s.status("waiting")))
-    s.capture("started-from-chat")
+                       expect(page.locator('[data-role="user"]').last)
+                       .to_have_text("conductor https://github.com/org/demo/issues/11"),
+                       s.status("idle"),
+                       expect(page.locator('[data-role="assistant"]').last)
+                       .to_contain_text("You said: conductor https://github.com/org/demo/issues/11")))
+    s.check("the page stays on the chat", page.url.endswith(f"#chat/{cid2}"), page.url)
+    s.check("no separate run thread started",
+            [t["id"] for t in s.api("GET", "/api/state")[1]["threads"]] == threads, threads)
+    prompts = [line["params"] for line in s.jsonl("logs/acp.jsonl") if line.get("method") == "session/prompt"
+               and line.get("params", {}).get("prompt", [{}])[0].get("text", "").startswith("conductor ")]
+    s.check("the chat's ACP session got the conductor prompt", len(prompts) == 1, prompts)
+    s.capture("started-in-chat")
+    for when in ("before", "after"):
+        if when == "after":
+            page.reload()
+            s.status("idle")
+        s.attempt(f"{when} a reload the Start run card is settled with no button",
+                  lambda: (expect(page.locator('[data-card="start"]')).to_have_count(1),
+                           expect(s.card("start")).to_have_attribute("data-state", "started"),
+                           expect(s.card("start")).to_contain_text("Started"),
+                           expect(s.card("start").get_by_role("button")).to_have_count(0)))
+    card_id = next(e["messageId"] for e in s.events(f"/api/chats/{cid2}/events", 4)
+                   if e["type"] == "ACTIVITY_SNAPSHOT" and e["content"]["kind"] == "start")
+    code, _ = s.api("POST", f"/api/chats/{cid2}/start", {"card": card_id})
+    s.check("a repeat start for the card is refused with 409", code == 409, code)
+    s.capture("started-after-reload")
 
 
 VIEWS = {  # route: texts the seeded instance shows there
@@ -475,6 +501,21 @@ def t3(s: Scenario):
     sends = [a["threadId"] for n, a in calls if n == "t3_thread_send"]
     s.check("both turns went to one T3 thread", len(sends) == 2 and len(set(sends)) == 1, sends)
     s.capture("t3-chat")
+    s.attempt("Start run on the card continues conductor in the same T3 thread", lambda: (
+        s.card("start").get_by_role("button", name="Start run").click(),
+        expect(page.locator('[data-role="user"]').last).to_have_text("conductor https://github.com/org/demo/issues/7"),
+        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 3: Next is org/demo#7."),
+        s.status("idle"), expect(s.card("start")).to_have_attribute("data-state", "started"),
+        expect(page.locator('[data-card="start"]')).to_have_count(1)))
+    calls = s.jsonl("logs/t3.jsonl")
+    sends = [a for n, a in calls if n == "t3_thread_send"]
+    s.check("conductor went to the chat's T3 thread, launched once",
+            [a["message"] for a in sends][-1] == "conductor https://github.com/org/demo/issues/7"
+            and len({a["threadId"] for a in sends}) == 1 and [n for n, _ in calls].count("t3_thread_launch") == 1,
+            sends)
+    s.check("the page stays on the chat with no run thread", page.url.endswith(f"#chat/{cid}")
+            and s.api("GET", "/api/state")[1]["threads"] == [], page.url)
+    s.capture("t3-started-in-chat")
     summary = s.chat_summary(cid)
     want_chat = (summary.get("t3") or {}).get("url")
     s.check("the chat has a T3 link", bool(want_chat) and want_chat.startswith(base + "/threads/"), summary.get("t3"))
