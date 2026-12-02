@@ -15,6 +15,8 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/inbox?everyone=1&refresh=1       waiting runs and every factory's `hq queue` items, and per-repo errors
   GET  /api/settings                         the factories and their sources, skipped entries, bind URL and flags
   GET  /api/factories/<id>/<view>?backlog=1&refresh=1   one factory's read-only view, from views.VIEWS
+  POST /api/factories/<id>/config {edits: {"hq.yml"|"roster.yml": {key: value}}, mode: commit|pr}   edit its config
+       after `hq check all` passes on it, as a local commit or a pull request (config.py)
   POST /api/threads {target, factory?}       start conductor for owner/repo#N, repo#N or an issue URL
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
@@ -48,7 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import cards, chat, t3, views
+from . import cards, chat, config, t3, views
 from .chat import Busy
 
 HOST = "127.0.0.1"
@@ -60,6 +62,7 @@ GRACE = 10  # seconds a cancelled conductor gets to stop its step before its pro
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
+CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission|permissions)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
@@ -479,6 +482,17 @@ class Console:
             data = getattr(views, name)(h, root)
         return h.redact_data({"factory": {"id": f["id"], "name": f["name"], "root": str(root)}, **data})
 
+    def save_config(self, fid: str, edits, mode: str) -> dict:
+        """Edit a factory's hq.yml or roster.yml through `hq check all` and git (config.py)."""
+        f = next((f for f in self.factories if f["id"] == fid), None)
+        if f is None:
+            raise NotFound(f"no local factory {fid}")
+        if not isinstance(edits, dict):
+            raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
+        result = config.save(self.h, f["root"], edits, mode)
+        self.cache.clear()  # gate settings and connected repos may have changed
+        return self.h.redact_data(result)
+
     # ---------------------------------------------------------------- live chats
 
     def new_chat(self, fid: str | None, text: str, issue: str, permissions: str | None = None) -> chat.Chat:
@@ -674,6 +688,9 @@ class Handler(BaseHTTPRequestHandler):
         m = THREAD_PATH.match(path)
         chat_m = CHAT_PATH.match(path)
         try:
+            m_config = CONFIG_PATH.match(path)
+            if m_config:
+                return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
             if path == "/api/threads":
                 return self.reply(202, c.run(str(body.get("target") or ""), fid=str(body.get("factory") or "") or None)
                                   .summary())
@@ -703,8 +720,12 @@ class Handler(BaseHTTPRequestHandler):
                 t = c.thread(*c.locate(f"{m[1]}#{m[2]}"))
                 t.cancel()
                 return self.reply(202, t.summary())
-        except Busy as e:
-            return self.reply(409, {"error": str(e)})
+        except config.Invalid as e:
+            errors = [c.h.redact(x) for x in e.errors]
+            return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",
+                                    "errors": errors})
+        except (Busy, config.Conflict) as e:
+            return self.reply(409, {"error": c.h.redact(str(e))})
         except NotFound as e:
             return self.reply(404, {"error": str(e)})
         except c.h.HqError as e:
