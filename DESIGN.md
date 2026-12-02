@@ -684,21 +684,37 @@ the person's own machine:
   direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
   HTTP MCP endpoint. The block's keys are `url`, `web_url`, `open_mode` (`web` or `desktop`),
   `thread_url_template` (default `/threads/{environmentId}/{threadId}`), `environment_id` and
-  `token_env`. The bearer token comes only from the environment variable `token_env` names,
-  `$HQ_T3_TOKEN` by default. An inline token, or credentials in the URL, stops the server before
-  it serves, and no response or error repeats the token.
+  `token_env`. The bearer token comes from the environment variable `token_env` names,
+  `$HQ_T3_TOKEN` by default, when it is set; otherwise from an OAuth sign-in. An inline token, or
+  credentials in the URL, stops the server before it serves, and no response, stream or error
+  repeats any token.
+- `hq t3 login` and `hq t3 logout`, and Sign in and Sign out under Settings, run the MCP OAuth 2.1
+  flow against the endpoint. hq reads the protected resource metadata (RFC 9728) and the
+  authorization server metadata (RFC 8414), registers itself as a public client (RFC 7591), and runs
+  an authorization code grant with PKCE S256, `state`, the `resource` indicator and the `iss` check.
+  The browser comes back to a one-shot loopback listener for the CLI, or to the server's
+  `/api/t3/callback`. Tokens are stored in `$XDG_CONFIG_HOME/hq/t3-auth.json`, by default
+  `~/.config/hq/t3-auth.json`, with mode `0600` and one entry per `/mcp` URL: never in git,
+  `factories.yml` or the browser. The server starts while signed out, and reads the file again
+  when it changes, so a sign-in needs no restart. An expired token, or one T3 Code answers 401 to,
+  is refreshed once with the stored refresh token; without one, or when the refresh fails, the turn
+  ends with an error that names `hq t3 login` and Settings. Sign out revokes the tokens when the
+  server offers revocation (RFC 7009), then forgets them.
 - With T3 Code configured, each new chat is one T3 Code thread in the factory's T3 project, which the
   server registers when T3 Code has none. The thread runs the factory's `spec` seat, with `ask`,
   `auto-read` and `auto` mapped to T3's `approval-required`, `auto-accept-edits` and `full-access`.
   The server sends each message with `t3_thread_send`, streams the turn by polling `t3_thread_read`
   into the same AG-UI events, and sends `t3_thread_interrupt` on Cancel. MCP cannot approve a T3
-  permission prompt, so a turn that waits on one ends with a notice that links to the thread.
+  permission prompt, so a turn that waits on one ends with a notice that links to the thread. A turn
+  whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails first, ends
+  with an error that links to the thread instead of polling forever.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
   opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
   `t3-thread://v2/` in the desktop app. Thread mappings live in server memory only. Settings and the
-  chat header show the backend, the endpoint host and the open mode.
+  chat header show the backend, the endpoint host and the open mode, and Settings shows whether the
+  server holds a token and where it comes from.
 
 The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
