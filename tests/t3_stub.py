@@ -3,9 +3,11 @@ JSON or SSE, and an Mcp-Session-Id. Each sent message plays one scripted turn ov
 
 `mode` picks the script: "reply" streams text, a tool call and the reply's text; "slow" never ends until interrupted;
 "waiting" stops on a pending question; "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
-echoes the token. `calls` logs every tools/call as (name, arguments)."""
+echoes the token. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch.
+`calls` logs every tools/call as (name, arguments)."""
 import json
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,6 +17,8 @@ ENV = "env-1"
 class Stub:
     def __init__(self, token: str, mode: str = "reply", sse: bool = False, reply: str = "Next is org/demo#7."):
         self.token, self.mode, self.sse, self.reply = token, mode, sse, reply
+        self.page = None
+        self.launch_delay = 0.0
         self.calls: list[tuple[str, dict]] = []
         self.sessions: set[str] = set()
         self.projects: list[dict] = [{"projectId": "p-other", "workspaceRoot": "/elsewhere", "title": "other"}]
@@ -99,6 +103,7 @@ class Stub:
         return {"project": p}
 
     def t3_thread_launch(self, args):
+        time.sleep(self.launch_delay)
         tid = f"t-{len(self.threads) + 1}"
         self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0}
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
@@ -118,13 +123,15 @@ class Stub:
             t["script"] = [[user, {"type": "user_input_request", "status": "in_progress", "itemId": f"q{n}",
                                    "title": "Which branch?"}], "waiting"]
         else:
-            t["script"] = [
-                [user, {"type": "assistant_message", "status": "in_progress", "itemId": f"a{n}", "text": text[:half]},
-                 {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}", "title": "git status"}],
+            t["script"] = [  # the turn ends on the read that completes the reply, which comes last
+                [user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}", "title": "git status"},
+                 {"type": "assistant_message", "status": "in_progress", "itemId": f"a{n}", "text": text[:half]}],
                 [{"type": "command_execution", "status": "completed", "itemId": f"c{n}", "title": "git status"},
-                 {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text}],
-                "done"]
+                 {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text}, "done"]]
         return {"threadId": args["threadId"], "runId": t["run"]}
+
+    def t3_thread_configure(self, args):
+        return {"threadId": args["threadId"], "runtimeMode": args["runtimeMode"]}
 
     def t3_thread_interrupt(self, args):
         t = self.threads[args["threadId"]]
@@ -135,12 +142,12 @@ class Stub:
         """One poll: the script's next step updates items in place, then returns those after afterPosition."""
         t = self.threads[args["threadId"]]
         step = t["script"].pop(0) if t["script"] else None
-        if step == "done":
-            t["run"], t["status"] = None, "completed"
-        elif step == "waiting":
+        if step == "waiting":
             t["status"] = "waiting"
         elif isinstance(step, list):
-            for item in step:
+            if "done" in step:
+                t["run"], t["status"] = None, "completed"
+            for item in (i for i in step if isinstance(i, dict)):
                 old = next((i for i in t["items"] if i["itemId"] == item["itemId"]), None)
                 if old:
                     old.update(item)
@@ -148,6 +155,9 @@ class Stub:
                     t["items"].append(dict(item, position=len(t["items"])))
         after = args.get("afterPosition", -1)
         items = [i for i in t["items"] if i["position"] > after]
+        more = self.page is not None and len(items) > self.page
+        items = items[:self.page] if more else items
         return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
                            "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
-                "items": items, "nextPosition": len(t["items"]) - 1, "hasMore": False}
+                "items": items, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
+                "hasMore": more}
