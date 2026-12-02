@@ -1,0 +1,42 @@
+# Conductor runs
+
+A user starts conductor for an issue, watches its steps and tool calls stream, answers it where it stops, and
+cancels a run that is still going. Every answer but yes needs a reason, and each answer lands in the factory's
+decision log.
+
+## Sub-features
+- `runs-start` starts conductor for `repo#N` and opens the issue's thread.
+- `runs-watch` streams steps, tool calls and their results while the run goes.
+- `runs-answer-yes` approves a wait point.
+- `runs-answer-reason` answers anything but yes, with a reason; a blank reason is refused.
+- `runs-cancel` stops a running conductor, process and all.
+- `runs-log` records each answer in `scores/decisions.jsonl`.
+
+## How to get to it (user POV)
+- The sidebar's `Issue to run` field and its `Start run` button, on any page.
+- A factory's Queue view: `Issue to run in this factory`, or the Start button on a Ready item.
+- A Start run card in a live chat (see [chat.md](chat.md)).
+- `control ui runs` drives the sidebar path only.
+
+## Driving it with control
+Preconditions: baseline.
+- **Start.** `control open inbox`, then `control fill --role textbox --name "Issue to run" --value demo#7` and
+  `control click --role button --name "Start run" --exact` → the route becomes `org/demo/7`.
+- **Watch.** `control wait --text "Read 7"` → a `build` step with the tool line `Read 7`, then status `waiting`.
+- **Refuse a blank reason.** `control fill --role textbox --name "Your answer" --value no` → a `Reason` field
+  appears and `Send answer` is disabled; on the card, `control click --role button --name "B. No"` with an
+  empty reason → `Write a reason first`.
+- **Approve.** `control click --role button --name "Approve: Yes"` → status `finished` and a results card.
+- **Answer no with a reason.** On `demo#8`: fill `Your answer` with `no` and `Reason` with a reason, then
+  `control click --role button --name "Send answer"` → a second run, status `waiting` again.
+- **Cancel.** Start `demo#91`, `control wait --text "Read 91"`, then
+  `control click --role button --name Cancel --exact` → status `cancelled`.
+- **Confirm the log.** Read `<scratch>/work/inst/scores/decisions.jsonl`: `approve` for `#7`, `reject` with the
+  reason for `#8`, each with `source: hq web`. `<scratch>/logs/signals.log` has `PID n` and `SIGTERM n` for #91.
+- All of it: `control ui runs --out DIR`.
+
+## Gotchas
+- `Reason` is also the label of a wait-point card's field: scope composer handles to the `Answer` form.
+- A no answer at a wait point stops as `Not approved` with no new card; the thread is `waiting` but not at a
+  wait point.
+- The stub pauses 0.4 s per event (`VERIFY_HQ_STUB_PAUSE`), so a `running` status is brief.
