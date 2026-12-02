@@ -90,11 +90,11 @@ def factory_error(h, path: Path) -> str | None:
     return None
 
 
-def discover(h, root: Path, flags: list[str]) -> list[dict]:
+def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None) -> list[dict]:
     """The local factories: the active root first, then factories.yml's `factories` paths, then each --factory, each
     once. A bad --factory stops hq web; a bad factories.yml entry is skipped with a warning, so one stale line does
-    not keep the page from opening."""
-    found: list[Path] = [root]
+    not keep the page from opening. Each factory names its source; a skipped entry goes to `skipped` with why."""
+    found: list[tuple[Path, str]] = [(root, "--root")]
     file = factories_file()
     data = read_factories_config(h)
     if data:
@@ -111,16 +111,21 @@ def discover(h, root: Path, flags: list[str]) -> list[dict]:
             why = factory_error(h, path)
             if why:
                 print(f"hq web: skipping {file} entry {raw}: {why}", file=sys.stderr, flush=True)
+                if skipped is not None:
+                    skipped.append({"entry": str(raw), "warning": why})
             else:
-                found.append(path)
+                found.append((path, "factories.yml"))
     for raw in flags:
         path = Path(os.path.expanduser(raw)).resolve()
         why = factory_error(h, path)
         if why:
             raise h.HqError(f"--factory {raw}: not a factory: {why}")
-        found.append(path)
+        found.append((path, "--factory"))
     out, ids = [], set()
-    for path in dict.fromkeys(found):  # each folder once, in order
+    sources: dict[Path, str] = {}
+    for path, source in found:  # each folder once, in order, with the first source that named it
+        sources.setdefault(path, source)
+    for path, source in sources.items():
         name = str((h.load_instance(path) or {}).get("name") or path.name)
         fid = base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "factory"
         for n in itertools.count(2):
@@ -128,7 +133,7 @@ def discover(h, root: Path, flags: list[str]) -> list[dict]:
                 break
             fid = f"{base}-{n}"
         ids.add(fid)
-        out.append({"id": fid, "name": name, "root": path, "active": path == root})
+        out.append({"id": fid, "name": name, "root": path, "active": path == root, "source": source})
     return out
 
 
