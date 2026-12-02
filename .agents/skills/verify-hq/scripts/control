@@ -35,9 +35,9 @@ ROOT_HELP = """examples:
 UI_HELP = """examples:
   control ui runs --out /tmp/ev       start, watch, answer, cancel and the decision log
   control ui cards --out /tmp/ev      A2UI stop cards and their settlement after reload
-  control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating, permission cards
+  control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating and continuing, permission cards
   control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
-  control ui t3 --out /tmp/ev         T3-backed chat and Open in T3 Code against a local MCP stub
+  control ui t3 --out /tmp/ev         T3-backed chat, Start run in it, Open in T3 Code against a local MCP stub
   control ui t3-auth --out /tmp/ev    Settings signs in to an OAuth T3 stub, chats, then signs out
   control ui all --out /tmp/ev        all six in one invocation
   control ui all --dry-run            what would run, starting nothing"""

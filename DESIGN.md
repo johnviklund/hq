@@ -671,7 +671,12 @@ the person's own machine:
   the ACP server's process group; the next message starts a new one.
 - A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as `owner/repo#N` or an issue URL, or `#N` when the
-  factory connects one repo, ends with a Start run card that starts conductor and opens the run.
+  factory connects one repo, ends with a Start run card. Its button continues conductor in the same
+  chat: the next turn is `conductor https://github.com/<owner>/<repo>/issues/<N>`, on the chat's
+  own ACP session or T3 Code thread, so the run stays where the spec was written; no separate run
+  thread starts. The server settles the card as Started, with no button, so a reload shows it
+  settled and a second start for it gets 409; a click while the chat is answering gets 409 and the
+  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread.
   The card comes only once GitHub says the issue is open, is not a pull request and carries
   `ready-for-agent`. An issue that is not ready, or that `gh` cannot be asked about, gets no card
   and is asked about again after each later turn, until it gets its one card. The No spec yet
