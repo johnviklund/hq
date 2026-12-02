@@ -8,6 +8,7 @@ export type Item =
   | { kind: "step"; id: string; name: string; detail: string; done: boolean; tools: Tool[] }
   | { kind: "message"; id: string; role: string; text: string }
   | { kind: "note"; id: string; text: string }
+  | { kind: "notice"; id: string; text: string; url: string }
   | { kind: "tool"; id: string; name: string; status: string }
   | { kind: "card"; id: string; content: { state: string; kind: string; messages: unknown[] } }
 
@@ -76,6 +77,8 @@ export function apply(prev: Timeline, e: Any): Timeline {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: `Permission ${e.value?.decision ?? ""}: ${e.value?.option_id ?? ""}` })
       } else if (e.name === "chat.permission") {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: `Auto-allowed (${e.value?.mode ?? "auto"}): ${e.value?.title ?? "tool"}` })
+      } else if (e.name === "t3.waiting") {
+        t.items.push({ kind: "notice", id: `${t.items.length}`, text: String(e.value?.text ?? ""), url: String(e.value?.url ?? "") })
       } else if (e.name === "conductor.cancel") {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: "Cancelling: conductor got SIGTERM" })
       }

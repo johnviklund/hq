@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-02 — `hq web` can run live chats as T3 Code threads, and opens runs in T3 Code
+- **By:** John, in the spec of #176
+- **What:** `hq web` gets an optional T3 Code bridge over T3 Code's HTTP MCP endpoint, through a small standard-library MCP client. Set by `--t3-url`, `$HQ_T3_URL` or the `t3:` block of `~/.config/hq/factories.yml`, it runs each new live chat as a T3 Code thread, so the chat in `hq web` and the thread in T3 Code are one session. An **Open in T3 Code** action on each chat and each `jflow/<N>` issue run opens the matching thread, launched on the run's worktree when needed. The token comes only from `$HQ_T3_TOKEN`, or the variable `t3.token_env` names; an inline token stops the server. Direct ACP stays the zero-config default, and thread mappings stay in memory.
+- **Why:** inspecting diffs, files and a terminal, or steering the agent, meant opening T3 Code by hand and rebuilding a matching thread. MCP is T3 Code's documented automation surface, so hq needs neither the `t3` CLI nor its internal WebSocket.
+- **See:** #176, which builds on [2026-12-01 — `hq web` chats live with each local factory's conductor](#2026-12-01--hq-web-chats-live-with-each-local-factorys-conductor).
+
 ## 2026-12-01 — `hq web` chats live with each local factory's conductor
 - **By:** John, in the spec of #165
 - **What:** `hq web` serves every local factory: its `--root`, the folders in `~/.config/hq/factories.yml` and each `--factory`. New chat runs a factory's `spec` seat over ACP straight from the server, in the factory's root, and streams each turn as AG-UI events. Permission requests, the Start run action and Spec in chat on the No spec yet card are A2UI Basic Catalog cards. Chats stay in server memory, with no database and no transcript files; git and GitHub stay the record. Conductor gets no chat mode, and the roster gets no conductor seat.

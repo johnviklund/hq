@@ -7,10 +7,10 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { isYes, post, threadPath } from "@/lib/api"
+import { isYes, openT3, post, threadPath } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
-import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, LoaderIcon, WrenchIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ExternalLinkIcon, LoaderIcon, WrenchIcon } from "lucide-react"
 
 /** The timeline at a server path: an issue's `threadPath(id)` or a chat's `chatPath(id)`. */
 export function useTimeline(path: string): Timeline {
@@ -71,6 +71,18 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
       return <Message role={item.role} text={item.text} />
     case "note":
       return <p className="text-xs text-muted-foreground">{item.text}</p>
+    case "notice":
+      return (
+        <div data-kind="notice" role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <CircleAlertIcon className="size-4 shrink-0 text-amber-600" />
+          <span className="min-w-0 flex-1">{item.text}</span>
+          {item.url && (
+            <Button variant="outline" size="sm" onClick={() => openT3(item.url)}>
+              <ExternalLinkIcon /> Open in T3 Code
+            </Button>
+          )}
+        </div>
+      )
     case "step":
       return (
         <div data-kind="step" data-step={item.name} className="rounded-lg border bg-card px-3 py-2 text-sm">

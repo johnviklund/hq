@@ -1,0 +1,401 @@
+"""hq web's optional bridge to T3 Code over its HTTP MCP endpoint (#176).
+
+With a T3 URL set, by --t3-url, $HQ_T3_URL or the `t3:` block of ~/.config/hq/factories.yml, each new live chat is a
+real T3 Code thread: hq web launches it with t3_thread_launch, sends each message with t3_thread_send, interrupts it
+on Cancel with t3_thread_interrupt, and streams the turn by polling t3_thread_read. An issue run gets an Open in T3
+Code action that launches one thread on its jflow/N worktree, or the repo root, and reuses it for the server's life.
+Without a URL nothing here runs and chats stay direct ACP (chat.py).
+
+The bearer token comes only from the environment variable `token_env` names, $HQ_T3_TOKEN by default: an inline
+token stops hq web before it serves, and every error drops the token's characters. Thread mappings live in memory.
+"""
+from __future__ import annotations
+
+import contextlib
+import itertools
+import json
+import os
+import re
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import chat
+
+URL_ENV, TOKEN_ENV = "HQ_T3_URL", "HQ_T3_TOKEN"
+KEYS = ("url", "web_url", "open_mode", "thread_url_template", "environment_id", "token_env")
+OPEN_MODES = ("web", "desktop")
+TEMPLATE = "/threads/{environmentId}/{threadId}"
+RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
+# T3 Code's provider instance per roster harness, as its modelSelection names them.
+PROVIDER = {"claude-code": "claudeAgent", "codex": "codex", "antigravity": "antigravity", "copilot-cli": "copilot"}
+TIMEOUT = 60  # seconds for each MCP request
+POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
+DONE = ("completed", "failed", "cancelled", "interrupted")
+SILENT = ("user_message", "reasoning", "checkpoint", "notification")  # items the chat already shows or never shows
+
+
+class T3Error(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- configuration
+
+def _http_url(h, raw, where: str) -> str:
+    url = str(raw).strip()
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise h.HqError(f"{where}: {url!r} is not an http or https URL")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise h.HqError(f"{where}: put no credentials, query or fragment in the URL; the token goes in "
+                        f"${TOKEN_ENV} or the variable t3.token_env names")
+    return url
+
+
+def settings(h, flag_url: str | None, data: dict) -> dict | None:
+    """The T3 bridge's settings, or None when no URL is set and chats stay direct ACP. HqError on an inline token,
+    an unknown key, a bad URL or a missing token, before hq web serves."""
+    file = chat.factories_file()
+    block = data.get("t3") if data.get("t3") is not None else {}
+    if not isinstance(block, dict):
+        raise h.HqError(f"{file}: t3 must be a mapping with keys {', '.join(KEYS)}")
+    extra = sorted(set(block) - set(KEYS))
+    if extra:
+        if any(re.search(r"token|secret|key|password|auth", str(k), re.I) for k in extra):
+            raise h.HqError(f"{file}: t3.{extra[0]}: hq web reads no inline token; put it in ${TOKEN_ENV}, or in the "
+                            f"variable t3.token_env names")
+        raise h.HqError(f"{file}: unknown t3 key {extra[0]}; use {', '.join(KEYS)}")
+    raw = flag_url or os.environ.get(URL_ENV) or block.get("url")
+    if not raw:
+        return None
+    where = "--t3-url" if flag_url else f"${URL_ENV}" if os.environ.get(URL_ENV) else f"{file} t3.url"
+    url = _http_url(h, raw, where)
+    token_env = str(block.get("token_env") or TOKEN_ENV)
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
+        raise h.HqError(f"{file}: t3.token_env must name an environment variable, not hold a value")
+    token = os.environ.get(token_env) or ""
+    if not token:
+        raise h.HqError(f"T3 Code at {urlsplit(url).netloc}: set ${token_env} to its MCP bearer token")
+    mode = str(block.get("open_mode") or "web")
+    if mode not in OPEN_MODES:
+        raise h.HqError(f"{file}: t3.open_mode {mode!r}: use {' or '.join(OPEN_MODES)}")
+    origin = urlsplit(url)
+    web = _http_url(h, block["web_url"], f"{file} t3.web_url") if block.get("web_url") else \
+        f"{origin.scheme}://{origin.netloc}"
+    template = str(block.get("thread_url_template") or TEMPLATE)
+    if "{threadId}" not in template:
+        raise h.HqError(f"{file}: t3.thread_url_template must contain {{threadId}}")
+    env = str(block.get("environment_id") or "") or None
+    return {"url": url, "web_url": web, "open_mode": mode, "thread_url_template": template, "environment_id": env,
+            "token_env": token_env, "token": token}
+
+
+# ---------------------------------------------------------------- the MCP client
+
+class Mcp:
+    """A JSON-RPC 2.0 client for one Streamable HTTP MCP endpoint: Bearer auth, JSON or SSE replies, and the
+    Mcp-Session-Id the server hands out at initialize. Safe to call from many threads."""
+
+    def __init__(self, url: str, token: str, redact):
+        self.url, self.token, self._redact = url, token, redact
+        self.session: str | None = None
+        self.ready, self.ids, self.lock = False, itertools.count(1), threading.Lock()
+
+    def redact(self, text: str) -> str:
+        return self._redact(text.replace(self.token, "[redacted]") if self.token else text)
+
+    def post(self, message: dict, timeout: float = TIMEOUT):
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   "Authorization": f"Bearer {self.token}"}
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        req = urllib.request.Request(self.url, data=json.dumps(message).encode(), headers=headers, method="POST")
+        host = urlsplit(self.url).netloc
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                self.session = r.headers.get("Mcp-Session-Id") or self.session
+                if "id" not in message:
+                    return None
+                if r.headers.get_content_type() == "text/event-stream":
+                    return self.sse(r, message["id"])
+                body = r.read()
+                return json.loads(body) if body.strip() else None
+        except urllib.error.HTTPError as e:
+            detail = e.read(300).decode("utf-8", "replace").strip()
+            raise T3Error(self.redact(f"T3 Code MCP at {host}: HTTP {e.code}" + (f": {detail}" if detail else ""))) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise T3Error(self.redact(f"T3 Code MCP at {host}: {getattr(e, 'reason', None) or e}")) from e
+
+    @staticmethod
+    def sse(r, rid: int):
+        """The JSON-RPC reply to rid from an SSE response; server requests and notifications in it are skipped."""
+        data: list[str] = []
+        for raw in itertools.chain(r, [b"\n"]):
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line.startswith("data:"):
+                data.append(line[5:].lstrip())
+            elif not line and data:
+                message = json.loads("\n".join(data))
+                data = []
+                if isinstance(message, dict) and message.get("id") == rid and "method" not in message:
+                    return message
+        return None
+
+    def rpc(self, method: str, params: dict) -> dict:
+        reply = self.post({"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params})
+        if not isinstance(reply, dict):
+            raise T3Error(f"T3 Code MCP: no reply to {method}")
+        if reply.get("error"):
+            raise T3Error(self.redact(f"T3 Code MCP: {(reply['error'] or {}).get('message') or reply['error']}"))
+        return reply.get("result") or {}
+
+    def connect(self):
+        self.session = None
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "hq-web", "version": "1"}})
+        self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.ready = True
+
+    def call(self, name: str, arguments: dict) -> dict:
+        """One tools/call: its structuredContent, else its text content parsed as JSON. T3Error on a tool error."""
+        with self.lock:
+            if not self.ready:
+                self.connect()
+        try:
+            result = self.rpc("tools/call", {"name": name, "arguments": arguments})
+        except T3Error as e:
+            if "HTTP 404" not in str(e) or not self.session:
+                raise
+            with self.lock:  # the server forgot the session: initialize again, once
+                self.connect()
+            result = self.rpc("tools/call", {"name": name, "arguments": arguments})
+        text = "".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict))
+        if result.get("isError"):
+            raise T3Error(self.redact(f"{name}: {text or 'failed'}"))
+        if isinstance(result.get("structuredContent"), dict):
+            return result["structuredContent"]
+        try:
+            found = json.loads(text)
+        except ValueError:
+            found = None
+        return found if isinstance(found, dict) else {"text": text}
+
+
+# ---------------------------------------------------------------- the bridge
+
+def _first(d: dict, *keys):
+    for k in keys:
+        if d.get(k):
+            return d[k]
+    return None
+
+
+class Bridge:
+    """T3 Code for one hq web server: its environment, a project per folder, links, and the issue runs' threads."""
+
+    def __init__(self, cfg: dict, redact):
+        self.cfg, self.mcp = cfg, Mcp(cfg["url"], cfg["token"], redact)
+        self.env: str | None = cfg["environment_id"]
+        self.projects: dict[str, str] = {}
+        self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId, for this server's life
+        self.lock = threading.Lock()
+
+    def summary(self) -> dict:
+        """What the page shows: never the token, nor the variable's value."""
+        return {"backend": "t3", "endpoint": urlsplit(self.cfg["url"]).netloc, "open_mode": self.cfg["open_mode"],
+                "web_url": self.cfg["web_url"], "token_env": self.cfg["token_env"]}
+
+    def call(self, name: str, arguments: dict) -> dict:
+        return self.mcp.call(name, arguments)
+
+    def environment(self) -> str:
+        if not self.env:
+            found = self.call("t3_environment_read", {})
+            env = _first(found, "environmentId") or _first(found.get("environment") or {}, "environmentId", "id")
+            if not env:
+                raise T3Error("t3_environment_read named no environmentId; set t3.environment_id")
+            self.env = str(env)
+        return self.env
+
+    def project(self, folder: Path) -> str:
+        """The T3 project whose workspace root is folder, registered when T3 Code has none."""
+        key = str(folder.resolve())
+        with self.lock:
+            if key in self.projects:
+                return self.projects[key]
+        found = self.call("t3_project_list", {"environmentId": self.environment()})
+        for p in found.get("projects") or []:
+            root = isinstance(p, dict) and _first(p, "workspaceRoot", "cwd", "path")
+            if root and str(Path(str(root)).resolve()) == key:
+                pid = _first(p, "projectId", "id")
+                break
+        else:
+            made = self.call("t3_project_create", {"environmentId": self.environment(), "workspaceRoot": key,
+                                                   "title": folder.name})
+            pid = _first(made, "projectId", "id") or _first(made.get("project") or {}, "projectId", "id")
+        if not pid:
+            raise T3Error(f"T3 Code gave no project id for {key}")
+        with self.lock:
+            self.projects[key] = str(pid)
+        return str(pid)
+
+    def link(self, thread_id: str) -> str:
+        env = self.env or ""
+        if self.cfg["open_mode"] == "desktop":
+            return f"t3-thread://v2/{env}/{thread_id}"
+        path = self.cfg["thread_url_template"].replace("{environmentId}", env).replace("{threadId}", thread_id)
+        return self.cfg["web_url"].rstrip("/") + "/" + path.lstrip("/")
+
+    def launch(self, folder: Path, title: str, seat: dict, runtime: str, worktree: Path | None = None,
+               draft: str | None = None) -> str:
+        """A new T3 thread on folder's project, in worktree when given, else its root; no turn starts."""
+        selection = {"instanceId": PROVIDER.get(seat["harness"], seat["harness"]), "model": seat["model"]}
+        if seat.get("effort"):
+            selection["options"] = [{"id": "thought_level", "value": seat["effort"]}]
+        args = {"environmentId": self.environment(), "projectId": self.project(folder), "title": title,
+                "modelSelection": selection, "runtimeMode": runtime,
+                "workspacePreparation": {"type": "existing_worktree", "worktreePath": str(worktree)} if worktree
+                else {"type": "root"}}
+        if draft:
+            args["draft"] = draft
+        found = self.call("t3_thread_launch", args)
+        tid = _first(found, "threadId") or _first(found.get("thread") or {}, "threadId", "id")
+        if not tid:
+            raise T3Error("t3_thread_launch gave no threadId")
+        return str(tid)
+
+    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, draft: str) -> dict:
+        """The issue run's T3 thread and its link: launched on the first call, the same thread after."""
+        with self.lock:
+            tid = self.issue_threads.get(key)
+        reused = tid is not None
+        if not tid:
+            number = key.rsplit("#", 1)[1]
+            tid = self.launch(folder, f"jflow/{number} {key}", seat, RUNTIME["ask"], worktree, draft)
+            with self.lock:
+                tid = self.issue_threads.setdefault(key, tid)
+        return {"threadId": tid, "url": self.link(tid), "reused": reused,
+                "workspace": str(worktree) if worktree else "root"}
+
+
+# ---------------------------------------------------------------- a T3-backed chat
+
+class T3Chat(chat.Chat):
+    """A live chat whose turns run in one T3 Code thread: the same session in hq web and in T3 Code."""
+
+    def __init__(self, bridge: Bridge, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bridge = bridge
+        self.thread_id: str | None = None
+        self.position = -1  # the afterPosition of the next read
+        self.seen: dict[str, int] = {}  # assistant text already streamed, by T3 itemId
+        self.messages: dict[str, str] = {}  # AG-UI message id by T3 itemId
+
+    def summary(self) -> dict:
+        return dict(super().summary(), backend="t3",
+                    t3={"threadId": self.thread_id, "url": self.bridge.link(self.thread_id) if self.thread_id
+                        else None})
+
+    def turn(self, text: str):
+        error, waiting = None, False
+        try:
+            if self.thread_id is None:
+                tid = self.bridge.launch(self.factory["root"], self.title, self.seat, RUNTIME[self.permissions])
+                with self.cond:
+                    self.thread_id = tid
+                    self.cond.notify_all()
+            if not self.cancelling:
+                self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
+                                                    "threadId": self.thread_id, "message": text})
+                waiting = self.follow()
+        except T3Error as e:
+            error = None if self.cancelling else str(e)
+        if self.cancelling and self.thread_id:
+            with contextlib.suppress(T3Error):  # the turn ends as cancelled on the page either way
+                self.bridge.call("t3_thread_interrupt", {"environmentId": self.bridge.environment(),
+                                                         "threadId": self.thread_id})
+        if waiting and not self.cancelling:
+            with self.cond:
+                self.end_text()
+                url = self.bridge.link(self.thread_id)
+                self.push(chat.event("CUSTOM", name="t3.waiting", value={
+                    "url": url, "text": "T3 Code is waiting for an approval or an answer that hq web cannot give. "
+                                        "Open in T3 Code to answer it."}))
+        self.finish(self.cancelling, error)
+
+    def follow(self) -> bool:
+        """Stream the turn from t3_thread_read until it ends; True when T3 Code waits on the human."""
+        started = False
+        while not self.cancelling:
+            found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
+                                                        "threadId": self.thread_id, "view": "activity",
+                                                        "afterPosition": self.position})
+            thread = found.get("thread") or {}
+            items = [i for i in found.get("items") or [] if isinstance(i, dict)]
+            with self.cond:
+                for item in items:
+                    started = self.item(item) or started
+            # An open item comes back on the next read with more text; a settled one never again.
+            open_at = [int(i["position"]) for i in items if isinstance(i.get("position"), int)
+                       and i.get("status") not in DONE]
+            nxt = found.get("nextPosition")
+            if open_at:
+                self.position = min(open_at) - 1
+            elif isinstance(nxt, int):
+                self.position = nxt
+            status = str(thread.get("status") or "")
+            if status == "waiting":
+                return True
+            if thread.get("activeRunId"):
+                started = True
+            elif started:
+                if status == "failed":
+                    raise T3Error("the T3 Code turn failed; Open in T3 Code shows why")
+                return False
+            if not found.get("hasMore"):
+                with self.cond:
+                    self.cond.wait(POLL)
+        return False
+
+    def item(self, i: dict) -> bool:
+        """One t3_thread_read item as AG-UI events; True when it belongs to the running turn."""
+        kind, iid, status = str(i.get("type") or ""), str(i.get("itemId") or ""), str(i.get("status") or "")
+        if not iid or kind in SILENT:
+            return kind == "user_message"
+        if kind == "assistant_message":
+            delta = str(i.get("text") or "")[self.seen.get(iid, 0):]
+            if delta:
+                if self.message_id is None or self.messages.get(iid) != self.message_id:
+                    self.end_text()  # a tool call between two parts of one T3 message splits it on the page
+                    self.message_id = self.messages[iid] = f"msg_{uuid.uuid4().hex[:12]}"
+                    self.push(chat.event("TEXT_MESSAGE_START", messageId=self.message_id, role="assistant"))
+                self.seen[iid] = self.seen.get(iid, 0) + len(delta)
+                self.text += delta
+                self.push(chat.event("TEXT_MESSAGE_CONTENT", messageId=self.message_id, delta=delta))
+            if status in DONE and self.message_id and self.messages.get(iid) == self.message_id:
+                self.end_text()
+            return True
+        if iid not in self.tools and iid not in self.seen:
+            self.end_text()
+            self.seen[iid] = 0
+            self.tools[iid] = str(i.get("title") or kind or "tool")
+            self.push(chat.event("TOOL_CALL_START", toolCallId=f"{self.run_id}_{iid}", toolCallName=self.tools[iid]))
+        if iid in self.tools and status in DONE:
+            del self.tools[iid]
+            aid = f"{self.run_id}_{iid}"
+            self.push(chat.event("TOOL_CALL_END", toolCallId=aid),
+                      chat.event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=status))
+        return True
+
+    def cancel(self):
+        """Stop following the turn; the turn's thread then sends t3_thread_interrupt and ends it as cancelled."""
+        with self.cond:
+            if self.run_id is None:
+                raise chat.Busy(f"{self.id} is not answering")
+            self.cancelling = True
+            self.cond.notify_all()
+        self.settle_permissions("cancelled")
+
