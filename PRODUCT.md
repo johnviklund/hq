@@ -21,9 +21,10 @@ repositories. Each person sees their own assigned queue and reviews work directl
 the spec, proof receipt, screenshots and short video. A single small repository can stay
 lightweight and run jflow alone from local files. `hq web` is a page on the person's own machine
 that shows each of their local factories. There they chat live with a factory's conductor to write
-a spec or triage an issue, and start, watch, cancel and answer conductor runs across the repos, with
-no terminal. Git and GitHub stay the record: the page keeps no data of its own, and a chat lasts
-only while the page runs.
+a spec or triage an issue, start, watch, cancel and answer conductor runs across the repos, and
+change a factory's settings, lanes and seats, with no terminal. Git and GitHub stay the record: the
+page keeps no data of its own, a config change lands as a checked commit or pull request, and a chat
+lasts only while the page runs.
 
 ### Every change proved
 A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
