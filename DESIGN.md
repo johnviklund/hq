@@ -651,13 +651,19 @@ the person's own machine:
   the first message, which binds the chat to it. The server runs that factory's `spec` seat from
   `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's
   root, with the same ACP servers conductor uses. It streams each turn as AG-UI events over SSE.
-  Cancel sends ACP `session/cancel`, settles any open permission request as cancelled, and stops
+  The page renders the agent's replies as Markdown through `@a2ui/markdown-it`: markdown-it with
+  raw HTML off and unsafe link schemes refused, then DOMPurify, and every link opens in a new tab
+  with `rel="noopener noreferrer"`. The human's messages and conductor's run text stay plain text,
+  so their literal syntax and line breaks show as written. Cancel sends ACP `session/cancel`, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.
 - A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as `owner/repo#N` or an issue URL, or `#N` when the
-  factory connects one repo, ends with a Start run card that starts conductor and opens the run. The
-  No spec yet card has a Spec in chat button, which opens a chat that sends `jflow spec` for the
-  issue.
+  factory connects one repo, ends with a Start run card that starts conductor and opens the run.
+  The card comes only once GitHub says the issue is open, is not a pull request and carries
+  `ready-for-agent`. An issue that is not ready, or that `gh` cannot be asked about, gets no card
+  and is asked about again after each later turn, until it gets its one card. The No spec yet
+  card has a Spec in chat button, which opens a chat that sends `jflow spec` for the issue; that
+  chat's Start run card waits for `ready-for-agent` the same way.
 - Chats live in the server's memory only: no database and no transcript on disk. A reload replays
   every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
   chat leads to land in git and GitHub as before.
