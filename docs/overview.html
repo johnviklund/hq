@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f4f8ec3</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f956cab</code>, 2026-12-01.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1106,8 +1106,27 @@ the person's own machine:</p>
   <code>--factory PATH</code>. Each must hold a valid <code>hq.yml</code>; a bad <code>--factory</code> stops the server, and a bad
   line in the file is skipped with a warning. An issue runs in one factory, since it has one
   <code>jflow/&lt;N&gt;</code> worktree: the one a request names, else the first that connects its repo. Once it
-  has a run, a request for another factory is refused. A view per factory, with its issues and runs
-  grouped, comes next (#166).</li>
+  has a run, a request for another factory is refused. A start request holds the issue from
+  binding its factory until conductor runs, so two requests in two factories start one process and
+  the second gets HTTP 409.</li>
+<li>The sidebar has New chat, Inbox, Activity and Settings, which span every factory; a short list of
+  active sessions, meaning runs going or waiting and open live chats; and one folder per factory.
+  The page opens on Inbox.</li>
+<li>Inbox lists every factory's waiting conductor runs and each factory's <code>hq queue</code> items for the
+  logged-in GitHub user, with an Everyone toggle and a refresh button. A repo GitHub fails on shows
+  as a warning, and the rest stays listed. Activity lists every run and chat, filtered by factory
+  and status. Settings shows each factory and where it came from, skipped <code>factories.yml</code> entries,
+  the bind URL, <code>--allow-host</code> entries and the flags passed to conductor.</li>
+<li>A factory folder holds six read-only views. Overview shows the <code>PRODUCT.md</code> purpose, repos, runs,
+  the benchmark gate and the scores index's medians. Queue is the factory's ranked <code>hq feed</code>, with a
+  Backlog toggle and Start run and Spec in chat for each issue. Setup reads <code>roster.yml</code>, <code>agents/</code>,
+  <code>harnesses/</code> or <code>.jflow/config.json</code>, and the lanes. Quality reads <code>.hq/scores.db</code> and
+  <code>benchmarks/</code>. Improvement reads the factory's own brain's <code>wiki/lessons/</code> and
+  <code>scores/decisions.jsonl</code>. Settings lists repo checkouts, <code>hq.yml</code> switches and workflow files.</li>
+<li>The views read the factory's files, git, GitHub and <code>.hq/scores.db</code> through the same functions as
+  the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
+  reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
+  Host and Origin.</li>
 <li>New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's <code>spec</code> seat from
   <code>roster.yml</code>, or from <code>.jflow/config.json</code> without a roster, as an ACP session in the factory's
