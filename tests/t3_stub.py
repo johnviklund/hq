@@ -18,6 +18,8 @@ class Stub:
     def __init__(self, token: str, mode: str = "reply", sse: bool = False, reply: str = "Next is org/demo#7."):
         self.token, self.mode, self.sse, self.reply = token, mode, sse, reply
         self.page = None
+        self.projects_page = None
+        self.text_cap = None
         self.launch_delay = 0.0
         self.calls: list[tuple[str, dict]] = []
         self.sessions: set[str] = set()
@@ -95,7 +97,11 @@ class Stub:
         return {"environmentId": ENV}
 
     def t3_project_list(self, args):
-        return {"projects": self.projects}
+        start = int(args.get("cursor") or 0)
+        if self.projects_page is None:
+            return {"projects": self.projects[start:]}
+        end = start + self.projects_page
+        return {"projects": self.projects[start:end], "nextCursor": end if end < len(self.projects) else None}
 
     def t3_project_create(self, args):
         p = {"projectId": f"p-{len(self.projects)}", "workspaceRoot": args["workspaceRoot"], "title": args["title"]}
@@ -103,10 +109,15 @@ class Stub:
         return {"project": p}
 
     def t3_thread_launch(self, args):
+        if "workspacePreparation" in args or "draft" in args:
+            raise ValueError("t3_thread_launch accepts workspaceStrategy and no draft key")
         time.sleep(self.launch_delay)
         tid = f"t-{len(self.threads) + 1}"
         self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0}
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
+
+    def link_issue(self, args):
+        return {"threadId": args.get("threadId"), "url": args.get("url")}
 
     def t3_thread_send(self, args):
         t = self.threads[args["threadId"]]
@@ -154,10 +165,32 @@ class Stub:
                 else:
                     t["items"].append(dict(item, position=len(t["items"])))
         after = args.get("afterPosition", -1)
+        cap = self.text_cap or int(args.get("maxCharsPerItem") or 500)
+        if args.get("itemId"):
+            offset = int(args.get("textOffset") or 0)
+            target = next((i for i in t["items"] if i["itemId"] == args["itemId"]), None)
+            if not target:
+                items = []
+            else:
+                full = str(target.get("text") or "")
+                chunk = full[offset:offset + cap]
+                trunc = offset + len(chunk) < len(full)
+                items = [dict(target, text=chunk, textTruncated=trunc,
+                              nextTextOffset=(offset + len(chunk)) if trunc else None)]
+            return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
+                               "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
+                    "items": items, "nextPosition": len(t["items"]) - 1, "hasMore": False}
         items = [i for i in t["items"] if i["position"] > after]
         more = self.page is not None and len(items) > self.page
         items = items[:self.page] if more else items
+        shaped = []
+        for i in items:
+            full = str(i.get("text") or "")
+            if len(full) > cap:
+                shaped.append(dict(i, text=full[:cap], textTruncated=True, nextTextOffset=cap))
+            else:
+                shaped.append(dict(i, textTruncated=False, nextTextOffset=None))
         return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
                            "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
-                "items": items, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
+                "items": shaped, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
                 "hasMore": more}

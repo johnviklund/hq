@@ -30,8 +30,10 @@ KEYS = ("url", "web_url", "open_mode", "thread_url_template", "environment_id", 
 OPEN_MODES = ("web", "desktop")
 TEMPLATE = "/threads/{environmentId}/{threadId}"
 RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
-# T3 Code's provider instance per roster harness, as its modelSelection names them.
+# T3 Code's provider instance and effort option id per roster harness, matching orchestrator_capabilities.
 PROVIDER = {"claude-code": "claudeAgent", "codex": "codex", "antigravity": "antigravity", "copilot-cli": "copilot"}
+EFFORT_OPTION = {"claudeAgent": "effort", "codex": "reasoningEffort", "antigravity": "thought_level"}
+MAX_CHARS_PER_ITEM = 20000  # T3 Code's t3_thread_read defaults to 500 chars unless maxCharsPerItem is set
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
 DONE = ("completed", "failed", "cancelled", "interrupted")
@@ -229,13 +231,23 @@ class Bridge:
         with self.lock:
             if key in self.projects:
                 return self.projects[key]
-        found = self.call("t3_project_list", {"environmentId": self.environment()})
-        for p in found.get("projects") or []:
-            root = isinstance(p, dict) and _first(p, "workspaceRoot", "cwd", "path")
-            if root and str(Path(str(root)).resolve()) == key:
-                pid = _first(p, "projectId", "id")
+        pid, cursor, seen_cursors = None, None, set()
+        for _ in range(50):
+            params = {"environmentId": self.environment()}
+            if cursor is not None:
+                params["cursor"] = cursor
+            found = self.call("t3_project_list", params)
+            for p in found.get("projects") or []:
+                root = isinstance(p, dict) and _first(p, "workspaceRoot", "cwd", "path")
+                if root and str(Path(str(root)).resolve()) == key:
+                    pid = _first(p, "projectId", "id")
+                    break
+            nxt = found.get("nextCursor")
+            if pid or nxt is None or nxt in seen_cursors:
                 break
-        else:
+            seen_cursors.add(nxt)
+            cursor = nxt
+        if not pid:
             made = self.call("t3_project_create", {"environmentId": self.environment(), "workspaceRoot": key,
                                                    "title": folder.name})
             pid = _first(made, "projectId", "id") or _first(made.get("project") or {}, "projectId", "id")
@@ -252,25 +264,24 @@ class Bridge:
         path = self.cfg["thread_url_template"].replace("{environmentId}", env).replace("{threadId}", thread_id)
         return self.cfg["web_url"].rstrip("/") + "/" + path.lstrip("/")
 
-    def launch(self, folder: Path, title: str, seat: dict, runtime: str, worktree: Path | None = None,
-               draft: str | None = None) -> str:
+    def launch(self, folder: Path, title: str, seat: dict, runtime: str, worktree: Path | None = None) -> str:
         """A new T3 thread on folder's project, in worktree when given, else its root; no turn starts."""
-        selection = {"instanceId": PROVIDER.get(seat["harness"], seat["harness"]), "model": seat["model"]}
-        if seat.get("effort"):
-            selection["options"] = [{"id": "thought_level", "value": seat["effort"]}]
+        provider = PROVIDER.get(seat["harness"], seat["harness"])
+        selection = {"instanceId": provider, "model": seat["model"]}
+        effort_key = EFFORT_OPTION.get(provider)
+        if seat.get("effort") and effort_key:
+            selection["options"] = [{"id": effort_key, "value": seat["effort"]}]
         args = {"environmentId": self.environment(), "projectId": self.project(folder), "title": title,
                 "modelSelection": selection, "runtimeMode": runtime,
-                "workspacePreparation": {"type": "existing_worktree", "worktreePath": str(worktree)} if worktree
+                "workspaceStrategy": {"type": "existing_worktree", "worktreePath": str(worktree)} if worktree
                 else {"type": "root"}}
-        if draft:
-            args["draft"] = draft
         found = self.call("t3_thread_launch", args)
         tid = _first(found, "threadId") or _first(found.get("thread") or {}, "threadId", "id")
         if not tid:
             raise T3Error("t3_thread_launch gave no threadId")
         return str(tid)
 
-    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, draft: str) -> dict:
+    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "") -> dict:
         """The issue run's T3 thread and its link: launched on the first call, the same thread after."""
         with self.opening:
             tid = self.issue_threads.get(key)
@@ -278,7 +289,10 @@ class Bridge:
             if not tid:
                 number = key.rsplit("#", 1)[1]
                 tid = self.issue_threads[key] = self.launch(folder, f"jflow/{number} {key}", seat, RUNTIME["ask"],
-                                                            worktree, draft)
+                                                            worktree)
+                if issue_url:
+                    with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
+                        self.call("link_issue", {"threadId": tid, "url": issue_url})
         return {"threadId": tid, "url": self.link(tid), "reused": reused,
                 "workspace": str(worktree) if worktree else "root"}
 
@@ -310,8 +324,6 @@ class T3Chat(chat.Chat):
                 with self.cond:
                     self.thread_id = tid
                     self.cond.notify_all()
-                if self.permissions != mode:  # changed while the thread launched
-                    self.configure(self.permissions)
             if not self.cancelling:
                 self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
                                                     "threadId": self.thread_id, "message": text})
@@ -337,10 +349,13 @@ class T3Chat(chat.Chat):
             while True:  # every page before the turn's state counts: the last page may hold its end
                 found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
                                                             "threadId": self.thread_id, "view": "activity",
-                                                            "afterPosition": after})
+                                                            "afterPosition": after,
+                                                            "maxCharsPerItem": MAX_CHARS_PER_ITEM})
                 items = [i for i in found.get("items") or [] if isinstance(i, dict)]
-                with self.cond:
-                    for item in items:
+                for item in items:
+                    if item.get("type") == "assistant_message" and item.get("textTruncated"):
+                        item = dict(item, text=self.full_text(item))
+                    with self.cond:
                         started = self.item(item) or started
                 # An open item comes back on the next read with more text; a settled one never again.
                 open_at += [int(i["position"]) for i in items if isinstance(i.get("position"), int)
@@ -400,14 +415,31 @@ class T3Chat(chat.Chat):
                       chat.event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=status))
         return True
 
-    def configure(self, mode: str):
-        self.bridge.call("t3_thread_configure", {"environmentId": self.bridge.environment(),
-                                                 "threadId": self.thread_id, "runtimeMode": RUNTIME[mode]})
+    def full_text(self, item: dict) -> str:
+        """Read the rest of a truncated assistant_message via itemId + textOffset."""
+        text = str(item.get("text") or "")
+        iid, offset = str(item.get("itemId") or ""), item.get("nextTextOffset")
+        while iid and isinstance(offset, int) and offset >= len(text) and not self.cancelling:
+            more = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
+                                                       "threadId": self.thread_id, "view": "activity",
+                                                       "itemId": iid, "textOffset": offset,
+                                                       "maxCharsPerItem": MAX_CHARS_PER_ITEM})
+            chunk = next((x for x in more.get("items") or [] if isinstance(x, dict) and x.get("itemId") == iid), None)
+            if not chunk or not chunk.get("text"):
+                break
+            text += str(chunk["text"])
+            if not chunk.get("textTruncated"):
+                break
+            nxt = chunk.get("nextTextOffset")
+            if not isinstance(nxt, int) or nxt <= offset:
+                break
+            offset = nxt
+        return text
 
     def set_permissions(self, mode: str):
-        """Change the T3 thread's runtimeMode too once it exists; a T3Error leaves the chat's mode as it was."""
+        """T3 Code fixes runtimeMode when the thread launches; reject changes once launched."""
         if self.thread_id and mode != self.permissions:
-            self.configure(mode)
+            raise chat.Busy("T3 Code locks permissions when a thread starts; change them in T3 Code")
         super().set_permissions(mode)
 
     def interrupt(self):
