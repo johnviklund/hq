@@ -41,6 +41,9 @@ uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
 Healthy output ends with `passed` and no failures, then Ruff's `All checks passed!`. Run both
 before reporting any step done. A Ruff `# noqa` names its rule code and says why.
 
+Drive the running app with the `verify-hq` skill (`.agents/skills/verify-hq/`); start with its
+`features/README.md`.
+
 ## The overview page
 
 The page is `docs/overview.html`, kept in the repo so anyone with the repo can open it in a browser.
