@@ -71,10 +71,11 @@ def test_chat_runs_as_one_t3_thread(bridge, sse):
     assert launch["projectId"] == stub.projects[-1]["projectId"] and stub.projects[-1]["workspaceRoot"] == \
         str(Path(bridge.root).resolve())
     assert launch["modelSelection"] == {"instanceId": "claudeAgent", "model": "m-spec",
-                                        "options": [{"id": "thought_level", "value": "high"}]}
-    assert launch["runtimeMode"] == "auto-accept-edits" and launch["workspacePreparation"] == {"type": "root"}
+                                        "options": [{"id": "effort", "value": "high"}]}
+    assert launch["runtimeMode"] == "auto-accept-edits" and launch["workspaceStrategy"] == {"type": "root"}
     reads = stub.args("t3_thread_read")
-    assert all(r["view"] == "activity" for r in reads) and reads[0]["afterPosition"] == -1
+    assert all(r["view"] == "activity" and r["maxCharsPerItem"] == t3.MAX_CHARS_PER_ITEM for r in reads)
+    assert reads[0]["afterPosition"] == -1
     assert max(r["afterPosition"] for r in reads) > 0  # incremental
     state = bridge.call("GET", "/api/state")[1]
     summary = next(x for x in state["chats"] if x["id"] == c["id"])
@@ -163,12 +164,13 @@ def test_issue_run_opens_one_t3_thread_on_its_worktree(bridge):
     first, again = bridge.call("POST", path, {}), bridge.call("POST", path, {})
     assert first[0] == again[0] == 200 and first[1]["threadId"] == again[1]["threadId"] and again[1]["reused"]
     [launch] = stub.args("t3_thread_launch")
-    assert launch["workspacePreparation"] == {"type": "existing_worktree", "worktreePath": str(worktree.resolve())}
-    assert "org/demo/issues/42" in launch["draft"] and launch["runtimeMode"] == "approval-required"
-    assert not stub.args("t3_thread_send")  # seeded, no turn
+    assert launch["workspaceStrategy"] == {"type": "existing_worktree", "worktreePath": str(worktree.resolve())}
+    assert "draft" not in launch and "message" not in launch and launch["runtimeMode"] == "approval-required"
+    assert stub.args("link_issue") == [{"threadId": first[1]["threadId"], "url": "https://github.com/org/demo/issues/42"}]
+    assert not stub.args("t3_thread_send")  # idle thread, no turn
     assert first[1]["url"].endswith(f"/threads/{ENV}/{first[1]['threadId']}")
     other = bridge.call("POST", "/api/threads/org/demo/43/t3", {})[1]
-    assert stub.args("t3_thread_launch")[-1]["workspacePreparation"] == {"type": "root"} and other["workspace"] == "root"
+    assert stub.args("t3_thread_launch")[-1]["workspaceStrategy"] == {"type": "root"} and other["workspace"] == "root"
 
 
 @pytest.mark.parametrize("block, want", [
@@ -184,14 +186,45 @@ def test_open_links(monkeypatch, block, want):
     assert b.link("T") == want
 
 
-def test_a_permission_change_reconfigures_the_launched_thread(bridge):
+def test_a_permission_change_after_launch_is_rejected_with_guidance(bridge):
     stub = bridge.stub()
     bridge.start("--t3-url", stub.url)
     c = bridge.call("POST", "/api/chats", {"text": "hi", "permissions": "auto"})[1]
     bridge.chat_events(c["id"], finished(1))
-    assert bridge.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "ask"})[0] == 202
-    assert stub.args("t3_thread_configure") == [{"environmentId": ENV, "threadId": "t-1",
-                                                 "runtimeMode": "approval-required"}]
+    code, body = bridge.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "ask"})
+    assert code == 409 and "T3 Code" in body["error"]
+    assert not stub.args("t3_thread_configure")
+
+
+def test_long_replies_and_paginated_projects_work(bridge):
+    long_reply = "A" * 700 + " end"
+    stub = bridge.stub(reply=long_reply)
+    stub.projects.append({"projectId": "p-existing", "workspaceRoot": str(Path(bridge.root).resolve()), "title": "inst"})
+    stub.projects_page = 1
+    stub.text_cap = 250  # forces textTruncated + nextTextOffset continuation
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hi"})[1]
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert said(evs) == f"hiTurn 1: {long_reply}"
+    assert not stub.args("t3_project_create")  # found on page 2
+    assert any(a.get("textOffset") for a in stub.args("t3_thread_read"))
+
+
+@pytest.mark.parametrize("harness, want_id", [
+    ("claude-code", "effort"),
+    ("codex", "reasoningEffort"),
+    ("antigravity", "thought_level"),
+    ("copilot-cli", None),
+])
+def test_provider_effort_option_ids(bridge, harness, want_id):
+    stub = bridge.stub()
+    b = t3.Bridge(t3.settings(hq, stub.url, {"t3": {"environment_id": ENV}}), hq.redact)
+    b.launch(bridge.root, "t", {"harness": harness, "model": "m", "effort": "high"}, "full-access")
+    sel = stub.args("t3_thread_launch")[-1]["modelSelection"]
+    if want_id:
+        assert sel["options"] == [{"id": want_id, "value": "high"}]
+    else:
+        assert "options" not in sel
 
 
 def test_a_token_in_t3_activity_never_reaches_the_page(bridge, monkeypatch):

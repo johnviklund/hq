@@ -520,10 +520,8 @@ class Console:
         worktree = self.worktree(root, repo, number)
         worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
         folder = self.h.find_checkout(root, repo)
-        status = f"conductor's last run is {t.status}" + (f": {t.question}" if t.question else "")
-        draft = (f"jflow/{number} for https://github.com/{repo}/issues/{number}, from hq web's {t.factory['name']} "
-                 f"factory. Worktree: {worktree or 'none yet; this thread is on the repo root'}. {status}.")
-        return self.t3.open_issue(t.id, folder, chat.spec_seat(self.h, root, repo), worktree, draft)
+        return self.t3.open_issue(t.id, folder, chat.spec_seat(self.h, root, repo), worktree,
+                                  f"https://github.com/{repo}/issues/{number}")
 
     def issues(self) -> dict:
         if self.feed is None or time.time() - self.feed_at > FEED_TTL:
