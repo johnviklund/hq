@@ -731,7 +731,7 @@ def bench_verdict(new: dict, incumbent: dict) -> str | None:
     if new["graded"] < new["groups"]:
         return f"{new['graded']}/{new['groups']} groups graded; the gate needs every group"
     if new["alarms"]:
-        return f"{new['alarms']} false alarms on clean runs; the gate needs 0"
+        return f"{new['alarms']} false alarm{'s' if new['alarms'] != 1 else ''} on clean runs; the gate needs 0"
     gap = incumbent["found"] - new["found"]
     if gap <= 0:
         return None

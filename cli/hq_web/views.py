@@ -10,10 +10,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
+from statistics import median
 
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
 LESSON_CHARS = 4000  # a lesson page's text shown in the view; the page itself stays in the brain
 DECISIONS_SHOWN = 500
+HEALTH_DAYS = 30  # Quality compares the last this-many days of runs with the same span before them
+RUN_FIELDS = ("repo", "slug", "status", "start_at", "healthy", "health_reason", "builder_model", "builder_effort",
+              "checker_model", "checker_effort", "sessions", "checks", "fix_rounds", "defects", "first_check_clean",
+              "hours_spec_to_end", "corrections", "escaped", "sweep")
 
 
 def gate(h, root: Path) -> tuple[str, str]:
@@ -55,8 +60,47 @@ def scorecard(h, root: Path) -> dict:
     if judges[1]:
         tables.append({"title": "Judge scores", "headers": judges[0], "rows": judges[1]})
     total = t["Repos"][1][-1]  # the Total row: name, scored runs, corrections, corrections per change
-    return {"tables": tables, "skipped": skipped, "indexed_at": modified(db),
-            "median_sessions": t["footer"].split(": ", 1)[1] or None, "corrections_per_change": total[3]}
+    indexed = modified(db)
+    return {"tables": tables, "skipped": skipped, "indexed_at": indexed,
+            "median_sessions": t["footer"].split(": ", 1)[1] or None, "corrections_per_change": total[3],
+            "health": health(rows, dt.date.fromisoformat(indexed[:10])),
+            "runs": [{k: r.get(k) for k in RUN_FIELDS} for r in rows]}
+
+
+def started(r: dict) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(str(r.get("start_at") or "")[:10])
+    except ValueError:
+        return None
+
+
+def health_numbers(rows: list[dict]) -> dict:
+    """PRODUCT.md's "How we know it works" numbers over some runs: corrections per change over every scored run, the
+    medians over finished runs as the scorecard counts them, and the escaped defects the sweep has logged."""
+    done = [r for r in rows if r.get("status") == "done"]
+    corrections = [r["corrections"] for r in rows if r.get("corrections") is not None]
+    escaped = [r["escaped"] for r in rows if r.get("escaped") is not None]
+
+    def mid(key):
+        values = [r[key] for r in done if r.get(key) is not None]
+        return median(values) if values else None
+
+    return {"runs": len(rows), "done": len(done),
+            "corrections_per_change": round(sum(corrections) / len(corrections), 2) if corrections else None,
+            "sessions": mid("sessions"), "fix_rounds": mid("fix_rounds"), "hours": mid("hours_spec_to_end"),
+            "escaped": sum(escaped) if escaped else None,
+            # inside their seven days (open) or past them with no sweep yet (due): more escaped defects may come
+            "unswept": sum(1 for r in rows if r.get("sweep") in ("open", "due"))}
+
+
+def health(rows: list[dict], until: dt.date) -> dict:
+    """The health numbers for the HEALTH_DAYS days up to the index's date, the HEALTH_DAYS before them and all time.
+    A run with no start date counts in all time only."""
+    recent, earlier = until - dt.timedelta(days=HEALTH_DAYS), until - dt.timedelta(days=2 * HEALTH_DAYS)
+    return {"days": HEALTH_DAYS, "until": until.isoformat(),
+            "recent": health_numbers([r for r in rows if (d := started(r)) and recent < d <= until]),
+            "earlier": health_numbers([r for r in rows if (d := started(r)) and earlier < d <= recent]),
+            "all": health_numbers(rows)}
 
 
 def benchmarks(h, root: Path) -> dict:

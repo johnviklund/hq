@@ -14,7 +14,10 @@ which edit `hq.yml` and `roster.yml`.
 - `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
 - `views-settings` the factories, their sources and the server.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
-  `settings`.
+  `settings`. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
+  before, and all time), the check-seat gate and its replays, Seats, Repos and a filterable Runs table. The stub
+  factories have no `.hq/scores.db` or `benchmarks/`, so they show the empty states; copy the repo's own into
+  `<scratch>/work/inst` (`cp -p` keeps the index's date) to see it filled.
 
 ## How to get to it (user POV)
 - The sidebar's `Home`, `Inbox` (with a count of sessions waiting for an answer) and `Activity`, each factory's

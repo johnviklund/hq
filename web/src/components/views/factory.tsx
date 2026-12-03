@@ -13,9 +13,9 @@ import { VIEW_LABELS, type Factory, type FeedItem, type ViewData, type ViewName 
 import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SettingsForm, useSave, type Roster } from "./config-forms"
 import { ItemTable } from "./global"
+import { QualityView, type Benchmarks, type Scorecard } from "./quality"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
-type Table = { title: string; headers: string[]; rows: unknown[][] }
 type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string }
 type Missing = { missing?: string; error?: string }
 
@@ -42,28 +42,6 @@ type Agents = Missing & {
   roster?: Roster
 }
 type Lanes = { source: string; default_lane: string | null; lanes: Record<string, { description?: string; steps?: string[]; effort?: string }> }
-type Scorecard = Missing & { tables?: Table[]; skipped?: number; indexed_at?: string }
-type Arm = {
-  result: string
-  arm: string
-  seat: string
-  graded: number
-  groups: number
-  found: number
-  defects: number
-  alarms: number
-  minutes: number | null
-  tokens: number | null
-  verdict: "pass" | "fail" | null
-  reason: string | null
-}
-type Benchmarks = Missing & {
-  groups?: number
-  incumbent?: { result: string; arm: string; stale: string | null }
-  arms?: Arm[]
-  gate?: "pass" | "fail"
-  gate_errors?: string[]
-}
 type Lesson = { name: string; title: string; text: string }
 type Decision = Record<string, unknown>
 type Improvement = {
@@ -299,58 +277,6 @@ function LanesTab({ data, factory, onSaved }: { data: Lanes } & Saving) {
   )
 }
 
-function ScorecardTab({ data }: { data: Scorecard }) {
-  if (!data.tables) return <MissingState data={data} />
-  return (
-    <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">
-        Read from .hq/scores.db, indexed {data.indexed_at}. Run `hq scores index` to refresh it. Skipped {data.skipped} runs with no
-        run.jsonl.
-      </p>
-      {data.tables.map((t) => (
-        <Section key={t.title} title={t.title}>
-          <DataTable label={t.title} headers={t.headers} rows={t.rows} />
-        </Section>
-      ))}
-    </div>
-  )
-}
-
-function BenchmarksTab({ data }: { data: Benchmarks }) {
-  if (!data.arms) return <MissingState data={data} />
-  return (
-    <div className="space-y-4">
-      <p className="text-sm">
-        Gate:{" "}
-        <Badge data-testid="gate" variant={data.gate === "pass" ? "secondary" : "destructive"}>
-          {data.gate}
-        </Badge>{" "}
-        <span className="text-muted-foreground">
-          over {data.groups} seed groups; incumbent {data.incumbent?.result} {data.incumbent?.arm}
-        </span>
-      </p>
-      <Warnings title="Gate failures" items={data.gate_errors ?? []} />
-      {data.incumbent?.stale && <Warnings title="The incumbent is stale" items={[data.incumbent.stale]} />}
-      <DataTable
-        label="Benchmark results"
-        headers={["Result", "Arm", "Seat", "Graded", "Found", "False alarms", "Check minutes", "Check tokens", "Verdict", "Reason"]}
-        rows={data.arms.map((a) => [
-          a.result,
-          a.arm,
-          a.seat,
-          `${a.graded}/${a.groups}`,
-          `${a.found}/${a.defects}`,
-          a.alarms,
-          a.minutes === null ? "unknown" : Math.round(a.minutes * 10) / 10,
-          a.tokens ?? "unknown",
-          a.verdict,
-          a.reason,
-        ])}
-      />
-    </div>
-  )
-}
-
 function LessonsTab({ data }: { data: Improvement["lessons"] }) {
   if (!data.lessons.length) return <Empty>{data.missing ?? `No lessons in ${data.brain}/wiki/lessons.`}</Empty>
   return (
@@ -467,10 +393,7 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
             ]}
           />
         ) : view === "quality" ? (
-          <Tabbed
-            data={data}
-            tabs={[["Scorecard", (d) => <ScorecardTab data={d.scorecard} />], ["Benchmarks", (d) => <BenchmarksTab data={d.benchmarks} />]]}
-          />
+          <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} />
         ) : view === "improvement" ? (
           <Tabbed
             data={data}
