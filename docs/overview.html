@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>70b2e51</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>6649b04</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -155,8 +155,8 @@ built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <p>Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
-lightweight and run jflow alone from local files. <code>hq web</code> is a page on the person's own machine
-that shows each of their local factories. There they chat live with a factory's conductor to write
+lightweight and run jflow alone from local files. <code>hq web</code> is the human console of an hq host: it
+shows each factory on that host. There they chat live with a factory's conductor to write
 a spec or triage an issue, start, watch, cancel and answer conductor runs across the repos, and
 change a factory's settings, lanes and seats, with no terminal. Git and GitHub stay the record: the
 page keeps no data of its own, a config change lands as a checked commit or pull request, and a chat
@@ -185,7 +185,15 @@ host, starts the factory's conductor in a T3 Code thread with the issue to work 
 thread, and reports back. Each conductor still runs its own factory, and the agents in those threads
 run the hq CLI and jflow on the host. The operator moves work forward but never approves it: merges,
 answers to a conductor's questions and gates, and anything public or paid stay with a human, apart
-from the zero-human merges an instance allows. Grok Bot fills this role first.</p>
+from the zero-human merges an instance allows. Grok Bot fills this role first; any personal AI
+assistant that can call an MCP endpoint can fill it.</p>
+<h3 id="three-ways-in">Three ways in</h3>
+<p>A person works with every host and factory in one of three ways, and can switch between them at
+any point: through a personal AI assistant acting as the operator, such as Grok Bot; through T3
+Code directly, in the host's threads; or through <code>hq web</code>, the host's console. All three act on the
+same record, git and GitHub, so work started in one can be followed and finished in another. hq is
+built toward this; today <code>hq web</code> and T3 Code work on the owner's own machine, and the operator
+does not run yet.</p>
 <h3 id="any-harness-any-model">Any harness, any model</h3>
 <p>Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
 several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
@@ -233,7 +241,7 @@ factory needs access control beyond repository access.</p><h2 id="how-we-know-it
   stands in the way of a better architecture.</li>
 </ul><h2 id="not-building">Not building</h2><p>This list holds for now and changes as the factory does.</p>
 <ul>
-<li>A web UI beyond the local <code>hq web</code> console: no hosted page, remote access, team logins, stored
+<li>A web UI beyond the <code>hq web</code> console each host serves: no hosted page, team logins, stored
   chat transcripts or second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
   The operator reaches a host through T3 Code's own MCP endpoint and sign-in, not through anything
   hq serves.</li>
@@ -254,6 +262,9 @@ factory needs access control beyond repository access.</p><h2 id="how-we-know-it
   there is one host, and T3 Code's own sign-in decides who reaches it.</li>
 <li>Whether hq itself should see the hosts: today an hq host is a deployment, not anything <code>hq.yml</code>
   or the CLI knows about, and <code>hq web</code> lists only the factories on its own machine.</li>
+<li>How a person reaches the <code>hq web</code> of a host that is not their own machine, and whether one page
+  should show every host. Today <code>hq web</code> binds only to <code>127.0.0.1</code>, so a remote host's page is
+  reached through a tunnel such as SSH; serving it more widely waits for host access control.</li>
 </ul></section><section class="group" id="design" aria-labelledby="design-h"><p class="eyebrow" id="design-h">Design</p><div class="lead"><p>How hq is built. The desired state is in <a href="#product">PRODUCT.md</a>, the decisions behind this design
 and their reasons are in <a href="https://github.com/johnviklund/hq/blob/main/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, and the order of the work is in
 hq's <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>, with the <code>next</code> label first. Item numbers
@@ -779,6 +790,16 @@ repo, so specifying, ranking and following work never means changing repo.</p>
 can run the same one. Someone with several factories can still talk to each one's conductor, in a
 terminal or in <code>hq web</code>, which lists every local factory. The target is one operator above them:
 see <a href="#the-operator-one-agent-across-hosts-and-factories">The operator</a>.</p>
+<p>A person reaches the hosts and factories in three ways, all acting on the same git and GitHub
+record, so work started in one can be finished in another:</p>
+<ul>
+<li><strong>A personal AI assistant</strong> acting as the operator, such as Grok Bot, through T3 Code's MCP
+  endpoint and GitHub;</li>
+<li><strong>T3 Code directly</strong>, in the host's projects and threads, where the conductor and every seat run;</li>
+<li><strong><code>hq web</code></strong>, the console each host serves, for its factories' chats, runs and settings.</li>
+</ul>
+<p>This is the shape hq is built toward. Today <code>hq web</code> and T3 Code run on the owner's own machine, and
+no operator runs yet.</p>
 <p>Brian Armstrong described the same shape on 7 Nov 2026:</p>
 <ul>
 <li>one lead agent per area of focus, and a chief of staff agent over them. Here the conductor is the
@@ -811,14 +832,14 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 </tr>
 <tr>
 <td>Host</td>
-<td>A T3 Code server with the hq engine and its factories' repos cloned onto it; runs one or more factories</td>
+<td>A T3 Code server with the hq engine and its factories' repos cloned onto it; runs one or more factories and serves their <code>hq web</code> console</td>
 <td>a deployment, outside any repo</td>
 <td>one host, the owner's machine</td>
 </tr>
 <tr>
 <td>Operator</td>
 <td>One agent above every host's conductors: clones repos, starts and follows conductor threads, reports. It never approves</td>
-<td>a cloud agent that is an MCP client of each host's T3 Code</td>
+<td>a personal AI assistant in the cloud that is an MCP client of each host's T3 Code</td>
 <td>Grok Bot, planned</td>
 </tr>
 <tr>
@@ -975,8 +996,8 @@ said for Grok Bot: a tricked or compromised relay must not be able to approve. <
 accepts only the owner's <code>/approve</code>. Merges, other than the zero-human merges an instance allows,
 need branch protection that requires a human review on each repo a host runs, because T3 Code's
 MCP tools would otherwise let any signed-in caller merge.</p>
-<p>Grok Bot fills the seat first, as a hosted agent on xAI's servers. Like any seat, it can change
-hands.</p>
+<p>Grok Bot fills the seat first, as a hosted agent on xAI's servers. Any personal AI assistant that can
+call an MCP endpoint can take it, and like any seat it can change hands.</p>
 <h3 id="what-several-connected-repos-give">What several connected repos give</h3>
 <p>An instance lists the repos that serve its purpose. Many lists hold one repo, so the cost is a list
 with one entry. With more than one:</p>
@@ -1139,8 +1160,10 @@ the pages pass a few thousand.</p>
 <p>The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
 kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, preferences, dual-mode
 <code>jflow</code> and the Engine/Instance split.</p><h2 id="ui">UI</h2><p>GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
-the record. The one custom UI is <code>hq web</code>, a console for conductor runs and live conductor chats on
-the person's own machine:</p>
+the record. The one custom UI is <code>hq web</code>, the human console of an hq host, for conductor runs, live
+conductor chats and settings of the factories on that host. Today the host is the person's own
+machine; a remote host's page is reached through a tunnel such as SSH, and serving it more widely
+waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <ul>
 <li><code>hq web</code> serves on <code>127.0.0.1</code> only, port 8765 by default, with no flag to bind anything else.
   It uses only the Python standard library, so it adds no runtime dependency.</li>
