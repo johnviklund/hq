@@ -1,6 +1,7 @@
 """The check-seat benchmark: the gate in `hq check`, the seed validator and the replay runner."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -243,3 +244,101 @@ def test_roster_check_seats_are_gated_before_sync(root, where):  # project-seats
     assert result.returncode == 1
     assert f"{label}: check seat openai:gpt-6-astra:low has no benchmark result" in result.stdout
     assert ".jflow/config.json: check seat" not in result.stdout
+
+
+# A judge that logs every call and finds every known defect; any other CLI call is logged as a check.
+JUDGE_STUB = r'''#!/usr/bin/env python3
+import json, os, re, sys
+prompt = sys.argv[-1]
+judge = "You grade one checker receipt" in prompt
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write(os.path.basename(sys.argv[0]) + (" judge" if judge else " check") + "\n")
+found = {i: True for i in re.findall(r"^(\S+-\d+): ", prompt, re.M)}
+usage = {"input_tokens": 5, "output_tokens": 7}
+print(json.dumps({"type": "result", "result": json.dumps({"found": found, "extras": []}), "usage": usage}))
+'''
+
+
+def rejudge(tmp_path, src, out):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for cli in ("codex", "claude"):
+        (bin_dir / cli).write_text(JUDGE_STUB)
+        (bin_dir / cli).chmod(0o755)
+    log = tmp_path / "calls"
+    log.touch()
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log)}
+    return run(BENCH / "replay.py", "--rejudge", src, "--out", out, "--jobs", "4", env=env), log.read_text().split("\n")[:-1]
+
+
+def hashes(folder: Path) -> dict:
+    return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_rejudge_grades_stored_receipts_with_the_judge_only(tmp_path):  # row 2
+    src = write_result(tmp_path / "src", "openai:gpt-6.1-sol:high", 17, minutes=50)
+    before = hashes(src)
+    result, calls = rejudge(tmp_path, src, tmp_path / "out")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["claude judge"] * len(GROUPS)
+    out = tmp_path / "out"
+    assert json.loads((out / "run.json").read_text())["arms"] == {"a": "openai:gpt-6.1-sol:high"}
+    for group in GROUPS:
+        assert (out / "a" / f"{group}.md").read_bytes() == (src / "a" / f"{group}.md").read_bytes()
+        assert "extras" in json.loads((out / "a" / f"{group}.json").read_text())
+        ledger = [json.loads(t) for t in (out / "a" / f"{group}.usage.jsonl").read_text().splitlines()]
+        assert [s["role"] for s in ledger] == ["judge"]
+    assert hashes(src) == before
+
+
+@pytest.mark.parametrize("case", ["in place", "missing receipt"])
+def test_rejudge_refuses_in_place_or_a_missing_receipt(tmp_path, case):  # row 3
+    src = write_result(tmp_path / "src", "openai:gpt-6.1-sol:high", 17)
+    if case == "missing receipt":
+        (src / "a" / f"{list(GROUPS)[3]}.md").unlink()
+    before = hashes(src)
+    result, calls = rejudge(tmp_path, src, src if case == "in place" else tmp_path / "out")
+    assert result.returncode != 0
+    assert ("the output folder is the source" if case == "in place" else f"missing receipt a/{list(GROUPS)[3]}.md") in result.stderr
+    assert calls == [] and hashes(src) == before
+
+
+def compare(*args):
+    return run(hq.__file__, "--root", REPO, "benchmark", *args, "--compare")
+
+
+def test_compare_classifies_every_defect(tmp_path):  # row 4
+    ids = [line["id"] for lines in GROUPS.values() for line in lines if line["kind"] != "clean"]
+    a = write_result(tmp_path / "a", "openai:gpt-6.1-sol:high", 17)
+    b = write_result(tmp_path / "b", "openai:gpt-6.1-sol:high", 15, alarms=1)
+    group = next(g for g, lines in GROUPS.items() if ids[17] in [line["id"] for line in lines])
+    grade = json.loads((b / "a" / f"{group}.json").read_text())
+    grade["found"][ids[17]] = True
+    (b / "a" / f"{group}.json").write_text(json.dumps(grade))
+    result = compare(a, "--baseline", b)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert "run A: found 17/36, 0 false alarms on 3 clean runs" in lines
+    assert "run B: found 16/36, 1 false alarms on 3 clean runs" in lines
+    assert "both 15, one 3 (2 only in A, 1 only in B), neither 18" in lines
+    assert "flips: 3 of 36, 8.3 percent" in lines
+    want = ["both"] * 15 + ["only A"] * 2 + ["only B"] + ["neither"] * 18
+    assert [line for line in lines if line.split(": ")[0] in ids] == [f"{i}: {w}" for i, w in zip(ids, want)]
+
+
+@pytest.mark.parametrize("b, args, message", [
+    (dict(graded=18), [], f"group {list(GROUPS)[18]} has no receipt"),
+    (dict(receipts=18), [], f"group {list(GROUPS)[18]} has no receipt"),
+    (dict(bare=True), [], f"group {next(iter(GROUPS))} has no complete grade"),
+    (dict(hit="false"), [], "run B: found 0/36"),
+    (dict(arms=2), [], "name one with --arm"),
+    (dict(arms=2), ["--baseline-arm", "a"], "run B: found 17/36"),
+])
+def test_compare_refuses_gaps_and_ambiguous_arms(tmp_path, b, args, message):  # row 5
+    arms = b.pop("arms", 1)
+    old = write_result(tmp_path / "b", "openai:gpt-6.1-sol:high", **{"found": 17, **b})
+    if arms == 2:
+        (old / "run.json").write_text(json.dumps({"arms": {"a": "openai:gpt-6.1-sol:high", "z": "openai:x:high"}}))
+    result = compare(write_result(tmp_path / "a", "openai:gpt-6.1-sol:high", 17), "--baseline", old, *args)
+    assert result.returncode == (0 if message.startswith("run B") else 1), result.stdout + result.stderr
+    assert message in result.stdout + result.stderr

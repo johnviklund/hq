@@ -706,6 +706,23 @@ def bench_score(folder: Path, arm: str, groups: dict[str, list[dict]]) -> dict:
     return score
 
 
+def bench_found(folder: Path, arm: str, groups: dict[str, list[dict]]) -> tuple[dict[str, bool], int]:
+    """Each seed defect's found flag and the clean-run false alarms of one arm. Raises ValueError naming the
+    first group without a receipt and a complete grade: a per-defect comparison must not read a gap as a miss."""
+    found, alarms = {}, 0
+    for group, lines in groups.items():
+        if not (folder / arm / f"{group}.md").is_file():
+            raise ValueError(f"{folder / arm}: group {group} has no receipt")
+        graded = folder / arm / f"{group}.json"
+        result = json.loads(graded.read_text(encoding="utf-8")) if graded.is_file() else None
+        if not isinstance(result, dict) or not isinstance(result.get("found"), dict) or not isinstance(result.get("extras"), list):
+            raise ValueError(f"{folder / arm}: group {group} has no complete grade with found and extras")
+        known = [line for line in lines if line["kind"] != "clean"]
+        found.update((line["id"], result["found"].get(line["id"]) is True) for line in known)
+        alarms += 0 if known else len(result["extras"])
+    return found, alarms
+
+
 def bench_verdict(new: dict, incumbent: dict) -> str | None:
     """None when `new` passes the check-seat gate against `incumbent`, else the reason it fails."""
     found = f"found {new['found']}/{new['defects']} against the incumbent's {incumbent['found']}/{incumbent['defects']}"
@@ -2365,6 +2382,8 @@ def cmd_seats(a):
 
 def cmd_benchmark(a):
     root = find_root(a.root)
+    if a.compare:
+        return bench_compare_cmd(root, a)
     try:
         groups = bench_groups(root)
         if a.baseline:
@@ -2383,6 +2402,32 @@ def cmd_benchmark(a):
         print(f"fail: {reason}")
         raise SystemExit(1)
     print("pass")
+
+
+def bench_compare_cmd(root: Path, a) -> None:
+    """`hq benchmark A --compare`: A against --baseline, or the incumbent's result, defect by defect:
+    which seed defects both runs, one or neither found, and each run's clean-run false alarms."""
+    try:
+        groups = bench_groups(root)
+        if a.baseline:
+            other, other_arm = Path(a.baseline), a.baseline_arm or only_arm(Path(a.baseline))
+        else:
+            ref = json.loads((root / "benchmarks" / "incumbent.json").read_text(encoding="utf-8"))
+            other, other_arm = root / "benchmarks" / ref["result"], a.baseline_arm or ref["arm"]
+        arm = a.arm or only_arm(Path(a.folder))
+        (fa, alarms_a), (fb, alarms_b) = bench_found(Path(a.folder), arm, groups), bench_found(other, other_arm, groups)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise HqError(f"cannot compare: {e}") from e
+    clean = sum(all(line["kind"] == "clean" for line in lines) for lines in groups.values())
+    bucket = {d: "both" if fa[d] and fb[d] else "only A" if fa[d] else "only B" if fb[d] else "neither" for d in fa}
+    count = {k: sum(v == k for v in bucket.values()) for k in ("both", "only A", "only B", "neither")}
+    flips = count["only A"] + count["only B"]
+    print(f"A: {a.folder} {arm}\nB: {other} {other_arm}")
+    print(f"run A: found {sum(fa.values())}/{len(fa)}, {alarms_a} false alarms on {clean} clean runs")
+    print(f"run B: found {sum(fb.values())}/{len(fb)}, {alarms_b} false alarms on {clean} clean runs")
+    print(f"both {count['both']}, one {flips} ({count['only A']} only in A, {count['only B']} only in B), neither {count['neither']}")
+    print(f"flips: {flips} of {len(fa)}, {100 * flips / len(fa):.1f} percent")
+    print("\n".join(f"{d}: {v}" for d, v in bucket.items()))
 
 
 def only_arm(folder: Path) -> str:
@@ -3846,6 +3891,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--arm", help="the arm in the folder (default: its only arm)")
     sp.add_argument("--baseline", help="a result folder to compare with (default: benchmarks/incumbent.json)")
     sp.add_argument("--baseline-arm", help="the arm in --baseline (default: its only arm)")
+    sp.add_argument("--compare", action="store_true",
+                    help="no verdict: list which seed defects both runs, one or neither found, and each run's false alarms")
     sp.set_defaults(fn=cmd_benchmark)
 
     sp = sub.add_parser("skills", help="the pinned j-skills release and hq's overlays on it")
