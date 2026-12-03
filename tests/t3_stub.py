@@ -5,10 +5,12 @@ JSON or SSE, and an Mcp-Session-Id. Each sent message plays one scripted turn ov
 "waiting" pauses on a pending question with status waiting, and "approval" on a pending tool approval
 the way live T3 Code does, with status running, pendingRequestCount 1 and an approval_request whose title is null;
 either pause holds until `answer()` or a POST to /stub/answer, then the reply streams. A message that says "needs
-approval" or "needs answer" plays that pause in any mode. "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
+approval" or "needs answer" plays that pause in any mode, and one that says "fail turn" streams a reply that
+echoes the token, then fails the run. "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
 echoes the token; "never" accepts a message but starts no run; "failed" fails the thread before a run starts.
-`page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
-tools/call as (name, arguments).
+`say()`, or a POST to /stub/say with {"threadId", "text"}, sends a message as if typed in T3 Code itself; with
+`done=True` its turn plays to the end before any read. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
+tools/call as (name, arguments), and `refused` counts 401 answers.
 
 With `oauth=True` the stub is also its own OAuth 2.1 authorization server, as T3 Code is: RFC 9728 and RFC 8414
 metadata, RFC 7591 registration, an authorize endpoint that consents at once and redirects with code, state and iss,
@@ -45,6 +47,7 @@ class Stub:
         self.text_cap = None
         self.launch_delay = 0.0
         self.calls: list[tuple[str, dict]] = []
+        self.refused = 0  # requests answered 401
         self.sessions: set[str] = set()
         self.projects: list[dict] = [{"projectId": "p-other", "workspaceRoot": "/elsewhere", "title": "other"}]
         self.threads: dict[str, dict] = {}
@@ -58,6 +61,10 @@ class Stub:
             def do_POST(self):
                 if urlsplit(self.path).path == "/stub/answer":
                     stub.answer()
+                    return stub.send(self, 200, b"{}", "application/json")
+                if urlsplit(self.path).path == "/stub/say":
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    stub.say(str(body.get("text") or ""), str(body.get("threadId") or "t-1"))
                     return stub.send(self, 200, b"{}", "application/json")
                 if urlsplit(self.path).path.startswith("/auth/"):
                     return stub.oauth_post(self)
@@ -89,6 +96,7 @@ class Stub:
         presented = (r.headers.get("Authorization") or "").removeprefix("Bearer ")
         ok = presented in self.access if self.oauth else presented == self.token
         if not ok or self.mode == "401":
+            self.refused += 1
             return self.send(r, 401, f"bad credentials {presented or self.token}".encode(), "text/plain", {
                 "WWW-Authenticate": f'Bearer resource_metadata="{self.base}/.well-known/oauth-protected-resource/mcp"'})
         headers = {}
@@ -253,13 +261,15 @@ class Stub:
             t["run"], t["status"], t["script"] = None, "failed" if self.mode == "failed" else "idle", []
             return {"threadId": args["threadId"]}
         user = {"type": "user_message", "status": "completed", "itemId": f"u{n}", "text": args["message"]}
-        text = f"Turn {n}: {self.reply}"
+        failing = "fail turn" in args["message"]
+        text = f"Turn {n}: {self.token} broke" if failing else f"Turn {n}: {self.reply}"
         half = len(text) // 2
         reply = [  # the turn ends on the read that completes the reply, which comes last
             [user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}", "title": "git status"},
              {"type": "assistant_message", "status": "in_progress", "itemId": f"a{n}", "text": text[:half]}],
             [{"type": "command_execution", "status": "completed", "itemId": f"c{n}", "title": "git status"},
-             {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text}, "done"]]
+             {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text},
+             "failed" if failing else "done"]]
         mode = "approval" if "needs approval" in args["message"] else "waiting" if "needs answer" in args["message"] \
             else self.mode
         t["answered"], t["pending"] = False, 0
@@ -285,6 +295,13 @@ class Stub:
         t["script"], t["run"], t["status"] = ["interrupted"], None, "interrupted"
         return {"interrupted": True}
 
+    def say(self, text: str, thread: str = "t-1", done: bool = False):
+        """A message sent in T3 Code itself, not through hq web: no call is logged. With done, its turn plays out."""
+        with self.lock:
+            self.t3_thread_send({"threadId": thread, "message": text})
+        while done and self.threads[thread]["script"][:1] not in ([], ["hold"]):
+            self.t3_thread_read({"threadId": thread})
+
     def answer(self):
         """The human answers every pending approval or question in T3 Code: each held turn goes on."""
         with self.lock:
@@ -304,8 +321,8 @@ class Stub:
         elif step == "waiting":
             t["status"] = "waiting"
         elif isinstance(step, list):
-            if "done" in step:
-                t["run"], t["status"] = None, "completed"
+            if "done" in step or "failed" in step:
+                t["run"], t["status"] = None, "completed" if "done" in step else "failed"
             for item in (i for i in step if isinstance(i, dict)):
                 old = next((i for i in t["items"] if i["itemId"] == item["itemId"]), None)
                 if old:
