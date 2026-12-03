@@ -379,9 +379,11 @@ def chat(s: Scenario):
     s.capture("markdown-two-factory")
 
     s.go("new")
-    s.attempt("switch back to the inst factory and ask about #11",
+    s.attempt("switch back to the inst factory, pick Ask each time and ask about #11",
               lambda: (page.get_by_role("combobox", name="Factory").click(),
                        page.get_by_role("option", name="inst", exact=True).click(),
+                       page.get_by_role("combobox", name="Permissions").click(),
+                       page.get_by_role("option", name="Ask each time").click(),
                        s.send_message("look at #11")))
     cid2 = s.chat_id()
     s.attempt("the first turn ends with no Start run card for the unready #11",
@@ -490,12 +492,15 @@ def views(s: Scenario):
 
 
 def t3(s: Scenario):
-    """T3-backed live chat, Open in T3 Code on a chat and on an issue run, and Settings naming the T3 backend."""
+    """T3-backed live chat, Open in T3 Code on a chat and on an issue run, Settings naming the T3 backend and
+    changing Default chat permissions, and a T3 approval pause that streams on once answered in T3 Code."""
     page = s.page
     base = s.inst["t3_url"].rsplit("/", 1)[0]
     s.context.route(re.compile(rf"^{re.escape(base)}/threads/.*"),
                     lambda r: r.fulfill(status=200, content_type="text/html", body="<title>T3 stub</title>ok"))
     s.go("new")
+    s.attempt("New chat defaults to Auto-allow all", lambda: expect(
+        page.get_by_role("combobox", name="Permissions")).to_contain_text("Auto-allow all"))
     s.attempt("send a chat message", lambda: s.send_message("what next?"))
     cid = s.chat_id()
     s.attempt("the T3 thread's reply streams in", lambda: (
@@ -555,6 +560,36 @@ def t3(s: Scenario):
                        expect(page.locator("main")).to_contain_text(endpoint)))
     s.check("no token on the page", all(v not in page.content() for v in hv.secrets()))
     s.capture("t3-settings")
+
+    s.attempt("Settings sets Default chat permissions to Ask each time",
+              lambda: (page.get_by_role("combobox", name="Default chat permissions").click(),
+                       page.get_by_role("option", name="Ask each time").click(),
+                       expect(page.get_by_role("combobox", name="Default chat permissions"))
+                       .to_contain_text("Ask each time")))
+    saved = s.scratch / "config" / "hq" / "factories.yml"
+    s.check("factories.yml holds chat_permissions: ask", s.wait_until(
+        lambda: saved.is_file() and "chat_permissions: ask" in saved.read_text()), saved)
+    s.capture("t3-settings-ask")
+    s.go("new")
+    s.attempt("New chat now starts with Ask each time, with no restart", lambda: expect(
+        page.get_by_role("combobox", name="Permissions")).to_contain_text("Ask each time"))
+    s.attempt("a T3 approval pause shows one Open in T3 Code notice while the chat runs",
+              lambda: (s.send_message("needs approval"),
+                       expect(page.locator('[data-kind="notice"]')).to_contain_text("Run mcp_t3-code_read_issue"),
+                       expect(page.locator('[data-kind="notice"]')).to_contain_text("Open in T3 Code"),
+                       s.status("running")))
+    cid = s.chat_id()
+    launch = [a for n, a in s.jsonl("logs/t3.jsonl") if n == "t3_thread_launch"][-1]
+    s.check("the ask chat launched its T3 thread as approval-required",
+            launch.get("runtimeMode") == "approval-required" and s.chat_summary(cid).get("permissions") == "ask",
+            launch.get("runtimeMode"))
+    s.check("the approval is no tool call", page.locator('[data-kind="tool"]', has_text="approval").count() == 0)
+    s.capture("t3-waiting")
+    urllib.request.urlopen(urllib.request.Request(base + "/stub/answer", data=b"{}", method="POST"), timeout=5)
+    s.attempt("approving in T3 Code streams the rest of the reply in the same turn",
+              lambda: (expect(page.locator('[data-role="assistant"]').last).to_contain_text("Next is org/demo#7."),
+                       s.status("idle"), expect(page.locator('[data-kind="notice"]')).to_have_count(1)))
+    s.capture("t3-approved")
 
 
 def t3_auth(s: Scenario):

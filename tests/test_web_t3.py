@@ -5,6 +5,7 @@ import subprocess
 import urllib.error
 import urllib.request
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -81,7 +82,7 @@ def test_chat_runs_as_one_t3_thread(bridge, sse):
     summary = next(x for x in state["chats"] if x["id"] == c["id"])
     port = stub.url.split(":")[2].split("/")[0]
     assert summary["t3"] == {"threadId": tid, "url": f"http://127.0.0.1:{port}/threads/{ENV}/{tid}"}
-    for mode, runtime in (("ask", "approval-required"), ("auto", "full-access")):
+    for mode, runtime in (("ask", "approval-required"), ("auto", "full-access"), (None, "full-access")):
         c2 = bridge.call("POST", "/api/chats", {"text": "hi", "permissions": mode})[1]
         bridge.chat_events(c2["id"], finished(1))
         assert stub.args("t3_thread_launch")[-1]["runtimeMode"] == runtime
@@ -132,20 +133,49 @@ def test_cancel_interrupts_the_t3_thread_and_the_next_turn_reuses_it(bridge):
     assert stub.names().count("t3_thread_launch") == 1
 
 
-def test_errors_and_waiting_turns_end_with_guidance(bridge):
+def test_errors_end_with_guidance(bridge):
     down = bridge.stub(mode="502")
     bridge.start("--t3-url", down.url)
     c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
     evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
     assert "HTTP 502" in evs[-1]["message"] and "upstream T3 server is down" in evs[-1]["message"]
-    bridge.stop()
-    waiting = bridge.stub(mode="waiting")
-    bridge.start("--t3-url", waiting.url)
-    c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
+
+
+def notices(evs):
+    return [e for e in evs if e["type"] == "CUSTOM" and e["name"] == "t3.waiting"]
+
+
+@pytest.mark.parametrize("mode, asked", [("approval", "Run mcp_t3-code_read_issue"),
+                                         ("waiting", "Which branch?")])
+def test_a_t3_pause_shows_one_notice_and_streams_on_once_answered(bridge, mode, asked):
+    """Live T3 Code pauses with status running and pendingRequestCount; older builds say status waiting (#191)."""
+    stub = bridge.stub(mode=mode)
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hello", "permissions": "ask"})[1]
+    bridge.chat_events(c["id"], lambda evs: notices(evs))
+    reads, deadline = len(stub.args("t3_thread_read")), time.time() + 10
+    while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while T3 Code waits
+        assert time.time() < deadline
+        time.sleep(0.1)
+    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "running"
+    stub.answer()
     evs = bridge.chat_events(c["id"], finished(1))
-    [notice] = [e for e in evs if e["type"] == "CUSTOM" and e["name"] == "t3.waiting"]
+    [notice] = notices(evs)
     assert notice["value"]["url"].endswith(f"/threads/{ENV}/t-1") and "Open in T3 Code" in notice["value"]["text"]
-    assert evs[-1]["result"]["status"] == "idle"
+    assert asked in notice["value"]["text"]
+    assert [e["toolCallName"] for e in evs if e["type"] == "TOOL_CALL_START"] == ["git status"]
+    assert said(evs).endswith("Turn 1: Next is org/demo#7.") and evs[-1]["result"]["status"] == "idle"
+
+
+def test_cancel_while_t3_waits_interrupts_the_thread(bridge):
+    stub = bridge.stub(mode="approval")
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "hello", "permissions": "ask"})[1]
+    bridge.chat_events(c["id"], lambda evs: notices(evs))
+    assert bridge.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert evs[-1]["result"]["status"] == "cancelled" and len(notices(evs)) == 1
+    assert [a["threadId"] for a in stub.args("t3_thread_interrupt")][:1] == ["t-1"]
 
 
 def test_issue_run_opens_one_t3_thread_on_its_worktree(bridge):

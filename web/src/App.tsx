@@ -104,7 +104,7 @@ export default function App() {
   const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
   const [selected, setSelected] = React.useState<string | null>(fromHash)
   const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
-  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "ask"
+  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "auto"
 
   const load = React.useCallback(() => {
     getJSON<typeof state>("/api/state").then(setState).catch(() => {})

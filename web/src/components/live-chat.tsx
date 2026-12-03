@@ -12,28 +12,32 @@ import { Textarea } from "@/components/ui/textarea"
 import { chatPath, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
 import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon } from "lucide-react"
 
-const PERMISSION_LABELS: Record<PermissionMode, string> = {
+export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   ask: "Ask each time",
   "auto-read": "Auto-allow reads",
   auto: "Auto-allow all",
 }
 
-function PermissionSelect({
+export function PermissionSelect({
   value,
   onChange,
   disabled,
   compact,
+  label = "Permissions",
+  testId = "permission-select",
 }: {
   value: PermissionMode
   onChange: (mode: PermissionMode) => void
   disabled?: boolean
   compact?: boolean
+  label?: string
+  testId?: string
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)} disabled={disabled}>
       <SelectTrigger
-        aria-label="Permissions"
-        data-testid="permission-select"
+        aria-label={label}
+        data-testid={testId}
         className={compact ? "h-8 w-auto min-w-36 text-xs" : "min-w-44"}
       >
         <ShieldCheckIcon className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />
@@ -200,7 +204,7 @@ export function LiveChat({
     onStatus()
   }, [timeline.status, onStatus])
   const [error, setError] = React.useState<string | null>(null)
-  const [perm, setPerm] = React.useState<PermissionMode>(summary?.permissions ?? "ask")
+  const [perm, setPerm] = React.useState<PermissionMode>(summary?.permissions ?? "auto")
   React.useEffect(() => {
     if (summary?.permissions) setPerm(summary.permissions)
   }, [summary?.permissions])
