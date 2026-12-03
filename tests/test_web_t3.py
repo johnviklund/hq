@@ -668,3 +668,19 @@ def test_stopping_hq_web_leaves_a_t3_code_turn_running(bridge):
     bridge.stop()
     page.close()
     assert not stub.args("t3_thread_interrupt") and stub.threads["t-1"]["status"] == "running"
+
+
+def test_long_user_messages_arrive_whole_once_and_redacted(bridge):
+    """check-1 defect 1: T3 Code cuts a user_message at maxCharsPerItem too."""
+    stub = bridge.stub()
+    long = "x" * (t3.MAX_CHARS_PER_ITEM + 4)
+    cid = idle_chat(bridge, stub, long)
+    page = Watch(bridge, cid)
+    stub.say(long)
+    page.until(finished(2))
+    stub.say("A" * (t3.MAX_CHARS_PER_ITEM - 12) + TOKEN)
+    evs = page.until(finished(3))
+    page.close()
+    users = [text for role, text in bubbles(evs) if role == "user"]
+    assert users[:2] == [long, long] and len(users) == 3
+    assert users[2].endswith("A[redacted]") and "t3tok" not in json.dumps(evs)
