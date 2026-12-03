@@ -44,6 +44,7 @@ STARTUP = 30  # seconds a sent message gets to start a T3 run before the turn en
 DONE = ("completed", "failed", "cancelled", "interrupted")
 HOLD = 80  # characters of an open message held back past the token's length, so a secret split across two reads
 # is redacted whole: the configured token at any length, and hq.redact's patterns up to HOLD characters
+PENDING = ("approval_request", "user_input_request")  # items T3 Code waits on the human for; never tool calls
 SILENT = ("user_message", "reasoning", "checkpoint", "notification")  # items the chat already shows or never shows
 
 
@@ -388,6 +389,8 @@ class T3Chat(chat.Chat):
         self.position = -1  # the afterPosition of the next read
         self.seen: dict[str, int] = {}  # assistant text already streamed, by T3 itemId
         self.messages: dict[str, str] = {}  # AG-UI message id by T3 itemId
+        self.pending: dict[str, str] = {}  # open approval or question text by T3 itemId
+        self.paused = False  # a t3.waiting notice is out for the current pause
 
     def summary(self) -> dict:
         return dict(super().summary(), backend="t3",
@@ -395,7 +398,9 @@ class T3Chat(chat.Chat):
                         else None})
 
     def turn(self, text: str):
-        error, waiting = None, False
+        error = None
+        self.paused = False
+        self.pending.clear()
         try:
             if self.thread_id is None:
                 mode = self.permissions
@@ -406,23 +411,33 @@ class T3Chat(chat.Chat):
             if not self.cancelling:
                 self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
                                                     "threadId": self.thread_id, "message": text})
-                waiting = self.follow()
+                self.follow()
         except T3Error as e:
             error = None if self.cancelling else str(e)
         if self.cancelling and self.thread_id:
             self.interrupt()
-        if waiting and not self.cancelling:
-            with self.cond:
-                self.end_text()
-                url = self.bridge.link(self.thread_id)
-                self.push(chat.event("CUSTOM", name="t3.waiting", value={
-                    "url": url, "text": "T3 Code is waiting for an approval or an answer that hq web cannot give. "
-                                        "Open in T3 Code to answer it."}))
         self.finish(self.cancelling, error)
 
-    def follow(self) -> bool:
-        """Stream the turn from t3_thread_read until it ends; True when T3 Code waits on the human. T3Error when no
-        run starts within STARTUP seconds, or the thread has failed before one did."""
+    def waiting(self, thread: dict) -> bool:
+        """T3 Code waits on the human: live T3 Code keeps status running and counts pendingRequestCount, or shows an
+        open approval_request or user_input_request item; status waiting means the same."""
+        count = thread.get("pendingRequestCount")
+        return thread.get("status") == "waiting" or (isinstance(count, int) and count > 0) or bool(self.pending)
+
+    def notice(self):
+        """One t3.waiting notice per pause: Open in T3 Code, and what T3 Code asks when it says."""
+        asked = " ".join(dict.fromkeys(t for t in self.pending.values() if t))
+        with self.cond:
+            self.end_text()
+            self.push(chat.event("CUSTOM", name="t3.waiting", value={
+                "url": self.bridge.link(self.thread_id),
+                "text": "T3 Code is waiting for an approval or an answer that hq web cannot give" +
+                        (f": {asked}" if asked else "") + ". Open in T3 Code to answer it; the reply goes on here."}))
+
+    def follow(self):
+        """Stream the turn from t3_thread_read until it ends. While T3 Code waits on the human it posts one t3.waiting
+        notice and goes on reading, so the reply streams on once the human answers in T3 Code. T3Error when no run
+        starts within STARTUP seconds, or the thread has failed before one did."""
         started, deadline = False, time.monotonic() + STARTUP
         while not self.cancelling:
             after, open_at, found = self.position, [], {}
@@ -450,27 +465,35 @@ class T3Chat(chat.Chat):
                 self.position = nxt
             thread = found.get("thread") or {}
             status = str(thread.get("status") or "")
-            if status == "waiting":
-                return True
-            if thread.get("activeRunId"):
+            waiting = self.waiting(thread)
+            if waiting and not self.paused:
+                self.notice()
+            self.paused = waiting
+            if waiting or thread.get("activeRunId"):
                 started = True
             elif started:
                 if status == "failed":
                     raise T3Error("the T3 Code turn failed; Open in T3 Code shows why")
-                return False
+                return
             elif status == "failed":
                 raise T3Error("T3 Code failed the thread before the turn started; Open in T3 Code shows why")
             elif time.monotonic() > deadline:
                 raise T3Error(f"T3 Code did not start the turn within {STARTUP} seconds; Open in T3 Code shows why")
             with self.cond:
                 self.cond.wait(POLL)
-        return False
 
     def item(self, i: dict) -> bool:
         """One t3_thread_read item as AG-UI events; True when it belongs to the running turn."""
         kind, iid, status = str(i.get("type") or ""), str(i.get("itemId") or ""), str(i.get("status") or "")
         if not iid or kind in SILENT:
             return kind == "user_message"
+        if kind in PENDING:
+            if status in DONE:
+                self.pending.pop(iid, None)
+            else:
+                self.pending[iid] = self.bridge.mcp.redact(" ".join(
+                    str(x) for x in (i.get("title"), i.get("text")) if x))
+            return True
         if kind == "assistant_message":
             text = self.bridge.mcp.redact(str(i.get("text") or ""))
             if status and status not in DONE:

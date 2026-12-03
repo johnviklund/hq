@@ -725,6 +725,13 @@ waits for the access-control decision in `PRODUCT.md`:
   with `rel="noopener noreferrer"`. The human's messages and conductor's run text stay plain text,
   so their literal syntax and line breaks show as written. Cancel sends ACP `session/cancel`, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.
+- A new chat's permission mode is `ask`, `auto-read` or `auto`, shown as Ask each time, Auto-allow
+  reads and Auto-allow all; New chat can pick another for one chat. The default is `auto` unless
+  `chat_permissions` in `factories.yml` names another, and `--chat-permissions` overrides both when
+  the server starts. Settings changes the default: the server writes `chat_permissions` to
+  `factories.yml`, creating it when missing and keeping its other keys, through a temporary file and
+  a rename, then uses the new default for every later chat, Spec in chat included, with no restart.
+  A file that is not a YAML mapping is left as it is and the change is refused.
 - A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as `owner/repo#N` or an issue URL, or `#N` when the
   factory connects one repo, ends with a Start run card. Its button continues conductor in the same
@@ -766,7 +773,12 @@ waits for the access-control decision in `PRODUCT.md`:
   `auto-read` and `auto` mapped to T3's `approval-required`, `auto-accept-edits` and `full-access`.
   The server sends each message with `t3_thread_send`, streams the turn by polling `t3_thread_read`
   into the same AG-UI events, and sends `t3_thread_interrupt` on Cancel. MCP cannot approve a T3
-  permission prompt, so a turn that waits on one ends with a notice that links to the thread. A turn
+  permission prompt. The turn waits on the human while the thread's status is `waiting`, its
+  `pendingRequestCount` is above 0, or an `approval_request` or `user_input_request` item is open;
+  live T3 Code keeps the status `running` and names the tool only in the item's `text`. Each such
+  pause shows one notice with what T3 Code asks and an Open in T3 Code link, and is never a tool
+  call. The server keeps polling, so once the human answers in T3 Code the reply streams on in the
+  same turn; Cancel interrupts the thread as before. A turn
   whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails first, ends
   with an error that links to the thread instead of polling forever.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a

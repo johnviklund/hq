@@ -104,7 +104,9 @@ export default function App() {
   const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
   const [selected, setSelected] = React.useState<string | null>(fromHash)
   const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
-  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "ask"
+  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "auto"
+  // A new default from Settings replaces New chat's own pick, so the next chat and Spec in chat use it.
+  React.useEffect(() => setPermissions(null), [state.default_permissions])
 
   const load = React.useCallback(() => {
     getJSON<typeof state>("/api/state").then(setState).catch(() => {})

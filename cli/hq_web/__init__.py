@@ -14,6 +14,7 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/issues                           `hq feed` items of the active factory's repos, and per-repo errors
   GET  /api/inbox?everyone=1&refresh=1       waiting runs and every factory's `hq queue` items, and per-repo errors
   GET  /api/settings                         the factories and their sources, skipped entries, bind URL and flags
+  POST /api/settings/permissions {mode}      set the default chat permissions: saved to factories.yml, used at once
   GET  /api/factories/<id>/<view>?backlog=1&refresh=1   one factory's read-only view, from views.VIEWS
   POST /api/factories/<id>/config {edits: {"hq.yml"|"roster.yml": {key: value}}, mode: commit|pr}   edit its config
        after `hq check all` passes on it, as a local commit or a pull request (config.py)
@@ -313,7 +314,7 @@ def reap(proc: subprocess.Popen):
 class Console:
     """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
-    def __init__(self, h, a, factories: list[dict], default_permissions: str = "ask", bridge: t3.Bridge | None = None):
+    def __init__(self, h, a, factories: list[dict], default_permissions: str = "auto", bridge: t3.Bridge | None = None):
         self.h, self.a, self.factories, self.t3 = h, a, factories, bridge
         self.default_permissions = default_permissions
         self.skipped: list[dict] = []  # factories.yml entries discover() skipped, with why
@@ -471,6 +472,11 @@ class Console:
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
                 ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})
+
+    def set_default_permissions(self, mode: str) -> dict:
+        """Settings' Default chat permissions: saved to factories.yml, then the default for every new chat."""
+        self.default_permissions = chat.save_default_permissions(self.h, mode)
+        return self.settings()
 
     def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
         """One factory's read-only view; NotFound for an unknown factory or view."""
@@ -710,6 +716,8 @@ class Handler(BaseHTTPRequestHandler):
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
+            if path == "/api/settings/permissions":
+                return self.reply(200, c.set_default_permissions(str(body.get("mode") or "")))
             if path == "/api/t3/login":
                 return self.reply(200, c.t3_login())
             if path == "/api/t3/logout":

@@ -2,7 +2,10 @@
 JSON or SSE, and an Mcp-Session-Id. Each sent message plays one scripted turn over three t3_thread_read polls.
 
 `mode` picks the script: "reply" streams text, a tool call and the reply's text; "slow" never ends until interrupted;
-"waiting" stops on a pending question; "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
+"waiting" pauses on a pending question with status waiting, and "approval" on a pending tool approval
+the way live T3 Code does, with status running, pendingRequestCount 1 and an approval_request whose title is null;
+either pause holds until `answer()` or a POST to /stub/answer, then the reply streams. A message that says "needs
+approval" or "needs answer" plays that pause in any mode. "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
 echoes the token; "never" accepts a message but starts no run; "failed" fails the thread before a run starts.
 `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
 tools/call as (name, arguments).
@@ -53,6 +56,9 @@ class Stub:
                 pass
 
             def do_POST(self):
+                if urlsplit(self.path).path == "/stub/answer":
+                    stub.answer()
+                    return stub.send(self, 200, b"{}", "application/json")
                 if urlsplit(self.path).path.startswith("/auth/"):
                     return stub.oauth_post(self)
                 stub.handle(self)
@@ -232,7 +238,7 @@ class Stub:
             raise ValueError("t3_thread_launch accepts workspaceStrategy and no draft key")
         time.sleep(self.launch_delay)
         tid = f"t-{len(self.threads) + 1}"
-        self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0}
+        self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0, "pending": 0}
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
 
     def link_issue(self, args):
@@ -249,18 +255,26 @@ class Stub:
         user = {"type": "user_message", "status": "completed", "itemId": f"u{n}", "text": args["message"]}
         text = f"Turn {n}: {self.reply}"
         half = len(text) // 2
-        if self.mode == "slow":
+        reply = [  # the turn ends on the read that completes the reply, which comes last
+            [user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}", "title": "git status"},
+             {"type": "assistant_message", "status": "in_progress", "itemId": f"a{n}", "text": text[:half]}],
+            [{"type": "command_execution", "status": "completed", "itemId": f"c{n}", "title": "git status"},
+             {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text}, "done"]]
+        mode = "approval" if "needs approval" in args["message"] else "waiting" if "needs answer" in args["message"] \
+            else self.mode
+        t["answered"], t["pending"] = False, 0
+        if mode == "slow":
             t["script"] = [[user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}",
                                    "title": "sleep 600"}]] + [[]] * 10000
-        elif self.mode == "waiting":
+        elif mode == "waiting":
             t["script"] = [[user, {"type": "user_input_request", "status": "in_progress", "itemId": f"q{n}",
-                                   "title": "Which branch?"}], "waiting"]
+                                   "title": "Which branch?"}], "waiting", "hold", *reply]
+        elif mode == "approval":
+            t["pending"] = 1
+            t["script"] = [[user, {"type": "approval_request", "status": "in_progress", "itemId": f"r{n}", "title": None,
+                                   "text": "Run mcp_t3-code_read_issue"}], "hold", *reply]
         else:
-            t["script"] = [  # the turn ends on the read that completes the reply, which comes last
-                [user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}", "title": "git status"},
-                 {"type": "assistant_message", "status": "in_progress", "itemId": f"a{n}", "text": text[:half]}],
-                [{"type": "command_execution", "status": "completed", "itemId": f"c{n}", "title": "git status"},
-                 {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text}, "done"]]
+            t["script"] = reply
         return {"threadId": args["threadId"], "runId": t["run"]}
 
     def t3_thread_configure(self, args):
@@ -271,11 +285,23 @@ class Stub:
         t["script"], t["run"], t["status"] = ["interrupted"], None, "interrupted"
         return {"interrupted": True}
 
+    def answer(self):
+        """The human answers every pending approval or question in T3 Code: each held turn goes on."""
+        with self.lock:
+            for t in self.threads.values():
+                for i in t["items"]:
+                    if i["type"] in ("approval_request", "user_input_request") and i["status"] == "in_progress":
+                        i["status"] = "completed"
+                if t["pending"] or t["status"] == "waiting":
+                    t["pending"], t["status"], t["answered"] = 0, "running", True
+
     def t3_thread_read(self, args):
         """One poll: the script's next step updates items in place, then returns those after afterPosition."""
         t = self.threads[args["threadId"]]
         step = t["script"].pop(0) if t["script"] else None
-        if step == "waiting":
+        if step == "hold" and not t.get("answered"):
+            t["script"].insert(0, "hold")
+        elif step == "waiting":
             t["status"] = "waiting"
         elif isinstance(step, list):
             if "done" in step:
@@ -300,6 +326,7 @@ class Stub:
                 items = [dict(target, text=chunk, textTruncated=trunc,
                               nextTextOffset=(offset + len(chunk)) if trunc else None)]
             return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
+                               "pendingRequestCount": t["pending"],
                                "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
                     "items": items, "nextPosition": len(t["items"]) - 1, "hasMore": False}
         items = [i for i in t["items"] if i["position"] > after]
@@ -313,6 +340,6 @@ class Stub:
             else:
                 shaped.append(dict(i, textTruncated=False, nextTextOffset=None))
         return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
-                           "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
+                           "pendingRequestCount": t["pending"], "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
                 "items": shaped, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
                 "hasMore": more}

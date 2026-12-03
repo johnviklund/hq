@@ -10,7 +10,8 @@ chat from a Start run card once a named issue is open and `ready-for-agent`.
 - `chat-literal` the human's message keeps its literal text.
 - `chat-start-gate` a Start run card only for an open, `ready-for-agent` issue of the chat's factory, rechecked on
   later turns.
-- `chat-permission` a permission card waits for Allow or Reject.
+- `chat-permission` a permission card waits for Allow or Reject in a chat set to Ask each time. New chats start in
+  Auto-allow all unless Settings or `factories.yml` names another default.
 - `chat-start-run` Start run sends `conductor <issue URL>` as the chat's next turn, on the same ACP session (or T3
   thread); the card settles as `Started`, with no button, across reloads. No `/api/threads` run starts.
 
@@ -28,7 +29,8 @@ for permission first.
   `bold` and the `<img>` as text; the user bubble shows `**bold**`.
 - **Gate Start run.** In a chat in `inst`, send `look at #11` → no Start run card. Relabel #11 in
   `<scratch>/gh-seed.json` to `ready-for-agent`, send `anything else?` → `Start run for org/demo#11`.
-- **Permission.** Send `needs permission` → a card with `Allow` and `Reject`;
+- **Permission.** In a chat started with `Permissions` set to `Ask each time`, send `needs permission` → a card
+  with `Allow` and `Reject`;
   `control click --role button --name Allow` → `Answered: Allow`, no buttons.
 - **Start the run.** `control click --role button --name "Start run" --exact` on the card → the route stays
   `chat/<id>`, the user bubble reads `conductor https://github.com/org/demo/issues/11`, the reply streams in the same
@@ -39,6 +41,8 @@ for permission first.
 - All of it: `control ui chat --out DIR`.
 
 ## Gotchas
+- New chat's `Permissions` picker starts at the server's default, `Auto-allow all` unless Settings changed it: pick
+  `Ask each time` before sending, or a permission request is auto-approved with no card.
 - An issue of another factory's repo never gets a Start run card in this chat.
 - The sidebar's Start run button and a card's Start run button share a name: scope to the card.
 - Queue and sidebar Start run still start a separate run thread (`POST /api/threads`); only the chat card continues
