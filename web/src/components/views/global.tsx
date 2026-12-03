@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type State, type T3Auth } from "@/lib/api"
+import { PermissionSelect } from "@/components/live-chat"
+import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type PermissionMode, type State, type T3Auth } from "@/lib/api"
 import { ExternalLinkIcon } from "lucide-react"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
@@ -223,7 +224,7 @@ type SettingsData = {
   factories_file: string
   factories: { id: string; name: string; root: string; source: string; active: boolean }[]
   skipped: { entry: string; warning: string }[]
-  default_permissions: string
+  default_permissions: PermissionMode
   chat_backend: ChatBackend
   overrides: Record<string, string | null>
 }
@@ -246,6 +247,7 @@ export function GlobalSettings() {
                 items={s.skipped.map((x) => `${x.entry}: ${x.warning}`)}
               />
             </Section>
+            <DefaultPermissions mode={s.default_permissions} file={s.factories_file} reload={settings.reload} />
             <Section title="Server">
               <DataTable
                 label="Server"
@@ -254,7 +256,6 @@ export function GlobalSettings() {
                   ["Bind URL", s.url],
                   ["--allow-host", s.allowed_hosts.join(", ") || "none"],
                   ["Factories file", s.factories_file],
-                  ["Default chat permissions", s.default_permissions],
                   ["Chat backend", formatBackend(s.chat_backend)],
                   ...(s.chat_backend.backend === "t3"
                     ? [
@@ -273,6 +274,44 @@ export function GlobalSettings() {
         )}
       </Loaded>
     </Page>
+  )
+}
+
+/** Default chat permissions for new chats: saved to factories.yml and used at once, with no restart. */
+function DefaultPermissions({ mode, file, reload }: { mode: PermissionMode; file: string; reload: () => void }) {
+  const [value, setValue] = React.useState(mode)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  React.useEffect(() => setValue(mode), [mode])
+  const change = async (next: PermissionMode) => {
+    setValue(next)
+    setBusy(true)
+    setError(null)
+    try {
+      await post("/api/settings/permissions", { mode: next })
+      reload()
+    } catch (e) {
+      setValue(mode)
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Section title="Chats">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-sm font-medium">Default chat permissions</span>
+        <PermissionSelect
+          value={value}
+          onChange={change}
+          disabled={busy}
+          label="Default chat permissions"
+          testId="default-permission-select"
+        />
+        <span className="text-sm text-muted-foreground">New chats start with this. Saved to {file}.</span>
+      </div>
+      {error && <Warnings title="Default chat permissions" items={[error]} />}
+    </Section>
   )
 }
 

@@ -74,14 +74,31 @@ def validate_permissions(h, mode: str, where: str = "permissions") -> str:
 
 
 def default_permissions(h, explicit: str | None = None) -> str:
-    """Default live-chat permission mode: --chat-permissions, else factories.yml chat_permissions, else ask."""
+    """Default live-chat permission mode: --chat-permissions, else factories.yml chat_permissions, else auto (#191)."""
     if explicit:
         return validate_permissions(h, explicit, "--chat-permissions")
     data = read_factories_config(h)
     raw = data.get("chat_permissions")
     if raw is None:
-        return "ask"
+        return "auto"
     return validate_permissions(h, str(raw), f"{factories_file()} chat_permissions")
+
+
+def save_default_permissions(h, mode: str) -> str:
+    """Write chat_permissions to factories.yml, keeping its other keys; a file that is not a YAML mapping stays as it
+    is and raises HqError. The write is atomic: a temporary file in the same folder, then a rename."""
+    validate_permissions(h, mode, "mode")
+    file = factories_file()
+    data = read_factories_config(h)
+    data["chat_permissions"] = mode
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(h.yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        os.replace(tmp, file)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return mode
 
 
 def factory_error(h, path: Path) -> str | None:

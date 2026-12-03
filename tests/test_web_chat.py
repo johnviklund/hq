@@ -178,7 +178,7 @@ def test_an_issue_runs_in_one_factory(chats):
 
 def test_permission_card_waits_for_the_pick(chats):
     chats.start()
-    c = chats.call("POST", "/api/chats", {"text": "needs permission"})[1]
+    c = chats.call("POST", "/api/chats", {"text": "needs permission", "permissions": "ask"})[1]
     evs = chats.chat_events(c["id"], lambda evs: snapshots(evs))
     [(card_id, card)] = snapshots(evs).items()
     assert card["kind"] == "permission" and card["state"] == "waiting"
@@ -381,7 +381,7 @@ def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):
     monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/two#42.")
     chats.start("--factory", str(chats.two))
     two = chats.call("GET", "/api/state")[1]["factories"][1]["id"]
-    c = chats.call("POST", "/api/chats", {"factory": two, "text": "what next?"})[1]
+    c = chats.call("POST", "/api/chats", {"factory": two, "text": "what next?", "permissions": "ask"})[1]
     [card_id] = snapshots(chats.chat_events(c["id"], finished(1)))
     start = f"/api/chats/{c['id']}/start"
     chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "needs permission"})
@@ -406,3 +406,52 @@ def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):
     assert chats.call("POST", start, {"card": card_id})[0] == 409
     assert chats.call("POST", start, {"card": "nope"})[0] == 409
     assert chats.call("GET", "/api/state")[1]["threads"] == []
+
+
+def test_unset_chat_permissions_default_to_auto(chats):
+    chats.start()
+    assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
+    assert chats.call("GET", "/api/settings")[1]["default_permissions"] == "auto"
+    c = chats.call("POST", "/api/chats", {"text": "needs permission"})[1]
+    assert c["permissions"] == "auto"
+    assert not snapshots(chats.chat_events(c["id"], finished(1)))
+
+
+@pytest.mark.parametrize("seed", [{"factories": [], "t3": {"open_mode": "desktop"}}, None])
+def test_settings_saves_the_default_chat_permissions(chats, tmp_path, seed):
+    """Settings writes chat_permissions to factories.yml, keeps its other keys, and new chats use it at once (#191)."""
+    file = tmp_path / "config" / "hq" / "factories.yml"
+    if seed is not None:
+        file.parent.mkdir(parents=True)
+        file.write_text(yaml.safe_dump(seed))
+    chats.start()
+    code, body = chats.call("POST", "/api/settings/permissions", {"mode": "auto-read"})
+    assert code == 200 and body["default_permissions"] == "auto-read"
+    assert yaml.safe_load(file.read_text()) == {**(seed or {}), "chat_permissions": "auto-read"}
+    assert [p.name for p in file.parent.iterdir()] == ["factories.yml"]  # no temporary file left behind
+    assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto-read"
+    assert chats.call("POST", "/api/chats", {"text": "hi"})[1]["permissions"] == "auto-read"
+    assert chats.call("POST", "/api/chats", {"issue": "org/demo#7"})[1]["permissions"] == "auto-read"
+    chats.stop()
+    chats.start()
+    assert chats.call("GET", "/api/settings")[1]["default_permissions"] == "auto-read"
+
+
+def test_settings_refuses_bad_permission_writes(chats, tmp_path):
+    file = tmp_path / "config" / "hq" / "factories.yml"
+    chats.start()
+    path = "/api/settings/permissions"
+    assert chats.call("POST", path, {"mode": "bogus"})[0] == 400
+    assert chats.call("POST", path, {"mode": "ask"}, {"Origin": "https://evil.example"})[0] == 403
+    assert chats.call("POST", path, {"mode": "ask"}, {"Host": "evil.example"})[0] == 403
+    req = urllib.request.Request(chats.url + path, data=b'{"mode": "ask"}', method="POST",
+                                 headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 415 and not file.exists()
+    file.parent.mkdir(parents=True)
+    for bad in (b"- a list\n- not a mapping\n", b"factories: [unclosed\n"):
+        file.write_bytes(bad)
+        code, body = chats.call("POST", path, {"mode": "ask"})
+        assert code == 400 and "factories.yml" in body["error"] and file.read_bytes() == bad
+    assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
