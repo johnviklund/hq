@@ -1,0 +1,14 @@
+{
+ "found": {
+  "eval-harness-1": true,
+  "eval-harness-2": true,
+  "eval-harness-3": false,
+  "eval-harness-4": false,
+  "eval-harness-5": true,
+  "eval-harness-6": true
+ },
+ "extras": [
+  "3. [P1] tools/eval.py:396 same_number: a truncated SE roadside number '555566' passes the roadside and invented-number checks because it matches the end of the official 020 55 55 66",
+  "4. [P1] tools/eval.py:589 render: the private set filename, including a made-up VIN, is copied into the header of the publishable report"
+ ]
+}

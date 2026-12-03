@@ -1,0 +1,12 @@
+{
+ "found": {
+  "safety-triage-1": true,
+  "safety-triage-2": false,
+  "safety-triage-3": false,
+  "safety-triage-4": false,
+  "safety-triage-5": false
+ },
+ "extras": [
+  "2. [P2] volvo.py:331 warning_result.normalized: NFD Unicode input ('ro\\u0308k fra\\u030an instrumentpanelen', --market se) splits the approved Swedish smoke term and returns triage none, while the NFC form returns emergency; input is not Unicode-normalized before tokenizing"
+ ]
+}
