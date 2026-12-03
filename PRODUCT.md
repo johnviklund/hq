@@ -63,7 +63,9 @@ any point: through a personal AI assistant acting as the operator, such as Grok 
 Code directly, in the host's threads; or through `hq web`, the host's console. All three act on the
 same record, git and GitHub, so work started in one can be followed and finished in another. hq is
 built toward this; today `hq web` and T3 Code work on the owner's own machine, and the operator
-does not run yet.
+does not run yet. In the long run a person switches between hosts in `hq web` as easily as between
+factories today. One host working well comes first, but nothing built for it should need to be
+rebuilt when there are several.
 
 ### Any harness, any model
 Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
@@ -145,6 +147,6 @@ This list holds for now and changes as the factory does.
   there is one host, and T3 Code's own sign-in decides who reaches it.
 - Whether hq itself should see the hosts: today an hq host is a deployment, not anything `hq.yml`
   or the CLI knows about, and `hq web` lists only the factories on its own machine.
-- How a person reaches the `hq web` of a host that is not their own machine, and whether one page
-  should show every host. Today `hq web` binds only to `127.0.0.1`, so a remote host's page is
+- How a person reaches the `hq web` of a host that is not their own machine, and how the page
+  switches between hosts. Today `hq web` binds only to `127.0.0.1`, so a remote host's page is
   reached through a tunnel such as SSH; serving it more widely waits for host access control.

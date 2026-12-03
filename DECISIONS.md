@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-03 — One host first; `hq web` later switches between hosts, so work for one host must not block several
+- **By:** John
+- **What:** the north star is a person switching between hq hosts in `hq web` as easily as between factories. The near-term goal is one host working well, and nothing built for it may need a rebuild when hosts multiply. DESIGN.md's "Built for one host, ready for several" names the rules: everything a factory owns is named by its id, with a host id to sit beside it later; the page talks only to its server's API through relative paths and keeps nothing in the browser; each host keeps its own settings, sign-ins and live state, with no shared database; and who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own.
+- **Why:** John wants one host solid before building for many, without painting the design into a corner that forces a re-architecture later.
+- **See:** narrows the open question about a page across hosts in [2026-12-03 — Three ways in](#2026-12-03--three-ways-in-a-personal-ai-assistant-t3-code-or-each-hosts-hq-web).
+
 ## 2026-12-03 — Three ways in: a personal AI assistant, T3 Code, or each host's `hq web`
 - **By:** John
 - **What:** a person reaches the hosts and factories in three ways, all on the same git and GitHub record: a personal AI assistant acting as the operator (Grok Bot first, or any assistant that can call an MCP endpoint), T3 Code directly in the host's threads, or `hq web`, now described as the human console of an hq host for that host's factories. `hq web` still binds only to `127.0.0.1`; a remote host's page is reached through a tunnel, and serving it more widely, or one page across hosts, waits for the host access-control decision in `PRODUCT.md`. hq is built toward this; it does not work end to end yet.
