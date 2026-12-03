@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-03 — `hq web` Quality opens on PRODUCT.md's measures and which way they move; one page, no tabs
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Quality view is one page. It opens on "How we know it works": corrections per change, median sessions, fix rounds and hours from spec to done, and escaped defects, each for the last 30 days, the 30 days before and all time. Then come the check-seat gate and its replays, Seats split into builder and checker, Repos (a repo opens its runs), and a searchable, filterable Runs table. The server adds `health` and `runs` to the Quality API. The windows end on the index's date and count runs by the UTC date they started. A trend arrow shows only when both windows hold at least 5 runs, and escaped defects get no arrow while recent runs are not yet swept.
+- **Why:** the old Scorecard and Benchmarks tabs dumped the CLI's tables and could not say whether the factory was getting better. John picked "Health first" and asked for trends.
+- **Alternatives considered:** keeping the tabs and polishing the tables; a seat leaderboard. John picked health first.
+- **See:** reads the measures of `PRODUCT.md` "How we know it works"; `DESIGN.md`'s `hq web` section waits for John's yes.
+
 ## 2026-12-03 — `hq web` Activity is a timeline of every session; the server records when each session started and last moved
 - **By:** John, in a design session on `hq web`
 - **What:** Activity lists every session in every factory, issue sessions and live sessions alike, newest movement first and grouped by day (Today, Yesterday, then the date), with a search, factory and status filters and a count. Each row shows the session's state in one line (its question when it waits on you) and the time it last moved. `/api/state` gives each session `started_at` and `updated_at` (UTC ISO 8601): a live session stamps them in memory, an issue session reads them from its log's `at` times, so they survive a restart. Home's Recent sessions sorts by the same time, and both pages use one set of status words (`STATUS_WORD`).

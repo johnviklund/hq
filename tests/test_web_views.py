@@ -122,12 +122,35 @@ def test_quality_matches_the_cli_and_b_is_empty(two, capsys):
     by_arm = {(x["result"], x["arm"]): x for x in bench["arms"]}
     assert by_arm[("2026-11-08", "sol-high")]["verdict"] == "pass"
     assert all(x["verdict"] == ("fail" if x["reason"] else "pass") for x in bench["arms"])
+    card = q["scorecard"]
+    assert [(r["repo"], r["slug"], r["corrections"]) for r in card["runs"]] == [("org/demo", "s", 2)]
+    assert card["health"]["all"]["corrections_per_change"] == 2 and card["health"]["all"]["sessions"] == 3
+    assert card["health"]["recent"]["runs"] == 0  # a run with no start date counts in all time only
     empty = c.view("two", "quality", False, False)
     assert "missing" in empty["scorecard"] and "missing" in empty["benchmarks"]
     assert not (two.two / ".hq").exists()
     overview = c.view("inst", "overview", False, False)
     assert (overview["purpose"], overview["benchmarks"], overview["median_sessions"], overview["corrections_per_change"]) \
         == ("A factory that ships the demo app.", "pass", "3", 2)
+
+
+def test_quality_health_compares_the_last_30_days_with_the_30_before():
+    def run(day, **kw):
+        return {"start_at": f"{day}T09:00:00+00:00", "status": "done", "sweep": "swept", "escaped": 0,
+                "sessions": 4, "fix_rounds": 1, "hours_spec_to_end": 2.0, "corrections": 2} | kw
+
+    rows = [run("2026-12-01", corrections=1, sessions=3), run("2026-11-02", corrections=0, sweep="open"),
+            run("2026-11-20", status="failed", corrections=None, sweep="due"),
+            run("2026-11-01", corrections=3, escaped=1), run("2026-10-01", corrections=9),
+            run("2026-12-02", status="failed", corrections=None, sessions=99), run("not a date")]
+    h = hq_web.views.health(rows, hq.dt.date(2026, 12, 1))
+    assert (h["days"], h["until"]) == (30, "2026-12-01")
+    # 2026-11-01 is exactly 30 days back, so it belongs to the earlier window; 2026-12-02 is after the index's date.
+    assert h["recent"] == {"runs": 3, "done": 2, "corrections_per_change": 0.5, "sessions": 3.5, "fix_rounds": 1,
+                           "hours": 2.0, "escaped": 0, "unswept": 2}
+    assert h["earlier"] == {"runs": 1, "done": 1, "corrections_per_change": 3, "sessions": 4, "fix_rounds": 1,
+                            "hours": 2.0, "escaped": 1, "unswept": 0}
+    assert h["all"]["runs"] == 7 and h["all"]["done"] == 5 and h["all"]["corrections_per_change"] == 3
 
 
 def test_improvement_keeps_each_factory_to_its_own_brain(two):
