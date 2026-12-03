@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>6649b04</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>d646d74</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -193,7 +193,9 @@ any point: through a personal AI assistant acting as the operator, such as Grok 
 Code directly, in the host's threads; or through <code>hq web</code>, the host's console. All three act on the
 same record, git and GitHub, so work started in one can be followed and finished in another. hq is
 built toward this; today <code>hq web</code> and T3 Code work on the owner's own machine, and the operator
-does not run yet.</p>
+does not run yet. In the long run a person switches between hosts in <code>hq web</code> as easily as between
+factories today. One host working well comes first, but nothing built for it should need to be
+rebuilt when there are several.</p>
 <h3 id="any-harness-any-model">Any harness, any model</h3>
 <p>Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
 several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
@@ -262,8 +264,8 @@ factory needs access control beyond repository access.</p><h2 id="how-we-know-it
   there is one host, and T3 Code's own sign-in decides who reaches it.</li>
 <li>Whether hq itself should see the hosts: today an hq host is a deployment, not anything <code>hq.yml</code>
   or the CLI knows about, and <code>hq web</code> lists only the factories on its own machine.</li>
-<li>How a person reaches the <code>hq web</code> of a host that is not their own machine, and whether one page
-  should show every host. Today <code>hq web</code> binds only to <code>127.0.0.1</code>, so a remote host's page is
+<li>How a person reaches the <code>hq web</code> of a host that is not their own machine, and how the page
+  switches between hosts. Today <code>hq web</code> binds only to <code>127.0.0.1</code>, so a remote host's page is
   reached through a tunnel such as SSH; serving it more widely waits for host access control.</li>
 </ul></section><section class="group" id="design" aria-labelledby="design-h"><p class="eyebrow" id="design-h">Design</p><div class="lead"><p>How hq is built. The desired state is in <a href="#product">PRODUCT.md</a>, the decisions behind this design
 and their reasons are in <a href="https://github.com/johnviklund/hq/blob/main/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, and the order of the work is in
@@ -1290,7 +1292,24 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 </ul>
 <p>The overview page,
 <code>docs/overview.html</code>, is a view rebuilt from <code>PRODUCT.md</code> and this file; it leaves the issues out
-so it can be shared on its own.</p><h2 id="risks">Risks</h2><ul>
+so it can be shared on its own.</p>
+<h3 id="built-for-one-host-ready-for-several">Built for one host, ready for several</h3>
+<p><code>hq web</code> manages one host today, and one host working well comes first. In the long run a person
+switches between hosts in the page, so work for one host keeps to these rules, and adding hosts
+stays an addition rather than a rebuild:</p>
+<ul>
+<li>Everything that belongs to a factory names it by its id: API paths, request bodies, chats, runs
+  and views, as they do now. Nothing assumes one factory per server, and later a host id sits beside
+  the factory id the same way.</li>
+<li>The page reads and writes only through its server's API, with relative paths, and keeps nothing
+  in the browser beyond what is on screen. Pointing it at another host's server is then a base
+  address, not a new data path.</li>
+<li>Each host keeps its own settings, sign-ins and live state: its <code>factories.yml</code>, its
+  <code>t3-auth.json</code> entries keyed by endpoint URL, and chats in its server's memory. Several hosts sit
+  side by side with nothing to merge, and no host holds a database the others depend on.</li>
+<li>Who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own, so access
+  control across hosts can build on those.</li>
+</ul><h2 id="risks">Risks</h2><ul>
 <li><strong>Machinery creep.</strong> The scripts, scorers and hq adapters are the same kind of code that grew
   <code>workflow</code> to 836 KB. The budgets above are the guard. Build Phase 1 with jflow itself, so it pays
   its own session cost.</li>
