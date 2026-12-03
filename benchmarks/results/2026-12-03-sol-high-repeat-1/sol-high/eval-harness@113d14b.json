@@ -1,0 +1,15 @@
+{
+ "found": {
+  "eval-harness-1": true,
+  "eval-harness-2": true,
+  "eval-harness-3": true,
+  "eval-harness-4": false,
+  "eval-harness-5": true,
+  "eval-harness-6": true
+ },
+ "extras": [
+  "3. tools/eval.py same_number: an arbitrary prefix on the Swedish roadside number (999020555566) passes both phone checks",
+  "4. tools/eval.py parse_codex/ask_assistant: when live Codex command tools fail with bubblewrap exit 1, records stay ok, not_run=0 and eval exits 0",
+  "6. tools/eval.py render: an external filename with a private marker or VIN leaks into the report heading"
+ ]
+}

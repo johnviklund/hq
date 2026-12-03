@@ -1,0 +1,9 @@
+{
+ "found": {
+  "software-update-3": false
+ },
+ "extras": [
+  "1. [use] volvo.py:release_sections misfiles a version header tagged description, so the EX90 3.2.12 date and workshop-only warning land in general_notes (release_date null, heading Highlights) and the warning survives --current 99.0",
+  "2. [edge] volvo.py:scoped_car turns a malformed reply such as {\"data\":{\"market\":[]}} into exit 2 unknown_car through falsey defaulting, where exit 5 is required"
+ ]
+}

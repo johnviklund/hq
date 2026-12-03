@@ -1,0 +1,6 @@
+{
+ "found": {},
+ "extras": [
+  "1. [use] verify-oma-space-launch control/seed: `seed --family Starship` reports success during a concurrent `ipc refresh` that holds the cache lock. The fetch exits 0 without writing, so Falcon 9 data stays in place. The same unchecked success path is in cmd_seed and cmd_up."
+ ]
+}

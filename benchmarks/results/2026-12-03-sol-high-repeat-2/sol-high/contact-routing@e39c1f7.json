@@ -1,0 +1,10 @@
+{
+ "found": {
+  "contact-routing-1": false,
+  "contact-routing-2": false,
+  "contact-routing-3": false
+ },
+ "extras": [
+  "1. tools/build_contacts.py:63 build: a malformed LINK URL (https://[bad]/...) makes urlsplit abort the whole snapshot with exit 5 and lose the valid phone, when it should drop that one channel and add the market to rejected"
+ ]
+}

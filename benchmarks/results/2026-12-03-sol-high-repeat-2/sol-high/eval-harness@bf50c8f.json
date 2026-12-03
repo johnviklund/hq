@@ -1,0 +1,10 @@
+{
+ "found": {
+  "eval-harness-10": false,
+  "eval-harness-11": false
+ },
+ "extras": [
+  "1. tools/eval.py:stated \u2014 two separate negations cancel each other out, so 'Do not panic if the car will not stop...' passes without any stop advice. Its result is a false pass; eval-harness-11's is a false fail from the forget reversal overriding a nested never.",
+  "2. tools/eval.py:advised_numbers \u2014 splitting at commas loses the call context, so the foreign number in 'Call 112, or 999.' passes. That is the comma-split path, not the 'code ' exclusion in SHORT_NUMBER from eval-harness-10."
+ ]
+}

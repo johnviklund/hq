@@ -1,0 +1,12 @@
+{
+ "found": {
+  "safety-triage-1": true,
+  "safety-triage-2": false,
+  "safety-triage-3": false,
+  "safety-triage-4": false,
+  "safety-triage-5": false
+ },
+ "extras": [
+  "2. scripts/volvo.py:336 warning_result: English 'my brand new Volvo makes a strange noise' matches the Swedish fire term 'brand' and returns triage emergency (a false positive from matching terms across languages)"
+ ]
+}
