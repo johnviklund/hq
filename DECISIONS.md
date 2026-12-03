@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-03 — Live chats auto-allow tools by default; Settings changes the default; T3 approval pauses wait in the turn
+- **By:** John, in the spec of #191
+- **What:** a new live chat in `hq web` starts in `auto`, Auto-allow all, unless `chat_permissions` in `~/.config/hq/factories.yml` or `--chat-permissions` names another mode, on direct ACP and T3 Code alike. Settings has an editable Default chat permissions control that writes `chat_permissions` to `factories.yml` and applies to the next chat with no restart. A T3 Code chat that pauses on an approval or a question shows one Open in T3 Code notice per pause and keeps streaming once the human answers in T3 Code, instead of ending the turn. Issue-run threads opened in T3 Code stay `approval-required`.
+- **Why:** T3 Code fixes a thread's `runtimeMode` at launch and its MCP API cannot approve tools, so a chat started in `ask` by default needed a manual approval in T3 Code for every tool call. Dogfooding #181 on 2026-12-02 hit this at once, and showed live T3 Code reports a pause as status `running` with `pendingRequestCount`, which the old check for status `waiting` missed.
+- **Alternatives considered:** approving T3 tools over MCP; not possible, T3 Code's MCP API has no such tool. Keeping `ask` and only fixing the pause detection; rejected, because every chat would still stop on its first tool call.
+- **See:** sets the default permissions for the chats of [2026-12-01 — `hq web` chats live with each local factory's conductor](#2026-12-01--hq-web-chats-live-with-each-local-factorys-conductor).
+
 ## 2026-12-03 — One host first; `hq web` later switches between hosts, so work for one host must not block several
 - **By:** John
 - **What:** the north star is a person switching between hq hosts in `hq web` as easily as between factories. The near-term goal is one host working well, and nothing built for it may need a rebuild when hosts multiply. DESIGN.md's "Built for one host, ready for several" names the rules: everything a factory owns is named by its id, with a host id to sit beside it later; the page talks only to its server's API through relative paths and keeps nothing in the browser; each host keeps its own settings, sign-ins and live state, with no shared database; and who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own.
