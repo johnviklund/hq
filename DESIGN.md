@@ -781,6 +781,24 @@ The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
 so it can be shared on its own.
 
+### Built for one host, ready for several
+
+`hq web` manages one host today, and one host working well comes first. In the long run a person
+switches between hosts in the page, so work for one host keeps to these rules, and adding hosts
+stays an addition rather than a rebuild:
+
+- Everything that belongs to a factory names it by its id: API paths, request bodies, chats, runs
+  and views, as they do now. Nothing assumes one factory per server, and later a host id sits beside
+  the factory id the same way.
+- The page reads and writes only through its server's API, with relative paths, and keeps nothing
+  in the browser beyond what is on screen. Pointing it at another host's server is then a base
+  address, not a new data path.
+- Each host keeps its own settings, sign-ins and live state: its `factories.yml`, its
+  `t3-auth.json` entries keyed by endpoint URL, and chats in its server's memory. Several hosts sit
+  side by side with nothing to merge, and no host holds a database the others depend on.
+- Who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own, so access
+  control across hosts can build on those.
+
 ## Risks
 
 - **Machinery creep.** The scripts, scorers and hq adapters are the same kind of code that grew
