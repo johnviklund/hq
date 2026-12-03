@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import cards
@@ -333,6 +334,11 @@ def ready_issues(targets: list[tuple[str, int]]) -> list[tuple[str, int]]:
         return [t for t, ok in zip(targets, pool.map(ready, targets)) if ok]
 
 
+def now() -> str:
+    """The time a session moved, as the page shows it: UTC ISO 8601 to the second."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 class Chat:
     """One live chat: its AG-UI events, its ACP server and session while it runs, and its open permission cards.
     Every change notifies `cond`."""
@@ -358,12 +364,13 @@ class Chat:
         self.unready: list[tuple[str, int]] = [issue] if issue else []  # named, not offered yet: asked about again
         self.live = True  # False while session/load replays the history, which the page already shows
         self.viewers = 0  # pages streaming the chat's events now
+        self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
 
     def summary(self) -> dict:
         return {"id": self.id, "factory": self.factory["id"], "title": self.title, "status": self.status,
                 "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
                 "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
-                "permissions": self.permissions}
+                "permissions": self.permissions, "started_at": self.started_at, "updated_at": self.updated_at}
 
     def viewer(self, delta: int):
         """A page starts (1) or stops (-1) streaming the chat."""
@@ -374,6 +381,8 @@ class Chat:
     def push(self, *events: dict):
         with self.cond:
             self.events += events
+            if self.live:  # a session/load replay repeats the past; it is not new activity
+                self.updated_at = now()
             self.cond.notify_all()
 
     def show(self, c: dict):

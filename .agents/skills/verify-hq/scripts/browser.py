@@ -458,7 +458,7 @@ def chat(s: Scenario):
 VIEWS = {  # route: texts the seeded instance shows there
     "new": ["Start a session", "Needs you", "org/demo#7", "Decide the release date"],
     "inbox": ["Answer", "org/demo#7", "Decide the release date"],
-    "activity": ["org/demo#7"],
+    "activity": ["Today", "org/demo#7", "Approve the approach"],
     "settings": ["Factories", "two", "Server"],
     "f/inst/overview": ["A factory that ships the demo app.", "Connected repos"],
     "f/inst/queue": ["Decide the release date", "Add a health endpoint"],

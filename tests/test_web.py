@@ -212,6 +212,9 @@ def test_two_runs_stay_apart_and_survive_a_restart(web, monkeypatch):
     web.stop()
     web.start()
     assert web.state("org/demo#1")["status"] == "waiting" and "#1" in web.state("org/demo#1")["question"]
+    # Replayed from conductor's log, a session's times are its log lines' `at`.
+    assert (web.state("org/demo#1")["started_at"], web.state("org/demo#1")["updated_at"]) == \
+        ("2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00")
     again = web.events("org/demo#2", finished(1))
     assert types(again)[:2] == ["RUN_STARTED", "STEP_STARTED"] and "approve the approach for #2" in \
         again[-1]["result"]["question"]

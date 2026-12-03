@@ -16,6 +16,7 @@ import {
   formatBackend,
   formatSeat,
   stopHeadline,
+  STATUS_WORD,
   post,
   type ChatBackend,
   type ChatSummary,
@@ -287,10 +288,10 @@ function NeedsYou({
 function Recent({ state, skip, onOpen }: { state: State; skip: Set<string>; onOpen: (id: string) => void }) {
   const live = (s: string, active: boolean) => active || s === "running" || s === "waiting"
   const sessions = [
-    ...state.chats.map((c) => ({ id: c.id, title: c.title, factory: c.factory as string | null, status: c.status, active: c.active })),
-    ...state.threads.map((t) => ({ id: t.id, title: t.id, factory: t.factory, status: t.status, active: t.active })),
+    ...state.chats.map((c) => ({ id: c.id, title: c.title, factory: c.factory as string | null, status: c.status, active: c.active, at: c.updated_at ?? "" })),
+    ...state.threads.map((t) => ({ id: t.id, title: t.id, factory: t.factory, status: t.status, active: t.active, at: t.updated_at ?? "" })),
   ]
-    .reverse()
+    .sort((a, b) => (b.at ? Date.parse(b.at) : 0) - (a.at ? Date.parse(a.at) : 0))
     .sort((a, b) => Number(live(b.status, b.active)) - Number(live(a.status, a.active)))
     .filter((s) => !skip.has(s.id))
   if (!sessions.length) return null
@@ -301,24 +302,26 @@ function Recent({ state, skip, onOpen }: { state: State; skip: Set<string>; onOp
           All sessions <ArrowRightIcon />
         </Button>
       </SectionHead>
-      <div role="list" data-testid="recent-sessions" className="-mx-3">
+      <ul data-testid="recent-sessions" className="-mx-3">
         {sessions.slice(0, RECENT).map((s) => (
-          <Item key={s.id} asChild size="sm" role="listitem" className="py-2 hover:bg-muted/50">
-            <button type="button" onClick={() => onOpen(s.id)} className="text-left">
-              <ItemMedia variant="icon" className="text-muted-foreground">
-                <StatusIcon status={s.status as Parameters<typeof StatusIcon>[0]["status"]} />
-              </ItemMedia>
-              <ItemContent className="min-w-0">
-                <ItemTitle className="w-full truncate font-normal">{s.title}</ItemTitle>
-              </ItemContent>
-              <ItemActions className="text-xs text-muted-foreground">
-                {state.factories.length > 1 && <span className="hidden sm:inline">{factoryName(state, s.factory)}</span>}
-                <span className="w-16 text-right">{s.status}</span>
-              </ItemActions>
-            </button>
-          </Item>
+          <li key={s.id}>
+            <Item asChild size="sm" className="py-2 hover:bg-muted/50">
+              <button type="button" onClick={() => onOpen(s.id)} className="text-left">
+                <ItemMedia variant="icon" className="text-muted-foreground">
+                  <StatusIcon status={s.status as Parameters<typeof StatusIcon>[0]["status"]} />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle className="w-full truncate font-normal">{s.title}</ItemTitle>
+                </ItemContent>
+                <ItemActions className="text-xs text-muted-foreground">
+                  {state.factories.length > 1 && <span className="hidden sm:inline">{factoryName(state, s.factory)}</span>}
+                  <span className="w-16 text-right">{STATUS_WORD[s.status] ?? s.status}</span>
+                </ItemActions>
+              </button>
+            </Item>
+          </li>
         ))}
-      </div>
+      </ul>
     </section>
   )
 }

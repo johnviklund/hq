@@ -113,6 +113,10 @@ class Timeline:
         self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
         self.factory: dict | None = None  # the local factory whose root runs and logs this issue
         self.starting = False  # a start request holds the thread from binding its factory until conductor runs
+        # When the session started and last moved: from the log lines' `at` while replaying, then the clock.
+        self.started_at: str | None = None
+        self.updated_at: str | None = None
+        self.replaying = False
         self.replay([line for line in lines if line.get("step") == "conductor"])
 
     # ---------------------------------------------------------------- the AG-UI event sequence
@@ -120,6 +124,9 @@ class Timeline:
     def push(self, *events: dict):
         with self.cond:
             self.events += events
+            if not self.replaying:
+                self.updated_at = chat.now()
+                self.started_at = self.started_at or self.updated_at
             self.cond.notify_all()
 
     def message(self, role: str, text: str):
@@ -224,8 +231,12 @@ class Timeline:
 
     def replay(self, lines: list[dict]):
         """Past conductor runs from its log: each invocation's lines end with its stop line."""
+        self.replaying = True
         for i, line in enumerate(lines):
             kind = line.get("event")
+            if isinstance(line.get("at"), str):
+                self.started_at = self.started_at or line["at"]
+                self.updated_at = line["at"]
             if self.run_id is None:
                 self.start_run(f"log-{i}")
             if kind == "start":
@@ -242,13 +253,15 @@ class Timeline:
             self.finish(-1, "conductor's log has no stop line for this run: it may still run in a terminal, "
                             "or it was killed.")
             self.status = "stale"
+        self.replaying = False
 
     # ---------------------------------------------------------------- the process
 
     def summary(self) -> dict:
         return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
                 "question": self.question, "wait_point": self.wait_point, "active": self.proc is not None,
-                "factory": self.factory["id"] if self.factory else None}
+                "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
+                "updated_at": self.updated_at}
 
     def launch(self, args: list[str], log, done, answer: str | None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,

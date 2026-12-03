@@ -9,6 +9,9 @@ export type ThreadSummary = {
   wait_point: boolean
   active: boolean
   factory: string | null
+  /** When the session started and last moved, UTC ISO 8601; null when its log has no times. */
+  started_at?: string | null
+  updated_at?: string | null
 }
 
 export type PermissionMode = "ask" | "auto-read" | "auto"
@@ -61,6 +64,8 @@ export type ChatSummary = {
   permissions?: PermissionMode
   backend?: "acp" | "t3"
   t3?: { threadId: string | null; url: string | null }
+  started_at?: string
+  updated_at?: string
 }
 
 export type State = {
@@ -70,6 +75,18 @@ export type State = {
   chats: ChatSummary[]
   default_permissions?: PermissionMode
   chat_backend?: ChatBackend
+}
+
+/** The short word for a session's state, the same on every page that lists sessions. */
+export const STATUS_WORD: Record<string, string> = {
+  new: "Starting",
+  running: "Running",
+  waiting: "Waiting",
+  idle: "Open",
+  finished: "Finished",
+  cancelled: "Cancelled",
+  failed: "Failed",
+  stale: "Stale",
 }
 
 export function formatSeat(seat?: SeatInfo | null): string {

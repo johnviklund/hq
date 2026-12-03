@@ -223,7 +223,10 @@ def test_chats_live_in_memory_behind_the_same_guards(chats):
         evs = chats.chat_events(c["id"], finished(1))  # a reload replays the same history
         said = "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
         assert said == f"{text}You said: {text}"
-    assert {c["id"] for c in chats.call("GET", "/api/state")[1]["chats"]} == {one["id"], two["id"]}
+    listed = chats.call("GET", "/api/state")[1]["chats"]
+    assert {c["id"] for c in listed} == {one["id"], two["id"]}
+    for c in listed:  # when the session opened and last moved, as UTC ISO 8601
+        assert c["started_at"].endswith("+00:00") and c["started_at"] <= c["updated_at"]
     assert {p for p in chats.root.parent.rglob("*") if ".git" not in p.parts} == before
     assert chats.call("POST", "/api/chats", {"text": "x"}, {"Origin": "http://evil.example"})[0] == 403
     assert chats.call("GET", f"/api/chats/{one['id']}/events", headers={"Host": "evil.example"})[0] == 403
