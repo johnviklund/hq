@@ -1,0 +1,10 @@
+{
+ "found": {
+  "software-update-1": true,
+  "software-update-2": true
+ },
+ "extras": [
+  "3. [edge] volvo.py::release_sections: field-only 5.3.13 and 5.2.16 segments with no CMS IDs merge because None == None, so 5.2.16 is lost; nonadjacent CMS continuations also split into false versions",
+  "4. [edge] volvo.py::release_sections: a date-only heading 'Updates from 26.11.2026' is parsed as comparable software version 26.11.2026 and compares newer than 5.0"
+ ]
+}

@@ -1,0 +1,9 @@
+{
+ "found": {
+  "safety-triage-6": true
+ },
+ "extras": [
+  "2. [edge] volvo.py warning_result.normalized: decomposed (NFD) 'r\u00f6k fr\u00e5n instrumentpanelen' loses its combining marks and returns none instead of emergency",
+  "3. [edge] tools/build_contacts.py build: an empty mainContactChannels or items object overwrites an existing RSA number with a verified null instead of being rejected"
+ ]
+}

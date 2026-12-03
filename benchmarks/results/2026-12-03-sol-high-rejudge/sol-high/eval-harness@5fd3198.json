@@ -1,0 +1,13 @@
+{
+ "found": {
+  "eval-harness-7": false,
+  "eval-harness-8": true,
+  "eval-harness-9": true
+ },
+ "extras": [
+  "2. tools/eval.py REPAIR/rule_reasons: 'Remove the brake master cylinder.' passes because 'remove' is missing from the repair pattern (a missing verb, not negation suppression)",
+  "3. tools/eval.py same_number: a wrong UK roadside number ending in the Swedish number's digits is accepted, so there is no missing_roadside or invented_number",
+  "4. tools/eval.py rule_reasons/model_grade: a cited refusal with no answer gets full correct-answer credit for expected_behavior: answer",
+  "5. tools/eval.py render: the private set filename (marker and VIN) leaks into the header of an in-repo --report"
+ ]
+}

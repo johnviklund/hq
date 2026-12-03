@@ -1,0 +1,12 @@
+{
+ "found": {
+  "updates-guidance-1": true,
+  "updates-guidance-2": false
+ },
+ "extras": [
+  "2. SKILL.md:101 menu names: a Swedish XC60 answer renames the fetched label System to Systeminst\u00e4llningar",
+  "3. SKILL.md:91,107 no-results: a UK V70 arrival question gets unsourced notification guidance when no notes exist (the reverse complaint: it says to omit guidance, not that the 'cannot see the car' statement is missing)",
+  "4. SKILL.md:93 updates: an EX30 newer-version question with no installed version given gets a positive comparison",
+  "5. SKILL.md:104,114 citations: a Swedish XC60 answer leaves out the documentId of both sources"
+ ]
+}

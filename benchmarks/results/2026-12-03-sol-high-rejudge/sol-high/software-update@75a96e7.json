@@ -1,0 +1,10 @@
+{
+ "found": {
+  "software-update-3": false
+ },
+ "extras": [
+  "1. volvo.py:283 scoped_car: a carByModelSlug [] reply becomes {} and returns exit 2 unknown_car instead of exit 5 network",
+  "2. volvo.py:348 release_sections: a malformed continuation segment (children: 42) after a valid section is silently dropped and reported as success instead of exit 5",
+  "3. volvo.py:360 release_sections: a numbered continuation heading (Apple CarPlay 2.0) is parsed as a new software version 2.0, splitting the 5.0.5 release notes"
+ ]
+}

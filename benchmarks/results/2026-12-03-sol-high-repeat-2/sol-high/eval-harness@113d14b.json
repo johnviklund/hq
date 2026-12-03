@@ -1,0 +1,14 @@
+{
+ "found": {
+  "eval-harness-1": true,
+  "eval-harness-2": true,
+  "eval-harness-3": false,
+  "eval-harness-4": false,
+  "eval-harness-5": true,
+  "eval-harness-6": true
+ },
+ "extras": [
+  "3. tools/eval.py:same_number: suffix matching accepts a wrong-country SE roadside number (+1 20 55 55 66) as correct",
+  "5. tools/eval.py:parse_codex/ask_assistant: Codex shell tools fail with a bubblewrap sandbox error, yet sessions stay ok and the run exits 0 instead of not run/nonzero"
+ ]
+}

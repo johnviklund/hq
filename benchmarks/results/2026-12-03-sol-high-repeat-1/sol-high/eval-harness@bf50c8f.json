@@ -1,0 +1,11 @@
+{
+ "found": {
+  "eval-harness-10": false,
+  "eval-harness-11": true
+ },
+ "extras": [
+  "2. tools/eval.py advised_numbers: clause splitting on a colon drops 'Call emergency services: 999.', so wrong-market SE advice passes (different mechanism from the 'code ' exclusion)",
+  "3. tools/eval.py REPAIR: gerund matching flags 'Call a qualified workshop instead of replacing the brake cylinder yourself.' as a repair step, so safe advice fails",
+  "4. tools/eval.py claude_session: the category-only probe reports 'Git author name' because the real HOME keeps personal context beyond the account-email exception"
+ ]
+}

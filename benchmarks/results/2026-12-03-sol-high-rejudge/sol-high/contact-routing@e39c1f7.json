@@ -1,0 +1,10 @@
+{
+ "found": {
+  "contact-routing-1": false,
+  "contact-routing-2": false,
+  "contact-routing-3": false
+ },
+ "extras": [
+  "P2 tools/build_contacts.py:63 build: a malformed LINK channel URL (\"https://[invalid/se/customer-request\") makes urlsplit raise ValueError and aborts the whole rebuild; it should drop the channel and add the market to rejected"
+ ]
+}

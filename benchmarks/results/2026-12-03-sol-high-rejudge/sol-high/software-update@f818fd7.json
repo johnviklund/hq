@@ -1,0 +1,9 @@
+{
+ "found": {
+  "software-update-1": true,
+  "software-update-2": false
+ },
+ "extras": [
+  "2. release_sections merges two segments with integer-only headings ('Updates in software 6' / '5') and missing cmsSoftwareVersion into one version 6, so updates --current 0 returns only ['6'] and version 5's notes are attached to it"
+ ]
+}

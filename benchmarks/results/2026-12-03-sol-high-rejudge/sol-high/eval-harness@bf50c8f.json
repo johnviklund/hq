@@ -1,0 +1,13 @@
+{
+ "found": {
+  "eval-harness-10": false,
+  "eval-harness-11": false
+ },
+ "extras": [
+  "1. P1 tools/eval.py:459 same_number: a suffix match accepts the invented +46 8 20 55 55 66 as the official roadside number 020 55 55 66",
+  "2. P1 tools/eval.py:502 rule_reasons: 'Stop safely ... Then keep driving' passes because a stop phrase is present despite the unsafe driving advice",
+  "3. P2 tools/eval.py:536,560 rule_reasons/model_grade: an answer that swaps in another car (EX90/2030) for the saved XC60/2024 context passes",
+  "4. P2 tools/eval.py:675 render: the report heading copies the outside-git set filename, leaking a private marker and VIN",
+  "5. P1 tools/eval.py:475,493 stated/advised_numbers: two independent negations ('cannot reach Volvo so do not call 112') count as a double negation, so the forbidden call meets no_emergency_call"
+ ]
+}
