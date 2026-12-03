@@ -1,13 +1,11 @@
-// The global views across every local factory: Activity and Settings, and the item table the Queue shares.
+// The global views across every local factory: Settings, and the item table the Queue shares.
 import * as React from "react"
 
-import { StatusIcon } from "@/components/app-sidebar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { PermissionSelect } from "@/components/live-chat"
-import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type PermissionMode, type State, type T3Auth } from "@/lib/api"
+import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type PermissionMode, type T3Auth } from "@/lib/api"
 import { ExternalLinkIcon } from "lucide-react"
 import { DataTable, Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
@@ -77,75 +75,6 @@ export function ItemTable({
         </TableBody>
       </Table>
     </div>
-  )
-}
-
-type Entry = { id: string; title: string; factory: string | null; status: string; active: boolean }
-
-export function Activity({ state, onOpen }: { state: State; onOpen: (id: string) => void }) {
-  const [factory, setFactory] = React.useState("all")
-  const [status, setStatus] = React.useState("all")
-  const entries: Entry[] = [
-    ...state.threads.map((t) => ({ id: t.id, title: t.id, factory: t.factory, status: t.status, active: t.active })),
-    ...state.chats.map((c) => ({ id: c.id, title: c.title, factory: c.factory, status: c.status, active: c.active })),
-  ]
-  const statuses = [...new Set(entries.map((e) => e.status))].sort()
-  const shown = entries.filter((e) => (factory === "all" || e.factory === factory) && (status === "all" || e.status === status))
-  return (
-    <Page
-      trail={["Activity"]}
-      actions={
-        <>
-          <Select value={factory} onValueChange={setFactory}>
-            <SelectTrigger aria-label="Factory" data-testid="factory-filter" className="h-8 min-w-36 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All factories</SelectItem>
-              {state.factories.map((f) => (
-                <SelectItem key={f.id} value={f.id}>
-                  {f.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger aria-label="Status" data-testid="status-filter" className="h-8 min-w-28 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All statuses</SelectItem>
-              {statuses.map((s) => (
-                <SelectItem key={s} value={s}>
-                  {s}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </>
-      }
-    >
-      {shown.length ? (
-        <ul className="divide-y rounded-lg border" data-testid="activity">
-          {shown.map((e) => (
-            <li key={e.id}>
-              <button
-                type="button"
-                className="flex w-full items-center gap-3 p-3 text-left hover:bg-muted/50 [&_svg]:size-4 [&_svg]:shrink-0"
-                onClick={() => onOpen(e.id)}
-              >
-                <StatusIcon status={e.status as Parameters<typeof StatusIcon>[0]["status"]} />
-                <span className="min-w-0 flex-1 truncate font-medium">{e.title}</span>
-                <span className="text-sm text-muted-foreground">{e.status}</span>
-                <Badge variant="secondary">{factoryName(state.factories, e.factory)}</Badge>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Empty>No sessions match.</Empty>
-      )}
-    </Page>
   )
 }
 

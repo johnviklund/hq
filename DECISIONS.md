@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-03 — `hq web` Activity is a timeline of every session; the server records when each session started and last moved
+- **By:** John, in a design session on `hq web`
+- **What:** Activity lists every session in every factory, issue sessions and live sessions alike, newest movement first and grouped by day (Today, Yesterday, then the date), with a search, factory and status filters and a count. Each row shows the session's state in one line (its question when it waits on you) and the time it last moved. `/api/state` gives each session `started_at` and `updated_at` (UTC ISO 8601): a live session stamps them in memory, an issue session reads them from its log's `at` times, so they survive a restart. Home's Recent sessions sorts by the same time, and both pages use one set of status words (`STATUS_WORD`).
+- **Why:** the old Activity table had no times, so it could not say what moved last; John picked the timeline and asked for the server to add the times.
+- **Alternatives considered:** a grouped-by-status board or a dense table with columns; John picked the timeline feed.
+- **See:** builds on [2026-12-03 — `hq web` calls every conversation with a conductor a session](#2026-12-03--hq-web-calls-every-conversation-with-a-conductor-a-session-it-opens-on-home-and-inbox-is-a-triage-split-view); `DESIGN.md`'s `hq web` section waits for John's yes.
+
 ## 2026-12-03 — `hq web` calls every conversation with a conductor a session; it opens on Home, and Inbox is a triage split view
 - **By:** John, in a design session on `hq web`
 - **What:** the page says "session" wherever it said "chat"; a conductor run on an issue and a live chat are both sessions to the person, so the sidebar's Active sessions lists both without telling them apart. Only the copy changed: routes (`#chat/<id>`), the `/api/chats` endpoints, `chat_permissions` and code names stay. `hq web` opens on Home: a session composer (factory, permissions and seat in its bar), then what needs you and recent sessions. The sidebar drops its `repo#N` run field, since the Queue starts runs, and moves Settings to its foot; Inbox shows a count of sessions waiting for an answer. Inbox becomes a triage split view: Answer (waiting sessions), Decide (escalated issues) and Review on the left, the picked item worked on in a pane on the right, with Spec in session and Start run on an escalated issue. In an issue's session, conductor's raw stop text is hidden when the stop card drawn from it follows, since the card carries the question and the way to answer.

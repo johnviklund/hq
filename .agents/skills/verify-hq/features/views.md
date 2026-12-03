@@ -11,7 +11,7 @@ which edit `hq.yml` and `roster.yml`.
   `Review`; the pane beside it answers a session in place (its timeline and `Your answer`), or offers `Spec in
   session`, `Start run` and GitHub on an issue. `J`/`K` move; after an answer, `Next` (test id `inbox-next`)
   opens the next item. At 390 px the list comes first and an item opens with a back button.
-- `views-activity` every factory's sessions.
+- `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
 - `views-settings` the factories, their sources and the server.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`.
