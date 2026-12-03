@@ -201,8 +201,8 @@ def envelope(surface: str, comps: list[dict], data: dict) -> list[dict]:
 
 def chat_messages(surface: str, c: dict) -> list[dict]:
     """A live chat's cards. A permission card has one Button per ACP option, whose action is the event `permission`
-    with the card and the option id; a Start run card has one Button, the event `start` with the issue and factory.
-    A settled card says what happened and has no Button."""
+    with the card and the option id; a waiting Start run card has one Button, the event `start` with the card and
+    the issue. A settled card says what happened and has no Button."""
     comps: list[dict] = []
     body: list[str] = []
 
@@ -231,10 +231,13 @@ def chat_messages(surface: str, c: dict) -> list[dict]:
                              "Cancelled: the turn ended before an answer.", "caption"))
     else:
         body.append(text("title", f"### Start run for {c['target']}"))
-        body.append(text("headline", f"Start conductor for {c['target']} in the {c['factory_name']} factory and "
-                                     "watch its run here."))
-        body.append(button("start", "Start run", True, "start", {"target": c["target"], "factory": c["factory"]}))
-        body.append(text("error", {"@path": "/error"}, "caption"))
+        if c["state"] == "waiting":
+            body.append(text("headline", f"Continue this chat with conductor for {c['target']} in the "
+                                         f"{c['factory_name']} factory."))
+            body.append(button("start", "Start run", True, "start", {"card": surface, "target": c["target"]}))
+            body.append(text("error", {"@path": "/error"}, "caption"))
+        else:
+            body.append(text("answered", f"Started: conductor for {c['target']} continues in this chat.", "caption"))
     comps.append({"id": "body", "component": "Column", "children": body})
     comps.append({"id": "root", "component": "Card", "child": "body"})
     return envelope(surface, comps, {"error": ""})

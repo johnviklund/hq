@@ -156,7 +156,7 @@ export default function App() {
       opened(await post<ChatSummary>("/api/chats", { issue: target, factory, permissions: effectivePermissions })),
     [opened, effectivePermissions],
   )
-  const actions = React.useMemo(() => ({ specChat, startRun: startIn }), [specChat, startIn])
+  const actions = React.useMemo(() => ({ specChat }), [specChat])
   const queueActions = React.useMemo(() => ({ onOpen: select, onStart: startIn, onSpec: specChat }), [select, startIn, specChat])
   const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
   const [, viewFactory, viewName] = selected?.startsWith("f:") ? selected.split(":") : []

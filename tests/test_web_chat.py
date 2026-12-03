@@ -114,9 +114,9 @@ def test_chat_streams_in_the_chosen_factory_and_starts_the_run(chats, monkeypatc
     assert {"TOOL_CALL_END", "TOOL_CALL_RESULT", "RUN_FINISHED"} <= set(types(evs))
     said = "".join(e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
     assert said.startswith("what next?Triage: what next?")
-    [start] = snapshots(evs).values()  # org/demo is not this factory's repo
+    [(card_id, start)] = snapshots(evs).items()  # org/demo is not this factory's repo
     assert start["kind"] == "start" and buttons(start)[0]["action"]["event"]["context"] == \
-        {"target": "org/two#42", "factory": two}
+        {"card": card_id, "target": "org/two#42"}
     assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and then?"})[0] == 202
     evs = chats.chat_events(c["id"], finished(2))
     assert len(snapshots(evs)) == 1  # one Start run card per issue
@@ -359,3 +359,50 @@ def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tm
     assert starts(evs) == [] and evs[-1]["result"]["status"] == "cancelled"
     chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and now?"})
     assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#10"]  # the reply names no issue
+
+
+def in_runs(evs):
+    """Every event sits inside a run, as the page's AG-UI client requires: it drops the stream on one between runs."""
+    running = False
+    for e in evs:
+        if e["type"] == "RUN_STARTED":
+            running = True
+        elif not running:
+            return False
+        elif e["type"] in ("RUN_FINISHED", "RUN_ERROR"):
+            running = False
+    return True
+
+
+def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):
+    """#189: Start run is the chat's next turn on the same ACP session, never a separate run thread; a click while
+    the chat answers is 409 and leaves the card waiting; a started card settles, refuses a repeat and is not offered
+    again when the conductor's reply names its issue."""
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/two#42.")
+    chats.start("--factory", str(chats.two))
+    two = chats.call("GET", "/api/state")[1]["factories"][1]["id"]
+    c = chats.call("POST", "/api/chats", {"factory": two, "text": "what next?"})[1]
+    [card_id] = snapshots(chats.chat_events(c["id"], finished(1)))
+    start = f"/api/chats/{c['id']}/start"
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "needs permission"})
+    evs = chats.chat_events(c["id"], lambda evs: len(snapshots(evs)) == 2)
+    perm = next(k for k, v in snapshots(evs).items() if v["kind"] == "permission")
+    code, body = chats.call("POST", start, {"card": card_id})
+    assert code == 409 and "already answering" in body["error"]
+    chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": perm, "option": "allow"})
+    evs = chats.chat_events(c["id"], finished(2))
+    assert snapshots(evs)[card_id]["state"] == "waiting" and len(buttons(snapshots(evs)[card_id])) == 1
+    assert chats.call("POST", start, {"card": card_id})[0] == 202
+    evs = chats.chat_events(c["id"], finished(3))
+    said = [e["delta"] for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT"]
+    assert "conductor https://github.com/org/two/issues/42" in said and evs[-1]["result"]["status"] == "idle"
+    prompts = [line["params"] for line in chats.acp() if line.get("method") == "session/prompt"]
+    assert prompts[-1]["prompt"][0]["text"] == "conductor https://github.com/org/two/issues/42"
+    assert len({p["sessionId"] for p in prompts}) == 1 and len({line["pid"] for line in chats.acp()}) == 1
+    card = snapshots(evs)[card_id]
+    assert [v["kind"] for v in snapshots(evs).values()] == ["start", "permission"]
+    assert card["state"] == "started" and not buttons(card) and "Started" in json.dumps(card)
+    assert in_runs(evs)
+    assert chats.call("POST", start, {"card": card_id})[0] == 409
+    assert chats.call("POST", start, {"card": "nope"})[0] == 409
+    assert chats.call("GET", "/api/state")[1]["threads"] == []

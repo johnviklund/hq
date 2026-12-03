@@ -284,6 +284,33 @@ def test_t3_chat_gets_start_run_only_for_ready_issues(bridge):
     assert starts(bridge.chat_events(c["id"], finished(1))) == ["org/demo#10"]
 
 
+def test_t3_start_run_sends_conductor_on_the_same_thread(bridge):
+    """#189: Start run in a T3 chat is the next t3_thread_send on the chat's thread; 409 while a turn runs."""
+    from test_web_chat import buttons, in_runs
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "what next?"})[1]
+    [card_id] = snapshots(bridge.chat_events(c["id"], finished(1)))
+    start = f"/api/chats/{c['id']}/start"
+    stub.mode = "slow"
+    bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "slow, please"})
+    assert bridge.call("POST", start, {"card": card_id})[0] == 409
+    bridge.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    evs = bridge.chat_events(c["id"], finished(2))
+    assert snapshots(evs)[card_id]["state"] == "waiting" and buttons(snapshots(evs)[card_id])
+    stub.mode = "reply"
+    assert bridge.call("POST", start, {"card": card_id})[0] == 202
+    evs = bridge.chat_events(c["id"], finished(3))
+    assert said(evs).endswith("conductor https://github.com/org/demo/issues/7Turn 3: Next is org/demo#7.")
+    assert [a["message"] for a in stub.args("t3_thread_send")][-1] == "conductor https://github.com/org/demo/issues/7"
+    assert {a["threadId"] for a in stub.args("t3_thread_send")} == {"t-1"}
+    assert stub.names().count("t3_thread_launch") == 1
+    assert len(snapshots(evs)) == 1 and snapshots(evs)[card_id]["state"] == "started"
+    assert not buttons(snapshots(evs)[card_id])
+    assert in_runs(evs) and bridge.call("POST", start, {"card": card_id})[0] == 409
+    assert bridge.call("GET", "/api/state")[1]["threads"] == []
+
+
 # ---------------------------------------------------------------- OAuth sign-in (#181)
 
 def auth_entries():

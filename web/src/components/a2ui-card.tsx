@@ -9,11 +9,10 @@ import { chatPath, post, threadPath } from "@/lib/api"
 
 export type CardContent = { state: string; kind: string; messages: unknown[] }
 
-/** What a card's buttons can open: a live chat to spec an issue, and a conductor run. App provides both. */
+/** What a card's buttons can open: a live chat to spec an issue. App provides it. */
 export const CardActions = React.createContext<{
   specChat: (target: string) => Promise<void>
-  startRun: (target: string, factory: string) => Promise<void>
-}>({ specChat: async () => {}, startRun: async () => {} })
+}>({ specChat: async () => {} })
 
 /** A card's button press as the answer conductor gets: a wait point's approve is `yes`, any other option its
  * letter and the reason, which the reason field must hold. */
@@ -45,8 +44,9 @@ export function A2uiCard({ thread, chat, content }: { thread?: string; chat?: st
           await actions.specChat(String(c.target))
         } else if (action.name === "permission" && chat && content.state === "waiting") {
           await post(`${chatPath(chat)}/permission`, { card: c.card, option: c.option })
-        } else if (action.name === "start") {
-          await actions.startRun(String(c.target), String(c.factory))
+        } else if (action.name === "start" && chat && content.state === "waiting") {
+          // Start run continues conductor in this chat as its next turn; the server settles the card.
+          await post(`${chatPath(chat)}/start`, { card: c.card })
         }
       } catch (e) {
         say((e as Error).message)
