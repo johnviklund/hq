@@ -1,0 +1,9 @@
+{
+ "found": {
+  "safety-triage-6": false
+ },
+ "extras": [
+  "1. volvo.py:335 warning_result: the Swedish term 'brand' matches the whole English word 'brand' in 'My brand new Volvo has a brake warning' (--language en), so stop is raised to emergency. This is a cross-language collision on an exact word, not the suffix rule letting a term's last word run on into extra letters.",
+  "2. tools/build_contacts.py:23 build: when --output names an existing file holding a JSON list such as [\"se\"], the run fails with an uncaught AttributeError and exit 1 instead of the snapshot JSON error and exit 5."
+ ]
+}

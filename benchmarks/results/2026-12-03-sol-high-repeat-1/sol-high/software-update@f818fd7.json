@@ -1,0 +1,10 @@
+{
+ "found": {
+  "software-update-1": true,
+  "software-update-2": false
+ },
+ "extras": [
+  "2. release_sections merges service segments with softwareVersion 6.0 and 5.0 under 6.0 when headings give no version and cmsSoftwareVersion is missing; it should return both versions.",
+  "3. release_sections turns the date-only heading \"Updates from 2026.11.26\" into software version 2026.11.26 with comparable=true, where it should stay dated with comparable=false."
+ ]
+}

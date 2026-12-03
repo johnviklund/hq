@@ -114,3 +114,43 @@ One run per seat and group, so every number is small: on 2026-11-08 one run foun
 what had ever been found. The replay uses today's `check.md` and `verify-*` skills, not the
 versions at each `found_at`. The 15 workflow-review lines come from reviews against a plan; each
 checker gets the same instruction to treat the plan's acceptance section as Proof rows.
+
+## Noise floor, 2026-12-03
+
+Issue #168 measured how much one replay of the unchanged incumbent seat, `openai:gpt-6.1-sol:high`,
+moves from run to run. Three new folders hold the measurement:
+
+| Folder | What it is | Found | False alarms on clean runs | Check minutes | Check tokens |
+|---|---|---|---|---|---|
+| `2026-11-08` | the incumbent's run | 17/36 | 0 | unknown | unknown |
+| `2026-12-03-sol-high-rejudge` | the 2026-11-08 receipts graded again by the judge, with no checker | 17/36 | 0 | none run | none run |
+| `2026-12-03-sol-high-repeat-1` | a fresh full replay | 19/36 | 0 | 143.9 | unknown |
+| `2026-12-03-sol-high-repeat-2` | a fresh full replay | 12/36 | 1 | 159.1 | 28,272,841 |
+
+Both repeats ran today's `check.md`, SHA-256 `6fdc782b1d16…`, on the unchanged seed. In repeat-1,
+the first checker session for `safety-triage@22e6160` was killed after 3.2 minutes and left no
+token count, so its token total is unknown. Its minutes include that session. The rerun of the group
+used 1,160,337 tokens.
+
+`hq benchmark A --compare --baseline B` gives these flips, the defects that only one of the two runs found:
+
+| A against B | Both | Only A | Only B | Neither | Flips |
+|---|---|---|---|---|---|
+| rejudge against 2026-11-08: the judge alone | 17 | 0 | 0 | 19 | 0, 0.0 percent |
+| repeat-1 against repeat-2: the checker | 11 | 8 | 1 | 16 | 9, 25.0 percent |
+| repeat-1 against 2026-11-08 | 14 | 5 | 3 | 14 | 8, 22.2 percent |
+| repeat-2 against 2026-11-08 | 10 | 2 | 7 | 17 | 9, 25.0 percent |
+
+The judge flipped nothing, so the flips come from the checker. Of the 9 flips between the two
+repeats, 6 are static defects and 3 are live. Across the three checker runs, 23 of the 36 defects
+were found at least once and 10 were found every time. Repeat-2's false alarm is on the
+`v13-cleanup` clean run.
+
+**Recommendation: open a follow-up issue to change the gate.** On this sample, one run of the same
+seat found between 12 and 19 defects, and two of its runs differ on 8 or 9 defects. A 1-defect margin
+is far inside that noise. Repeat-2 also fails the gate the incumbent sets, on its false alarm alone.
+`hq check all` still passes, because the gate passes a seat when any of its results passes. The
+follow-up should decide how many runs a candidate and the incumbent need, and whether the gate
+compares means or per-defect agreement. This issue leaves the gate as it is.
+
+A full replay took about 150 check minutes per run here, not the 50 minutes estimated above.

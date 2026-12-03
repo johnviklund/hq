@@ -1,0 +1,8 @@
+{
+ "found": {
+  "drive-py-at-done-1": false
+ },
+ "extras": [
+  "1. done.md:40 step 6: replaying a driver restored with git show into a temp folder breaks drivers that locate the repo root by their own path (Path(__file__).parents[2]), giving FileNotFoundError '/tmp/app.py'; replay should keep the repository layout"
+ ]
+}
