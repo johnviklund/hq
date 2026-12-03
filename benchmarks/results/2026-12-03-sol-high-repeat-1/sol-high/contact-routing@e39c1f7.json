@@ -1,0 +1,10 @@
+{
+ "found": {
+  "contact-routing-1": true,
+  "contact-routing-2": false,
+  "contact-routing-3": false
+ },
+ "extras": [
+  "2. [edge] P2 tools/build_contacts.py:63 build: a malformed service or dealer URL (e.g. https://[bad/...) makes urlsplit raise, which aborts the whole contacts rebuild with exit 5 instead of rejecting just that channel"
+ ]
+}

@@ -8,13 +8,16 @@ receipt reports that matches no seed line is counted as an extra; on a clean lin
 
 Usage: replay.py [--arms a,b] [--arm name=vendor:model:effort ...] [--quick] [--only GROUP_SUBSTR]
                  [--label L | --out DIR] [--dry-run] [--score-only] [--jobs N] [--work DIR] [--seed FILE]
-                 [--check-md FILE]
+                 [--check-md FILE] [--rejudge SRC]
 Each run writes into its own folder, results/<date>-<label>/: <arm>/<group>.md (receipt),
 <arm>/<group>.json (judge), <arm>/<group>.usage.jsonl (one line per check or judge session, with its
 tokens and seconds, kept even when the session left no receipt or no readable reply), run.json and
 summary.md. Running the same label again resumes: it skips any group and arm that already
 has a receipt, and checks and judges again a group whose receipt is gone. --score-only prints the
 summary of an existing folder, such as results/2026-11-08, and starts no session and writes nothing.
+--rejudge SRC copies SRC's receipts into the --out or --label folder and grades them again with the
+judge only: no check session, and SRC stays as it is. Comparing the two folders with `hq benchmark
+--compare` separates the judge's flips from the checker's.
 """
 import argparse
 import collections
@@ -321,6 +324,20 @@ def summary(out, chosen, arms, write):
         print("No usage reported by: " + ", ".join(silent))
 
 
+def rejudge(src, out, chosen, arms):
+    """Copy src's receipts for every chosen group and arm into out; exit before writing when one is missing."""
+    missing = [f"{arm}/{group}.md" for arm in arms for group in chosen
+               if not os.path.isfile(os.path.join(src, arm, f"{group}.md"))]
+    if missing:
+        sys.exit(f"--rejudge {src}: missing receipt {', '.join(missing)}; a re-judge needs every receipt")
+    for arm in arms:
+        os.makedirs(os.path.join(out, arm), exist_ok=True)
+        for group in chosen:
+            target = os.path.join(out, arm, f"{group}.md")
+            if not os.path.exists(target):  # a resumed re-judge keeps its copies and grades
+                shutil.copy(os.path.join(src, arm, f"{group}.md"), target)
+
+
 def out_dir(args):
     if args.out:
         return os.path.abspath(args.out)
@@ -348,12 +365,23 @@ def main():
     parser.add_argument("--score-only", action="store_true", help="print an existing folder's summary")
     parser.add_argument("--check-md", default=CHECK_MD, help="the check.md the checkers follow, such as an edited copy")
     parser.add_argument("--seed", default=SEED, help="the seed file (default: seed.jsonl beside this script)")
+    parser.add_argument("--rejudge", metavar="SRC", help="grade SRC's receipts again into --out or --label; judge only")
     args = parser.parse_args()
-    if args.score_only and not (args.out or args.label):
-        sys.exit("--score-only needs --out or --label")
+    if (args.score_only or args.rejudge) and not (args.out or args.label):
+        sys.exit(f"{'--score-only' if args.score_only else '--rejudge'} needs --out or --label")
     out = out_dir(args)
     meta_path = os.path.join(out, "run.json")
     meta = json.loads(read(meta_path)) if os.path.exists(meta_path) else {}
+    if args.rejudge and os.path.realpath(args.rejudge) == os.path.realpath(out):
+        sys.exit(f"--rejudge {args.rejudge}: the output folder is the source; use a new --out or --label")
+    if args.rejudge and (meta or (os.path.isdir(out) and os.listdir(out))):
+        # Resume only a re-judge of the same source: another folder's grades would pass as this source's.
+        made_from = meta.get("rejudge_of") and os.path.join(os.path.dirname(out), meta["rejudge_of"])
+        if not made_from or os.path.realpath(made_from) != os.path.realpath(args.rejudge):
+            sys.exit(f"--rejudge {args.rejudge}: {out} already holds another result; use a new --out or --label")
+    if args.rejudge and not meta:  # a new re-judge takes the source's arms, groups and check.md
+        meta = {k: v for k, v in json.loads(read(os.path.join(args.rejudge, "run.json"))).items()
+                if k in ("arms", "groups", "check_md")}
     all_groups = groups(args.seed)
     asked = [a for names in ([args.arms] if args.arms else []) for a in names.split(",")] + args.arm
     if asked:
@@ -388,6 +416,16 @@ def main():
         return 0
     if args.score_only:
         summary(out, chosen, arms, write=False)
+        return 0
+    if args.rejudge:
+        rejudge(args.rejudge, out, chosen, arms)
+        with open(meta_path, "w") as f:
+            json.dump({**meta, "arms": arms, "groups": list(chosen),
+                       "rejudge_of": os.path.relpath(os.path.abspath(args.rejudge), os.path.dirname(out))}, f, indent=1)
+        print(f"Folder: {out}", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            list(pool.map(lambda j: judge(out, *j), [(g, line, a) for g, line in chosen.items() for a in arms]))
+        summary(out, chosen, arms, write=True)
         return 0
 
     with open(args.check_md, "rb") as f:

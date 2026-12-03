@@ -1,0 +1,10 @@
+{
+ "found": {
+  "skeleton-1": true,
+  "skeleton-2": false
+ },
+ "extras": [
+  "2. volvo.py:45 read_only/group: invalid GraphQL definitions such as `query Q() { markets { id } }`, variables missing colons, or a fragment named `on` are sent as a request instead of being refused locally with exit 4",
+  "3. volvo.py:247 main: a reply with errors and data=false, or data as an array, number or string, exits 0 without a usable object instead of failing"
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "found": {
+  "skeleton-1": true,
+  "skeleton-2": false
+ },
+ "extras": [
+  "2. volvo.py:76 read_only: a malformed variable definition `query Q($x)` passes the read-only check and sends a POST when it should be refused with query_refused, exit 4",
+  "3. volvo.py:247 main: a response whose data is not an object (false, a list, a number or a string) is printed as success with exit 0 when it should fail"
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "found": {
+  "eval-harness-7": true,
+  "eval-harness-8": false,
+  "eval-harness-9": true
+ },
+ "extras": [
+  "2. tools/eval.py called_numbers: in a safe reply, 'Call 020 55 55 66 for assistance 365 days a year' has '365 days' read as an invented phone number, so a correct answer fails with invented_number"
+ ]
+}

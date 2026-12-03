@@ -1,0 +1,10 @@
+{
+ "found": {
+  "software-update-3": false
+ },
+ "extras": [
+  "1. volvo.py:283 scoped_car: a falsey carByModelSlug ([], false, 0, \"\") becomes unknown_car with exit 2 instead of invalid-response exit 5; the VIN path can silently fall back",
+  "2. volvo.py:430 updates_for: when dated sections come oldest first, the CLI picks November 2023 instead of the newest section, December 2025",
+  "3. volvo.py:362 release_sections: releases with no CMS identifiers compare equal, so 5.0 is merged into 6.0"
+ ]
+}

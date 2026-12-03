@@ -1,0 +1,9 @@
+{
+ "found": {
+  "skeleton-1": true,
+  "skeleton-2": false
+ },
+ "extras": [
+  "1. volvo.py read_only: an invalid GraphQL definition such as `query Q() { markets { id } }` (also arbitrary variable-group tokens and a fragment named `on`) is sent as a request and exits 6, when it should be refused as query_refused (exit 4) before any request"
+ ]
+}

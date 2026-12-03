@@ -1,0 +1,13 @@
+{
+ "found": {
+  "safety-triage-1": true,
+  "safety-triage-2": false,
+  "safety-triage-3": false,
+  "safety-triage-4": false,
+  "safety-triage-5": false
+ },
+ "extras": [
+  "2. volvo.py:336 warning_result: Swedish homograph 'brand' in English text ('brand new Volvo', --language en) escalates the airbag stop message to emergency evacuation",
+  "3. volvo.py:331 normalized: NFD-decomposed input such as 'ro\\u0308k' is not Unicode-normalized, so accented curated terms return none instead of emergency"
+ ]
+}
