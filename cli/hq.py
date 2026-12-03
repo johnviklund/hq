@@ -1768,7 +1768,8 @@ def _apply_board_fields(node: dict, content_id: str, fields: dict) -> dict:
     for name, value in fields.items():
         field = by_name.get(name)
         if not field:
-            print(f"warning: project has no '{name}' field", file=sys.stderr)
+            if value is not None:  # Stage and Agent are optional fields; only a value to set needs one.
+                print(f"warning: project has no '{name}' field", file=sys.stderr)
             continue
         if value is None:
             gql("mutation($p:ID!,$i:ID!,$f:ID!){clearProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f}){clientMutationId}}",

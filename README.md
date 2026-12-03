@@ -78,10 +78,10 @@ All opt-in external features start disabled in a new `hq.yml`: `jev`, `hosted_ag
 
 ### 3. Connect a shared GitHub Kanban board
 
-1. Create a GitHub Project under your user or organization with six `Status` options: `Backlog`, `Ready`, `In Progress`, `Review`, `Escalated`, and `Done`.
+1. Create a GitHub Project under your user or organization with seven `Status` options: `Backlog`, `Next`, `Ready`, `In Progress`, `Review`, `Escalated`, and `Done`. If `hq.yml` sets another `gate_column`, name that option instead of `Escalated`. Optionally add single-select fields `Stage` and `Agent`, which `hq board` fills from `stage:` and `agent:` labels.
 2. Set the layout to Board grouped by `Status`, and save a `My Queue` view filtered by `assignee:@me`.
 3. Copy [.github/workflows/board.yml](cli/hq_templates/github/workflows/board.yml) into each connected repository.
-4. In each connected repository, create the labels `ready-for-agent`, `in-progress`, and `needs-human`. Set repository variable `HQ_BOARD` to `OWNER/NUMBER` and add secret `PROJECT_TOKEN`, a classic personal access token with `project` and `repo` scopes.
+4. In each connected repository, create the labels `next`, `ready-for-agent`, `in-progress`, and `needs-human`. Set repository variable `HQ_BOARD` to `OWNER/NUMBER` and add secret `PROJECT_TOKEN`, a classic personal access token with `project` and `repo` scopes.
 
 `hq board` maps labels and pull request state to columns deterministically, first match wins:
 
@@ -92,7 +92,10 @@ All opt-in external features start disabled in a new `hq.yml`: `jev`, `hosted_ag
 | `Review` | `status:review` or a ready non-draft pull request |
 | `In Progress` | `in-progress`, `status:doing`, or a draft pull request |
 | `Ready` | `ready-for-agent` or `status:todo` |
+| `Next` | `next` or `status:next` |
 | `Backlog` | Any other open issue |
+
+To order the `Next` column, put a line `Order: N` in the issue body, a whole number from 1 up to the number of `Next` cards, or up to 5 when there are fewer. `hq feed` lists `Next` cards by it, unordered cards last. The order lives in the issue, not in a project field.
 
 Do not drag cards by hand. Update labels or pull request state so GitHub stays the single source of truth.
 

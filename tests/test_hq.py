@@ -685,7 +685,7 @@ def test_parse_linked_issues():
     assert hq.parse_linked_issues("") == []
 
 
-def test_sync_board_moves_linked_issue_instead_of_adding_pr(monkeypatch):
+def test_sync_board_moves_linked_issue_instead_of_adding_pr(monkeypatch, capsys):
     added_contents = []
     updated_options = []
     project_node = {
@@ -729,6 +729,13 @@ def test_sync_board_moves_linked_issue_instead_of_adding_pr(monkeypatch):
     assert res == {"#3": {"Status": "Review", "Stage": None, "Agent": None}}
     assert added_contents == ["ISSUE_NODE_3"]
     assert updated_options == ["OPT_REVIEW"]
+    assert "warning" not in capsys.readouterr().err  # no Stage or Agent field, and nothing to set in them
+
+
+def test_board_fields_maps_next_label():
+    assert hq.board_fields(["next"], closed=False)["Status"] == "Next"
+    assert hq.board_fields(["next", "ready-for-agent"], closed=False)["Status"] == "Ready"
+    assert hq.board_fields(["status:next"], closed=False)["Status"] == "Next"
 
 
 def test_sync_board_skips_ignored_labels(monkeypatch):
