@@ -66,6 +66,20 @@ is missing. A run with another `check.md`, or a folder that recorded none, needs
 checks and the judge apart, and `unknown` where a CLI reported no usage. `--dry-run` prints the
 groups and commands, and `--score-only --label L` prints a folder's summary.
 
+`--rejudge SRC --label L` copies the receipts in result folder `SRC` into a new folder and grades
+them again. It runs only the judge, starts no checker and leaves `SRC` as it is. It refuses an
+output folder that is `SRC` and a `SRC` that lacks any receipt.
+
+## Comparing two runs
+
+`hq benchmark A --compare` compares result folder `A` with the incumbent's result, defect by defect.
+`--baseline B` compares it with another folder instead, and `--arm` and `--baseline-arm` name an arm
+in a folder that holds more than one. It prints each run's defects found and its false alarms on
+the clean runs, how many seed defects both runs, one run or neither found, the flips and their rate,
+and then the bucket of every seed defect. A flip is a defect that only one of the two runs found. It
+gives no verdict, and it stops with the group's name when either run has a group without a receipt
+or without a complete grade, so a gap never counts as a miss.
+
 ## The seed
 
 `python3 benchmarks/check_seed.py` checks the fields, the commits, the answer key at `found_at`,
