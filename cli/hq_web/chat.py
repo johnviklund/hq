@@ -357,12 +357,19 @@ class Chat:
         self.offered: set[tuple[str, int]] = set()
         self.unready: list[tuple[str, int]] = [issue] if issue else []  # named, not offered yet: asked about again
         self.live = True  # False while session/load replays the history, which the page already shows
+        self.viewers = 0  # pages streaming the chat's events now
 
     def summary(self) -> dict:
         return {"id": self.id, "factory": self.factory["id"], "title": self.title, "status": self.status,
                 "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
                 "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
                 "permissions": self.permissions}
+
+    def viewer(self, delta: int):
+        """A page starts (1) or stops (-1) streaming the chat."""
+        with self.cond:
+            self.viewers += delta
+            self.cond.notify_all()
 
     def push(self, *events: dict):
         with self.cond:
