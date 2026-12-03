@@ -400,6 +400,15 @@ def chat(s: Scenario):
                        expect(s.card("permission").get_by_role("button", name="Allow")).to_be_visible(),
                        expect(s.card("permission").get_by_role("button", name="Reject")).to_be_visible()))
     s.capture("permission-waiting")
+    s.attempt("Start run while the chat answers shows the error on the card and keeps it waiting",
+              lambda: (s.card("start").get_by_role("button", name="Start run").click(),
+                       expect(s.card("start")).to_contain_text("already answering"),
+                       expect(s.card("start")).to_have_attribute("data-state", "waiting"),
+                       expect(s.card("start").get_by_role("button", name="Start run")).to_be_enabled()))
+    s.capture("start-while-answering")
+    refused = "console: Failed to load resource: the server responded with a status of 409 (Conflict)"
+    if refused in s.errors:  # the 409 this step asked for; Chromium logs every 4xx response as an error
+        s.errors.remove(refused)
     s.attempt("Allow answers the card and the turn ends",
               lambda: (s.card("permission").get_by_role("button", name="Allow").click(), s.status("idle"),
                        page.get_by_test_id("activity-group").filter(has_text="approval").last

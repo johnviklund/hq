@@ -361,6 +361,19 @@ def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tm
     assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#10"]  # the reply names no issue
 
 
+def in_runs(evs):
+    """Every event sits inside a run, as the page's AG-UI client requires: it drops the stream on one between runs."""
+    running = False
+    for e in evs:
+        if e["type"] == "RUN_STARTED":
+            running = True
+        elif not running:
+            return False
+        elif e["type"] in ("RUN_FINISHED", "RUN_ERROR"):
+            running = False
+    return True
+
+
 def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):
     """#189: Start run is the chat's next turn on the same ACP session, never a separate run thread; a click while
     the chat answers is 409 and leaves the card waiting; a started card settles, refuses a repeat and is not offered
@@ -389,6 +402,7 @@ def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):
     card = snapshots(evs)[card_id]
     assert [v["kind"] for v in snapshots(evs).values()] == ["start", "permission"]
     assert card["state"] == "started" and not buttons(card) and "Started" in json.dumps(card)
+    assert in_runs(evs)
     assert chats.call("POST", start, {"card": card_id})[0] == 409
     assert chats.call("POST", start, {"card": "nope"})[0] == 409
     assert chats.call("GET", "/api/state")[1]["threads"] == []
