@@ -107,7 +107,7 @@ hq defines the factory as versioned code and keeps its scores. This repository i
 also its first instance, the factory that builds hq itself. How it is built is in
 <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>d1501a0</code>, 2026-12-02.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>007a8ff</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1152,7 +1152,12 @@ the person's own machine:</p>
   the ACP server's process group; the next message starts a new one.</li>
 <li>A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as <code>owner/repo#N</code> or an issue URL, or <code>#N</code> when the
-  factory connects one repo, ends with a Start run card that starts conductor and opens the run.
+  factory connects one repo, ends with a Start run card. Its button continues conductor in the same
+  chat: the next turn is <code>conductor https://github.com/&lt;owner&gt;/&lt;repo&gt;/issues/&lt;N&gt;</code>, on the chat's
+  own ACP session or T3 Code thread, so the run stays where the spec was written; no separate run
+  thread starts. The server settles the card as Started, with no button, so a reload shows it
+  settled and a second start for it gets 409; a click while the chat is answering gets 409 and the
+  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread.
   The card comes only once GitHub says the issue is open, is not a pull request and carries
   <code>ready-for-agent</code>. An issue that is not ready, or that <code>gh</code> cannot be asked about, gets no card
   and is asked about again after each later turn, until it gets its one card. The No spec yet
