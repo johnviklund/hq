@@ -450,7 +450,7 @@ def test_settings_refuses_bad_permission_writes(chats, tmp_path):
         urllib.request.urlopen(req, timeout=5)
     assert e.value.code == 415 and not file.exists()
     file.parent.mkdir(parents=True)
-    for bad in (b"- a list\n- not a mapping\n", b"factories: [unclosed\n"):
+    for bad in (b"- a list\n- not a mapping\n", b"factories: [unclosed\n", b"[]\n", b"false\n", b"0\n", b"''\n"):
         file.write_bytes(bad)
         code, body = chats.call("POST", path, {"mode": "ask"})
         assert code == 400 and "factories.yml" in body["error"] and file.read_bytes() == bad
