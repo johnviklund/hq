@@ -568,7 +568,7 @@ def t3(s: Scenario):
                        .to_contain_text("Ask each time")))
     saved = s.scratch / "config" / "hq" / "factories.yml"
     s.check("factories.yml holds chat_permissions: ask", s.wait_until(
-        lambda: saved.is_file() and "chat_permissions: ask" in saved.read_text()), saved)
+        lambda: saved.is_file() and "chat_permissions: ask" in saved.read_text()), str(saved))
     s.capture("t3-settings-ask")
     s.go("new")
     s.attempt("New chat now starts with Ask each time, with no restart", lambda: expect(
