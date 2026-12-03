@@ -1,0 +1,448 @@
+// Inbox: everything that waits on a person, as a triage split view. The list groups it by what is asked of you
+// (Answer a waiting session, Decide an escalated issue, Review) and the pane beside it works on the picked item:
+// a session's timeline and answer composer, or an issue's facts and actions.
+import * as React from "react"
+
+import { StatusIcon } from "@/components/app-sidebar"
+import { Chat, Composer, useTimeline } from "@/components/chat"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item"
+import { Kbd } from "@/components/ui/kbd"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { stopHeadline, threadPath, type FeedItem, type Inbox as InboxData, type State, type ThreadSummary } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CircleCheckIcon,
+  CircleDotIcon,
+  ExternalLinkIcon,
+  GitPullRequestIcon,
+  MaximizeIcon,
+  MessageSquareIcon,
+  PlayIcon,
+} from "lucide-react"
+import { PageHeader, RefreshButton, useJSON, Warnings } from "./page"
+
+export type InboxActions = {
+  onOpen: (id: string) => void
+  onStart: (target: string, factory?: string) => Promise<void>
+  onSpec: (target: string, factory?: string) => Promise<void>
+}
+
+type Row =
+  | { key: string; group: Group; kind: "session"; session: ThreadSummary }
+  | { key: string; group: Group; kind: "item"; item: FeedItem }
+type Group = "Answer" | "Decide" | "Review"
+const GROUPS: Group[] = ["Answer", "Decide", "Review"]
+
+const ref = (i: FeedItem) => (i.kind === "pr" ? `${i.repo} PR #${i.number}` : `${i.repo}#${i.number}`)
+const issueRef = (i: FeedItem) => `${i.repo}#${i.number}`
+
+/** The rows in list order. Waiting sessions come from the live state, so an answer moves on at once. */
+function rows(state: State, data: InboxData | null): Row[] {
+  const sessions: Row[] = state.threads
+    .filter((t) => t.status === "waiting")
+    .map((t) => ({ key: `s:${t.id}`, group: "Answer", kind: "session", session: t }))
+  const items: Row[] = (data?.items ?? []).map((i) => ({
+    key: `i:${i.factory ?? ""}:${ref(i)}`,
+    group: i.column === "Review" ? "Review" : "Decide",
+    kind: "item",
+    item: i,
+  }))
+  return [...sessions, ...items].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))
+}
+
+export function Inbox({ state, actions }: { state: State; actions: InboxActions }) {
+  const [everyone, setEveryone] = React.useState(false)
+  const inbox = useJSON<InboxData>(`/api/inbox${everyone ? "?everyone=1" : ""}`)
+  const isMobile = useIsMobile()
+  const list = React.useMemo(() => rows(state, inbox.data), [state, inbox.data])
+  const [picked, setPicked] = React.useState<string | null>(null)
+  // A pick stays open after it leaves the list (an answered session runs on), until another is picked.
+  const [held, setHeld] = React.useState<Row | null>(null)
+  const current = list.find((r) => r.key === picked) ?? (held?.key === picked ? held : null)
+  const pick = React.useCallback(
+    (key: string | null) => {
+      setPicked(key)
+      setHeld(list.find((r) => r.key === key) ?? null)
+    },
+    [list],
+  )
+  // On a wide screen the first item opens by itself; on a phone the list comes first.
+  React.useEffect(() => {
+    const phone = window.matchMedia("(max-width: 767px)").matches // read now: useIsMobile settles a render late
+    if (!phone && !current && list.length) pick(list[0].key)
+  }, [isMobile, current, list, pick])
+
+  // J and K (or the arrow keys in the list) move through the inbox.
+  const move = React.useCallback(
+    (step: number) => {
+      if (!list.length) return
+      const at = list.findIndex((r) => r.key === picked)
+      const next = list[Math.min(list.length - 1, Math.max(0, at === -1 ? 0 : at + step))]
+      pick(next.key)
+      document.querySelector<HTMLElement>(`[data-row="${CSS.escape(next.key)}"]`)?.focus({ preventScroll: false })
+    },
+    [list, picked, pick],
+  )
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, [contenteditable=true], [role=listbox]")) return
+      if (e.key === "j") move(1)
+      else if (e.key === "k") move(-1)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [move])
+
+  // Once the open item has left the list (answered), Next opens the first item still waiting.
+  const next = current && !list.some((r) => r.key === current.key) && list.length ? () => pick(list[0].key) : undefined
+  const showPane = !isMobile || !!current
+  const showList = !isMobile || !current
+  const loading = !inbox.data && !inbox.error
+  return (
+    <>
+      <PageHeader
+        trail={["Inbox"]}
+        actions={
+          <>
+            <Tabs value={everyone ? "everyone" : "mine"} onValueChange={(v) => setEveryone(v === "everyone")}>
+              <TabsList data-testid="everyone-toggle">
+                <TabsTrigger value="mine">Mine</TabsTrigger>
+                <TabsTrigger value="everyone">Everyone</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
+          </>
+        }
+      />
+      <div className="flex min-h-0 flex-1">
+        {showList && (
+          <nav aria-label="Inbox" className="flex w-full min-w-0 flex-col border-r md:w-72 md:shrink-0 lg:w-88">
+            <div className="min-h-0 flex-1 overflow-y-auto" data-testid="inbox-list">
+              {inbox.error && (
+                <div className="p-3">
+                  <Warnings title="Could not read GitHub" items={[inbox.error]} />
+                </div>
+              )}
+              {inbox.data && inbox.data.errors.length > 0 && (
+                <div className="p-3">
+                  <Warnings title="Some of GitHub could not be read" items={inbox.data.errors} />
+                </div>
+              )}
+              {GROUPS.map((g) => {
+                const members = list.filter((r) => r.group === g)
+                if (!members.length) return null
+                return (
+                  <section key={g} aria-labelledby={`inbox-${g}`}>
+                    <h2
+                      id={`inbox-${g}`}
+                      className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background px-4 py-2 text-xs font-medium text-muted-foreground"
+                    >
+                      {g}
+                      <span className="tabular-nums">{members.length}</span>
+                    </h2>
+                    <ul className="divide-y">
+                      {members.map((r) => (
+                        <li key={r.key}>
+                          <RowButton row={r} state={state} active={r.key === current?.key} onPick={() => pick(r.key)} onMove={move} />
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )
+              })}
+              {loading && <ListSkeleton />}
+              {!loading && !list.length && (
+                <Empty className="h-full" data-testid="empty">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <CircleCheckIcon />
+                    </EmptyMedia>
+                    <EmptyTitle>Nothing waits on {everyone ? "anyone" : "you"}</EmptyTitle>
+                    <EmptyDescription>
+                      Sessions that stop for an answer, escalated issues and reviews land here.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  {!everyone && (
+                    <EmptyContent>
+                      <Button variant="outline" size="sm" onClick={() => setEveryone(true)}>
+                        See everyone's inbox
+                      </Button>
+                    </EmptyContent>
+                  )}
+                </Empty>
+              )}
+            </div>
+            {list.length > 1 && (
+              <p className="hidden shrink-0 items-center gap-1.5 border-t px-4 py-2 text-xs text-muted-foreground md:flex">
+                <Kbd>J</Kbd>
+                <Kbd>K</Kbd> to move
+                {inbox.data?.person && !everyone && <span className="ml-auto truncate">Waiting on {inbox.data.person}</span>}
+              </p>
+            )}
+          </nav>
+        )}
+        {showPane && (
+          <section aria-label="Selected item" data-testid="inbox-pane" className="flex min-w-0 flex-1 flex-col">
+            {isMobile && current && (
+              <div className="flex shrink-0 items-center border-b px-2 py-1.5">
+                <Button variant="ghost" size="sm" onClick={() => pick(null)}>
+                  <ArrowLeftIcon /> Inbox
+                </Button>
+              </div>
+            )}
+            {current?.kind === "session" ? (
+              <SessionPane key={current.key} session={current.session} state={state} onOpen={actions.onOpen} onNext={next} />
+            ) : current?.kind === "item" ? (
+              <ItemPane key={current.key} item={current.item} state={state} everyone={everyone} actions={actions} />
+            ) : loading ? (
+              <div className="space-y-3 p-6">
+                <Skeleton className="h-4 w-1/4" />
+                <Skeleton className="h-6 w-2/3" />
+                <Skeleton className="h-4 w-1/2" />
+              </div>
+            ) : list.length ? (
+              <p className="m-auto text-sm text-muted-foreground">Pick an item to work on it.</p>
+            ) : null}
+          </section>
+        )}
+      </div>
+    </>
+  )
+}
+
+function factoryName(state: State, id: string | null | undefined) {
+  return state.factories.find((f) => f.id === id)?.name ?? id ?? ""
+}
+
+function RowButton({
+  row,
+  state,
+  active,
+  onPick,
+  onMove,
+}: {
+  row: Row
+  state: State
+  active: boolean
+  onPick: () => void
+  onMove: (step: number) => void
+}) {
+  const many = state.factories.length > 1
+  const session = row.kind === "session" ? row.session : null
+  const item = row.kind === "item" ? row.item : null
+  const title = session ? stopHeadline(session.question) : item!.title
+  const meta = session ? [session.id, many && factoryName(state, session.factory)] : [ref(item!), many && factoryName(state, item!.factory)]
+  return (
+    <Item
+      asChild
+      size="sm"
+      className={cn(
+        "rounded-none border-0 px-4 py-3 focus-visible:bg-muted/50 focus-visible:ring-inset hover:bg-muted/50",
+        active && "bg-accent hover:bg-accent",
+      )}
+    >
+      <button
+        type="button"
+        data-row={row.key}
+        data-testid={item ? "item" : "waiting-session"}
+        aria-current={active ? "true" : undefined}
+        onClick={onPick}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault()
+            onMove(e.key === "ArrowDown" ? 1 : -1)
+          }
+        }}
+        className="text-left"
+      >
+        <ItemMedia variant="icon">
+          {session ? (
+            <StatusIcon status={session.status} />
+          ) : item!.kind === "pr" ? (
+            <GitPullRequestIcon className="text-muted-foreground" />
+          ) : (
+            <CircleDotIcon className="text-muted-foreground" />
+          )}
+        </ItemMedia>
+        <ItemContent className="min-w-0 gap-0.5">
+          <ItemTitle className={cn("line-clamp-2 w-full", active ? "font-medium" : "font-normal")}>{title}</ItemTitle>
+          <ItemDescription className="flex flex-wrap items-center gap-x-1.5 text-xs">
+            {meta.filter(Boolean).map((m, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <span aria-hidden>·</span>}
+                <span className={i === 0 ? "font-mono" : undefined}>{m}</span>
+              </React.Fragment>
+            ))}
+            {item?.draft && (
+              <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
+                Draft
+              </Badge>
+            )}
+          </ItemDescription>
+        </ItemContent>
+      </button>
+    </Item>
+  )
+}
+
+function ListSkeleton() {
+  return (
+    <div className="divide-y">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex gap-3 px-4 py-3">
+          <Skeleton className="size-4 rounded-full" />
+          <div className="flex-1 space-y-1.5">
+            <Skeleton className="h-3.5 w-4/5" />
+            <Skeleton className="h-3 w-2/5" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** A waiting session, worked on in place: its timeline with the stop card, and the answer composer. */
+function SessionPane({
+  session,
+  state,
+  onOpen,
+  onNext,
+}: {
+  session: ThreadSummary
+  state: State
+  onOpen: (id: string) => void
+  onNext?: () => void
+}) {
+  const timeline = useTimeline(threadPath(session.id))
+  const live = state.threads.find((t) => t.id === session.id) ?? session
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2.5">
+        <span className="[&_svg]:size-4">
+          <StatusIcon status={live.status} />
+        </span>
+        <span className="font-mono text-sm">{session.id}</span>
+        {state.factories.length > 1 && (
+          <Badge variant="outline" className="font-normal">
+            {factoryName(state, session.factory)}
+          </Badge>
+        )}
+        <span data-testid="status" className="text-sm text-muted-foreground">
+          {timeline.status || live.status}
+        </span>
+        <div className="ml-auto flex items-center gap-1">
+          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onOpen(session.id)}>
+            <MaximizeIcon /> <span className="hidden sm:inline">Open session</span>
+          </Button>
+          {onNext && (
+            <Button size="sm" data-testid="inbox-next" onClick={onNext}>
+              Next <ArrowRightIcon />
+            </Button>
+          )}
+        </div>
+      </div>
+      <Chat scope={{ thread: session.id }} timeline={timeline} empty="Loading the session…">
+        <Composer id={session.id} timeline={timeline} />
+      </Chat>
+    </>
+  )
+}
+
+/** An escalated issue or a review: why it waits, what is known, and what to do with it. */
+function ItemPane({ item, state, everyone, actions }: { item: FeedItem; state: State; everyone: boolean; actions: InboxActions }) {
+  const [error, setError] = React.useState<string | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const act = async (fn: () => Promise<void>) => {
+    setError(null)
+    setBusy(true)
+    try {
+      await fn()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const review = item.column === "Review"
+  const why = review
+    ? item.kind === "pr"
+      ? `This pull request waits for ${everyone ? "a" : "your"} review.`
+      : `The work on this issue waits for ${everyone ? "a" : "your"} review.`
+    : "Agents stopped on this issue until a person decides. Spec it in a session with the conductor, or start a run once it is decided."
+  const facts: [string, React.ReactNode][] = [
+    ["Factory", factoryName(state, item.factory)],
+    ["Repository", <span className="font-mono">{item.repo}</span>],
+  ]
+  if (item.author) facts.push(["Author", item.author])
+  if (item.assignees?.length) facts.push(["Assigned to", item.assignees.join(", ")])
+  if (item.pulls?.length) facts.push(["Pull requests", item.pulls.map((n) => `#${n}`).join(", ")])
+  if (item.draft) facts.push(["State", "Draft"])
+  if (item.run)
+    facts.push([
+      "Last run",
+      [item.run.stage, item.run.seat, item.run.reason && `stopped: ${item.run.reason}`].filter(Boolean).join(" · ") || "started",
+    ])
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <article className="mx-auto w-full max-w-2xl space-y-6 p-4 md:p-8">
+        <header className="space-y-3">
+          <div className="space-y-1">
+            <h2 className="text-xl font-semibold tracking-tight text-balance">{item.title}</h2>
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground [&_svg]:size-3.5">
+              {item.kind === "pr" ? <GitPullRequestIcon /> : <CircleDotIcon />}
+              <span className="font-mono text-xs">{ref(item)}</span>
+              <span aria-hidden>·</span>
+              <span>{item.column + (item.order ? ` · ${item.order}` : "")}</span>
+            </p>
+          </div>
+          <p className="max-w-prose text-sm text-muted-foreground">{why}</p>
+        </header>
+        <div className="flex flex-wrap gap-2">
+          {item.kind === "issue" && !review && (
+            <>
+              <Button size="sm" disabled={busy} onClick={() => act(() => actions.onSpec(issueRef(item), item.factory))}>
+                <MessageSquareIcon /> Spec in session
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => actions.onStart(issueRef(item), item.factory))}>
+                <PlayIcon /> Start run
+              </Button>
+            </>
+          )}
+          {item.kind === "issue" && review && (
+            <Button size="sm" onClick={() => actions.onOpen(issueRef(item))}>
+              <MaximizeIcon /> Open session
+            </Button>
+          )}
+          {item.url && (
+            <Button size="sm" variant={item.kind === "pr" ? "default" : "outline"} asChild>
+              <a href={item.url} target="_blank" rel="noreferrer">
+                <ExternalLinkIcon /> {item.kind === "pr" ? "Review on GitHub" : "Open on GitHub"}
+              </a>
+            </Button>
+          )}
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <dl className="divide-y rounded-lg border text-sm">
+          {facts.map(([k, v]) => (
+            <div key={k} className="grid grid-cols-[8rem_1fr] gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd className="min-w-0 break-words">{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </article>
+    </div>
+  )
+}

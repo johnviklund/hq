@@ -1,23 +1,30 @@
 # Views
 
-A user reads what waits on them and how each factory is set up: the global Inbox, Activity and Settings, and for
+A user reads what waits on them and how each factory is set up: Home, the global Inbox, Activity and Settings, and for
 each factory the Overview, Queue, Setup, Quality, Improvement and Settings views, on desktop and phone widths. All are read-only but a factory's Settings and Setup,
 which edit `hq.yml` and `roster.yml`.
 
 ## Sub-features
-- `views-inbox` waiting runs and the queue items waiting on the logged-in user.
-- `views-activity` every factory's runs and chats.
+- `views-home` the start page (no hash, route `new`): the session composer, then `Needs you` (sessions
+  waiting for an answer and the queue items waiting on the logged-in user) and `Recent sessions`.
+- `views-inbox` a triage split view: the list groups `Answer` (waiting sessions), `Decide` (escalated issues) and
+  `Review`; the pane beside it answers a session in place (its timeline and `Your answer`), or offers `Spec in
+  session`, `Start run` and GitHub on an issue. `J`/`K` move; after an answer, `Next` (test id `inbox-next`)
+  opens the next item. At 390 px the list comes first and an item opens with a back button.
+- `views-activity` every factory's sessions.
 - `views-settings` the factories, their sources and the server.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`.
 
 ## How to get to it (user POV)
-- The sidebar's `Inbox`, `Activity` and `Settings`, and each factory's group under `Factories`.
-- Routes `inbox`, `activity`, `settings`, `f/<factory>/<view>`.
+- The sidebar's `Home`, `Inbox` (with a count of sessions waiting for an answer) and `Activity`, each factory's
+  group under `Factories`, and `Settings` at the foot.
+- Routes `new` (also no hash), `inbox`, `activity`, `settings`, `f/<factory>/<view>`.
 
 ## Driving it with control
 Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.md)).
-- **Global.** `control open inbox` → `Waiting runs` with `org/demo#7`, and `Decide the release date`;
+- **Home.** `control open new` → `Start a session`, `Needs you` with `org/demo#7` and `Decide the release date`.
+- **Global.** `control open inbox` → `Answer` with `org/demo#7` open in the pane, and `Decide the release date`;
   `control open settings` → `Factories` lists `inst` and `two`.
 - **Factory.** `control open f/inst/overview` → `A factory that ships the demo app.`;
   `f/two/queue` → `Review the release notes`; `f/inst/settings` → `inst CI`.

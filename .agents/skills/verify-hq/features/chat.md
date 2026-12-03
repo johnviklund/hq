@@ -1,23 +1,24 @@
-# Live chat
+# Live chat (sessions)
 
-A user chats with a factory's conductor (its spec seat over ACP): picks the factory, reads replies rendered as
+The page calls a live chat a session. A user talks to a factory's conductor (its spec seat over ACP): picks the factory, reads replies rendered as
 safe Markdown while their own words stay literal, answers permission requests, and continues conductor in the same
-chat from a Start run card once a named issue is open and `ready-for-agent`.
+session from a Start run card once a named issue is open and `ready-for-agent`.
 
 ## Sub-features
-- `chat-factory` the New chat factory switcher binds the chat to that factory's folder.
+- `chat-factory` Home's factory switcher binds the session to that factory's folder.
 - `chat-markdown` assistant replies render Markdown; raw HTML and `javascript:` links are not rendered.
 - `chat-literal` the human's message keeps its literal text.
 - `chat-start-gate` a Start run card only for an open, `ready-for-agent` issue of the chat's factory, rechecked on
   later turns.
-- `chat-permission` a permission card waits for Allow or Reject in a chat set to Ask each time. New chats start in
+- `chat-permission` a permission card waits for Allow or Reject in a session set to Ask each time. New sessions start in
   Auto-allow all unless Settings or `factories.yml` names another default.
 - `chat-start-run` Start run sends `conductor <issue URL>` as the chat's next turn, on the same ACP session (or T3
   thread); the card settles as `Started`, with no button, across reloads. No `/api/threads` run starts.
 
 ## How to get to it (user POV)
-- `New chat` in the sidebar (route `new`): `Factory` picker, `Permissions` picker, `Your message`.
-- `Spec in chat` on a No spec yet card (see [cards.md](cards.md)).
+- `Home` in the sidebar, or `New session` beside `Active sessions` (route `new`): `Factory` and `Permissions`
+  pickers in the composer's bar, `Your message`, `Send message`.
+- `Spec in session` on a No spec yet card (see [cards.md](cards.md)).
 
 ## Driving it with control
 Preconditions: baseline. The stub agent replies `You said: <message>`; a message containing `permission` asks
@@ -41,11 +42,11 @@ for permission first.
 - All of it: `control ui chat --out DIR`.
 
 ## Gotchas
-- New chat's `Permissions` picker starts at the server's default, `Auto-allow all` unless Settings changed it: pick
+- Home's `Permissions` picker starts at the server's default, `Auto-allow all` unless Settings changed it: pick
   `Ask each time` before sending, or a permission request is auto-approved with no card.
 - An issue of another factory's repo never gets a Start run card in this chat.
-- The sidebar's Start run button and a card's Start run button share a name: scope to the card.
-- Queue and sidebar Start run still start a separate run thread (`POST /api/threads`); only the chat card continues
+- The Queue's Start run buttons and a card's Start run button share a name: scope to the card.
+- Queue Start run still start a separate run thread (`POST /api/threads`); only the chat card continues
   in the chat.
 - A card's id (`start_…`) is the `messageId` of its `ACTIVITY_SNAPSHOT` in `/api/chats/<id>/events`.
 - Once its turn ends, an answered permission card folds into the turn's collapsed `N tool call · 1 approval`

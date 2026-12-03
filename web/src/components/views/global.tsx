@@ -1,4 +1,4 @@
-// The global views across every local factory: Inbox, Activity and Settings.
+// The global views across every local factory: Activity and Settings, and the item table the Queue shares.
 import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
@@ -6,11 +6,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PermissionSelect } from "@/components/live-chat"
-import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type Inbox as InboxData, type PermissionMode, type State, type T3Auth } from "@/lib/api"
+import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type PermissionMode, type State, type T3Auth } from "@/lib/api"
 import { ExternalLinkIcon } from "lucide-react"
-import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
+import { DataTable, Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
 const factoryName = (factories: Factory[], id: string | null | undefined) =>
   factories.find((f) => f.id === id)?.name ?? id ?? ""
@@ -81,81 +80,14 @@ export function ItemTable({
   )
 }
 
-export function Inbox({ state, onOpen }: { state: State; onOpen: (id: string) => void }) {
-  const [everyone, setEveryone] = React.useState(false)
-  const inbox = useJSON<InboxData>(`/api/inbox${everyone ? "?everyone=1" : ""}`)
-  return (
-    <Page
-      trail={["Inbox"]}
-      actions={
-        <>
-          <Tabs value={everyone ? "everyone" : "mine"} onValueChange={(v) => setEveryone(v === "everyone")}>
-            <TabsList data-testid="everyone-toggle">
-              <TabsTrigger value="mine">Mine</TabsTrigger>
-              <TabsTrigger value="everyone">Everyone</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
-        </>
-      }
-    >
-      <Loaded state={inbox}>
-        {(data) => (
-          <>
-            <Warnings title="Some of GitHub could not be read" items={data.errors} />
-            <Section title="Waiting runs">
-              {data.runs.length ? (
-                <ul className="divide-y rounded-lg border" data-testid="waiting-runs">
-                  {data.runs.map((t) => (
-                    <li key={t.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-start gap-3 p-3 text-left hover:bg-muted/50 [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0"
-                        onClick={() => onOpen(t.id)}
-                      >
-                        <StatusIcon status={t.status} />
-                        <span className="min-w-0 flex-1">
-                          <span className="font-medium">{t.id}</span>
-                          <span className="block truncate text-sm text-muted-foreground">{t.question?.split("\n")[0]}</span>
-                        </span>
-                        <Badge variant="secondary">{factoryName(state.factories, t.factory)}</Badge>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty>No conductor run waits for you.</Empty>
-              )}
-            </Section>
-            <Section title={data.person ? `Waiting on ${data.person}` : "Waiting on anyone"}>
-              <ItemTable
-                label="Queue"
-                items={data.items}
-                factories={state.factories}
-                actions={(i) =>
-                  i.kind === "issue" && (
-                    <Button variant="outline" size="sm" onClick={() => onOpen(`${i.repo}#${i.number}`)}>
-                      Open
-                    </Button>
-                  )
-                }
-              />
-            </Section>
-          </>
-        )}
-      </Loaded>
-    </Page>
-  )
-}
-
-type Entry = { id: string; kind: "Run" | "Chat"; title: string; factory: string | null; status: string; active: boolean }
+type Entry = { id: string; title: string; factory: string | null; status: string; active: boolean }
 
 export function Activity({ state, onOpen }: { state: State; onOpen: (id: string) => void }) {
   const [factory, setFactory] = React.useState("all")
   const [status, setStatus] = React.useState("all")
   const entries: Entry[] = [
-    ...state.threads.map((t) => ({ id: t.id, kind: "Run" as const, title: t.id, factory: t.factory, status: t.status, active: t.active })),
-    ...state.chats.map((c) => ({ id: c.id, kind: "Chat" as const, title: c.title, factory: c.factory, status: c.status, active: c.active })),
+    ...state.threads.map((t) => ({ id: t.id, title: t.id, factory: t.factory, status: t.status, active: t.active })),
+    ...state.chats.map((c) => ({ id: c.id, title: c.title, factory: c.factory, status: c.status, active: c.active })),
   ]
   const statuses = [...new Set(entries.map((e) => e.status))].sort()
   const shown = entries.filter((e) => (factory === "all" || e.factory === factory) && (status === "all" || e.status === status))
@@ -203,7 +135,6 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                 onClick={() => onOpen(e.id)}
               >
                 <StatusIcon status={e.status as Parameters<typeof StatusIcon>[0]["status"]} />
-                <Badge variant="outline">{e.kind}</Badge>
                 <span className="min-w-0 flex-1 truncate font-medium">{e.title}</span>
                 <span className="text-sm text-muted-foreground">{e.status}</span>
                 <Badge variant="secondary">{factoryName(state.factories, e.factory)}</Badge>
@@ -212,7 +143,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
           ))}
         </ul>
       ) : (
-        <Empty>No conductor runs or live chats match.</Empty>
+        <Empty>No sessions match.</Empty>
       )}
     </Page>
   )
@@ -256,7 +187,7 @@ export function GlobalSettings() {
                   ["Bind URL", s.url],
                   ["--allow-host", s.allowed_hosts.join(", ") || "none"],
                   ["Factories file", s.factories_file],
-                  ["Chat backend", formatBackend(s.chat_backend)],
+                  ["Session backend", formatBackend(s.chat_backend)],
                   ...(s.chat_backend.backend === "t3"
                     ? [
                         ["T3 Code endpoint", s.chat_backend.endpoint ?? ""],
@@ -277,7 +208,7 @@ export function GlobalSettings() {
   )
 }
 
-/** Default chat permissions for new chats: saved to factories.yml and used at once, with no restart. */
+/** Default session permissions for new sessions: saved to factories.yml and used at once, with no restart. */
 function DefaultPermissions({ mode, file, reload }: { mode: PermissionMode; file: string; reload: () => void }) {
   const [value, setValue] = React.useState(mode)
   const [busy, setBusy] = React.useState(false)
@@ -298,19 +229,19 @@ function DefaultPermissions({ mode, file, reload }: { mode: PermissionMode; file
     }
   }
   return (
-    <Section title="Chats">
+    <Section title="Sessions">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm font-medium">Default chat permissions</span>
+        <span className="text-sm font-medium">Default session permissions</span>
         <PermissionSelect
           value={value}
           onChange={change}
           disabled={busy}
-          label="Default chat permissions"
+          label="Default session permissions"
           testId="default-permission-select"
         />
-        <span className="text-sm text-muted-foreground">New chats start with this. Saved to {file}.</span>
+        <span className="text-sm text-muted-foreground">New sessions start with this. Saved to {file}.</span>
       </div>
-      {error && <Warnings title="Default chat permissions" items={[error]} />}
+      {error && <Warnings title="Default session permissions" items={[error]} />}
     </Section>
   )
 }

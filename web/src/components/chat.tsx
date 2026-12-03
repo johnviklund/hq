@@ -281,7 +281,16 @@ export function Chat({ scope, timeline, empty, children }: { scope: Scope; timel
     return () => observer.disconnect()
   }, [scrollToBottom])
 
-  const segments = React.useMemo(() => groupItems(timeline.items), [timeline.items])
+  // In an issue's session a conductor stop arrives as its raw text, then the card drawn from it. The card carries the
+  // question, its options and the way to answer here, so the raw text (Markdown marks, CLI hints) stays out of view.
+  const isThread = "thread" in scope
+  const segments = React.useMemo(() => {
+    const items =
+      isThread
+        ? timeline.items.filter((item, i) => !(item.kind === "message" && item.role !== "user" && timeline.items[i + 1]?.kind === "card"))
+        : timeline.items
+    return groupItems(items)
+  }, [timeline.items, isThread])
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">

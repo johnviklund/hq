@@ -7,7 +7,7 @@ cards settle and keep no buttons, also after a reload.
 ## Sub-features
 - `cards-wait-point` an approach wait point with Proof rows, `Approve` and `B. No`.
 - `cards-blocker` a human blocker (rows no fix can prove) that needs a reply for any option.
-- `cards-no-spec` `No spec yet`, with `Spec in chat` opening a live chat that asks for the spec.
+- `cards-no-spec` `No spec yet`, with `Spec in session` opening a session that asks for the spec.
 - `cards-results` the finished check's verdicts.
 - `cards-settled` an answered card loses its buttons and stays so after a reload.
 
@@ -24,7 +24,7 @@ Preconditions: baseline.
 - **Blocker.** Start `demo#51` → `Rows no fix can prove`, row 2 `BLOCKED`. Clicking `A. Supply the key` with an
   empty `Reply` → `Write a reason first`; fill the card's `Reply` box, click again → a results card `check-2`.
 - **No spec.** Start `demo#61` → `No spec yet` and `jflow spec #61`;
-  `control click --role button --name "Spec in chat"` → a chat whose first message is
+  `control click --role button --name "Spec in session"` → a session whose first message is
   `jflow spec https://github.com/org/demo/issues/61`.
 - All of it: `control ui cards --out DIR`.
 

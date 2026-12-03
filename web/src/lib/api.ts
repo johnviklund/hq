@@ -134,3 +134,10 @@ export function threadPath(id: string): string {
 }
 
 export const isYes = (answer: string) => ["yes", "y"].includes(answer.trim().toLowerCase())
+
+/** A conductor stop's question as its card heads it: the line after "The human decides:", without the pause sign. */
+export function stopHeadline(question: string | null): string {
+  const [, ask] = (question ?? "").split("The human decides:")
+  const line = (ask ?? question ?? "").trim().split("\n")[0].replace(/^⏸️\s*/u, "").trim()
+  return line || "The conductor waits for your answer"
+}

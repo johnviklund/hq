@@ -13,15 +13,14 @@ decision log.
 - `runs-log` records each answer in `scores/decisions.jsonl`.
 
 ## How to get to it (user POV)
-- The sidebar's `Issue to run` field and its `Start run` button, on any page.
-- A factory's Queue view: `Issue to run in this factory`, or the Start button on a Ready item.
+- A factory's Queue view: `Issue to run in this factory` (Enter or its `Start run`), or `Start run` on an item.
 - A Start run card in a live chat (see [chat.md](chat.md)).
-- `control ui runs` drives the sidebar path only.
+- `control ui runs` drives the Queue field only.
 
 ## Driving it with control
 Preconditions: baseline.
-- **Start.** `control open inbox`, then `control fill --role textbox --name "Issue to run" --value demo#7` and
-  `control click --role button --name "Start run" --exact` → the route becomes `org/demo/7`.
+- **Start.** `control open f/inst/queue`, then `control fill --role textbox --name "Issue to run in this factory"
+  --value demo#7 --submit` → the route becomes `org/demo/7`.
 - **Watch.** `control wait --text "Read 7"` → a `build` step with the tool line `Read 7`, then status `waiting`.
 - **Refuse a blank reason.** `control fill --role textbox --name "Your answer" --value no` → a `Reason` field
   appears and `Send answer` is disabled; on the card, `control click --role button --name "B. No"` with an

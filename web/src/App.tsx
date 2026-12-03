@@ -3,9 +3,11 @@ import * as React from "react"
 import { CardActions } from "@/components/a2ui-card"
 import { AppSidebar, StatusIcon } from "@/components/app-sidebar"
 import { Chat, Composer, useTimeline } from "@/components/chat"
-import { LiveChat, NewChat } from "@/components/live-chat"
+import { LiveChat } from "@/components/live-chat"
 import { FactoryView } from "@/components/views/factory"
-import { Activity, GlobalSettings, Inbox } from "@/components/views/global"
+import { Activity, GlobalSettings } from "@/components/views/global"
+import { Inbox } from "@/components/views/inbox"
+import { Home } from "@/components/views/home"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -15,19 +17,20 @@ import { getJSON, openT3, post, threadPath, VIEWS, type ChatBackend, type ChatSu
 import { ExternalLinkIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
-// live chat, `#f/<factory>/<view>` for a factory's view, and `#new`, `#inbox`, `#activity` or `#settings`. The
-// selection itself is `owner/repo#N`, the chat's id, `f:<factory>:<view>` or the global view's name. No hash is Inbox.
+// session, `#f/<factory>/<view>` for a factory's view, and `#new` (Home), `#inbox`, `#activity` or `#settings`. The
+// selection itself is `owner/repo#N`, the session's id, `f:<factory>:<view>` or the global view's name. No hash is
+// Home, the start page.
 const GLOBAL = ["new", "inbox", "activity", "settings"]
 const fromHash = () => {
   const h = window.location.hash
-  if (!h || h === "#") return "inbox"
+  if (!h || h === "#") return "new"
   if (GLOBAL.includes(h.slice(1))) return h.slice(1)
   const chat = h.match(/^#chat\/(chat_[0-9a-f]+)$/)
   if (chat) return chat[1]
   const view = h.match(/^#f\/([\w-]+)\/(\w+)$/)
   if (view) return `f:${view[1]}:${view[2]}`
   const m = h.match(/^#([\w.-]+\/[\w.-]+)\/(\d+)$/)
-  return m ? `${m[1]}#${m[2]}` : "inbox"
+  return m ? `${m[1]}#${m[2]}` : "new"
 }
 const toHash = (id: string) =>
   GLOBAL.includes(id) ? id : id.startsWith("chat_") ? `chat/${id}` : id.startsWith("f:") ? id.replace(/:/g, "/") : id.replace("#", "/")
@@ -65,7 +68,7 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
     <>
       <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
         <SidebarTrigger className="-ml-1" />
-        <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
+        <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-center" />
         <Breadcrumb className="min-w-0">
           <BreadcrumbList>
             <BreadcrumbItem className="hidden md:block">{repo}</BreadcrumbItem>
@@ -105,7 +108,7 @@ export default function App() {
   const [selected, setSelected] = React.useState<string | null>(fromHash)
   const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
   const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "auto"
-  // A new default from Settings replaces New chat's own pick, so the next chat and Spec in chat use it.
+  // A new default from Settings replaces Home's own pick, so the next session and Spec in session use it.
   React.useEffect(() => setPermissions(null), [state.default_permissions])
 
   const load = React.useCallback(() => {
@@ -174,16 +177,16 @@ export default function App() {
           factories={state.factories}
           selected={selected}
           onOpen={select}
-          onStart={start}
         />
         <SidebarInset className="h-svh overflow-hidden">
-          {selected === "new" ? (
-            <NewChat
-              factories={state.factories}
+          {!selected || selected === "new" ? (
+            <Home
+              state={state}
               backend={state.chat_backend}
               permissions={effectivePermissions}
               onPermissionsChange={setPermissions}
               onCreated={opened}
+              onOpen={select}
             />
           ) : selected?.startsWith("chat_") ? (
             <LiveChat
@@ -205,7 +208,7 @@ export default function App() {
             ) : (
               <div className="p-6 text-sm text-muted-foreground">Loading the factory…</div>
             )
-          ) : selected && selected !== "inbox" ? (
+          ) : selected !== "inbox" ? (
             <Thread
               key={selected}
               id={selected}
@@ -214,7 +217,7 @@ export default function App() {
               onStatus={load}
             />
           ) : (
-            <Inbox state={state} onOpen={select} />
+            <Inbox state={state} actions={queueActions} />
           )}
         </SidebarInset>
       </SidebarProvider>

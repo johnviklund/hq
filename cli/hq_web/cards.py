@@ -232,12 +232,12 @@ def chat_messages(surface: str, c: dict) -> list[dict]:
     else:
         body.append(text("title", f"### Start run for {c['target']}"))
         if c["state"] == "waiting":
-            body.append(text("headline", f"Continue this chat with conductor for {c['target']} in the "
+            body.append(text("headline", f"Continue this session with conductor for {c['target']} in the "
                                          f"{c['factory_name']} factory."))
             body.append(button("start", "Start run", True, "start", {"card": surface, "target": c["target"]}))
             body.append(text("error", {"@path": "/error"}, "caption"))
         else:
-            body.append(text("answered", f"Started: conductor for {c['target']} continues in this chat.", "caption"))
+            body.append(text("answered", f"Started: conductor for {c['target']} continues in this session.", "caption"))
     comps.append({"id": "body", "component": "Column", "children": body})
     comps.append({"id": "root", "component": "Card", "child": "body"})
     return envelope(surface, comps, {"error": ""})
@@ -271,10 +271,10 @@ def messages(surface: str, c: dict) -> list[dict]:
     if c.get("headline"):
         body.append(text("headline", c["headline"]))
     if c.get("command"):
-        body.append(text("command", f"Write the spec in a live chat here, or run `{c['command']}` in a terminal, "
+        body.append(text("command", f"Write the spec in a session here, or run `{c['command']}` in a terminal, "
                                     "then start conductor again."))
         if c.get("target"):  # the thread's own card; a Button needs the issue it opens a chat for
-            comps.append({"id": "spec_chat_label", "component": "Text", "text": "Spec in chat"})
+            comps.append({"id": "spec_chat_label", "component": "Text", "text": "Spec in session"})
             comps.append({"id": "spec_chat", "component": "Button", "child": "spec_chat_label", "variant": "primary",
                           "action": {"event": {"name": "spec_chat", "context": {"target": c["target"]}}}})
             body.append(group("spec_buttons", "Row", ["spec_chat"], justify="start"))

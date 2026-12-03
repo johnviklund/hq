@@ -10,34 +10,56 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { getJSON } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react"
 
-export function Page({ trail, actions, children }: { trail: string[]; actions?: React.ReactNode; children: React.ReactNode }) {
+/** A view's header: the sidebar toggle, the breadcrumb trail and the view's actions on the right. */
+export function PageHeader({ trail, actions }: { trail: string[]; actions?: React.ReactNode }) {
+  return (
+    <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
+      <SidebarTrigger className="-ml-1" />
+      <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-center" />
+      <Breadcrumb className="min-w-0">
+        <BreadcrumbList>
+          {trail.map((part, i) =>
+            i < trail.length - 1 ? (
+              <React.Fragment key={i}>
+                <BreadcrumbItem className="hidden md:block">{part}</BreadcrumbItem>
+                <BreadcrumbSeparator className="hidden md:block" />
+              </React.Fragment>
+            ) : (
+              <BreadcrumbItem key={i}>
+                <BreadcrumbPage>{part}</BreadcrumbPage>
+              </BreadcrumbItem>
+            ),
+          )}
+        </BreadcrumbList>
+      </Breadcrumb>
+      <div className="ml-auto flex items-center gap-2">{actions}</div>
+    </header>
+  )
+}
+
+/** A view: its header, then the body in a centred column, `max-w-6xl` and `p-4 md:p-6` unless `width` and `pad` say
+ * otherwise. */
+export function Page({
+  trail,
+  actions,
+  width = "max-w-6xl",
+  pad = "p-4 md:p-6",
+  children,
+}: {
+  trail: string[]
+  actions?: React.ReactNode
+  width?: string
+  pad?: string
+  children: React.ReactNode
+}) {
   return (
     <>
-      <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
-        <SidebarTrigger className="-ml-1" />
-        <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
-        <Breadcrumb className="min-w-0">
-          <BreadcrumbList>
-            {trail.map((part, i) =>
-              i < trail.length - 1 ? (
-                <React.Fragment key={i}>
-                  <BreadcrumbItem className="hidden md:block">{part}</BreadcrumbItem>
-                  <BreadcrumbSeparator className="hidden md:block" />
-                </React.Fragment>
-              ) : (
-                <BreadcrumbItem key={i}>
-                  <BreadcrumbPage>{part}</BreadcrumbPage>
-                </BreadcrumbItem>
-              ),
-            )}
-          </BreadcrumbList>
-        </Breadcrumb>
-        <div className="ml-auto flex items-center gap-2">{actions}</div>
-      </header>
+      <PageHeader trail={trail} actions={actions} />
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-6xl space-y-6 p-4 md:p-6">{children}</div>
+        <div className={cn("mx-auto w-full space-y-6", pad, width)}>{children}</div>
       </div>
     </>
   )
