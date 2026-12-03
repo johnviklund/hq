@@ -342,3 +342,18 @@ def test_compare_refuses_gaps_and_ambiguous_arms(tmp_path, b, args, message):  #
     result = compare(write_result(tmp_path / "a", "openai:gpt-6.1-sol:high", 17), "--baseline", old, *args)
     assert result.returncode == (0 if message.startswith("run B") else 1), result.stdout + result.stderr
     assert message in result.stdout + result.stderr
+
+
+def test_rejudge_resumes_only_the_same_source(tmp_path):  # check-1 defect 1
+    a = write_result(tmp_path / "a-src", "openai:gpt-6.1-sol:high", 17)
+    b = write_result(tmp_path / "b-src", "openai:gpt-6.1-sol:high", 10)
+    out = tmp_path / "out"
+    assert rejudge(tmp_path, a, out)[0].returncode == 0
+    before = hashes(out)
+    result, calls = rejudge(tmp_path, b, out)
+    assert result.returncode != 0 and "already holds another result" in result.stderr
+    assert hashes(out) == before and calls == ["claude judge"] * len(GROUPS)  # the calls of the first re-judge only
+    (out / "a" / f"{next(iter(GROUPS))}.json").unlink()
+    result, calls = rejudge(tmp_path, a, out)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["claude judge"] * (len(GROUPS) + 1)

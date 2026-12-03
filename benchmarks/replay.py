@@ -326,8 +326,6 @@ def summary(out, chosen, arms, write):
 
 def rejudge(src, out, chosen, arms):
     """Copy src's receipts for every chosen group and arm into out; exit before writing when one is missing."""
-    if os.path.realpath(src) == os.path.realpath(out):
-        sys.exit(f"--rejudge {src}: the output folder is the source; use a new --out or --label")
     missing = [f"{arm}/{group}.md" for arm in arms for group in chosen
                if not os.path.isfile(os.path.join(src, arm, f"{group}.md"))]
     if missing:
@@ -374,6 +372,13 @@ def main():
     out = out_dir(args)
     meta_path = os.path.join(out, "run.json")
     meta = json.loads(read(meta_path)) if os.path.exists(meta_path) else {}
+    if args.rejudge and os.path.realpath(args.rejudge) == os.path.realpath(out):
+        sys.exit(f"--rejudge {args.rejudge}: the output folder is the source; use a new --out or --label")
+    if args.rejudge and (meta or (os.path.isdir(out) and os.listdir(out))):
+        # Resume only a re-judge of the same source: another folder's grades would pass as this source's.
+        made_from = meta.get("rejudge_of") and os.path.join(os.path.dirname(out), meta["rejudge_of"])
+        if not made_from or os.path.realpath(made_from) != os.path.realpath(args.rejudge):
+            sys.exit(f"--rejudge {args.rejudge}: {out} already holds another result; use a new --out or --label")
     if args.rejudge and not meta:  # a new re-judge takes the source's arms, groups and check.md
         meta = {k: v for k, v in json.loads(read(os.path.join(args.rejudge, "run.json"))).items()
                 if k in ("arms", "groups", "check_md")}
