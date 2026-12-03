@@ -286,7 +286,7 @@ def test_t3_chat_gets_start_run_only_for_ready_issues(bridge):
 
 def test_t3_start_run_sends_conductor_on_the_same_thread(bridge):
     """#189: Start run in a T3 chat is the next t3_thread_send on the chat's thread; 409 while a turn runs."""
-    from test_web_chat import buttons
+    from test_web_chat import buttons, in_runs
     stub = bridge.stub()
     bridge.start("--t3-url", stub.url)
     c = bridge.call("POST", "/api/chats", {"text": "what next?"})[1]
@@ -307,7 +307,7 @@ def test_t3_start_run_sends_conductor_on_the_same_thread(bridge):
     assert stub.names().count("t3_thread_launch") == 1
     assert len(snapshots(evs)) == 1 and snapshots(evs)[card_id]["state"] == "started"
     assert not buttons(snapshots(evs)[card_id])
-    assert bridge.call("POST", start, {"card": card_id})[0] == 409
+    assert in_runs(evs) and bridge.call("POST", start, {"card": card_id})[0] == 409
     assert bridge.call("GET", "/api/state")[1]["threads"] == []
 
 

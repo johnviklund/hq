@@ -378,9 +378,9 @@ class Chat:
             if self.run_id is not None:
                 raise Busy(f"{self.id} is already answering: start the run once it is done")
             repo, number = c["target"].rsplit("#", 1)
-            c["state"] = "started"
-            self.show(c)
             self.send(f"conductor https://github.com/{repo}/issues/{number}")
+            c["state"] = "started"
+            self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs
 
     def connect(self) -> Acp:
         args, meta, extra = launch(self.seat)
