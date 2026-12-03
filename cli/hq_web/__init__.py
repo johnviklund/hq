@@ -45,7 +45,9 @@ import json
 import mimetypes
 import os
 import re
+import select
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -65,6 +67,8 @@ DIST = Path(__file__).resolve().parent / "dist"
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml"}
 WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a wait point
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
+GONE = 0.5  # seconds an idle SSE stream waits before it checks the page is still there
+KEEP_ALIVE = 15  # seconds between keep-alive comments on an idle SSE stream
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
@@ -778,26 +782,44 @@ class Handler(BaseHTTPRequestHandler):
                    "text/html; charset=utf-8")
 
     def stream(self, t: Timeline | chat.Chat):
-        """Server-sent events: every AG-UI event of the thread or chat so far, then each new one as it comes."""
+        """Server-sent events: every AG-UI event of the thread or chat so far, then each new one as it comes. A chat
+        counts its watching pages, and a page that closes stops counting within GONE seconds (#192)."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if isinstance(t, Timeline):
             t.enrich()
-        sent = 0
+        else:
+            t.viewer(1)
+        sent, last = 0, time.monotonic()
         try:
             while True:
                 with t.cond:
                     if sent >= len(t.events):
-                        t.cond.wait(15)
+                        t.cond.wait(GONE)
                     batch = t.events[sent:]
                 sent += len(batch)
-                self.wfile.write("".join(f"data: {json.dumps(e)}\n\n" for e in batch).encode() if batch
-                                 else b": keep-alive\n\n")
-                self.wfile.flush()
+                if batch or time.monotonic() - last >= KEEP_ALIVE:
+                    self.wfile.write("".join(f"data: {json.dumps(e)}\n\n" for e in batch).encode() if batch
+                                     else b": keep-alive\n\n")
+                    self.wfile.flush()
+                    last = time.monotonic()
+                elif self.gone():
+                    return
         except (BrokenPipeError, ConnectionResetError):
             return
+        finally:
+            if isinstance(t, chat.Chat):
+                t.viewer(-1)
+
+    def gone(self) -> bool:
+        """The page closed its end: the socket reads as ended. A page sends nothing on an SSE stream."""
+        try:
+            readable = select.select([self.connection], [], [], 0)[0]
+            return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
 
     def static(self, path: str):
         if not (DIST / "index.html").is_file():

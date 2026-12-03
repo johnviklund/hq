@@ -2,7 +2,8 @@
 
 With a T3 URL set, by --t3-url, $HQ_T3_URL or the `t3:` block of ~/.config/hq/factories.yml, each new live chat is a
 real T3 Code thread: hq web launches it with t3_thread_launch, sends each message with t3_thread_send, interrupts it
-on Cancel with t3_thread_interrupt, and streams the turn by polling t3_thread_read. An issue run gets an Open in T3
+on Cancel with t3_thread_interrupt, and streams the turn by polling t3_thread_read; between turns it keeps reading the
+thread, so a turn started in T3 Code itself streams into the chat too (#192). An issue run gets an Open in T3
 Code action that launches one thread on its jflow/N worktree, or the repo root, and reuses it for the server's life.
 Without a URL nothing here runs and chats stay direct ACP (chat.py).
 
@@ -39,6 +40,7 @@ EFFORT_OPTION = {"claudeAgent": "effort", "codex": "reasoningEffort", "antigravi
 MAX_CHARS_PER_ITEM = 20000  # T3 Code's t3_thread_read defaults to 500 chars unless maxCharsPerItem is set
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
+IDLE_POLL = 2  # seconds between them while the chat is idle and a page watches it (#192)
 DETAIL_READ = 65536  # bytes of an HTTP error body read, so a long token echoed in it is redacted whole
 STARTUP = 30  # seconds a sent message gets to start a T3 run before the turn ends with an error
 DONE = ("completed", "failed", "cancelled", "interrupted")
@@ -380,7 +382,10 @@ class Bridge:
 # ---------------------------------------------------------------- a T3-backed chat
 
 class T3Chat(chat.Chat):
-    """A live chat whose turns run in one T3 Code thread: the same session in hq web and in T3 Code."""
+    """A live chat whose turns run in one T3 Code thread: the same session in hq web and in T3 Code. Once the thread
+    exists a watcher keeps reading it between hq web's turns (#192): every IDLE_POLL seconds while a page watches the
+    chat, not at all while none does and the chat is idle, and every POLL seconds through a turn started in T3 Code
+    itself, which it streams as a run of its own."""
 
     def __init__(self, bridge: Bridge, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -391,15 +396,29 @@ class T3Chat(chat.Chat):
         self.messages: dict[str, str] = {}  # AG-UI message id by T3 itemId
         self.pending: dict[str, str] = {}  # open approval or question text by T3 itemId
         self.paused = False  # a t3.waiting notice is out for the current pause
+        self.known: set[str] = set()  # every T3 itemId read so far: a new one while idle is T3 Code's own turn
+        self.echo: str | None = None  # hq web's message in its running turn, shown already: its user_message is not
+        self.synced: str | None = None  # the run id of a turn started in T3 Code, which the watcher streams
+        self.reading = threading.Lock()  # one read pass at a time, so each item streams once
+        self.due = 0.0  # when the watcher's next idle read is due
+        self.closed = False
+        self.watcher: threading.Thread | None = None
 
     def summary(self) -> dict:
         return dict(super().summary(), backend="t3",
                     t3={"threadId": self.thread_id, "url": self.bridge.link(self.thread_id) if self.thread_id
                         else None})
 
+    def viewer(self, delta: int):
+        """A page starts or stops watching: the first one in makes an idle chat read T3 Code at once."""
+        with self.cond:
+            super().viewer(delta)
+            if delta > 0:
+                self.due = 0.0
+
     def turn(self, text: str):
         error = None
-        self.paused = False
+        self.paused, self.echo = False, text
         self.pending.clear()
         try:
             if self.thread_id is None:
@@ -416,6 +435,12 @@ class T3Chat(chat.Chat):
             error = None if self.cancelling else str(e)
         if self.cancelling and self.thread_id:
             self.interrupt()
+        self.echo = None
+        with self.cond:
+            self.due = time.monotonic() + IDLE_POLL
+            if self.thread_id and self.watcher is None and not self.closed:
+                self.watcher = threading.Thread(target=self.watch, daemon=True)
+                self.watcher.start()
         self.finish(self.cancelling, error)
 
     def waiting(self, thread: dict) -> bool:
@@ -434,42 +459,80 @@ class T3Chat(chat.Chat):
                 "text": "T3 Code is waiting for an approval or an answer that hq web cannot give" +
                         (f": {asked}" if asked else "") + ". Open in T3 Code to answer it; the reply goes on here."}))
 
+    def active(self, thread: dict) -> bool:
+        """The turn still runs or waits on the human; a new pause posts its one notice."""
+        waiting = self.waiting(thread)
+        if waiting and not self.paused:
+            self.notice()
+        self.paused = waiting
+        return waiting or bool(thread.get("activeRunId"))
+
+    def read(self) -> tuple[list[dict], dict]:
+        """Every page of items after self.position, with each truncated reply read whole, and the thread's state.
+        An open item comes back on the next read with more text; a settled one never again."""
+        after, open_at, items, found = self.position, [], [], {}
+        while True:  # every page before the turn's state counts: the last page may hold its end
+            found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
+                                                        "threadId": self.thread_id, "view": "activity",
+                                                        "afterPosition": after,
+                                                        "maxCharsPerItem": MAX_CHARS_PER_ITEM})
+            page = [i for i in found.get("items") or [] if isinstance(i, dict)]
+            items += [dict(i, text=self.full_text(i)) if i.get("type") == "assistant_message" and
+                      i.get("textTruncated") else i for i in page]
+            open_at += [int(i["position"]) for i in page if isinstance(i.get("position"), int)
+                        and i.get("status") not in DONE]
+            nxt = found.get("nextPosition")
+            if not found.get("hasMore") or not isinstance(nxt, int) or nxt <= after:
+                break
+            after = nxt
+        if open_at:
+            self.position = min(open_at) - 1
+        elif isinstance(nxt, int):
+            self.position = nxt
+        return items, found.get("thread") or {}
+
+    def poll(self, watcher: bool = False) -> tuple[dict, bool] | None:
+        """One read pass, streamed into the running turn: the thread and whether an item belongs to it. Read by the
+        watcher on an idle chat, a new item, a run or a pause opens a run for T3 Code's own turn first. None when the
+        watcher shows nothing: the idle thread has nothing new, or hq web started a turn meanwhile and its own reads
+        show these items, from the same position."""
+        with self.reading:
+            position = self.position
+            items, thread = self.read()
+            with self.cond:
+                if watcher and self.run_id is not None and self.run_id != self.synced:
+                    self.position = position
+                    return None
+                if self.run_id is None:
+                    count = thread.get("pendingRequestCount")
+                    fresh = any(str(i.get("itemId") or "") not in self.known for i in items if i.get("itemId"))
+                    if self.closed or not (fresh or thread.get("activeRunId") or thread.get("status") == "waiting"
+                                           or (isinstance(count, int) and count > 0)):
+                        return None
+                    self.begin()
+                started = False
+                for i in items:
+                    self.known.add(str(i.get("itemId") or ""))
+                    started = self.item(i) or started
+            return thread, started
+
+    def begin(self):
+        """Open a run for a turn started in T3 Code itself, as send() does for one started here. Under cond."""
+        self.run_id = self.synced = f"run_{uuid.uuid4().hex[:12]}"
+        self.status, self.cancelling, self.text, self.paused = "running", False, "", False
+        self.pending.clear()
+        self.push(chat.event("RUN_STARTED", threadId=self.id, runId=self.run_id))
+
     def follow(self):
-        """Stream the turn from t3_thread_read until it ends. While T3 Code waits on the human it posts one t3.waiting
-        notice and goes on reading, so the reply streams on once the human answers in T3 Code. T3Error when no run
-        starts within STARTUP seconds, or the thread has failed before one did."""
+        """Stream hq web's turn from t3_thread_read until it ends. While T3 Code waits on the human it posts one
+        t3.waiting notice and goes on reading, so the reply streams on once the human answers in T3 Code. T3Error
+        when no run starts within STARTUP seconds, or the thread has failed before one did."""
         started, deadline = False, time.monotonic() + STARTUP
         while not self.cancelling:
-            after, open_at, found = self.position, [], {}
-            while True:  # every page before the turn's state counts: the last page may hold its end
-                found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
-                                                            "threadId": self.thread_id, "view": "activity",
-                                                            "afterPosition": after,
-                                                            "maxCharsPerItem": MAX_CHARS_PER_ITEM})
-                items = [i for i in found.get("items") or [] if isinstance(i, dict)]
-                for item in items:
-                    if item.get("type") == "assistant_message" and item.get("textTruncated"):
-                        item = dict(item, text=self.full_text(item))
-                    with self.cond:
-                        started = self.item(item) or started
-                # An open item comes back on the next read with more text; a settled one never again.
-                open_at += [int(i["position"]) for i in items if isinstance(i.get("position"), int)
-                            and i.get("status") not in DONE]
-                nxt = found.get("nextPosition")
-                if not found.get("hasMore") or not isinstance(nxt, int) or nxt <= after:
-                    break
-                after = nxt
-            if open_at:
-                self.position = min(open_at) - 1
-            elif isinstance(nxt, int):
-                self.position = nxt
-            thread = found.get("thread") or {}
+            thread, got = self.poll()
+            started = got or started
             status = str(thread.get("status") or "")
-            waiting = self.waiting(thread)
-            if waiting and not self.paused:
-                self.notice()
-            self.paused = waiting
-            if waiting or thread.get("activeRunId"):
+            if self.active(thread):
                 started = True
             elif started:
                 if status == "failed":
@@ -482,9 +545,62 @@ class T3Chat(chat.Chat):
             with self.cond:
                 self.cond.wait(POLL)
 
+    def watch(self):
+        """Between hq web's turns: read the thread while a page watches, and stream a turn started in T3 Code until it
+        ends, paused or not, watched or not. An idle read that fails shows nothing; a failed T3 turn ends in
+        RUN_ERROR."""
+        while True:
+            with self.cond:
+                while not self.closed:
+                    mine = self.synced is not None and self.run_id == self.synced
+                    if mine and self.cancelling:
+                        break
+                    if mine or (self.run_id is None and self.viewers):
+                        left = self.due - time.monotonic()
+                        if left <= 0:
+                            break
+                        self.cond.wait(left)
+                    else:
+                        self.cond.wait()
+                if self.closed:
+                    return
+                cancelled = self.synced is not None and self.cancelling
+            if cancelled:
+                self.interrupt()
+                self.end(True, None)
+                continue
+            try:
+                found = self.poll(watcher=True)
+            except T3Error as e:
+                if self.synced:
+                    self.end(False, str(e))
+                found = None
+            if self.synced and found:
+                thread = found[0]
+                if not self.active(thread):
+                    self.end(False, "the T3 Code turn failed; Open in T3 Code shows why"
+                             if thread.get("status") == "failed" else None)
+            with self.cond:
+                self.due = time.monotonic() + (POLL if self.synced else IDLE_POLL)
+
+    def end(self, cancelled: bool, error: str | None):
+        self.finish(cancelled, error)
+        self.synced = None
+
     def item(self, i: dict) -> bool:
         """One t3_thread_read item as AG-UI events; True when it belongs to the running turn."""
         kind, iid, status = str(i.get("type") or ""), str(i.get("itemId") or ""), str(i.get("status") or "")
+        if kind == "user_message" and iid and iid not in self.seen:
+            self.seen[iid] = 0
+            text = self.bridge.mcp.redact(str(i.get("text") or ""))
+            if self.echo is not None and text.strip() == self.echo.strip():
+                self.echo = None  # hq web's own message, shown when it was sent
+            elif text:
+                self.end_text()
+                mid = f"msg_{uuid.uuid4().hex[:12]}"
+                self.push(chat.event("TEXT_MESSAGE_START", messageId=mid, role="user"),
+                          chat.event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=text),
+                          chat.event("TEXT_MESSAGE_END", messageId=mid))
         if not iid or kind in SILENT:
             return kind == "user_message"
         if kind in PENDING:
@@ -555,9 +671,11 @@ class T3Chat(chat.Chat):
                                                      "threadId": self.thread_id})
 
     def stop(self):
-        """hq web is stopping: interrupt a running T3 turn, so no agent goes on unwatched."""
+        """hq web is stopping: interrupt a running turn hq web started, so no agent goes on unwatched. A turn started
+        in T3 Code goes on there; the watcher just stops."""
         with self.cond:
-            running = self.run_id is not None
+            self.closed = True
+            running = self.run_id is not None and self.run_id != self.synced
             self.cancelling = self.cancelling or running
             self.cond.notify_all()
         self.settle_permissions("cancelled")
@@ -565,7 +683,8 @@ class T3Chat(chat.Chat):
             self.interrupt()
 
     def cancel(self):
-        """Stop following the turn; the turn's thread then sends t3_thread_interrupt and ends it as cancelled."""
+        """Stop following the turn; the thread that follows it, hq web's turn or the watcher for one started in T3
+        Code, then sends t3_thread_interrupt and ends it as cancelled."""
         with self.cond:
             if self.run_id is None:
                 raise chat.Busy(f"{self.id} is not answering")
