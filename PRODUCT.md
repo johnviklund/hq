@@ -21,8 +21,8 @@ built is in [DESIGN.md](DESIGN.md); what comes next is in hq's
 Work lives in GitHub Issues, pull requests and one GitHub Project Kanban across the factory's
 repositories. Each person sees their own assigned queue and reviews work directly in GitHub with
 the spec, proof receipt, screenshots and short video. A single small repository can stay
-lightweight and run jflow alone from local files. `hq web` is a page on the person's own machine
-that shows each of their local factories. There they chat live with a factory's conductor to write
+lightweight and run jflow alone from local files. `hq web` is the human console of an hq host: it
+shows each factory on that host. There they chat live with a factory's conductor to write
 a spec or triage an issue, start, watch, cancel and answer conductor runs across the repos, and
 change a factory's settings, lanes and seats, with no terminal. Git and GitHub stay the record: the
 page keeps no data of its own, a config change lands as a checked commit or pull request, and a chat
@@ -54,7 +54,16 @@ host, starts the factory's conductor in a T3 Code thread with the issue to work 
 thread, and reports back. Each conductor still runs its own factory, and the agents in those threads
 run the hq CLI and jflow on the host. The operator moves work forward but never approves it: merges,
 answers to a conductor's questions and gates, and anything public or paid stay with a human, apart
-from the zero-human merges an instance allows. Grok Bot fills this role first.
+from the zero-human merges an instance allows. Grok Bot fills this role first; any personal AI
+assistant that can call an MCP endpoint can fill it.
+
+### Three ways in
+A person works with every host and factory in one of three ways, and can switch between them at
+any point: through a personal AI assistant acting as the operator, such as Grok Bot; through T3
+Code directly, in the host's threads; or through `hq web`, the host's console. All three act on the
+same record, git and GitHub, so work started in one can be followed and finished in another. hq is
+built toward this; today `hq web` and T3 Code work on the owner's own machine, and the operator
+does not run yet.
 
 ### Any harness, any model
 Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
@@ -113,7 +122,7 @@ factory needs access control beyond repository access.
 
 This list holds for now and changes as the factory does.
 
-- A web UI beyond the local `hq web` console: no hosted page, remote access, team logins, stored
+- A web UI beyond the `hq web` console each host serves: no hosted page, team logins, stored
   chat transcripts or second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
   The operator reaches a host through T3 Code's own MCP endpoint and sign-in, not through anything
   hq serves.
@@ -136,3 +145,6 @@ This list holds for now and changes as the factory does.
   there is one host, and T3 Code's own sign-in decides who reaches it.
 - Whether hq itself should see the hosts: today an hq host is a deployment, not anything `hq.yml`
   or the CLI knows about, and `hq web` lists only the factories on its own machine.
+- How a person reaches the `hq web` of a host that is not their own machine, and whether one page
+  should show every host. Today `hq web` binds only to `127.0.0.1`, so a remote host's page is
+  reached through a tunnel such as SSH; serving it more widely waits for host access control.

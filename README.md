@@ -4,7 +4,7 @@ A code-defined factory for teams and solo builders working with AI agents across
 
 One `hq` instance is one factory. What a factory produces comes from its configuration: software and apps, research briefs, knowledge bases, reports, editorial writing, design systems, or media production. Every factory runs the same core loop: define what a pass looks like, produce the work, have a fresh agent from another model vendor check the real output, and stop for a human before anything ships or spends money.
 
-An hq host, a T3 Code server with the `hq` engine and the factories' repos cloned onto it, runs one or more factories. An operator agent in the cloud, Grok Bot first, manages the factories on every host through T3 Code's MCP endpoint and GitHub: it starts each factory's conductor in a T3 Code thread and follows it, while the agents in those threads run the `hq` CLI. The operator never approves merges, gates or anything public or paid. See [DESIGN.md](DESIGN.md#the-operator-one-agent-across-hosts-and-factories).
+An hq host, a T3 Code server with the `hq` engine and the factories' repos cloned onto it, runs one or more factories. A person works with them in three ways: through a personal AI assistant acting as the operator (Grok Bot first), through T3 Code directly, or through `hq web`, the host's console. The operator manages the factories on every host through T3 Code's MCP endpoint and GitHub: it starts each factory's conductor in a T3 Code thread and follows it, while the agents in those threads run the `hq` CLI. The operator never approves merges, gates or anything public or paid. This is the target; it does not work end to end yet. See [DESIGN.md](DESIGN.md#the-operator-one-agent-across-hosts-and-factories).
 
 ## How the three repos fit together
 

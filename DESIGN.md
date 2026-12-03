@@ -385,6 +385,17 @@ can run the same one. Someone with several factories can still talk to each one'
 terminal or in `hq web`, which lists every local factory. The target is one operator above them:
 see [The operator](#the-operator-one-agent-across-hosts-and-factories).
 
+A person reaches the hosts and factories in three ways, all acting on the same git and GitHub
+record, so work started in one can be finished in another:
+
+- **A personal AI assistant** acting as the operator, such as Grok Bot, through T3 Code's MCP
+  endpoint and GitHub;
+- **T3 Code directly**, in the host's projects and threads, where the conductor and every seat run;
+- **`hq web`**, the console each host serves, for its factories' chats, runs and settings.
+
+This is the shape hq is built toward. Today `hq web` and T3 Code run on the owner's own machine, and
+no operator runs yet.
+
 Brian Armstrong described the same shape on 7 Nov 2026:
 
 - one lead agent per area of focus, and a chief of staff agent over them. Here the conductor is the
@@ -400,7 +411,7 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 
 ```text
 human
-  |  chat with the operator, or any interface straight to a conductor
+  |  a personal AI assistant as operator, T3 Code directly, or hq web on the host
 operator    (one, in the cloud; reaches hosts through T3 Code MCP and work through GitHub)
   |
 hq host     (a T3 Code server with the hq engine; one or more factories)
@@ -421,8 +432,8 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 | Part | What it is | Lives in | Today |
 |---|---|---|---|
 | Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
-| Host | A T3 Code server with the hq engine and its factories' repos cloned onto it; runs one or more factories | a deployment, outside any repo | one host, the owner's machine |
-| Operator | One agent above every host's conductors: clones repos, starts and follows conductor threads, reports. It never approves | a cloud agent that is an MCP client of each host's T3 Code | Grok Bot, planned |
+| Host | A T3 Code server with the hq engine and its factories' repos cloned onto it; runs one or more factories and serves their `hq web` console | a deployment, outside any repo | one host, the owner's machine |
+| Operator | One agent above every host's conductors: clones repos, starts and follows conductor threads, reports. It never approves | a personal AI assistant in the cloud that is an MCP client of each host's T3 Code | Grok Bot, planned |
 | Connected repos | The repos that serve the instance's purpose | the instance config | `hq.yml` `repos` (#119) |
 | Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `agents/` (#85) |
@@ -510,8 +521,8 @@ accepts only the owner's `/approve`. Merges, other than the zero-human merges an
 need branch protection that requires a human review on each repo a host runs, because T3 Code's
 MCP tools would otherwise let any signed-in caller merge.
 
-Grok Bot fills the seat first, as a hosted agent on xAI's servers. Like any seat, it can change
-hands.
+Grok Bot fills the seat first, as a hosted agent on xAI's servers. Any personal AI assistant that can
+call an MCP endpoint can take it, and like any seat it can change hands.
 
 ### What several connected repos give
 
@@ -638,8 +649,10 @@ kinds. Decisions 13 to 15 and the 2026-11-23 decision settled the names, prefere
 ## UI
 
 GitHub Issues, pull requests and a GitHub Project Kanban are the visual queue and review UI, and
-the record. The one custom UI is `hq web`, a console for conductor runs and live conductor chats on
-the person's own machine:
+the record. The one custom UI is `hq web`, the human console of an hq host, for conductor runs, live
+conductor chats and settings of the factories on that host. Today the host is the person's own
+machine; a remote host's page is reached through a tunnel such as SSH, and serving it more widely
+waits for the access-control decision in `PRODUCT.md`:
 
 - `hq web` serves on `127.0.0.1` only, port 8765 by default, with no flag to bind anything else.
   It uses only the Python standard library, so it adds no runtime dependency.
