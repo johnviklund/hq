@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>d646d74</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>3d44a33</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1238,6 +1238,13 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   with <code>rel="noopener noreferrer"</code>. The human's messages and conductor's run text stay plain text,
   so their literal syntax and line breaks show as written. Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.</li>
+<li>A new chat's permission mode is <code>ask</code>, <code>auto-read</code> or <code>auto</code>, shown as Ask each time, Auto-allow
+  reads and Auto-allow all; New chat can pick another for one chat. The default is <code>auto</code> unless
+  <code>chat_permissions</code> in <code>factories.yml</code> names another, and <code>--chat-permissions</code> overrides both when
+  the server starts. Settings changes the default: the server writes <code>chat_permissions</code> to
+  <code>factories.yml</code>, creating it when missing and keeping its other keys, through a temporary file and
+  a rename, then uses the new default for every later chat, Spec in chat included, with no restart.
+  A file that is not a YAML mapping is left as it is and the change is refused.</li>
 <li>A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as <code>owner/repo#N</code> or an issue URL, or <code>#N</code> when the
   factory connects one repo, ends with a Start run card. Its button continues conductor in the same
@@ -1279,9 +1286,24 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   <code>auto-read</code> and <code>auto</code> mapped to T3's <code>approval-required</code>, <code>auto-accept-edits</code> and <code>full-access</code>.
   The server sends each message with <code>t3_thread_send</code>, streams the turn by polling <code>t3_thread_read</code>
   into the same AG-UI events, and sends <code>t3_thread_interrupt</code> on Cancel. MCP cannot approve a T3
-  permission prompt, so a turn that waits on one ends with a notice that links to the thread. A turn
+  permission prompt. The turn waits on the human while the thread's status is <code>waiting</code>, its
+  <code>pendingRequestCount</code> is above 0, or an <code>approval_request</code> or <code>user_input_request</code> item is open;
+  live T3 Code keeps the status <code>running</code> and names the tool only in the item's <code>text</code>. Each such
+  pause shows one notice with what T3 Code asks and an Open in T3 Code link, and is never a tool
+  call. The server keeps polling, so once the human answers in T3 Code the reply streams on in the
+  same turn; Cancel interrupts the thread as before. A turn
   whose run has not started 30 seconds after <code>t3_thread_send</code>, or whose thread fails first, ends
   with an error that links to the thread instead of polling forever.</li>
+<li>A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
+  thread: every 2 seconds while a page watches the chat, not at all while none does, and at once
+  when a page connects. A turn started in T3 Code itself, a new message, a run or a pause, becomes
+  its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
+  message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
+  turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
+  again. While such a turn runs the chat is <code>running</code>: a message and Start run get 409, and Cancel
+  interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
+  <code>RUN_ERROR</code>. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
+  synced, never an issue run's thread.</li>
 <li><strong>Open in T3 Code</strong> sits in the header of each T3 chat and of each <code>jflow/&lt;N&gt;</code> issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
