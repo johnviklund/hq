@@ -781,6 +781,16 @@ waits for the access-control decision in `PRODUCT.md`:
   same turn; Cancel interrupts the thread as before. A turn
   whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails first, ends
   with an error that links to the thread instead of polling forever.
+- A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
+  thread: every 2 seconds while a page watches the chat, not at all while none does, and at once
+  when a page connects. A turn started in T3 Code itself, a new message, a run or a pause, becomes
+  its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
+  message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
+  turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
+  again. While such a turn runs the chat is `running`: a message and Start run get 409, and Cancel
+  interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
+  `RUN_ERROR`. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
+  synced, never an issue run's thread.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link

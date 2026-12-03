@@ -1,10 +1,12 @@
 """hq web's optional T3 Code bridge over HTTP MCP (#176), against the stub in t3_stub.py."""
+import contextlib
 import json
 import os
 import subprocess
 import urllib.error
 import urllib.request
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -510,3 +512,175 @@ def test_logout_never_repeats_a_token_a_revocation_error_echoes(bridge, monkeypa
                          capture_output=True, text=True, timeout=15)
     assert out.returncode == 0 and "HTTP 401" in out.stderr and auth_entries() == {}
     assert entry["refresh_token"] not in out.stdout + out.stderr and entry["access_token"] not in out.stdout + out.stderr
+
+
+# ---------------------------------------------------------------- two-way sync with T3 Code (#192)
+
+class Watch:
+    """A page watching a chat: its SSE stream, read on a thread, from the first event until close()."""
+
+    def __init__(self, client, cid):
+        self.events, self.resp = [], urllib.request.urlopen(f"{client.url}/api/chats/{cid}/events", timeout=30)
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        with contextlib.suppress(OSError, ValueError):
+            for raw in self.resp:
+                if raw.startswith(b"data: "):
+                    self.events.append(json.loads(raw[6:]))
+
+    def until(self, check, timeout=15):
+        deadline = time.time() + timeout
+        while not check(self.events):
+            assert time.time() < deadline, self.events
+            time.sleep(0.05)
+        return self.events
+
+    def close(self):
+        self.resp.close()
+
+
+def bubbles(evs):
+    """(role, text) of each message, in order."""
+    roles, texts = {}, {}
+    for e in evs:
+        if e["type"] == "TEXT_MESSAGE_START":
+            roles[e["messageId"]], texts[e["messageId"]] = e["role"], ""
+        elif e["type"] == "TEXT_MESSAGE_CONTENT":
+            texts[e["messageId"]] += e["delta"]
+    return [(roles[m], texts[m]) for m in roles]
+
+
+def idle_chat(bridge, stub, text="what next?"):
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": text})[1]
+    bridge.chat_events(c["id"], finished(1))
+    return c["id"]
+
+
+def test_a_turn_sent_in_t3_code_streams_into_the_watching_chat_once(bridge):
+    """Rows 1 and 3: hq web's own message shows once, the same text typed in T3 Code later shows again."""
+    from test_web_chat import in_runs
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub, "yes")
+    page = Watch(bridge, cid)
+    stub.say("yes")
+    page.until(finished(2))
+    stub.say("hello from T3")
+    evs = page.until(finished(3))
+    page.close()
+    assert bubbles(evs) == [("user", "yes"), ("assistant", "Turn 1: Next is org/demo#7."),
+                            ("user", "yes"), ("assistant", "Turn 2: Next is org/demo#7."),
+                            ("user", "hello from T3"), ("assistant", "Turn 3: Next is org/demo#7.")]
+    assert in_runs(evs) and len(snapshots(evs)) == 1 and evs[-1]["result"]["status"] == "idle"
+    assert stub.names().count("t3_thread_send") == 1  # the other two were typed in T3 Code
+
+
+def test_a_pause_in_a_t3_code_turn_shows_one_notice_and_keeps_polling_unwatched(bridge):
+    """Row 2: turn 1 names no ready issue; T3 Code's own turn pauses, then streams on once answered."""
+    from test_web_chat import in_runs, starts
+    stub = bridge.stub(reply="Nothing is ready.")
+    cid = idle_chat(bridge, stub)
+    stub.reply = "Next is org/demo#7."
+    page = Watch(bridge, cid)
+    stub.say("needs approval")
+    page.until(lambda evs: notices(evs))
+    reads = len(stub.args("t3_thread_read"))
+    page.close()
+    deadline = time.time() + 10
+    while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while paused and unwatched
+        assert time.time() < deadline
+        time.sleep(0.1)
+    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "running"
+    stub.answer()
+    evs = bridge.chat_events(cid, finished(2))
+    [notice] = notices(evs)
+    assert "Run mcp_t3-code_read_issue" in notice["value"]["text"]
+    assert in_runs(evs) and evs[-1]["result"]["status"] == "idle"
+    second = evs[[i for i, e in enumerate(evs) if e["type"] == "RUN_STARTED"][1]:]
+    assert [e["toolCallName"] for e in second if e["type"] == "TOOL_CALL_START"] == ["git status"]
+    assert said(second) == "needs approvalTurn 2: Next is org/demo#7."
+    assert starts(second) == ["org/demo#7"]
+
+
+def test_an_idle_unwatched_chat_reads_nothing_and_catches_up_when_watched(bridge):
+    """Row 4."""
+    from test_web_chat import in_runs
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    time.sleep(1)  # the page has gone
+    reads = len(stub.args("t3_thread_read"))
+    stub.say("hello from T3", done=True)
+    time.sleep(5)
+    assert len(stub.args("t3_thread_read")) == reads
+    evs = bridge.chat_events(cid, finished(2), timeout=5)
+    assert bubbles(evs)[2:] == [("user", "hello from T3"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert in_runs(evs)
+
+
+def test_a_running_t3_code_turn_makes_the_chat_busy_and_cancel_interrupts_it(bridge):
+    """Row 5."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    [card] = snapshots(bridge.chat_events(cid, finished(1)))
+    page = Watch(bridge, cid)
+    stub.mode = "slow"
+    stub.say("slow, please")
+    page.until(lambda evs: types(evs).count("RUN_STARTED") == 2)
+    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "running"
+    assert bridge.call("POST", f"/api/chats/{cid}/messages", {"text": "hi"})[0] == 409
+    assert bridge.call("POST", f"/api/chats/{cid}/start", {"card": card})[0] == 409
+    assert bridge.call("POST", f"/api/chats/{cid}/cancel", {})[0] == 202
+    evs = page.until(finished(2))
+    page.close()
+    assert evs[-1]["result"]["status"] == "cancelled" and snapshots(evs)[card]["state"] == "waiting"
+    assert [a["threadId"] for a in stub.args("t3_thread_interrupt")] == ["t-1"]
+
+
+def test_idle_read_errors_stay_quiet_and_a_failed_t3_code_turn_ends_in_run_error(bridge):
+    """Row 6."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    page = Watch(bridge, cid)
+    stub.mode = "401"
+    deadline = time.time() + 10
+    while stub.refused < 2:  # two idle reads refused, echoing the token
+        assert time.time() < deadline
+        time.sleep(0.1)
+    stub.mode = "reply"
+    time.sleep(0.5)
+    assert "RUN_ERROR" not in types(page.events) and TOKEN not in json.dumps(page.events)
+    stub.say("fail turn")
+    evs = page.until(lambda evs: "RUN_ERROR" in types(evs))
+    page.close()
+    assert types(evs).count("RUN_ERROR") == 1 and "turn failed" in evs[-1]["message"]
+    assert "SECRETVALUE" not in json.dumps(evs) and "Turn 2: [redacted] broke" in said(evs)
+
+
+def test_stopping_hq_web_leaves_a_t3_code_turn_running(bridge):
+    """Row 7; test_stopping_hq_web_interrupts_a_running_t3_turn covers hq web's own turn."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    page = Watch(bridge, cid)
+    stub.mode = "slow"
+    stub.say("slow, please")
+    page.until(lambda evs: types(evs).count("RUN_STARTED") == 2)
+    bridge.stop()
+    page.close()
+    assert not stub.args("t3_thread_interrupt") and stub.threads["t-1"]["status"] == "running"
+
+
+def test_long_user_messages_arrive_whole_once_and_redacted(bridge):
+    """check-1 defect 1: T3 Code cuts a user_message at maxCharsPerItem too."""
+    stub = bridge.stub()
+    long = "x" * (t3.MAX_CHARS_PER_ITEM + 4)
+    cid = idle_chat(bridge, stub, long)
+    page = Watch(bridge, cid)
+    stub.say(long)
+    page.until(finished(2))
+    stub.say("A" * (t3.MAX_CHARS_PER_ITEM - 12) + TOKEN)
+    evs = page.until(finished(3))
+    page.close()
+    users = [text for role, text in bubbles(evs) if role == "user"]
+    assert users[:2] == [long, long] and len(users) == 3
+    assert users[2].endswith("A[redacted]") and "t3tok" not in json.dumps(evs)
