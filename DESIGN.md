@@ -26,7 +26,9 @@ Three parts, each with one job, configured as versioned, deterministic code:
 
 One instance is one factory: a group of repos that serve one purpose. You talk to its conductor,
 which works across all of them: one ranked queue, one feed and a daily brief. Any harness can fill
-any seat. See [Target state](#target-state-one-factory-one-conductor).
+any seat. An hq host runs one or more factories, and an operator agent manages the factories on
+every host through T3 Code's MCP endpoint and GitHub. See
+[Target state](#target-state-one-factory-one-conductor).
 
 Code owns the flow and markdown owns the craft. A small script decides which step is next, checks
 each step's output and writes the run record. The skill text says how to grill, build and attack.
@@ -51,6 +53,11 @@ data or their ways of working:
 - **Access.** Access to the connected repos decides who can see and do the work. The instance's
   settings cover what repo access cannot say: which harnesses and models may read the work, and
   what may leave the machine.
+- **Hosts.** An hq host is a deployment, not a setting: a T3 Code server with the hq engine
+  installed and each of its factories' repos cloned onto it, mapped in that host's `.hq/repos.yml`
+  as on any machine. It runs one or more factories. Nothing in `hq.yml` names a host, and a factory
+  never knows which host runs it. Several hosts, each with its own factories, are the later shape;
+  who may reach which host is an open decision in `PRODUCT.md`.
 - An instance repo is marked by `hq.yml` (`name`, `gate_label`, `gate_column` and its settings).
   `hq` finds it from `--root`, `$HQ_ROOT` or the current directory, never from its own install. The
   engine's gate defaults are `needs-human` / `Escalated`.
@@ -374,9 +381,9 @@ You talk to one conductor for the whole factory. It works from the instance acro
 repo, so specifying, ranking and following work never means changing repo.
 
 One person can run a factory alone. A team of 5 to 10 people, each working in some of its repos,
-can run the same one. Someone with several factories talks to each one's conductor, in a terminal or
-in `hq web`, which lists every local factory; a conductor above them is a later question, listed in
-`PRODUCT.md`.
+can run the same one. Someone with several factories can still talk to each one's conductor, in a
+terminal or in `hq web`, which lists every local factory. The target is one operator above them:
+see [The operator](#the-operator-one-agent-across-hosts-and-factories).
 
 Brian Armstrong described the same shape on 7 Nov 2026:
 
@@ -393,8 +400,12 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 
 ```text
 human
-  |  any interface: a terminal, an editor or a chat assistant
-conductor   (one per instance; reads the instance config)
+  |  chat with the operator, or any interface straight to a conductor
+operator    (one, in the cloud; reaches hosts through T3 Code MCP and work through GitHub)
+  |
+hq host     (a T3 Code server with the hq engine; one or more factories)
+  |
+conductor   (one per instance; reads the instance config; on the host, in a T3 Code thread or any interface)
   |-- repo A  -- runs: spec, build, check, done
   |-- repo B  -- ...
   `-- repo C  -- ...
@@ -410,6 +421,8 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 | Part | What it is | Lives in | Today |
 |---|---|---|---|
 | Instance | One hq: one factory, for one person or one team, with one purpose | its own repo | hq, which is also the engine |
+| Host | A T3 Code server with the hq engine and its factories' repos cloned onto it; runs one or more factories | a deployment, outside any repo | one host, the owner's machine |
+| Operator | One agent above every host's conductors: clones repos, starts and follows conductor threads, reports. It never approves | a cloud agent that is an MCP client of each host's T3 Code | Grok Bot, planned |
 | Connected repos | The repos that serve the instance's purpose | the instance config | `hq.yml` `repos` (#119) |
 | Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `agents/` (#85) |
@@ -459,6 +472,9 @@ Who wakes whom:
 - **The human** opens a session with the conductor, in any interface, on a model such as Opus 5.5 or
   Sonnet 5.5. A chat assistant can be that interface. Which model and effort suit the conductor is
   a seat question for the scoreboard.
+- **The operator** wakes a conductor by starting a T3 Code thread on its host with `hq conduct
+  <repo>#<N>`. When the conductor stops for a human, the operator reports the stop and leaves the
+  answer to that human.
 - **A schedule** wakes the conductor too, with `hq wake` from a GitHub Actions cron or the host's
   own schedule. A conductor with nothing to do ends at once. Runs that start with nobody watching
   are sandboxed first, as the decision of 2026-11-17 says.
@@ -469,6 +485,33 @@ Who wakes whom:
 Each harness file holds what it takes to start a session there: the command or mention, where it can
 run, which models it offers, which subscription pays, and the names of the secrets it needs. Warp's
 factory files do the same with `runners/` and a `harness` field per agent.
+
+### The operator: one agent across hosts and factories
+
+The operator is the one agent above the conductors, for someone with several factories. It runs in
+the cloud and cannot run a command, so it has exactly two ways in:
+
+- **T3 Code's MCP endpoint** on each host (`/mcp`, behind T3 Code's OAuth sign-in): clone a repo onto
+  the host and register it as a T3 project, start a thread, send it a message, wait for it, read
+  it, and read pull requests and CI logs.
+- **GitHub**: issues, labels, the board and pull requests, the same contract every harness uses.
+
+T3 Code runs the agents on the host over ACP, and those agents run the hq CLI, jflow and git there.
+So the CLI and the docs it reads (`README.md`, `AGENTS.md`, the steering docs) are the interface of
+the agents in the threads, and the operator only ever sees their results: the thread's replies, the
+issue, the pull request and the proof receipt. hq adds nothing for the operator to call; a run the
+operator starts is the same `hq conduct <repo>#<N>` a person starts, and it stops at the same wait
+points.
+
+The operator starts and follows work; it never approves it. Merges, answers to a conductor stop or a
+`needs-human` gate, and anything public or paid stay with a human, as the 2026-10-14 decision first
+said for Grok Bot: a tricked or compromised relay must not be able to approve. `hq gate` already
+accepts only the owner's `/approve`. Merges, other than the zero-human merges an instance allows,
+need branch protection that requires a human review on each repo a host runs, because T3 Code's
+MCP tools would otherwise let any signed-in caller merge.
+
+Grok Bot fills the seat first, as a hosted agent on xAI's servers. Like any seat, it can change
+hands.
 
 ### What several connected repos give
 
@@ -738,3 +781,6 @@ so it can be shared on its own.
 - **Data crossing instances.** An instance's runs stay in that instance. They can inform a decision
   on its own machine, but never enter another instance's scoreboard, replay seed or knowledge base,
   nor j-skills or the engine.
+- **An operator with a host's full access.** A caller signed in to T3 Code's MCP endpoint can start
+  full-access threads and merge pull requests. Branch protection and the owner-only gate are the
+  guard until hosts get access control of their own.

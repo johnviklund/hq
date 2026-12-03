@@ -6,11 +6,13 @@ serve one purpose, which the instance's own `PRODUCT.md` states. What a factory 
 its configuration: software, research briefs, knowledge bases, articles, reports, design assets, or
 media. The way of working is the same in each: every change goes from spec to proved and shipped,
 any model can fill any role, the factory keeps its own scores, and what it learns compounds. Deploy
-one instance for everything, or several where work must stay apart. Three parts make it: jflow takes
-one change from spec to proved and shipped; conductor runs the factory across its repositories; and
-hq defines the factory as versioned code and keeps its scores. This repository is the engine and
-also its first instance, the factory that builds hq itself. How it is built is in
-[DESIGN.md](DESIGN.md); what comes next is in hq's
+one instance for everything, or several where work must stay apart. An hq host, a T3 Code server
+with the hq engine and the factories' repos cloned onto it, runs one or more factories, and an
+operator agent in the cloud manages every host's factories through T3 Code and GitHub. Three parts
+make it: jflow takes one change from spec to proved and shipped; conductor runs the factory across
+its repositories; and hq defines the factory as versioned code and keeps its scores. This
+repository is the engine and also its first instance, the factory that builds hq itself. How it is
+built is in [DESIGN.md](DESIGN.md); what comes next is in hq's
 [open issues](https://github.com/johnviklund/hq/issues).
 
 ## The desired state
@@ -44,6 +46,16 @@ work forward. On a schedule, in a sandbox, the same conductor keeps the factory 
 is watching. Several people and agents can work in the same repositories without stepping on each
 other.
 
+### One operator across factories
+Someone with several factories talks to one operator agent instead of to each conductor in turn.
+The operator runs in the cloud, so it never runs a command itself: it reaches each hq host through
+T3 Code's MCP endpoint and the work through GitHub. It clones a factory's repositories onto the
+host, starts the factory's conductor in a T3 Code thread with the issue to work on, follows the
+thread, and reports back. Each conductor still runs its own factory, and the agents in those threads
+run the hq CLI and jflow on the host. The operator moves work forward but never approves it: merges,
+answers to a conductor's questions and gates, and anything public or paid stay with a human, apart
+from the zero-human merges an instance allows. Grok Bot fills this role first.
+
 ### Any harness, any model
 Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
 several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
@@ -62,7 +74,10 @@ template. What makes an instance its own is configuration: its purpose, its conn
 the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
 Access to the repositories decides who can see and do the work. One person or a team can run an
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
-within it. Instances share the engine and the skills, and nothing else.
+within it. Instances share the engine and the skills, and nothing else. One hq host runs one or
+more factories. Later there can be several hosts, for different people, teams or clients, each with
+one or more factories, and one operator across them, so who and what may reach which host and
+factory needs access control beyond repository access.
 
 ## How we know it works
 
@@ -100,6 +115,8 @@ This list holds for now and changes as the factory does.
 
 - A web UI beyond the local `hq web` console: no hosted page, remote access, team logins, stored
   chat transcripts or second record. GitHub Issues, PRs and a GitHub Project Kanban stay the queue and the review UI.
+  The operator reaches a host through T3 Code's own MCP endpoint and sign-in, not through anything
+  hq serves.
 - Cloud orchestration, a control plane or a sandbox of our own, until a team needs them. Unattended
   runs use the sandbox each CLI ships.
 - A workflow engine with a flow per use case. Every factory runs the same loop: spec, make,
@@ -114,6 +131,8 @@ This list holds for now and changes as the factory does.
   kept off git.
 - When the engine moves out of this repository, so that the first instance holds only its own
   definition.
-- Whether one conductor should later talk to the conductors of several factories. Today each
-  factory has its own, and nothing sits above them: `hq web` shows the local factories side by
-  side, and the person picks which conductor to chat with.
+- How access control works once there are several hosts: which people and operators may reach which
+  host and factory, and what each may do there, such as read, start runs or change settings. Today
+  there is one host, and T3 Code's own sign-in decides who reaches it.
+- Whether hq itself should see the hosts: today an hq host is a deployment, not anything `hq.yml`
+  or the CLI knows about, and `hq web` lists only the factories on its own machine.
