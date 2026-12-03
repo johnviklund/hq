@@ -169,9 +169,12 @@ class Scenario(Session):
     def status(self, text: str):
         expect(self.page.get_by_test_id("status")).to_contain_text(text)
 
-    def start_from_sidebar(self, target: str, route: str):
-        self.page.get_by_role("textbox", name="Issue to run", exact=True).fill(target)
-        self.page.get_by_role("button", name="Start run", exact=True).click()
+    def start_from_queue(self, target: str, route: str, factory: str = "inst"):
+        """Start a run the way a user does: the factory Queue's `Issue to run in this factory` field, then Enter."""
+        self.go(f"f/{factory}/queue")
+        field = self.page.get_by_role("textbox", name="Issue to run in this factory", exact=True)
+        field.fill(target)
+        field.press("Enter")
         self.page.wait_for_url(re.compile(rf"#{re.escape(route)}$"))
 
     def card(self, kind: str):
@@ -204,8 +207,8 @@ def runs(s: Scenario):
     """Start, watch, answer at a wait point, refuse a blank reason, answer no with a reason, cancel, and the log."""
     page = s.page
     s.go("inbox")
-    s.attempt("Inbox loads", lambda: expect(page.get_by_role("heading", name="Waiting runs")).to_be_visible())
-    s.attempt("start org/demo#7 from the sidebar", lambda: s.start_from_sidebar("demo#7", "org/demo/7"))
+    s.attempt("Inbox loads", lambda: expect(page.get_by_role("heading", name="Decide 1", exact=True)).to_be_visible())
+    s.attempt("start org/demo#7 from the inst Queue", lambda: s.start_from_queue("demo#7", "org/demo/7"))
     s.attempt("the build step streams with its tool call",
               lambda: (expect(page.locator('[data-kind="step"][data-step="build"]')).to_be_visible(),
                        expect(page.locator('[data-kind="tool"]', has_text="Read 7").first).to_be_visible()))
@@ -241,7 +244,7 @@ def runs(s: Scenario):
     s.capture("approved")
 
     s.attempt("start org/demo#8 and stop at its wait point",
-              lambda: (s.start_from_sidebar("demo#8", "org/demo/8"), s.status("waiting")))
+              lambda: (s.start_from_queue("demo#8", "org/demo/8"), s.status("waiting")))
     s.attempt("answer no with a reason from the composer",
               lambda: (composer.get_by_role("textbox", name="Your answer").fill("no"),
                        composer.get_by_role("textbox", name="Reason").fill("the approach is too big"),
@@ -254,7 +257,7 @@ def runs(s: Scenario):
     s.capture("rejected-with-reason")
 
     s.attempt("start the slow org/demo#91 and watch its tool call",
-              lambda: (s.start_from_sidebar("demo#91", "org/demo/91"),
+              lambda: (s.start_from_queue("demo#91", "org/demo/91"),
                        expect(page.locator('[data-kind="tool"]', has_text="Read 91").first).to_be_visible()))
     s.capture("slow-running")
 
@@ -283,7 +286,7 @@ def cards(s: Scenario):
     """A2UI stop cards: a wait point with Proof rows, a human blocker, no spec yet, check results, settlement."""
     page = s.page
     s.go("inbox")
-    s.attempt("start org/demo#7", lambda: (s.start_from_sidebar("demo#7", "org/demo/7"), s.status("waiting")))
+    s.attempt("start org/demo#7", lambda: (s.start_from_queue("demo#7", "org/demo/7"), s.status("waiting")))
     card = s.card("approach")
     s.attempt("the approach card waits with its Proof rows and two buttons",
               lambda: (expect(card).to_have_attribute("data-state", "waiting"),
@@ -304,7 +307,7 @@ def cards(s: Scenario):
     s.capture("settled-after-reload")
 
     s.attempt("start org/demo#51 and stop at a human blocker",
-              lambda: (s.start_from_sidebar("demo#51", "org/demo/51"), s.status("waiting")))
+              lambda: (s.start_from_queue("demo#51", "org/demo/51"), s.status("waiting")))
     blocker = s.card("blocked")
     s.attempt("the blocker card shows the BLOCKED row and its options",
               lambda: (expect(blocker).to_contain_text("Rows no fix can prove"),
@@ -327,15 +330,15 @@ def cards(s: Scenario):
                        expect(s.card("blocked").get_by_role("button")).to_have_count(0)))
     s.capture("blocker-settled")
 
-    s.attempt("start org/demo#61, which has no spec", lambda: (s.start_from_sidebar("demo#61", "org/demo/61"),
+    s.attempt("start org/demo#61, which has no spec", lambda: (s.start_from_queue("demo#61", "org/demo/61"),
                                                                s.status("waiting")))
     spec = s.card("spec")
-    s.attempt("the No spec yet card offers Spec in chat",
+    s.attempt("the No spec yet card offers Spec in session",
               lambda: (expect(spec).to_contain_text("No spec yet"), expect(spec).to_contain_text("jflow spec #61"),
-                       expect(spec.get_by_role("button", name="Spec in chat")).to_be_visible()))
+                       expect(spec.get_by_role("button", name="Spec in session")).to_be_visible()))
     s.capture("no-spec-card")
-    s.attempt("Spec in chat opens a live chat that asks for the spec",
-              lambda: (spec.get_by_role("button", name="Spec in chat").click(), s.chat_id(),
+    s.attempt("Spec in session opens a session that asks for the spec",
+              lambda: (spec.get_by_role("button", name="Spec in session").click(), s.chat_id(),
                        expect(page.locator('[data-role="user"]').first)
                        .to_have_text("jflow spec https://github.com/org/demo/issues/61")))
     cid = page.url.rsplit("/", 1)[1]
@@ -353,7 +356,7 @@ def chat(s: Scenario):
     Start run continuing conductor in the same chat."""
     page = s.page
     s.go("new")
-    s.attempt("pick the two factory in New chat",
+    s.attempt("pick the two factory on Home",
               lambda: (page.get_by_role("combobox", name="Factory").click(),
                        page.get_by_role("option", name="two", exact=True).click(),
                        expect(page.get_by_role("combobox", name="Factory")).to_contain_text("two")))
@@ -453,7 +456,8 @@ def chat(s: Scenario):
 
 
 VIEWS = {  # route: texts the seeded instance shows there
-    "inbox": ["Waiting runs", "org/demo#7", "Decide the release date"],
+    "new": ["Start a session", "Needs you", "org/demo#7", "Decide the release date"],
+    "inbox": ["Answer", "org/demo#7", "Decide the release date"],
     "activity": ["org/demo#7"],
     "settings": ["Factories", "two", "Server"],
     "f/inst/overview": ["A factory that ships the demo app.", "Connected repos"],
@@ -472,7 +476,7 @@ VIEWS = {  # route: texts the seeded instance shows there
 
 
 def views(s: Scenario):
-    """Inbox, Activity, Settings and the six views of both factories, at 1440 px and 390 px."""
+    """Home, Inbox, Activity, Settings and the six views of both factories, at 1440 px and 390 px."""
     page = s.page
     code, _ = s.api("POST", "/api/threads", {"target": "demo#7"})
     s.check("seed a waiting run", code == 202 and s.wait_until(lambda: s.thread("org/demo#7").get("status") ==
@@ -499,7 +503,7 @@ def t3(s: Scenario):
     s.context.route(re.compile(rf"^{re.escape(base)}/threads/.*"),
                     lambda r: r.fulfill(status=200, content_type="text/html", body="<title>T3 stub</title>ok"))
     s.go("new")
-    s.attempt("New chat defaults to Auto-allow all", lambda: expect(
+    s.attempt("Home defaults to Auto-allow all", lambda: expect(
         page.get_by_role("combobox", name="Permissions")).to_contain_text("Auto-allow all"))
     s.attempt("send a chat message", lambda: s.send_message("what next?"))
     cid = s.chat_id()
@@ -541,7 +545,7 @@ def t3(s: Scenario):
     tab.close()
 
     s.go("inbox")
-    s.attempt("start org/demo#7", lambda: (s.start_from_sidebar("demo#7", "org/demo/7"), s.status("waiting")))
+    s.attempt("start org/demo#7", lambda: (s.start_from_queue("demo#7", "org/demo/7"), s.status("waiting")))
     with s.context.expect_page() as popup:
         page.get_by_test_id("open-in-t3").click()
     tab = popup.value
@@ -562,16 +566,16 @@ def t3(s: Scenario):
     s.capture("t3-settings")
 
     s.attempt("Settings sets Default chat permissions to Ask each time",
-              lambda: (page.get_by_role("combobox", name="Default chat permissions").click(),
+              lambda: (page.get_by_role("combobox", name="Default session permissions").click(),
                        page.get_by_role("option", name="Ask each time").click(),
-                       expect(page.get_by_role("combobox", name="Default chat permissions"))
+                       expect(page.get_by_role("combobox", name="Default session permissions"))
                        .to_contain_text("Ask each time")))
     saved = s.scratch / "config" / "hq" / "factories.yml"
     s.check("factories.yml holds chat_permissions: ask", s.wait_until(
         lambda: saved.is_file() and "chat_permissions: ask" in saved.read_text()), str(saved))
     s.capture("t3-settings-ask")
     s.go("new")
-    s.attempt("New chat now starts with Ask each time, with no restart", lambda: expect(
+    s.attempt("Home now starts with Ask each time, with no restart", lambda: expect(
         page.get_by_role("combobox", name="Permissions")).to_contain_text("Ask each time"))
     s.attempt("a T3 approval pause shows one Open in T3 Code notice while the chat runs",
               lambda: (s.send_message("needs approval"),

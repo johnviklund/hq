@@ -2,12 +2,14 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -148,10 +150,33 @@
     --a2ui-color-input: var(--background);
     --a2ui-color-on-input: var(--foreground);
     --a2ui-border-radius: var(--radius-md);
+    /* The library derives its sizes at the root, so the app's scale is set here, on the card itself. */
     --a2ui-font-size: 0.875rem;
+    --a2ui-font-size-xs: 0.75rem;
+    --a2ui-font-size-s: 0.8125rem;
+    --a2ui-font-size-m: 0.875rem;
+    --a2ui-font-size-l: 1rem;
+    --a2ui-font-size-xl: 1.125rem;
+    --a2ui-font-size-2xl: 1.25rem;
+    --a2ui-line-height-headings: 1.35;
+    --a2ui-line-height-body: 1.55;
+    --a2ui-spacing-xs: 0.125rem;
+    --a2ui-spacing-s: 0.25rem;
+    --a2ui-spacing-m: 0.5rem;
+    --a2ui-card-padding: 1rem;
+    --a2ui-card-margin: 0;
+    --a2ui-card-border-radius: var(--radius-lg);
+    --a2ui-card-box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --a2ui-button-padding: 0.375rem 0.75rem;
+    --a2ui-button-margin: 0 0.5rem 0 0;
+    --a2ui-button-border-radius: var(--radius-md);
+    --a2ui-button-font-weight: 500;
+    --a2ui-text-caption-color: var(--muted-foreground);
     --a2ui-font-family-title: var(--font-sans);
     font-family: var(--font-sans);
 }
+.a2ui-card :where(h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+.a2ui-card strong { font-weight: 600; }
 
 /* A live chat's assistant reply rendered from Markdown, in the theme's colours for light and dark. */
 .chat-markdown {

@@ -157,7 +157,7 @@ function QueueView({ factory, actions }: { factory: Factory; actions: QueueActio
             <PlayIcon /> Start run
           </Button>
           <Button type="button" size="sm" variant="outline" disabled={!target.trim()} onClick={() => act(() => actions.onSpec(target.trim(), factory.id))}>
-            <MessageSquareIcon /> Spec in chat
+            <MessageSquareIcon /> Spec in session
           </Button>
         </form>
       </div>
@@ -183,7 +183,7 @@ function QueueView({ factory, actions }: { factory: Factory; actions: QueueActio
                       <PlayIcon /> Start run
                     </Button>
                     <Button variant="outline" size="sm" onClick={() => act(() => actions.onSpec(`${i.repo}#${i.number}`, factory.id))}>
-                      <MessageSquareIcon /> Spec in chat
+                      <MessageSquareIcon /> Spec in session
                     </Button>
                   </>
                 )

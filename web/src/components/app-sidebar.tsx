@@ -1,13 +1,12 @@
 import * as React from "react"
 
-import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Input } from "@/components/ui/input"
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupAction,
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
@@ -28,10 +27,10 @@ import {
   CircleDotIcon,
   CircleSlashIcon,
   FactoryIcon,
+  HouseIcon,
   InboxIcon,
   LoaderIcon,
   MessageSquareIcon,
-  PlayIcon,
   SettingsIcon,
   SquarePenIcon,
 } from "lucide-react"
@@ -64,30 +63,25 @@ type Props = React.ComponentProps<typeof Sidebar> & {
   factories: Factory[]
   selected: string | null
   onOpen: (id: string) => void
-  onStart: (target: string) => Promise<void>
 }
 
-const GLOBAL = [
-  { id: "new", label: "New chat", icon: SquarePenIcon },
+const NAV = [
+  { id: "new", label: "Home", icon: HouseIcon },
   { id: "inbox", label: "Inbox", icon: InboxIcon },
   { id: "activity", label: "Activity", icon: ActivityIcon },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-export function AppSidebar({ threads, chats, factories, selected, onOpen, onStart, ...props }: Props) {
-  const [target, setTarget] = React.useState("")
-  const [error, setError] = React.useState<string | null>(null)
-  const start = async (t: string) => {
-    setError(null)
-    try {
-      await onStart(t)
-      setTarget((now) => (now.trim() === t ? "" : now))
-    } catch (e) {
-      setError((e as Error).message)
-    }
+// Waiting for your answer first, then running, then open sessions with a conductor.
+const RANK: Record<string, number> = { waiting: 0, running: 1, new: 1 }
+
+export function AppSidebar({ threads, chats, factories, selected, onOpen, ...props }: Props) {
+  // Home is the new session: open it and put the cursor in its composer.
+  const newSession = () => {
+    onOpen("new")
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Your message']")?.focus())
   }
   const name = (id: string | null) => factories.find((f) => f.id === id)?.name ?? id ?? ""
-  // Active sessions: runs going or waiting for an answer, and live chats still open.
+  // Active sessions: sessions on an issue going or waiting for an answer, and open sessions with a conductor.
   const active = [
     ...threads
       .filter((t) => t.active || t.status === "waiting")
@@ -95,49 +89,74 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, onStar
     ...chats
       .filter((c) => c.status !== "cancelled" && c.status !== "failed")
       .map((c) => ({ id: c.id, title: c.title, status: c.status, factory: c.factory as string | null })),
-  ]
+  ].sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2))
+  const waiting = active.filter((x) => x.status === "waiting").length
+  const many = factories.length > 1
 
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg">
+            <SidebarMenuButton size="lg" tooltip="hq web" onClick={() => onOpen("new")} data-testid="brand">
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                 <FactoryIcon className="size-4" />
               </div>
               <div className="grid flex-1 text-left text-sm leading-tight">
-                <span className="truncate font-medium">hq web</span>
-                <span className="truncate text-xs">
+                <span className="truncate font-semibold">hq web</span>
+                <span className="truncate text-xs text-muted-foreground">
                   {factories.length} {factories.length === 1 ? "factory" : "factories"}
                 </span>
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          {GLOBAL.map(({ id, label, icon: Icon }) => (
-            <SidebarMenuItem key={id}>
-              <SidebarMenuButton tooltip={label} isActive={selected === id} onClick={() => onOpen(id)} data-testid={`nav-${id}`}>
-                <Icon />
-                <span>{label}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          ))}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
+          <SidebarMenu>
+            {NAV.map(({ id, label, icon: Icon }) => (
+              <SidebarMenuItem key={id}>
+                <SidebarMenuButton tooltip={label} isActive={selected === id} onClick={() => onOpen(id)} data-testid={`nav-${id}`}>
+                  <Icon />
+                  <span>{label}</span>
+                </SidebarMenuButton>
+                {id === "inbox" && waiting > 0 && (
+                  <SidebarMenuBadge
+                    data-testid="inbox-count"
+                    aria-label={`${waiting} waiting for your answer`}
+                    className="bg-amber-500/15 text-amber-700 peer-hover/menu-button:text-amber-700 peer-data-active/menu-button:text-amber-700 dark:text-amber-400 dark:peer-hover/menu-button:text-amber-400"
+                  >
+                    {waiting}
+                  </SidebarMenuBadge>
+                )}
+                {id === "inbox" && waiting > 0 && (
+                  <span aria-hidden className="pointer-events-none absolute top-1.5 left-5.5 hidden size-2 rounded-full bg-amber-500 ring-2 ring-sidebar group-data-[collapsible=icon]:block" />
+                )}
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroup>
+        <SidebarGroup>
           <SidebarGroupLabel>Active sessions</SidebarGroupLabel>
+          <SidebarGroupAction title="New session" aria-label="New session" data-testid="new-session" onClick={newSession}>
+            <SquarePenIcon />
+          </SidebarGroupAction>
           <SidebarMenu data-testid="active-sessions">
             {active.length === 0 && (
-              <p className="px-2 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">Nothing running or waiting</p>
+              <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">No active sessions</p>
             )}
             {active.map((x) => (
               <SidebarMenuItem key={x.id}>
-                <SidebarMenuButton tooltip={`${x.title} · ${name(x.factory)} · ${x.status}`} isActive={x.id === selected} onClick={() => onOpen(x.id)}>
+                <SidebarMenuButton
+                  tooltip={[x.title, many && name(x.factory), x.status].filter(Boolean).join(" · ")}
+                  isActive={x.id === selected}
+                  onClick={() => onOpen(x.id)}
+                >
                   <StatusIcon status={x.status} />
-                  <span>{x.title}</span>
+                  <span className="min-w-0 flex-1 truncate">{x.title}</span>
+                  {many && <span className="shrink-0 text-xs text-muted-foreground">{name(x.factory)}</span>}
                 </SidebarMenuButton>
-                {factories.length > 1 && <SidebarMenuBadge>{name(x.factory)}</SidebarMenuBadge>}
               </SidebarMenuItem>
             ))}
           </SidebarMenu>
@@ -146,50 +165,57 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, onStar
           <SidebarGroupLabel>Factories</SidebarGroupLabel>
           <SidebarMenu data-testid="factories">
             {factories.map((f) => (
-              <Collapsible key={f.id} asChild defaultOpen={selected?.startsWith(`f:${f.id}:`)} className="group/collapsible">
-                <SidebarMenuItem data-testid={`factory-${f.id}`}>
-                  <CollapsibleTrigger asChild>
-                    <SidebarMenuButton tooltip={f.name}>
-                      <FactoryIcon />
-                      <span>{f.name}</span>
-                      <ChevronRightIcon className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
-                    </SidebarMenuButton>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent>
-                    <SidebarMenuSub>
-                      {VIEWS.map((v) => (
-                        <SidebarMenuSubItem key={v}>
-                          <SidebarMenuSubButton asChild isActive={selected === viewId(f.id, v)}>
-                            <button type="button" onClick={() => onOpen(viewId(f.id, v))}>
-                              <span>{VIEW_LABELS[v]}</span>
-                            </button>
-                          </SidebarMenuSubButton>
-                        </SidebarMenuSubItem>
-                      ))}
-                    </SidebarMenuSub>
-                  </CollapsibleContent>
-                </SidebarMenuItem>
-              </Collapsible>
+              <FactoryItem key={f.id} factory={f} selected={selected} onOpen={onOpen} />
             ))}
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="group-data-[collapsible=icon]:hidden">
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (target.trim()) start(target.trim())
-          }}
-        >
-          <Input aria-label="Issue to run" placeholder="repo#N" value={target} onChange={(e) => setTarget(e.target.value)} />
-          <Button type="submit" size="icon" aria-label="Start run" disabled={!target.trim()}>
-            <PlayIcon />
-          </Button>
-        </form>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton tooltip="Settings" isActive={selected === "settings"} onClick={() => onOpen("settings")} data-testid="nav-settings">
+              <SettingsIcon />
+              <span>Settings</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
+  )
+}
+
+/** A factory and its views. It opens by itself when one of its views is picked, and the user can fold it again. */
+function FactoryItem({ factory, selected, onOpen }: { factory: Factory; selected: string | null; onOpen: (id: string) => void }) {
+  const inside = !!selected?.startsWith(`f:${factory.id}:`)
+  const [open, setOpen] = React.useState(inside)
+  React.useEffect(() => {
+    if (inside) setOpen(true)
+  }, [inside, selected])
+  return (
+    <Collapsible asChild open={open} onOpenChange={setOpen} className="group/collapsible">
+      <SidebarMenuItem data-testid={`factory-${factory.id}`}>
+        <CollapsibleTrigger asChild>
+          <SidebarMenuButton tooltip={factory.name}>
+            <FactoryIcon />
+            <span className="min-w-0 flex-1 truncate">{factory.name}</span>
+            <ChevronRightIcon className="ml-auto text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+          </SidebarMenuButton>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <SidebarMenuSub>
+            {VIEWS.map((v) => (
+              <SidebarMenuSubItem key={v}>
+                <SidebarMenuSubButton asChild isActive={selected === viewId(factory.id, v)}>
+                  <button type="button" onClick={() => onOpen(viewId(factory.id, v))}>
+                    <span>{VIEW_LABELS[v]}</span>
+                  </button>
+                </SidebarMenuSubButton>
+              </SidebarMenuSubItem>
+            ))}
+          </SidebarMenuSub>
+        </CollapsibleContent>
+      </SidebarMenuItem>
+    </Collapsible>
   )
 }

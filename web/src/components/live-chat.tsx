@@ -1,15 +1,16 @@
-// Live chats with a local factory's conductor: a new chat with its factory switcher, and an open chat.
+// Sessions with a local factory's conductor: the composer every session shares, and an open session.
 import * as React from "react"
 
 import { Chat, useTimeline } from "@/components/chat"
 import { Badge } from "@/components/ui/badge"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { Textarea } from "@/components/ui/textarea"
 import { chatPath, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon } from "lucide-react"
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -25,6 +26,7 @@ export function PermissionSelect({
   compact,
   label = "Permissions",
   testId = "permission-select",
+  className,
 }: {
   value: PermissionMode
   onChange: (mode: PermissionMode) => void
@@ -32,13 +34,14 @@ export function PermissionSelect({
   compact?: boolean
   label?: string
   testId?: string
+  className?: string
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)} disabled={disabled}>
       <SelectTrigger
         aria-label={label}
         data-testid={testId}
-        className={compact ? "h-8 w-auto min-w-36 text-xs" : "min-w-44"}
+        className={cn(compact ? "h-8 w-auto min-w-36 text-xs" : "min-w-44", className)}
       >
         <ShieldCheckIcon className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />
         <SelectValue />
@@ -54,7 +57,25 @@ export function PermissionSelect({
   )
 }
 
-function MessageComposer({ disabled, placeholder, onSend }: { disabled: boolean; placeholder: string; onSend: (text: string) => Promise<void> }) {
+/** The session composer: a textarea with its bar under it. Enter sends, Shift+Enter makes a new line. `toolbar`
+ * fills the bar's left side, such as Home's factory and permission pickers. */
+export function SessionComposer({
+  disabled,
+  placeholder,
+  onSend,
+  toolbar,
+  hint,
+  autoFocus,
+  className,
+}: {
+  disabled: boolean
+  placeholder: string
+  onSend: (text: string) => Promise<void>
+  toolbar?: React.ReactNode
+  hint?: React.ReactNode
+  autoFocus?: boolean
+  className?: string
+}) {
   const [text, setText] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
   const [sending, setSending] = React.useState(false)
@@ -73,26 +94,40 @@ function MessageComposer({ disabled, placeholder, onSend }: { disabled: boolean;
     }
   }
   return (
-    <form onSubmit={send} className="mx-auto w-full max-w-3xl space-y-2 p-3 md:p-4" aria-label="Message">
-      <div className="relative">
-        <Textarea
+    <form onSubmit={send} className={cn("w-full space-y-2", className)} aria-label="Message">
+      <InputGroup className="rounded-xl bg-background shadow-xs has-disabled:bg-background has-disabled:opacity-100 has-[textarea:disabled]:bg-input/50 has-[textarea:disabled]:opacity-50">
+        <InputGroupTextarea
           aria-label="Your message"
           placeholder={placeholder}
           disabled={disabled}
           value={text}
+          autoFocus={autoFocus}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               e.currentTarget.form?.requestSubmit()
             }
           }}
-          className="min-h-20 resize-none pr-12"
+          className="max-h-60 min-h-16 px-3.5 pt-3 text-sm md:text-sm"
         />
-        <Button type="submit" size="icon" aria-label="Send message" disabled={disabled || sending || !text.trim()} className="absolute right-2 bottom-2 rounded-full">
-          {sending ? <LoaderIcon className="animate-spin" /> : <ArrowUpIcon />}
-        </Button>
-      </div>
+        <InputGroupAddon align="block-end" className="gap-1 px-2 pb-2">
+          {toolbar}
+          <div className="ml-auto flex items-center gap-2">
+            {hint && <span className="hidden text-xs font-normal text-muted-foreground md:inline">{hint}</span>}
+            <InputGroupButton
+              type="submit"
+              variant="default"
+              size="icon-sm"
+              aria-label="Send message"
+              disabled={disabled || sending || !text.trim()}
+              className="rounded-full"
+            >
+              {sending ? <LoaderIcon className="animate-spin" /> : <ArrowUpIcon />}
+            </InputGroupButton>
+          </div>
+        </InputGroupAddon>
+      </InputGroup>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </form>
   )
@@ -102,88 +137,13 @@ function Header({ children }: { children: React.ReactNode }) {
   return (
     <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
       <SidebarTrigger className="-ml-1" />
-      <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
+      <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-center" />
       {children}
     </header>
   )
 }
 
-/** A new chat: pick the factory and permission level, then the first message binds the chat to them. */
-export function NewChat({
-  factories,
-  backend,
-  permissions,
-  onPermissionsChange,
-  onCreated,
-}: {
-  factories: Factory[]
-  backend?: ChatBackend
-  permissions: PermissionMode
-  onPermissionsChange: (mode: PermissionMode) => void
-  onCreated: (chat: ChatSummary) => void
-}) {
-  const active = factories.find((f) => f.active) ?? factories[0]
-  const [factory, setFactory] = React.useState<string | undefined>(active?.id)
-  React.useEffect(() => {
-    if (!factory && active) setFactory(active.id)
-  }, [factory, active])
-  const chosen = factories.find((f) => f.id === factory)
-  const seatText = formatSeat(chosen?.seat)
-  return (
-    <>
-      <Header>
-        <span className="text-sm font-medium">New chat</span>
-        {seatText && (
-          <Badge variant="secondary" data-testid="chat-seat" className="ml-auto font-normal">
-            {seatText}
-          </Badge>
-        )}
-      </Header>
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-4 p-4">
-          <p className="text-sm text-muted-foreground">Chat with a factory's conductor to write a spec or triage an issue. It runs the factory's spec seat in its folder.</p>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-sm">Factory</span>
-              <Select value={factory} onValueChange={setFactory}>
-                <SelectTrigger aria-label="Factory" data-testid="factory-switcher" className="min-w-44">
-                  <SelectValue placeholder="Pick a factory" />
-                </SelectTrigger>
-                <SelectContent>
-                  {factories.map((f) => (
-                    <SelectItem key={f.id} value={f.id}>
-                      {f.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm">Permissions</span>
-              <PermissionSelect value={permissions} onChange={onPermissionsChange} />
-            </div>
-          </div>
-          {chosen && (
-            <p className="truncate text-xs text-muted-foreground" title={chosen.root}>
-              {chosen.root}
-              {seatText ? ` · ${seatText}` : ""}
-              {` · ${formatBackend(backend)}`}
-            </p>
-          )}
-        </div>
-        <div className="border-t bg-background">
-          <MessageComposer
-            disabled={!factory}
-            placeholder={chosen ? `Message ${chosen.name}'s conductor` : "Pick a factory first"}
-            onSend={async (text) => onCreated(await post<ChatSummary>("/api/chats", { factory, text, permissions }))}
-          />
-        </div>
-      </div>
-    </>
-  )
-}
-
-/** An open chat: its timeline, model info, live permission switcher, Cancel while a turn runs, and the next message. */
+/** An open session: its timeline, model info, live permission switcher, Cancel while a turn runs, and the next message. */
 export function LiveChat({
   id,
   summary,
@@ -233,10 +193,10 @@ export function LiveChat({
       <Header>
         <Breadcrumb className="min-w-0">
           <BreadcrumbList>
-            <BreadcrumbItem className="hidden md:block">{factory?.name ?? summary?.factory ?? "chat"}</BreadcrumbItem>
+            <BreadcrumbItem className="hidden md:block">{factory?.name ?? summary?.factory ?? "Session"}</BreadcrumbItem>
             <BreadcrumbSeparator className="hidden md:block" />
             <BreadcrumbItem>
-              <BreadcrumbPage className="truncate">{summary?.title ?? "Chat"}</BreadcrumbPage>
+              <BreadcrumbPage className="truncate">{summary?.title ?? "Session"}</BreadcrumbPage>
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
@@ -269,8 +229,9 @@ export function LiveChat({
         </div>
         {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
       </Header>
-      <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "This chat is gone: chats live until hq web stops."}>
-        <MessageComposer
+      <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "This session is gone: sessions live until hq web stops."}>
+        <SessionComposer
+          className="mx-auto max-w-3xl p-3 md:p-4"
           disabled={timeline.running || !summary}
           placeholder={timeline.running ? "The conductor is answering" : "Your next message"}
           onSend={async (text) => {
