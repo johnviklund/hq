@@ -468,7 +468,7 @@ class T3Chat(chat.Chat):
         return waiting or bool(thread.get("activeRunId"))
 
     def read(self) -> tuple[list[dict], dict]:
-        """Every page of items after self.position, with each truncated reply read whole, and the thread's state.
+        """Every page of items after self.position, each truncated message read whole, and the thread's state.
         An open item comes back on the next read with more text; a settled one never again."""
         after, open_at, items, found = self.position, [], [], {}
         while True:  # every page before the turn's state counts: the last page may hold its end
@@ -477,7 +477,7 @@ class T3Chat(chat.Chat):
                                                         "afterPosition": after,
                                                         "maxCharsPerItem": MAX_CHARS_PER_ITEM})
             page = [i for i in found.get("items") or [] if isinstance(i, dict)]
-            items += [dict(i, text=self.full_text(i)) if i.get("type") == "assistant_message" and
+            items += [dict(i, text=self.full_text(i)) if i.get("type") in ("assistant_message", "user_message") and
                       i.get("textTruncated") else i for i in page]
             open_at += [int(i["position"]) for i in page if isinstance(i.get("position"), int)
                         and i.get("status") not in DONE]
@@ -639,7 +639,7 @@ class T3Chat(chat.Chat):
         return True
 
     def full_text(self, item: dict) -> str:
-        """Read the rest of a truncated assistant_message via itemId + textOffset."""
+        """Read the rest of a truncated message via itemId + textOffset: a token cut in half would pass redaction."""
         text = str(item.get("text") or "")
         iid, offset = str(item.get("itemId") or ""), item.get("nextTextOffset")
         while iid and isinstance(offset, int) and offset >= len(text) and not self.cancelling:
