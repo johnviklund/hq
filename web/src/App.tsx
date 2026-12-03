@@ -205,7 +205,7 @@ export default function App() {
             <GlobalSettings />
           ) : selected?.startsWith("f:") ? (
             factory && VIEWS.includes(viewName as ViewName) ? (
-              <FactoryView key={selected} factory={factory} view={viewName as ViewName} actions={queueActions} />
+              <FactoryView key={selected} factory={factory} view={viewName as ViewName} state={state} actions={queueActions} />
             ) : (
               <div className="p-6 text-sm text-muted-foreground">Loading the factory…</div>
             )

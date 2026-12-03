@@ -5,30 +5,20 @@ import * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { VIEW_LABELS, type Factory, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
+import { VIEW_LABELS, type Factory, type State, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SettingsForm, useSave, type Roster } from "./config-forms"
 import { ItemTable } from "./global"
+import { OverviewView } from "./overview"
 import { QualityView, type Benchmarks, type Scorecard } from "./quality"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
 type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string }
 type Missing = { missing?: string; error?: string }
 
-type Overview = {
-  purpose: string | null
-  repos: string[]
-  runs: { running: number; waiting: number }
-  benchmarks: "none" | "pass" | "fail"
-  benchmark_errors: string[]
-  median_sessions: string | null
-  corrections_per_change: number | null
-  scores: string
-}
 type Queue = { columns: string[]; items: FeedItem[]; local_runs: { repo: string; slug: string; run: FeedItem["run"] }[]; errors: string[] }
 type Agents = Missing & {
   source: string | null
@@ -56,42 +46,9 @@ type Settings = {
 
 const seatText = (s?: Seat) => (s ? [s.harness, s.model, s.vendor, s.effort].filter(Boolean).join(" · ") : "")
 
-function Stat({ title, value, note }: { title: string; value: React.ReactNode; note?: React.ReactNode }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardDescription>{title}</CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      {note && <CardContent className="text-xs text-muted-foreground">{note}</CardContent>}
-    </Card>
-  )
-}
-
 function MissingState({ data }: { data: Missing }) {
   if (data.error) return <Warnings title="Could not read" items={[data.error]} />
   return data.missing ? <Empty>{data.missing}</Empty> : null
-}
-
-function OverviewView({ data }: { data: ViewData<Overview> }) {
-  return (
-    <>
-      <p className="text-sm text-muted-foreground" data-testid="purpose">
-        {data.purpose ?? "No PRODUCT.md purpose."}
-      </p>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Stat title="Connected repos" value={data.repos.length} note={data.repos.join(", ") || "none"} />
-        <Stat title="Runs" value={`${data.runs.running} running · ${data.runs.waiting} waiting`} />
-        <Stat
-          title="Benchmark gate"
-          value={data.benchmarks}
-          note={data.benchmarks === "none" ? "No benchmarks/ folder" : data.benchmark_errors.join(" ") || "Every check seat passes"}
-        />
-        <Stat title="Median sessions" value={data.median_sessions ?? "–"} note={data.scores} />
-        <Stat title="Corrections per change" value={data.corrections_per_change ?? "–"} note={data.scores} />
-      </div>
-    </>
-  )
 }
 
 export type QueueActions = {
@@ -374,17 +331,15 @@ function Tabbed<T>({ data, tabs }: { data: T; tabs: [string, (d: T) => React.Rea
   )
 }
 
-function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "queue"> }) {
-  const state = useJSON<ViewData<Overview & { agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks } & Improvement & Settings>>(
+function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "queue" | "overview"> }) {
+  const state = useJSON<ViewData<{ agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks } & Improvement & Settings>>(
     `/api/factories/${factory.id}/${view}`,
   )
   const saving = { factory, onSaved: () => void state.reload() }
   return (
     <Loaded state={state}>
       {(data) =>
-        view === "overview" ? (
-          <OverviewView data={data} />
-        ) : view === "setup" ? (
+        view === "setup" ? (
           <Tabbed
             data={data}
             tabs={[
@@ -407,10 +362,26 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
   )
 }
 
-export function FactoryView({ factory, view, actions }: { factory: Factory; view: ViewName; actions: QueueActions }) {
+export function FactoryView({
+  factory,
+  view,
+  state,
+  actions,
+}: {
+  factory: Factory
+  view: ViewName
+  state: State
+  actions: QueueActions
+}) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]}>
-      {view === "queue" ? <QueueView factory={factory} actions={actions} /> : <Loader key={`${factory.id}/${view}`} factory={factory} view={view} />}
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : undefined}>
+      {view === "overview" ? (
+        <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
+      ) : view === "queue" ? (
+        <QueueView factory={factory} actions={actions} />
+      ) : (
+        <Loader key={`${factory.id}/${view}`} factory={factory} view={view} />
+      )}
     </Page>
   )
 }

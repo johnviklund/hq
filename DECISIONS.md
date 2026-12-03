@@ -2,6 +2,24 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` factory Overview is the factory's front page
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Overview shows the factory's name and `PRODUCT.md` purpose, then:
+  - **Needs you:** the Inbox's own rule, limited to this factory.
+  - **Sessions:** its open sessions, counted as the sidebar counts them.
+  - **One row each for Queue, Health and Setup:**
+    - Queue shows how many items sit in each column.
+    - Health shows all-time corrections per change and median sessions per run, plus the check-seat gate.
+    - Setup shows who sits in each seat and which repos the factory connects.
+  - Each row links into its view. It reuses the overview, queue, setup and inbox endpoints, with no server change.
+- **Why:** the old Overview was a grid of number cards that repeated Quality and could not say what the factory needed from its owner. John picked "Factory brief".
+- **Alternatives considered:**
+  - Polishing the number cards.
+  - A timeline of the factory's own sessions.
+  
+  John picked the brief.
+- **See:** shares its rows with Home ([2026-12-03 — `hq web` calls every conversation with a conductor a session](#2026-12-03--hq-web-calls-every-conversation-with-a-conductor-a-session-it-opens-on-home-and-inbox-is-a-triage-split-view)). `DESIGN.md`'s `hq web` section waits for John's yes.
+
 ## 2026-12-03 — `hq web` Quality opens on PRODUCT.md's measures and which way they move; one page, no tabs
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Quality view is one page. It opens on "How we know it works": corrections per change, median sessions, fix rounds and hours from spec to done, and escaped defects, each for the last 30 days, the 30 days before and all time. Then come the check-seat gate and its replays, Seats split into builder and checker, Repos (a repo opens its runs), and a searchable, filterable Runs table. The server adds `health` and `runs` to the Quality API. The windows end on the index's date and count runs by the UTC date they started. A trend arrow shows only when both windows hold at least 5 runs, and escaped defects get no arrow while recent runs are not yet swept.

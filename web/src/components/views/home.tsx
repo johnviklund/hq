@@ -160,7 +160,7 @@ function SectionHead({ id, title, count, children }: { id?: string; title: strin
 }
 
 /** A row's second line: its parts with a dot between them; empty parts drop out. */
-function Meta({ parts }: { parts: React.ReactNode[] }) {
+export function Meta({ parts }: { parts: React.ReactNode[] }) {
   const shown = parts.filter(Boolean)
   return (
     <ItemDescription className="flex flex-wrap items-center gap-x-1.5 text-xs">
