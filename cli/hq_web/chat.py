@@ -59,11 +59,12 @@ def read_factories_config(h) -> dict:
     if not file.is_file():
         return {}
     try:
-        data = h.yaml.safe_load(file.read_text(encoding="utf-8"))
+        text = file.read_text(encoding="utf-8")
+        data = h.yaml.safe_load(text)
     except (OSError, UnicodeError, h.yaml.YAMLError) as e:
         raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
-    if data is None:  # an empty file; [], false, 0 or "" are not mappings and are refused below
-        return {}
+    if data is None and not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
+        return {}  # a blank or comment-only file; null, ~, [], false, 0 or "" are not mappings and are refused below
     if not isinstance(data, dict):
         raise h.HqError(f"{file}: must be a mapping with `factories:`, `chat_permissions:` or `t3:`")
     return data
