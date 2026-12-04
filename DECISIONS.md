@@ -2,6 +2,18 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-05 — Track per-step token cost index and validate new builder models with automatic fixed-horizon challenger trials
+- **By:** John, after reviewing `hq-brain` evidence and a Claude Fable 5.2 architectural critique
+- **What:**
+  - **Per-step usage and cost index:** lift `PRODUCT.md`'s rule against dollar cost. `jflow` run records accept optional per-step token counts for `input`, `cached_input` and `output`, plus `active_seconds`, `lane`, `harness` and `selection_policy`, captured by `conductor` from headless CLI outputs. `hq scores` computes whole-loop API-equivalent cost across build, fix and resulting check steps at read time from a dated per-instance price table. Live provider billing integration stays out of scope.
+  - **Automatic fixed-horizon challenger trials:** `roster.yml` gains a `pool` of eligible models so adding a model starts a trial with no manual setup. One challenger runs at a time on one in three eligible `jflow`-lane runs via a pure hash of the trial and issue id, pinned for the run, with the checker held fixed and effort taken from the lane. `jflow-plus-review` and zero-human-merge stay on the incumbent. After a fixed horizon of about 20 challenger runs, or earlier on a check-cap hit, human rejection or confirmed escaped defect, quality must hold within two standard errors and whole-loop cost breaks ties. `hq` opens a `roster.yml` change with the comparison table for human approval.
+  - **Checkers stay replay-gated:** live metrics reward a weak checker with fewer fix rounds and lower cost, so checkers still pass `benchmarks/` before serving live traffic.
+- **Why:** static seats sent 104 of 113 finished runs to `claude-opus-5.5` medium for build and 91 of 113 to `gpt-6.1-sol` high for check, leaving no comparative data when new or cheaper models arrive, and zero runs currently log tokens. API-based instances pay per token, and on subscriptions API-equivalent whole-loop cost measures rate-limit burn across retries.
+- **Alternatives considered:**
+  - **Live Thompson Sampling bandit per role and lane:** rejected at current volume. At about 28 runs a week with fix rounds averaging 1.58 and SD 1.17, detecting a 0.5 fix-round gap needs about 86 runs per arm, so a 10 percent exploration floor takes about 30 weeks while models ship every 3 to 4 weeks. Reading machine-local `.hq/scores.db` to route also breaks CI determinism and moves seats without a commit. Revisit only at hundreds of runs per slice per model cycle.
+  - **Static seats with manual before-and-after swaps:** rejected because manual switches confound model differences with skill, repo and retrieval changes over time.
+- **See:** lifts the dollar-cost bullet in `PRODUCT.md` "Not building"; pairs with `#200` for multi-vendor checker certification and `hq-brain` `wiki/research/token-cost-and-replay.md` and `noise-in-self-improvement-loops.md`.
+
 ## 2026-12-04 — `hq brain recall` is jflow's knowledge provider
 - **By:** John, in the spec for #207
 - **What:** `hq seats sync` writes `"knowledge": {"command": ["hq", "brain", "recall"]}` when `hq.yml`
