@@ -696,8 +696,11 @@ waits for the access-control decision in `PRODUCT.md`:
   GitHub on an issue; after an answer, Next opens the next item. A repo GitHub fails on shows as a
   warning, and the rest stays listed. Activity is a timeline of every session, newest movement first
   and grouped by day, from the server's start and last-moved times, with search, factory and status
-  filters. Settings shows each factory and where it came from, skipped `factories.yml` entries, the
-  bind URL, `--allow-host` entries and the flags passed to conductor.
+  filters. Settings uses the same grouped rows as a factory's Settings: Sessions (the default
+  permissions, saved to `factories.yml` at once, and the backend with its T3 Code endpoint and
+  sign-in), Factories (each one, where it came from, and a link to its Settings, plus skipped
+  `factories.yml` entries), Server (the bind URL, `--allow-host` entries and the factories file),
+  and the conductor and session flags hq web started with.
 - A factory folder holds six views:
   - Overview is the factory's front page: its `PRODUCT.md` purpose, what in it needs you, its live
     sessions, then one line each for Queue, Health and Setup, each leading into its view.

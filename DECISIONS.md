@@ -2,6 +2,23 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` Settings uses the grouped rows of factory Settings
+- **By:** John, in a design session on `hq web`
+- **What:** the console-wide Settings page uses the same groups and rows as a factory's Settings. Each row has
+  a label, its key where there is one, and one line on what it does:
+  - **Sessions:** the default session permissions, saved to `factories.yml` and used at once. It says when a
+    `--chat-permissions` flag resets them at each start. Also the backend (direct ACP or T3 Code) and, for
+    T3 Code, the endpoint, where Open in T3 Code goes, and sign-in with where the token is stored.
+  - **Factories:** each factory with its root, where it came from, an Active badge, and a link to its Settings.
+    Skipped `factories.yml` entries are listed too.
+  - **Server:** the bind address, allowed hosts and the factories file.
+  - **Conductor and session flags:** only the flags that were set, or one line saying none were.
+
+  The rows `Group` and `Setting` are now shared from `config-forms.tsx`. There is no server change.
+- **Why:** the old page was a stack of key/value tables that never said what a value meant or where it came
+  from. It was the one Settings page that did not match the others. John picked "Grouped like factory Settings".
+- **Alternatives considered:** polishing the tables as they are, or splitting the page into tabs.
+
 ## 2026-12-04 — `hq web` factory Settings is a grouped form that says what each setting does
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Settings is one always-editable `hq.yml` form in plain-language groups:

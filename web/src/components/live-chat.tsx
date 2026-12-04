@@ -27,6 +27,8 @@ export function PermissionSelect({
   label = "Permissions",
   testId = "permission-select",
   className,
+  id,
+  describedBy,
 }: {
   value: PermissionMode
   onChange: (mode: PermissionMode) => void
@@ -35,11 +37,16 @@ export function PermissionSelect({
   label?: string
   testId?: string
   className?: string
+  /** For a visible label's htmlFor, and the help that describes the choice. */
+  id?: string
+  describedBy?: string
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)} disabled={disabled}>
       <SelectTrigger
+        id={id}
         aria-label={label}
+        aria-describedby={describedBy}
         data-testid={testId}
         className={cn(compact ? "h-8 w-auto min-w-36 text-xs" : "min-w-44", className)}
       >
