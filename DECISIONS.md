@@ -2,6 +2,14 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — The factory Overview clamps its purpose to three lines
+- **By:** John, asking for a polish of the factory Overview
+- **What:** the purpose, `PRODUCT.md`'s first paragraph, shows three lines with Show more and Show less, and
+  its inline Markdown reads as text: `code` as code, bold and emphasis, a web link as a link, and a link into
+  the repo as its plain label, since hq web has no page for it. Focus on a hidden link opens the paragraph.
+- **Why:** hq's own purpose runs to fifteen lines of raw Markdown, which pushed Needs you, Sessions and the
+  facts box below the fold and showed brackets and backticks as literal text.
+
 ## 2026-12-04 — A factory reads read-only upstream brains; `hq brain` runs brain.py
 - **By:** John, approving the approach on #198
 - **What:** each factory keeps one read-write brain, `hq.yml` `brain`, and may opt in to read-only

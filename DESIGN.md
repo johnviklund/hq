@@ -732,8 +732,9 @@ waits for the access-control decision in `PRODUCT.md`:
   `factories.yml` entries), Server (the bind URL, `--allow-host` entries and the factories file),
   and the conductor and session flags hq web started with.
 - A factory folder holds six views:
-  - Overview is the factory's front page: its `PRODUCT.md` purpose, what in it needs you, its live
-    sessions, then one line each for Queue, Health and Setup, each leading into its view.
+  - Overview is the factory's front page: its `PRODUCT.md` purpose, three lines until opened with its
+    inline Markdown read as text, what in it needs you, its live sessions, then one line each for
+    Queue, Health and Setup, each leading into its view.
   - Queue is the factory's ranked `hq feed` grouped by board column, the board read right to left
     so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
     and its checkout's run, and one action for its state: Answer or Open session, Decide or Review
