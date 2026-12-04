@@ -6,6 +6,8 @@ gate_column: Escalated
 jev: true
 hosted_agents: true
 env_paths: true  # hq brain may use $HQ_BRAIN and ../hq-brain
+people:  # GitHub login: brain person handle, for the preferences `hq brain recall` gives a spec
+  johnviklund: john
 repos:  # the repos this factory works in; `hq repos` lists them
   - johnviklund/hq
   - johnviklund/conductor
