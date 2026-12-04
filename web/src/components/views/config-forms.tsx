@@ -194,6 +194,13 @@ const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
 
 /** A connected repo and where hq found its checkout. */
 export type RepoCheckout = { repo: string; checkout: string | null; error: string | null }
+/** Where the factory's brains resolve: its own, and each hq.yml upstream_brains entry with its path or why it is skipped. */
+export type Knowledge = {
+  own: { path: string | null; source: string | null; missing: string | null }
+  upstream: { entry: string; name: string | null; path: string | null; skip: string | null; reason: string | null }[]
+  upstream_error: string | null
+  host_brains: string[]
+}
 
 /** One setting: its plain name, the key it writes, what it does, then its control or value; `stack` puts a long
  * value under its help instead of beside it. */
@@ -273,7 +280,13 @@ function Toggle({ id, value, initial, onChange, describedBy, testid }: {
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, state }: { switches: Record<string, unknown>; repos: RepoCheckout[]; state: SaveState }) {
+export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
+  switches: Record<string, unknown>
+  repos: RepoCheckout[]
+  upstream: string[]
+  knowledge: Knowledge
+  state: SaveState
+}) {
   const initial = React.useMemo(
     () => ({
       values: {
@@ -282,21 +295,25 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
         brain: switches.brain === undefined || switches.brain === null ? "" : String(switches.brain),
       } as Record<string, string | undefined>,
       repos: repos.map((r) => r.repo),
+      upstream,
     }),
-    [switches, repos],
+    [switches, repos, upstream],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
+  const [addingBrain, setAddingBrain] = React.useState("")
   const ids = React.useId()
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
+  const setUpstream = (u: string[]) => setForm((f) => ({ ...f, upstream: u }))
   const edits = (): Edits => ({
     "hq.yml": {
       ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
       ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, unbool(v[k])])),
       brain: v.brain?.trim() ? v.brain.trim() : null,
       repos: form.repos,
+      upstream_brains: form.upstream.length ? form.upstream : null,
     },
   })
   const changed = JSON.stringify(form) !== JSON.stringify(initial)
@@ -320,6 +337,15 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
     if (name && !form.repos.includes(name)) setRepos([...form.repos, name])
     setAdding("")
   }
+  const resolved = new Map(knowledge.upstream.map((u) => [u.entry, u]))
+  const removedBrains = initial.upstream.filter((u) => !form.upstream.includes(u))
+  const addBrain = (entry: string) => {
+    const name = entry.trim()
+    if (name && !form.upstream.includes(name)) setUpstream([...form.upstream, name])
+    setAddingBrain("")
+  }
+  const suggested = knowledge.host_brains.filter((b) => !form.upstream.includes(b))
+  const own = knowledge.own
   const text = (k: (typeof TEXT_SWITCHES)[number] | "brain", placeholder?: string) => (
     <Input
       id={`${ids}-${k}`}
@@ -458,7 +484,7 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
         <Setting
           label="Brain folder"
           yamlKey="brain"
-          help="The factory's hq-brain checkout, relative to this factory's folder. Empty, none is set."
+          help="The factory's own hq-brain checkout, relative to this factory's folder. Empty: hq.yml sets none."
           changed={dirty("brain")}
           htmlFor={`${ids}-brain`}
         >
@@ -469,8 +495,8 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
           yamlKey="env_paths"
           help={
             <>
-              Also look in <code className="font-mono">$HQ_BRAIN</code>, <code className="font-mono">../hq-brain</code> and{" "}
-              <code className="font-mono">$HQ_CODE_DIRS</code>.
+              Also look for the brain in <code className="font-mono">$HQ_BRAIN</code>, then{" "}
+              <code className="font-mono">../hq-brain</code> beside this factory.
             </>
           }
           changed={dirty("env_paths")}
@@ -478,6 +504,121 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
         >
           {toggle("env_paths")}
         </Setting>
+        <li className="space-y-0.5 px-4 py-3" data-testid="own-brain">
+          <p className="text-sm font-medium">Brain in use</p>
+          {own.path ? (
+            <>
+              <p className="truncate font-mono text-xs text-muted-foreground" title={own.path}>
+                {own.path}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Found through <code className="font-mono">{own.source}</code>, as saved.
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-amber-700 dark:text-amber-400">{own.missing}</p>
+          )}
+        </li>
+      </Group>
+
+      <Group
+        title="Upstream brains"
+        help={
+          <>
+            Other brains hq brain also searches, read-only, in this order. A name comes from{" "}
+            <code className="font-mono text-xs">brains:</code> in factories.yml; a path starting with{" "}
+            <code className="font-mono text-xs">.</code>, <code className="font-mono text-xs">~</code> or holding a{" "}
+            <code className="font-mono text-xs">/</code> is a folder from this factory's.
+          </>
+        }
+      >
+        {form.upstream.map((u) => {
+          const at = resolved.get(u)
+          return (
+            <li key={u} className="flex items-start gap-3 px-4 py-3" data-testid="upstream-brain">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm">{u}</span>
+                  <code className="font-mono text-[11px] text-muted-foreground">upstream_brains</code>
+                  {!initial.upstream.includes(u) && <Unsaved />}
+                </div>
+                {at && !at.skip ? (
+                  <p className="truncate font-mono text-xs text-muted-foreground" title={at.path ?? ""}>
+                    {at.path}
+                  </p>
+                ) : at ? (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">Skipped: {at.reason}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">hq looks for this brain once this is saved.</p>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-my-1 size-8 shrink-0 text-muted-foreground"
+                aria-label={`Remove ${u}`}
+                onClick={() => setUpstream(form.upstream.filter((x) => x !== u))}
+              >
+                <Trash2Icon />
+              </Button>
+            </li>
+          )
+        })}
+        {!form.upstream.length && <li className="px-4 py-3 text-sm text-muted-foreground">No upstream brains.</li>}
+        {knowledge.upstream_error && (
+          <li className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="upstream-error">
+            {knowledge.upstream_error}
+          </li>
+        )}
+        {!!removedBrains.length && (
+          <li className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="upstream-removed">
+            Unsaved: removes {removedBrains.join(", ")}.
+          </li>
+        )}
+        <li className="space-y-2 px-4 py-3">
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              addBrain(addingBrain)
+            }}
+          >
+            <Input
+              aria-label="Upstream brain to add"
+              placeholder="name or ../path"
+              className="h-8 min-w-0 flex-1 text-sm sm:max-w-xs"
+              value={addingBrain}
+              onChange={(e) => setAddingBrain(e.target.value)}
+              data-testid="upstream-input"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!addingBrain.trim() || form.upstream.includes(addingBrain.trim())}
+            >
+              <PlusIcon /> Add brain
+            </Button>
+          </form>
+          {!!suggested.length && (
+            <div className="flex flex-wrap items-center gap-2" data-testid="host-brain-suggestions">
+              <span className="text-xs text-muted-foreground">From factories.yml:</span>
+              {suggested.map((b) => (
+                <Button
+                  key={b}
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 font-mono text-xs"
+                  aria-label={`Add host brain ${b}`}
+                  onClick={() => addBrain(b)}
+                  data-testid="host-brain-suggestion"
+                >
+                  <PlusIcon /> {b}
+                </Button>
+              ))}
+            </div>
+          )}
+        </li>
       </Group>
 
       <SaveBar what="hq.yml" changed={changed} state={state} edits={edits} />
