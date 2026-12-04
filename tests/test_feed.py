@@ -85,12 +85,18 @@ def world(tmp_path, monkeypatch):
     calls = []
 
     def gh_paged(path, *fields):
-        nwo = "/".join(path.split("/")[1:3])
+        parts = path.split("/")
+        nwo = "/".join(parts[1:3])
+        if len(parts) == 6 and parts[3] == "issues" and parts[5] == "comments":
+            num = int(parts[4])
+            return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": who},
+                         issue_url=f"https://api.github.com/repos/{nwo}/issues/{n}")
+                    for i, (n, who, body) in enumerate(COMMENTS.get(nwo, [])) if n == num]
         if path.endswith("/issues/comments"):
             return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": who},
                          issue_url=f"https://api.github.com/repos/{nwo}/issues/{n}")
                     for i, (n, who, body) in enumerate(COMMENTS.get(nwo, []))]
-        return {"issues": ISSUES, "pulls": PULLS}[path.split("/")[3]].get(nwo, [])
+        return {"issues": ISSUES, "pulls": PULLS}[parts[3]].get(nwo, [])
 
     def gh(*args, parse_json=False):
         calls.append(args)
@@ -215,3 +221,34 @@ def test_run_state_takes_a_newer_conductor_start_as_the_stage():
                         step("conductor", "12", event="start", **{"for": "fix"}, model="current", effort="high")])
     assert (run["stage"], run["at"], run["seat"], run["check"]) == ("fix", "2026-11-28T12:00+00:00", "current high",
                                                                      {"PROVED": 1})
+
+
+def test_feed_skips_repo_history_and_zero_comment_issues(world, capsys, monkeypatch):
+    root, _ = world
+    seen = []
+
+    def gh_paged(path, *fields):
+        seen.append((path, fields))
+        if path == "repos/org/alpha/issues":
+            return [dict(issue(1, "Quiet", ["ready-for-agent"]), comments=0),
+                    dict(issue(11, "Active", ["ready-for-agent"]), comments=1),
+                    {"number": 30, "title": "Run 11", "pull_request": {}, "comments": 1, "labels": []}]
+        if path == "repos/org/alpha/pulls":
+            return [pull(30, "Run 11", draft=True, ref="jflow/11")]
+        if path == "repos/org/alpha/issues/11/comments":
+            return [dict(id=1, created_at="t001", body=record("spec", "2026-11-28T09:00:00+00:00"),
+                         user={"login": "me"})]
+        if path == "repos/org/alpha/issues/30/comments":
+            return [dict(id=2, created_at="t002", body=record("build", "2026-11-28T10:00:00+00:00"),
+                         user={"login": "me"})]
+        return []
+
+    monkeypatch.setattr(hq, "gh_paged", gh_paged)
+    feed = run_json(root, capsys, "feed", "--repo", "alpha")
+    assert next(i for i in feed["items"] if i["number"] == 11)["run"]["stage"] == "build"
+    paths = [p for p, _ in seen]
+    assert "repos/org/alpha/issues/comments" not in paths
+    assert "repos/org/alpha/issues/1/comments" not in paths
+    assert not any(p == "repos/org/alpha/pulls" and "state=all" in f for p, f in seen)
+    assert set(paths) == {"repos/org/alpha/issues", "repos/org/alpha/pulls",
+                          "repos/org/alpha/issues/11/comments", "repos/org/alpha/issues/30/comments"}

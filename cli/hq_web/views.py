@@ -309,8 +309,18 @@ def overview(h, root: Path, runs: list[dict]) -> dict:
             "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
 
 
-def queue(h, root: Path, backlog: bool) -> dict:
+def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None) -> dict:
     """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
     repos, errors = h.connected_repos(root), []
-    columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors)
+    columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors, open_fn=open_fn,
+                                   writer_fn=writer_fn)
     return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
+
+
+def filter_queue(h, root: Path, full: dict, backlog: bool) -> dict:
+    """Drop Backlog items from a cached full queue when the view asks for Feed only."""
+    if backlog:
+        return full
+    _, gate_column = gate(h, root)
+    columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"]))
+    return {**full, "columns": columns, "items": [i for i in full["items"] if i["column"] in columns or i["run"]]}

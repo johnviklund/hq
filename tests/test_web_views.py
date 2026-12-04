@@ -168,21 +168,28 @@ def test_improvement_keeps_each_factory_to_its_own_brain(two):
     assert "Small diffs" not in json.dumps(b) and TOKEN not in json.dumps([a, b])
 
 
-def gh_world(monkeypatch, fail="org/two"):
+def gh_world(monkeypatch, fail="org/two", calls=None):
     issues = {"org/demo": [
         {"number": 1, "title": "Mine", "labels": [{"name": "needs-human"}], "assignees": [{"login": "solo"}],
-         "user": {"login": "x"}, "html_url": "u1"},
+         "user": {"login": "x"}, "html_url": "u1", "comments": 0},
         {"number": 2, "title": "Theirs", "labels": [{"name": "needs-human"}], "assignees": [{"login": "other"}],
-         "user": {"login": "x"}, "html_url": "u2"}]}
+         "user": {"login": "x"}, "html_url": "u2", "comments": 0},
+        {"number": 3, "title": "Later", "labels": [], "assignees": [],
+         "user": {"login": "x"}, "html_url": "u3", "comments": 0}]}
     pulls = {"org/demo": [{"number": 5, "title": "Ready PR", "draft": False, "body": "", "labels": [],
                            "head": {"ref": "t"}, "user": {"login": "solo"}, "assignees": [],
                            "requested_reviewers": [], "requested_teams": [], "html_url": "u5"}]}
 
     def gh_paged(path, *fields):
-        nwo = "/".join(path.split("/")[1:3])
+        if calls is not None:
+            calls.append(path)
+        parts = path.split("/")
+        nwo = "/".join(parts[1:3])
         if nwo == fail:
             raise hq.HqError(f"gh api repos/{nwo} failed: HTTP 502 {TOKEN}")
-        return (issues if path.split("/")[3] == "issues" else pulls).get(nwo, [])
+        if path.endswith("/comments"):
+            return []
+        return (issues if parts[3] == "issues" else pulls).get(nwo, [])
 
     monkeypatch.setattr(hq, "gh_paged", gh_paged)
     monkeypatch.setattr(hq, "gh", lambda *args, parse_json=False: {"login": "solo"})
@@ -202,16 +209,56 @@ def test_inbox_joins_waiting_runs_and_queues_and_survives_a_failed_repo(two, mon
 
 
 def test_queue_is_the_ranked_feed_with_per_repo_errors(two, monkeypatch):
-    gh_world(monkeypatch, fail="org/none")
-    monkeypatch.setattr(hq, "github_records", lambda *a: ({}, []))
+    calls = []
+    gh_world(monkeypatch, fail="org/none", calls=calls)
     c = console(two, two.two)
     q = c.view("inst", "queue", False, False)
     assert q["columns"][0] == "Escalated" and q["errors"] == []
     assert [(i["column"], i["number"]) for i in q["items"]] == [("Escalated", 1), ("Escalated", 2), ("Review", 5)]
+    before = len(calls)
+    with_backlog = c.view("inst", "queue", True, False)
+    assert [(i["column"], i["number"]) for i in with_backlog["items"]] == [
+        ("Escalated", 1), ("Escalated", 2), ("Review", 5), ("Backlog", 3)]
+    assert len(calls) == before  # toggling Feed/Backlog reuses the cached full feed
     gh_world(monkeypatch, fail="org/demo")
     assert c.view("inst", "queue", False, False) == q  # cached for FEED_TTL seconds
     broken = c.view("inst", "queue", True, True)
     assert broken["items"] == [] and broken["errors"][0].startswith("org/demo:") and TOKEN not in broken["errors"][0]
+
+
+def test_inbox_shares_open_items_cache_with_queue_and_uses_swr(two, monkeypatch):
+    calls = []
+    gh_world(monkeypatch, fail="org/none", calls=calls)
+    c = console(two, two.two)
+    c.inbox(True, False)
+    after_inbox = len(calls)
+    assert after_inbox > 0
+    q = c.view("inst", "queue", False, False)
+    assert [(i["column"], i["number"]) for i in q["items"]] == [("Escalated", 1), ("Escalated", 2), ("Review", 5)]
+    # Queue reused open_items cached by inbox (and skipped 0-comment issues), making zero extra GitHub calls.
+    assert len(calls) == after_inbox
+
+    # Expire the cache: a non-refresh read returns the stale value immediately and refreshes in the background.
+    refreshed = threading.Event()
+    orig_open = hq.open_items
+
+    def updated_open(repo):
+        if repo == "org/demo":
+            refreshed.set()
+            return ([{"number": 9, "title": "Fresh", "labels": [{"name": "needs-human"}], "assignees": [],
+                      "user": {"login": "x"}, "html_url": "u9", "comments": 0}], [])
+        return orig_open(repo)
+
+    monkeypatch.setattr(hq, "open_items", updated_open)
+    with c.cache_lock:
+        c.cache[("feed", "inst")] = (0.0, c.cache[("feed", "inst")][1])
+    stale = c.view("inst", "queue", False, False)
+    assert [i["number"] for i in stale["items"]] == [1, 2, 5]
+    assert refreshed.wait(5)
+    deadline = time.time() + 5
+    while [i["number"] for i in c.view("inst", "queue", False, False)["items"]] != [9]:
+        assert time.time() < deadline
+        time.sleep(0.02)
 
 
 def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeypatch):
