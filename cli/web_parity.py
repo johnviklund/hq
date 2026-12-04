@@ -268,8 +268,9 @@ def changed_lines(root: Path, base: str, rel: str) -> list[tuple[int, int]]:
 
 
 def symbol_spans(src: Source) -> list[tuple[str, str, tuple[int, int], tuple[str, ...]]]:
-    """(file, symbol, HEAD line span, pages) for each contract drift maps to hq web pages."""
-    spans = []
+    """(file, symbol, HEAD line span, pages) for each contract drift maps to hq web pages. A module-level constant,
+    such as views.py's RUN_FIELDS, maps to the pages of the mapped functions in its file that read it."""
+    spans, funcs = [], []  # funcs: (file, function node, pages), for the constants each reads
     for schema, (sources, pages) in SCHEMAS.items():
         for rel, func, names in sources:
             scope = _scope(src.tree(rel), func, rel)
@@ -277,15 +278,30 @@ def symbol_spans(src: Source) -> list[tuple[str, str, tuple[int, int], tuple[str
                 block = web_parser_block(scope)
                 if block:
                     spans.append((rel, "hq web flags", (block[0].lineno, block[-1].end_lineno), pages))
-            elif func is None:
-                spans += [(rel, n, (node.lineno, node.end_lineno), pages) for node in scope.body
+            elif func is None:  # a module-level key list such as t3.py's KEYS
+                spans += [(rel, t.id, (node.lineno, node.end_lineno), pages) for node in scope.body
                           if isinstance(node, ast.Assign) for t in node.targets
-                          if isinstance(t, ast.Name) for n in names if t.id == n]
+                          if isinstance(t, ast.Name) and t.id in names]
             else:
                 spans.append((rel, f"{func} ({schema})", (scope.lineno, scope.end_lineno), pages))
+                funcs.append((rel, scope, pages))
     views = "cli/hq_web/views.py"
-    spans += [(views, node.name, (node.lineno, node.end_lineno), VIEW_PAGES.get(node.name, (VIEWS_DIR,)))
-              for node in src.tree(views).body if isinstance(node, ast.FunctionDef)]
+    for node in src.tree(views).body:
+        if isinstance(node, ast.FunctionDef):
+            pages = VIEW_PAGES.get(node.name, (VIEWS_DIR,))
+            spans.append((views, node.name, (node.lineno, node.end_lineno), pages))
+            funcs.append((views, node, pages))
+    for rel in sorted({f for f, _, _ in funcs}):
+        for node in src.tree(rel).body:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if not isinstance(t, ast.Name):
+                    continue
+                pages = tuple(dict.fromkeys(p for f, scope, ps in funcs if f == rel and any(
+                    isinstance(n, ast.Name) and n.id == t.id for n in ast.walk(scope)) for p in ps))
+                if pages:
+                    spans.append((rel, t.id, (node.lineno, node.end_lineno), pages))
     return spans
 
 
@@ -312,7 +328,7 @@ def drift(root: Path, base: str) -> list[str]:
                 items.append(f"`{e['schema']}` key `{e['key']}` is deferred, not shown in hq web: {e['reason'].strip()} "
                              f"Show it through cli/hq_web/ in {', '.join(pages)}, then remove its entry from {ALLOWLIST}.")
     by_file: dict[str, list[tuple[int, int]]] = {}
-    for rel, symbol, (first, last), pages in symbol_spans(src):
+    for rel, symbol, (first, last), pages in dict.fromkeys(symbol_spans(src)):
         if rel not in changed or not stale(pages):
             continue
         spans = by_file.setdefault(rel, changed_lines(root, base, rel))
