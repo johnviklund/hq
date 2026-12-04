@@ -85,7 +85,10 @@ template. What makes an instance its own is configuration: its purpose, its conn
 the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
 Access to the repositories decides who can see and do the work. One person or a team can run an
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
-within it. Instances share the engine and the skills, and nothing else. One hq host runs one or
+within it. Instances share the engine and the skills. Each factory has its own read-write brain,
+and may also opt in to read one or more upstream brains, such as the host's brain of engineering
+lessons and human preferences. An upstream brain is read-only, so no factory's private data flows
+into it. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.

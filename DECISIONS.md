@@ -2,6 +2,26 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — A factory reads read-only upstream brains; `hq brain` runs brain.py
+- **By:** John, approving the approach on #198
+- **What:** each factory keeps one read-write brain, `hq.yml` `brain`, and may opt in to read-only
+  upstream brains with `hq.yml` `upstream_brains`. A plain name there comes from `brains:` in
+  `~/.config/hq/factories.yml`; an entry with a `/` is a path from the factory root. `hq brain` and
+  `hq learn` run `scripts/brain.py` instead of hq's own copy, so `hq brain add` writes the front matter
+  hq-brain CI checks. Search labels each hit `factory`, `repo` or `upstream:<name>`, gives 60 percent
+  of `--limit` to local hits and 40 percent to upstream brains, and backfills. `hq brain index`,
+  `.hq/hq-index.db` and `$HQ_CODE_DIRS` are gone, and connected repos come from `hq.yml` `repos`.
+- **Why:** a new factory, such as a business factory, needs its own domain brain and the host's
+  engineering lessons and human preferences, without leaking its private data upstream. hq's copy of
+  the brain logic had drifted: its `type`, `added-by` and `added` fields failed hq-brain CI.
+- **How:** brain.py writes its index and lock file into the folder it searches, and hq may not change
+  brain.py in this run. So hq searches a copy of each upstream brain's pages in `~/.cache/hq/upstream/`,
+  and the upstream checkout and its `.hq/projects.yml` are never touched or read for repos.
+- **Alternatives considered:** a hosted memory server; letting brain.py index upstream brains in
+  place, which writes into them; merging every brain into one index, which mixes private data.
+- **Changes:** the 2026-11-28 entry on `hq.yml` settings, where `env_paths` also gated `$HQ_CODE_DIRS`, which
+  is no longer read.
+
 ## 2026-12-04 — `hq web` factory Improvement is one page: lessons, then decisions by day
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Improvement has no tabs:
