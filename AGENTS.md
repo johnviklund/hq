@@ -38,7 +38,19 @@ uv run -q --isolated --no-project --with markdown==3.7 --with pytest --with pyya
 uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
 ```
 
-Healthy output ends with `passed` and no failures, then Ruff's `All checks passed!`. Run both
+Healthy output ends with `passed` and no failures, then Ruff's `All checks passed!`.
+
+`jflow done` also runs these two, from the run's checkout:
+
+```sh
+uv run -q --isolated --no-project --with pyyaml python cli/hq.py check all
+uv run -q --isolated --no-project --with pyyaml python cli/hq.py check web --base <Base>
+```
+
+`<Base>` is the spec's `Base:`. The first must print `all check passed`. The second exits 0 when hq web
+kept up with the run's config and CLI changes. It exits 2 when it did not, and prints an
+`After merge, tell an agent:` block: paste it as it stands into the pull request body under
+**What you need to do**. Exit 1 is a parity error or a bad revision; fix it before done. Run both
 before reporting build, fix, or done (`jflow check` runs only its Proof rows); add `--offline`
 when the sandbox blocks PyPI. A Ruff `# noqa` names its rule code and says why.
 
