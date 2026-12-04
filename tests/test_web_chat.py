@@ -102,6 +102,25 @@ def test_factories_from_config_file_and_flags(chats, tmp_path):
     assert bad.returncode != 0 and "--factory" in bad.stderr and "serving" not in bad.stdout
 
 
+@pytest.mark.parametrize("config, error", [
+    ({"brains": {"host": "~/hq-brain"}}, None),  # a brains-only file is valid
+    ({"brains": ["bad"]}, "brains must map a brain name to its checkout path"),
+    ({"brains": {"host": ""}}, "brains 'host' must map a name to a non-empty path"),
+])
+def test_discover_reads_brains(tmp_path, monkeypatch, config, error):
+    import hq
+    root = tmp_path / "one"
+    hq.init_instance(root, "one")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "hq").mkdir(parents=True)
+    (tmp_path / "config" / "hq" / "factories.yml").write_text(yaml.safe_dump(config))
+    if error:
+        with pytest.raises(hq.HqError, match=error):
+            chat.discover(hq, root, [])
+    else:
+        assert [f["name"] for f in chat.discover(hq, root, [])] == ["one"]
+
+
 def test_chat_streams_in_the_chosen_factory_and_starts_the_run(chats, monkeypatch):
     monkeypatch.setenv("STUB_ACP_REPLY", "Triage: {text}. Next is org/two#42, see\nhttps://github.com/org/demo/issues/5")
     chats.start("--factory", str(chats.two))

@@ -49,7 +49,8 @@ data or their ways of working:
   media production factory differ in this configuration and in nothing else.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
-  engine and the skills, and nothing else.
+  engine and the skills. A factory may also read upstream brains it opts into, and never writes to
+  them.
 - **Access.** Access to the connected repos decides who can see and do the work. The instance's
   settings cover what repo access cannot say: which harnesses and models may read the work, and
   what may leave the machine.
@@ -68,7 +69,11 @@ data or their ways of working:
 
 `hq.yml` names each setting it controls, with no instance kind. `jev` and `hosted_agents` say what
 may leave the machine. `brain` names the instance's knowledge base, relative to the instance root.
-`env_paths` says whether `hq brain` may also read `$HQ_BRAIN`, `../hq-brain` and `$HQ_CODE_DIRS`.
+`env_paths` says whether `hq brain` may also read `$HQ_BRAIN` and `../hq-brain`.
+`upstream_brains` lists the read-only brains the instance opts into, in search order. A plain name
+such as `host` comes from `brains:` in `~/.config/hq/factories.yml`, a map of name to checkout path
+on that machine. An entry with a `/`, or starting with `.` or `~`, is a path from the instance root.
+`hq check all` checks only the syntax, so CI needs no brain checkout.
 `hq init` copies one template and writes all three switches as `false`.
 
 `repos` lists the instance's connected repos as `owner/name`, and `hq repos` prints them. `hq init`
@@ -554,7 +559,31 @@ and one lesson.
 
 Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
 reads every connected repo's memory too, so one search spans the factory, and each hit names its
-kind, scope and repo. A repo's lesson becomes an instance lesson when a second repo meets it, with
+kind, scope and repo.
+
+`hq brain` and `hq learn` run `scripts/brain.py`, which owns the brain's schema, index and lesson
+rules. hq takes the script from `--brain-script`, `$HQ_BRAIN_SCRIPT`, the factory's brain, then each
+upstream brain. hq passes the connected repos from `hq.yml` `repos` to it, not `.hq/projects.yml`.
+
+A factory's brains come in layers:
+
+| Layer | What | Access |
+|---|---|---|
+| `factory` | the instance's own brain, `hq.yml` `brain` | read and write |
+| `repo` | `memory/` of each connected repo with a local checkout | read and write, through the repo's own PRs |
+| `upstream:<name>` | each brain in `hq.yml` `upstream_brains`, such as `host` | read-only |
+
+`hq brain search` gives 60 percent of `--limit` to local hits and splits the rest across the
+upstream brains in list order. Room a layer does not use goes to the others, and `--layer` filters.
+Each hit names its layer, and its ref opens with `hq brain read`. `hq learn search` reads lessons
+from the factory brain and every upstream brain, labelled the same way. `add`, `check`, `dream`
+and every `hq learn` write work only on the factory's own brain, and fail without one.
+
+No command writes into an upstream brain. brain.py keeps its index and lock file in the folder it
+searches, so hq copies an upstream brain's `raw/`, `wiki/` and `memory/` pages to
+`~/.cache/hq/upstream/` and searches the copy. The upstream's `.hq/projects.yml` is never copied, so
+its private repos never reach another factory. Each factory indexes its connected repos in its own `~/.cache/hq/repos/` folder, never shared
+with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.
 
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
@@ -607,7 +636,7 @@ a layer git should not hold.
 |---|---|---|
 | Transcripts | the machine they ran on, never git | hundreds of megabytes on one machine. They hold private data and may hold secrets |
 | Pages | git: hq-brain and the connected repos | small Markdown that can be reviewed, diffed and merged. A hosted agent and a teammate can read them. A PR is the review step dreaming needs |
-| Index | `.hq/brain.db` on each machine, rebuilt from git | fast search. Embeddings can be added here later without changing the pages |
+| Index | `.hq/brain.db` on each machine, rebuilt from git; an upstream brain's lives in `~/.cache/hq/upstream/` | fast search. Embeddings can be added here later without changing the pages |
 
 A hosted memory service, such as Anthropic's memory stores, would add vendor lock-in and API
 billing, and send transcripts off the machine. Revisit git if review becomes the bottleneck, or
@@ -624,7 +653,8 @@ the pages pass a few thousand.
 - **Feed, queue and scoreboard are views.** Each one is rebuilt from git and GitHub, like
   `scores.db`, so no new store has to be kept in sync.
 - **The instance is the unit of data rules.** Scores, benchmarks and the knowledge index stay inside
-  the instance. Instances share nothing except j-skills and the hq engine.
+  the instance. Instances share j-skills and the hq engine, and read the upstream brains they opt
+  into without writing to them.
 - **Review stays, scaled by risk.** Every change passes automated review, security checks, CI and
   the three safety rules. Low-risk, reversible changes may merge without a human when an instance
   enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.

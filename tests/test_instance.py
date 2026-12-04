@@ -228,20 +228,18 @@ def test_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
     assert hq.main(["--root", str(dest), "route", "--suggest", "--title", "t"]) == 1
 
 
-@pytest.mark.parametrize("settings, brain, code", [
-    ("env_paths: false\nbrain: ../inst-brain\n", "inst-brain", []),
-    ("env_paths: false\n", None, []),
-    ("", None, []),
-    ("env_paths: true\n", "hq-brain", ["code"]),
+@pytest.mark.parametrize("settings, brain", [
+    ("env_paths: false\nbrain: ../inst-brain\n", "inst-brain"),
+    ("env_paths: false\n", None),
+    ("", None),
+    ("env_paths: true\n", "hq-brain"),
 ])
-def test_brain_lookup_follows_hq_yml(tmp_path, monkeypatch, settings, brain, code):
+def test_brain_lookup_follows_hq_yml(tmp_path, monkeypatch, settings, brain):
     for name in ("hq-brain", "inst-brain"):
         (tmp_path / name / "raw").mkdir(parents=True)
     monkeypatch.setenv("HQ_BRAIN", str(tmp_path / "hq-brain"))
-    monkeypatch.setenv("HQ_CODE_DIRS", "code")
     inst = init(tmp_path)
     (inst / "hq.yml").write_text((inst / "hq.yml").read_text().replace("env_paths: false\n", "") + settings)
-    assert hq.code_dirs(None, inst) == code
     if brain:
         assert hq.find_brain(None, inst) == (tmp_path / brain).resolve()
     else:

@@ -169,8 +169,9 @@ hq route <type>                                      # look up maker, reviewer, 
 hq scores                                            # summarize finished jflow runs by seat and repo
 hq scores index && hq scores scorecard               # rebuild SQLite index and docs/scorecard.md
 hq sweep [--dry-run]                                 # log escaped defects 7 days after done
-hq brain search <query>                              # search shared research, lessons, decisions, and code
-hq learn search <query>                              # search shared lessons
+hq brain search <query> [--layer L]                  # search the factory brain, repo memory and upstream brains
+hq brain read <ref>                                  # print the section a search hit points at
+hq learn search <query>                              # search lessons in the factory and upstream brains
 ```
 
 Run `hq <command> --help` for full flags on any subcommand.
