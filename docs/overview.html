@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>811bfae</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>c318eee</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1264,8 +1264,9 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   <code>factories.yml</code> entries), Server (the bind URL, <code>--allow-host</code> entries and the factories file),
   and the conductor and session flags hq web started with.</li>
 <li>A factory folder holds six views:</li>
-<li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, what in it needs you, its live
-    sessions, then one line each for Queue, Health and Setup, each leading into its view.</li>
+<li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, three lines until opened with its
+    inline Markdown read as text, what in it needs you, its live sessions, then one line each for
+    Queue, Health and Setup, each leading into its view.</li>
 <li>Queue is the factory's ranked <code>hq feed</code> grouped by board column, the board read right to left
     so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
     and its checkout's run, and one action for its state: Answer or Open session, Decide or Review
