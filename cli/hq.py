@@ -2705,7 +2705,8 @@ SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clea
                 "hours_spec_to_end", "net_code", "tests", "docs", "rows")
 RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
 RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
-               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", *RUN_HEALTH)
+               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", "retrieval", *RUN_HEALTH)
+RETRIEVAL_STATES = ("on", "empty", "error", "off")
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
 
@@ -2766,6 +2767,16 @@ def run_health(records: list[dict], done: bool) -> dict:
             if reason:
                 break
     return dict(healthy=reason is None, health_reason=reason, exit_code=scalar(code), error=scalar(error), **counts)
+
+
+def retrieval_state(records: list[dict]) -> str:
+    """`jflow.py recall` for one run: on when a lookup returned knowledge, empty when lookups ran and found none,
+    error when every lookup failed, off when none ran."""
+    if not records:
+        return "off"
+    if any(r.get("status") == "ok" and (r.get("entries") or r.get("tokens")) for r in records):
+        return "on"
+    return "empty" if any(r.get("status") == "ok" for r in records) else "error"
 
 
 def judge_rows(root: Path):
@@ -2901,7 +2912,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
 
-    out, finished, groups = [], [], defaultdict(list)
+    out, finished, groups, lookups = [], [], defaultdict(list), {state: [] for state in RETRIEVAL_STATES}
     corrected = {r["key"]: [] for r in repo_rows}
     for r in rows:
         if since and not started_since(r, since, f"{r['repo']} {r['slug']}"):
@@ -2917,6 +2928,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
                     r["sweep"]])
         if r["status"] == "done":
             finished.append(s)
+            lookups[r["retrieval"]].append(dict(s, corrections=r["corrections"]))
             for role in ("builder", "checker"):
                 if r["healthy"] and r[f"{role}_model"]:  # a broken run says nothing about its seats
                     groups[(role, r[f"{role}_model"], r[f"{role}_effort"])].append(s)
@@ -2935,6 +2947,14 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
     # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
     labelled = [(r["name"] if shorts.count(r["short"]) > 1 else r["short"], corrected[r["key"]]) for r in repo_rows]
     overall = mid(finished, "sessions")
+    retrieval = []
+    for state, runs in lookups.items():
+        if not runs and state in ("empty", "error"):
+            continue
+        corrections = [s["corrections"] for s in runs if s["corrections"] is not None]
+        clean = [s["first_check_clean"] for s in runs if s.get("first_check_clean") is not None]
+        retrieval.append([state, len(runs), round(sum(corrections) / len(corrections), 2) if corrections else None,
+                          round(sum(clean) / len(clean), 2) if clean else None, mid(runs, "fix_rounds")])
     return {
         "Runs": (["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks", "Fix rounds",
                   "Defects", "First check clean", "Hours", "Net code", "Tests", "Docs", "Tests per row", "Slop",
@@ -2944,6 +2964,8 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         "Repos": (["Repo", "Scored runs", "Corrections", "Corrections per change"],
                   [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
                    for name, values in [*labelled, ("Total", everything)]]),
+        "Retrieval": (["Retrieval", "Finished runs", "Corrections per change", "First check clean share",
+                       "Median fix rounds"], retrieval),
         "footer": f"Median sessions: {overall if overall is not None else ''}",
     }
 
@@ -2962,7 +2984,8 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
     t = scores_tables(rows, repo_rows, since)
     for title in ("Runs", "Seats"):
         print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
-    print("\n".join(["Repos", *md_table(*t["Repos"])]))
+    for title in ("Repos", "Retrieval"):
+        print("\n".join([title, *md_table(*t[title])]))
     print(f"Skipped {skipped} runs with no run.jsonl")
 
 
@@ -2979,11 +3002,13 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
              "Each finished jflow run's code scores, from its `run.jsonl` records"
              + (f", for runs started on or after {since}." if since else "."),
              "Unhealthy runs are flagged in Runs and left out of Seats.",
+             "Retrieval splits finished runs by `jflow.py recall`: on when a lookup returned knowledge, empty when "
+             "lookups found none, error when every lookup failed, off when none ran.",
              f"Escaped counts the bugs logged against a finished run after done. Sweep is `swept` once `hq sweep` "
              f"has checked the {SWEEP_DAYS} days after done, `open` while those days run and `due` after them.", ""]
-    for title in ("Seats", "Repos", "Runs"):
+    for title in ("Seats", "Repos", "Retrieval", "Runs"):
         lines += [f"## {title}", "", *md_table(*t[title]), ""]
-        if title != "Repos":
+        if title not in ("Repos", "Retrieval"):
             lines += [t["footer"], ""]
     lines += [f"Skipped {skipped} runs with no run.jsonl.", ""]
     if judges[1]:
@@ -3026,11 +3051,18 @@ def cmd_scores_scorecard(root: Path, a):
     print(f"wrote {page}")
 
 
-def run_record(r):
-    """One run.jsonl record as scores and the sweep read it, None for a step neither reads."""
+def run_record(r, retrieval: bool = False):
+    """One run.jsonl record as scores and the sweep read it, None for a step neither reads. `retrieval` keeps
+    `jflow.py recall` lookups, which only scores reads."""
     if not isinstance(r, dict):
         raise ValueError("expected a JSON object")
     if r.get("step") == "conductor":  # read only for run health
+        return r
+    if r.get("step") == "retrieval":
+        if not retrieval:
+            return None
+        if not isinstance(r.get("status"), str) or not isinstance(r.get("entries", []), list):
+            raise ValueError("a retrieval record needs a string status and an entries list")
         return r
     if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done", "escaped"):
         return None
@@ -3045,9 +3077,9 @@ def run_record(r):
     return r
 
 
-def parse_record(text, where, warn) -> list[dict]:
+def parse_record(text, where, warn, retrieval: bool = False) -> list[dict]:
     try:
-        return [r for r in [run_record(json.loads(text))] if r]
+        return [r for r in [run_record(json.loads(text), retrieval)] if r]
     except (ValueError, UnicodeError) as e:
         warn(where, e)
         return []
@@ -3188,7 +3220,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
         return model, record.get("effort", "")
 
     def parse(text, where):
-        return parse_record(text, where, warn)
+        return parse_record(text, where, warn, retrieval=True)
 
     def file_runs(repo):
         nonlocal skipped
@@ -3281,7 +3313,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                              dict(key=group, short=repo.name, name=str(repo)))
         for repo_name, run_name, records, diff, requested in runs:
             escaped = [r for r in records if r["step"] == "escaped"]
-            records = [r for r in records if r["step"] != "escaped"]
+            lookups = [r for r in records if r["step"] == "retrieval"]  # never run health or session tokens
+            records = [r for r in records if r["step"] not in ("escaped", "retrieval")]
             steps = [r for r in records if r["step"] != "conductor"]
             if not steps:
                 continue
@@ -3310,7 +3343,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
             values = [group, repo_name, run_name, "done" if done else "open", start.get("at", ""), *seat(builder),
                       *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections,
                       len(escaped) if done else None,
-                      done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now)]
+                      done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now),
+                      retrieval_state(lookups)]
             rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
     return rows, repo_rows, skipped
 
