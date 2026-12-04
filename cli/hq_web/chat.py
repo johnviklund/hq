@@ -67,7 +67,11 @@ def read_factories_config(h) -> dict:
     if data is None and not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
         return {}  # a blank or comment-only file; null, ~, [], false, 0 or "" are not mappings and are refused below
     if not isinstance(data, dict):
-        raise h.HqError(f"{file}: must be a mapping with `factories:`, `chat_permissions:` or `t3:`")
+        raise h.HqError(f"{file}: must be a mapping with `factories:`, `brains:`, `chat_permissions:` or `t3:`")
+    if "brains" in data:
+        errors = h.check_brain_names(data["brains"], str(file))
+        if errors:
+            raise h.HqError("\n".join(errors))
     return data
 
 
@@ -128,7 +132,7 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None)
             paths = data["factories"]
             if not isinstance(paths, list):
                 raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
-        elif "chat_permissions" in data or "t3" in data:
+        elif "chat_permissions" in data or "t3" in data or "brains" in data:
             paths = []
         else:
             raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
