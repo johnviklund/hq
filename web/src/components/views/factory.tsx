@@ -10,13 +10,12 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { VIEW_LABELS, type Factory, type State, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SettingsForm, useSave, type Roster } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Roster, type Seat } from "./config-forms"
 import { ItemTable } from "./global"
 import { OverviewView } from "./overview"
 import { QualityView, type Benchmarks, type Scorecard } from "./quality"
 import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
 
-type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string }
 type Missing = { missing?: string; error?: string }
 
 type Queue = { columns: string[]; items: FeedItem[]; local_runs: { repo: string; slug: string; run: FeedItem["run"] }[]; errors: string[] }
@@ -44,7 +43,7 @@ type Settings = {
   workflows: { file: string; name: string | null; triggers: string[]; yaml: string }[]
 }
 
-const seatText = (s?: Seat) => (s ? [s.harness, s.model, s.vendor, s.effort].filter(Boolean).join(" · ") : "")
+
 
 function MissingState({ data }: { data: Missing }) {
   if (data.error) return <Warnings title="Could not read" items={[data.error]} />
@@ -142,94 +141,120 @@ function QueueView({ factory, actions }: { factory: Factory; actions: QueueActio
 
 type Saving = { factory: Factory; onSaved: () => void }
 
-function AgentsTab({ data, factory, onSaved }: { data: Agents } & Saving) {
-  const state = useSave(factory.id, onSaved)
-  if (data.missing || (data.error && !data.seats)) return <MissingState data={data} />
-  const editable = data.source === "roster.yml" && data.roster && data.roles && data.harnesses
-  const seats = Object.entries(data.seats ?? {})
-  const overrides = Object.entries(data.overrides ?? {}).flatMap(([repo, steps]) =>
-    Object.entries(steps).map(([step, chain]) => [repo, step, seatText(chain[0]), chain[0]?.reason]),
-  )
+/** Setup on one page: lanes, then seats, per-repo seats and rules, each read as rows that open to edit in place;
+ * roles and harnesses below as reference. */
+function SetupView({ data, factory, onSaved }: { data: { agents: Agents; lanes: Lanes } } & Saving) {
+  const lanes = useSave(factory.id, onSaved)
+  const agents = useSave(factory.id, onSaved)
+  const a = data.agents
+  const editable = a.source === "roster.yml" && a.roster && a.roles && a.harnesses
+  // A read-only seat arrives as its chain, first to last; SeatChain reads it nested, as roster.yml holds it.
+  const nest = (chain: Seat[]) => chain.reduceRight<Seat | null>((next, s) => ({ ...s, fallback: next }), null)
   return (
-    <div className="space-y-6">
+    <div className="space-y-10 pb-10">
       <p className="text-sm text-muted-foreground">
-        From {data.source}
-        {!editable && ". Read-only: hq web edits seats only in a roster.yml."}
+        How this factory runs its work. A save runs <code className="font-mono text-xs">hq check all</code> first, then lands as
+        a local commit or a pull request; nothing is written if the check fails.
       </p>
-      <Warnings title="Problems in the seat files" items={data.errors ?? []} />
-      {editable ? (
-        <AgentsForm
-          key={JSON.stringify(data.roster)}
-          roster={data.roster!}
-          roles={data.roles!}
-          harnesses={data.harnesses!}
-          repos={factory.repos}
-          state={state}
-        />
+      <LanesForm key={`${JSON.stringify(data.lanes)}:${lanes.round}`} lanes={data.lanes.lanes} defaultLane={data.lanes.default_lane} source={data.lanes.source} state={lanes} />
+      {a.missing || (a.error && !a.seats) ? (
+        <Section title="Seats">
+          <MissingState data={a} />
+        </Section>
       ) : (
         <>
-          <DataTable
-            label="Seats"
-            headers={["Step", "Role", "Harness", "Model", "Vendor", "Effort", "Fallbacks"]}
-            rows={seats.map(([step, [s, ...rest]]) => [step, s.role, s.harness, s.model, s.vendor, s.effort, rest.map(seatText).join(" → ")])}
-          />
-          {overrides.length > 0 && <DataTable label="Per-repo seats" headers={["Repo", "Step", "Seat", "Reason"]} rows={overrides} />}
+          <Warnings title="Problems in the seat files" items={a.errors ?? []} />
+          {editable ? (
+            <AgentsForm key={`${JSON.stringify(a.roster)}:${agents.round}`} roster={a.roster!} roles={a.roles!} harnesses={a.harnesses!} repos={factory.repos} state={agents} />
+          ) : (
+            <Section title="Seats">
+              <p className="-mt-1 text-sm text-muted-foreground">From {a.source}. Read-only: hq web edits seats only in a roster.yml.</p>
+              <ul aria-label="Seats" className="divide-y rounded-lg border">
+                {Object.entries(a.seats ?? {}).map(([step, chain]) => (
+                  <li key={step} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr]">
+                    <div className="text-sm font-medium capitalize">{step}</div>
+                    <div className="text-sm">
+                      <SeatChain seat={nest(chain as Seat[])!} harnesses={a.harnesses ?? {}} role />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {Object.keys(a.overrides ?? {}).length > 0 && (
+                <ul aria-label="Per-repo seats" className="divide-y rounded-lg border">
+                  {Object.entries(a.overrides ?? {}).flatMap(([repo, seats]) =>
+                    Object.entries(seats).map(([step, chain]) => (
+                      <li key={`${repo}:${step}`} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr]">
+                        <div className="text-sm font-medium capitalize">{step}</div>
+                        <div className="min-w-0 text-sm">
+                          <div className="truncate font-mono text-xs text-muted-foreground" title={repo}>
+                            {repo}
+                          </div>
+                          <SeatChain seat={nest(chain as Seat[])!} harnesses={a.harnesses ?? {}} role />
+                        </div>
+                      </li>
+                    )),
+                  )}
+                </ul>
+              )}
+              {(!!a.tools?.length || !!a.secrets?.length) && (
+                <p className="text-sm text-muted-foreground">
+                  Tools {a.tools?.length ? a.tools.join(", ") : "none"}
+                  {!!a.secrets?.length && (
+                    <>
+                      {" · "}secret names <span className="font-mono text-xs text-foreground">{a.secrets.join(", ")}</span>
+                    </>
+                  )}
+                </p>
+              )}
+            </Section>
+          )}
         </>
       )}
-      {data.roles && (
+      {a.roles && (
         <Section title="Roles">
-          <DataTable
-            label="Roles"
-            headers={["Role", "Job", "Steps", "Skill"]}
-            rows={Object.entries(data.roles).map(([name, r]) => [name, r.job, (r.steps ?? []).join(", "), r.skill])}
-          />
+          <ul aria-label="Roles" className="divide-y rounded-lg border">
+            {Object.entries(a.roles).map(([name, r]) => (
+              <li key={name} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr]">
+                <div className="text-sm font-medium">{name}</div>
+                <div className="min-w-0 space-y-0.5 text-sm">
+                  <p>{r.job}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {r.steps?.length ? `Steps: ${r.steps.join(", ")}` : "No run steps"}
+                    {r.skill && ` · skill ${r.skill}`}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
-      {data.harnesses && (
+      {a.harnesses && (
         <Section title="Harnesses">
-          <DataTable
-            label="Harnesses"
-            headers={["Harness", "Name", "Command", "Pays from", "Wake", "Models", "Secret names"]}
-            rows={Object.entries(data.harnesses).map(([id, x]) => [
-              id,
-              x.name,
-              x.command,
-              x.pays_from,
-              (x.wake ?? []).join(", "),
-              Object.entries(x.models ?? {})
-                .map(([v, ms]) => `${v}: ${ms.join(", ")}`)
-                .join("; "),
-              (x.secrets ?? []).join(", "),
-            ])}
-          />
+          <ul aria-label="Harnesses" className="divide-y rounded-lg border">
+            {Object.entries(a.harnesses).map(([id, x]) => (
+              <li key={id} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr]">
+                <div className="text-sm font-medium">{x.name || id}</div>
+                <div className="min-w-0 space-y-1 text-sm">
+                  <p className="text-muted-foreground">
+                    <code className="font-mono text-xs text-foreground">{x.command}</code> · paid from {x.pays_from}
+                    {!!x.wake?.length && ` · wakes on ${x.wake.join(", ")}`}
+                  </p>
+                  {Object.entries(x.models ?? {}).map(([vendor, models]) => (
+                    <p key={vendor} className="text-xs">
+                      <span className="text-muted-foreground">{vendor}</span> {models.join(", ")}
+                    </p>
+                  ))}
+                  {!!x.secrets?.length && (
+                    <p className="text-xs text-muted-foreground">
+                      Secret names <span className="font-mono">{x.secrets.join(", ")}</span>
+                    </p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
-      {data.tools && (
-        <Section title="Tools and secret names">
-          <div className="flex flex-wrap gap-1">
-            {data.tools.map((t) => (
-              <Badge key={t} variant="secondary">
-                {t}
-              </Badge>
-            ))}
-            {(data.secrets ?? []).map((s) => (
-              <Badge key={s} variant="outline">
-                {s}
-              </Badge>
-            ))}
-          </div>
-        </Section>
-      )}
-    </div>
-  )
-}
-
-function LanesTab({ data, factory, onSaved }: { data: Lanes } & Saving) {
-  const state = useSave(factory.id, onSaved)
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">From {data.source}. A save writes them to hq.yml.</p>
-      <LanesForm key={JSON.stringify(data)} lanes={data.lanes} defaultLane={data.default_lane} state={state} />
     </div>
   )
 }
@@ -340,13 +365,7 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
     <Loaded state={state}>
       {(data) =>
         view === "setup" ? (
-          <Tabbed
-            data={data}
-            tabs={[
-              ["Agents", (d) => <AgentsTab data={d.agents} {...saving} />],
-              ["Lanes", (d) => <LanesTab data={d.lanes} {...saving} />],
-            ]}
-          />
+          <SetupView data={data} {...saving} />
         ) : view === "quality" ? (
           <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} />
         ) : view === "improvement" ? (
@@ -374,7 +393,7 @@ export function FactoryView({
   actions: QueueActions
 }) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : undefined}>
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : view === "setup" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
         <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
       ) : view === "queue" ? (

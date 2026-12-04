@@ -2,6 +2,28 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` factory Setup reads as the pipeline; each row opens to edit in place
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Setup is one page with no tabs:
+  - **Lanes:** each lane's steps, joined by arrows.
+  - **Seats:** each step's seat as one line, with its fallbacks below it.
+  - **Per-repo seats and Rules:** the vendor rule, and the tools and secret names.
+  - **Roles and Harnesses:** shown for reference.
+
+  Edit opens a row in place with the existing dropdowns. A changed row is marked Unsaved. Each file (`hq.yml`
+  lanes, `roster.yml` seats) has one save bar, which stays at the bottom while that section has changes. After a
+  pull request opens, the form shows the file as it is again. A factory whose seats are not in a `roster.yml`
+  shows the same rows, read-only. An unset `different_vendors` reads "Required (jflow's default)", because jflow
+  defaults it to true. There is no server change.
+- **Why:** the old Agents and Lanes tabs were walls of open dropdowns and cut-off tables, so the seat chain could
+  not be read at a glance. John picked "Read first, expand to edit".
+- **Alternatives considered:**
+  - Polishing the two tabs.
+  - A diagram of the pipeline.
+
+  John picked read first.
+- **See:** `DESIGN.md`'s `hq web` section waits for John's yes.
+
 ## 2026-12-04 — `hq web` factory Overview is the factory's front page
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Overview shows the factory's name and `PRODUCT.md` purpose, then:
