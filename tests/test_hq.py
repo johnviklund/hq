@@ -249,9 +249,11 @@ if os.environ.get("STUB_LOG"):
     open(os.environ["STUB_LOG"], "a").write(json.dumps(argv) + "\\n")
 if "--json" in argv:  # one hit for the brain at --root, and one per --project=NAME=PATH
     words = argv[argv.index("--") + 1:] if "--" in argv else []
-    hits = [{"ref": "wiki/x.md#H", "project": "hq-brain", "title": " ".join(words), "kind": "wiki", "status": ""}]
+    projects = [a for a in argv if a.startswith("--project=")]
+    hits = [] if projects else [{"ref": "wiki/x.md#H", "project": "hq-brain", "title": " ".join(words),
+                                 "kind": "wiki", "status": ""}]
     hits += [{"ref": a.split("=")[1] + ":memory/m.md#H", "project": a.split("=")[1], "title": "m", "kind": "memory",
-              "status": ""} for a in argv if a.startswith("--project=")]
+              "status": ""} for a in projects]
     print(json.dumps(hits))
     sys.exit(0)
 print(json.dumps(argv))
@@ -474,9 +476,10 @@ def test_brain_search_labels_layers_and_never_writes_upstream(layered, capsys):
     hits = json.loads(capsys.readouterr().out)
     assert [(h["layer"], h["ref"]) for h in hits] == [
         ("factory", "wiki/x.md#H"), ("repo", "app:memory/m.md#H"), ("upstream:host", "upstream:host:wiki/x.md#H")]
-    local, upstream = calls(f)
-    assert local[local.index("search"):] == ["search", "--json", f"--project=app={(f.parent / 'app').resolve()}",
-                                             "--kind=wiki", "--", "pricing"]
+    own, repo, upstream = calls(f)
+    assert own[own.index("search"):] == ["search", "--json", "--no-projects", "--kind=wiki", "--", "pricing"]
+    assert repo[repo.index("search"):] == ["search", "--json", f"--project=app={(f.parent / 'app').resolve()}",
+                                           "--kind=wiki", "--", "pricing"]
     assert "--no-projects" in upstream and not any(a.startswith("--project=") for a in upstream)
     mirror = Path(upstream[upstream.index("--root") + 1])
     assert sorted(p.relative_to(mirror).as_posix() for p in mirror.rglob("*.md")) == ["raw/r.md", "wiki/x.md"]
@@ -506,11 +509,23 @@ def test_brain_search_budget(layers, limit, want):
     assert [sum(1 for i, _ in hits if i == layer) for layer in range(len(layers))] == want
 
 
-def test_brain_search_layer_filter(layered, capsys):
+@pytest.mark.parametrize("layer", ["factory", "repo", "upstream:host"])
+def test_brain_search_layer_filter(layered, capsys, layer):  # check-1 defect 2
     f, _, _ = layered
-    assert run(f, "brain", "search", "--json", "--layer", "upstream:host", "x") == 0
-    assert [h["layer"] for h in json.loads(capsys.readouterr().out)] == ["upstream:host"]
-    assert len(calls(f)) == 1  # the local layers never ran
+    assert run(f, "brain", "search", "--json", "--layer", layer, "x") == 0
+    assert [h["layer"] for h in json.loads(capsys.readouterr().out)] == [layer]
+    assert len(calls(f)) == 1  # one brain.py call, for that layer alone, so other layers never crowd it out
+
+
+def test_a_leftover_projects_file_reaches_no_command(layered, stub_brain, capsys):  # check-1 defect 1
+    f, host, before = layered
+    (stub_brain / ".hq").mkdir()
+    (stub_brain / ".hq" / "projects.yml").write_text(f"projects:\n  legacyhost: {host}\n")
+    assert run(f, "brain", "dream", "--mock") == 1
+    assert "legacyhost" in capsys.readouterr().err and not (f.parent / "calls.jsonl").exists()
+    assert run(f, "brain", "read", "legacyhost:wiki/x.md") == 1
+    assert "not a connected repo" in capsys.readouterr().err and not (f.parent / "calls.jsonl").exists()
+    assert {p: p.stat().st_mtime_ns for p in host.rglob("*")} == before
 
 
 def test_learn_search_reads_upstream_with_labels(layered, capsys):

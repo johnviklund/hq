@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -1482,30 +1483,48 @@ class BrainLayers:
             return not layers or any(layer == x or (x == "upstream" and layer.startswith(UPSTREAM_PREFIX))
                                      for x in layers)
 
-        def hits(root, extra, label):
+        def hits(root, extra, layer):
             r = run_brain(self.script(), root, *cmd, "--json", *extra, *rest, capture=True)
             if r.returncode:
                 raise HqError(f"brain.py {' '.join(cmd)} failed in {root}: {r.stderr.strip()}")
-            out = []
-            for hit in json.loads(r.stdout or "[]"):
-                hit["layer"] = label(hit)
-                if hit["layer"].startswith(UPSTREAM_PREFIX):
-                    hit["ref"] = f"{hit['layer']}:{hit['ref']}"
-                out.append(hit)
-            return [h for h in out if keep(h["layer"])]
+            found = json.loads(r.stdout or "[]")
+            for hit in found:
+                hit["layer"] = layer
+                if layer.startswith(UPSTREAM_PREFIX):
+                    hit["ref"] = f"{layer}:{hit['ref']}"
+            return found
 
-        brain_search, found = cmd == ["search"], []  # learn search reads lessons only, never repos
-        if keep("factory") or keep("repo"):
-            extra = self.projects() if brain_search else []
-            found.append(hits(self.local_root(), extra,
-                              lambda h: "factory" if h.get("project", "hq-brain") == "hq-brain" else "repo"))
-        else:
-            found.append([])
+        # One brain.py call per layer, chosen before brain.py's own cutoff. The factory call takes --no-projects,
+        # so a brain's leftover .hq/projects.yml never adds repos; connected repos come only from hq.yml.
+        brain_search, local = cmd == ["search"], []  # learn search reads lessons only, never repos
+        if self.own and keep("factory"):
+            local.append(hits(self.own, ["--no-projects"] if brain_search else [], "factory"))
+        projects = self.projects() if brain_search and keep("repo") else []
+        if projects:
+            local.append(hits(cache_dir("empty-brain"), projects, "repo"))
+        found = [[hit for group in itertools.zip_longest(*local) for hit in group if hit]]  # alternate the two
         for name, path in self.upstream:
             label = UPSTREAM_PREFIX + name
-            found.append(hits(mirror_brain(path), ["--no-projects"] if brain_search else [],
-                              lambda h, label=label: label) if keep(label) else [])
+            found.append(hits(mirror_brain(path), ["--no-projects"] if brain_search else [], label)
+                         if keep(label) else [])
         return found
+
+    def stray_projects(self) -> list[str]:
+        """Names in the own brain's .hq/projects.yml that brain.py dream would also work in, but that are not a
+        connected repo's checkout, or that are an upstream brain."""
+        file = self.own / ".hq" / "projects.yml"
+        try:
+            listed = (yaml.safe_load(file.read_text(encoding="utf-8")) or {}).get("projects") if file.is_file() else {}
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError) as e:
+            raise HqError(f"{file}: cannot read: {type(e).__name__}") from e
+        repos = {r.casefold() for r in connected_repos(self.root)} if self.root else set()
+        upstream = {p for _, p in self.upstream}
+        stray = []
+        for name, path in (listed or {}).items():
+            checkout = (self.own / Path(str(path)).expanduser()).resolve()
+            if checkout in upstream or git_origin(checkout) not in repos:
+                stray.append(str(name))
+        return stray
 
 
 def budget(layers: list[list[dict]], limit: int) -> list[dict]:
@@ -1524,13 +1543,23 @@ def budget(layers: list[list[dict]], limit: int) -> list[dict]:
 
 
 def brain_read(layers: BrainLayers, ref: str) -> int:
+    """Open a search hit's ref: `upstream:NAME:PATH` in that brain's copy, `REPO:PATH` in a connected repo, else
+    PATH in the factory's own brain. Any other prefix is refused, so a leftover .hq/projects.yml opens nothing."""
     if ref.startswith(UPSTREAM_PREFIX):
         name, _, rest = ref[len(UPSTREAM_PREFIX):].partition(":")
         path = dict(layers.upstream).get(name)
         if not path:
             raise HqError(f"{ref}: no upstream brain named {name} in hq.yml upstream_brains")
         return run_brain(layers.script(), mirror_brain(path), "read", "--", rest).returncode
-    return run_brain(layers.script(), layers.local_root(), "read", *layers.projects(), "--", ref).returncode
+    origin, sep, _ = ref.partition("#")[0].partition(":")
+    if sep:
+        projects = [f for f in layers.projects() if f.startswith(f"--project={origin}=")]
+        if not projects:
+            raise HqError(f"{ref}: {origin} is not a connected repo with a local checkout")
+        return run_brain(layers.script(), cache_dir("empty-brain"), "read", *projects, "--", ref).returncode
+    if not layers.own:
+        raise layers.own_error
+    return run_brain(layers.script(), layers.own, "read", "--", ref).returncode
 
 
 # ---------------------------------------------------------------- the human gate
@@ -3867,6 +3896,10 @@ def cmd_brain(a):
         code = run_brain(layers.script(), layers.local_root(), "fetch", *a.rest).returncode
     elif a.brain_cmd in BRAIN_PASS:  # add, check and dream write to, or judge, the factory's own brain only
         brain = layers.writable(f"hq brain {a.brain_cmd}")
+        stray = layers.stray_projects() if a.brain_cmd == "dream" else []
+        if stray:  # brain.py dream merges that file with hq's repos, and would branch in each of these
+            raise HqError(f"{brain}/.hq/projects.yml lists {', '.join(stray)}, which are not connected repos in "
+                          "hq.yml repos or are upstream brains; remove them, or the file, since hq passes the repos")
         extra = layers.projects() if a.brain_cmd == "dream" else []
         code = run_brain(layers.script(), brain, a.brain_cmd, *extra, *a.rest).returncode
     elif a.brain_cmd == "read":
