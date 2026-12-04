@@ -49,7 +49,7 @@ def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     (a / "scores" / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
         {"v": 1, "at": "2026-11-01T00:00:00+00:00", "decision": "approve", "reason": "old"},
         {"v": 1, "at": "2026-11-02T00:00:00+00:00", "decision": "reject", "reason": f"leaked {TOKEN}"}]))
-    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "slug": "s", "status": "done",
+    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "slug": "s", "status": "done", "retrieval": "off",
                                           "healthy": 1, "builder_model": "m", "builder_effort": "medium",
                                           "sessions": 3, "checks": 1, "fix_rounds": 0, "corrections": 2}
     hq.scores_write(a, [run], [{"key": "g", "short": "demo", "name": "org/demo"}], 0)

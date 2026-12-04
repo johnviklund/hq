@@ -34,5 +34,12 @@
         "fallback": null
       }
     }
+  },
+  "knowledge": {
+    "command": [
+      "hq",
+      "brain",
+      "recall"
+    ]
   }
 }
