@@ -573,7 +573,7 @@ class Console:
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"]} for f in self.factories],
-            "skipped": self.skipped, "default_permissions": self.default_permissions, "chat_backend": self.backend(),
+            "skipped": self.skipped, "brains": views.host_brains(self.h), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
                 ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})

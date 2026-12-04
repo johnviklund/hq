@@ -110,7 +110,7 @@ def serve(root, *extra):
 
 @pytest.mark.parametrize("edits", [
     {"hq.yml": {"gate_label": "waits-on-human", "jev": False, "brain": "../brain",
-                "repos": ["org/inst", "org/demo", "org/extra"]}},
+                "repos": ["org/inst", "org/demo", "org/extra"], "upstream_brains": ["host", "../extra-brain"]}},
     {"hq.yml": {"lanes": {**LANES, "design": {"description": "UI only", "steps": ["design"], "effort": "low"}},
                 "default_lane": "design"}},
     {"roster.yml": {"tools": ["gh", "git"], "secrets": ["PROJECT_TOKEN"]}},
@@ -150,13 +150,14 @@ def override(fac, **seat):
 @pytest.mark.parametrize("edits, error", [
     (lambda f: {"hq.yml": {"default_lane": None}}, "hq.yml: default_lane must name one of lanes"),
     (lambda f: {"hq.yml": {"repos": 2}}, "hq.yml: repos must be a list of owner/name"),
+    (lambda f: {"hq.yml": {"upstream_brains": ["host", "host"]}}, "hq.yml: upstream_brains lists 'host' twice"),
     (lambda f: override(f), "roster.yml repos.org/demo.seats.build: a per-repo seat needs a reason"),
     (lambda f: roster_edit(f, model="claude-nope-9"), "harness 'claude-code' does not offer model 'claude-nope-9'"),
     (lambda f: {"roster.yml": {"secrets": ["PROJECT_TOKEN", TOKEN]}}, "looks like it contains a secret"),
     (lambda f: {"hq.yml": {"gate_label": TOKEN}}, "hq.yml:"),
     (lambda f: roster_edit(f, "check", model="gpt-6.2-sol"),
      "roster.yml seats.check: check seat openai:gpt-6.2-sol:high fails the benchmark gate"),
-], ids=["no-default-lane", "repos-not-a-list", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
+], ids=["no-default-lane", "repos-not-a-list", "duplicate-upstream-brain", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
         "failing-check-seat"])
 def test_a_failing_check_is_400_and_writes_nothing(fac, edits, error):
     call = serve(fac)
