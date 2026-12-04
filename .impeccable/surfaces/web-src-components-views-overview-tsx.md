@@ -33,3 +33,7 @@ FORM: Factory brief, option 1 of 3 put to the user. seed: none (pinned) "Factory
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict,
 DESIGN.md, and every shipping raster carrying its provenance
+
+PURPOSE (polish, 2026-12-04): the purpose paragraph shows three lines with a Show more / Show less link
+button, its inline Markdown (code, bold, emphasis, web links) rendered as React nodes, never HTML; a
+repo-relative link reads as its label. Focus on a clamped link opens it. Reviewed: ship.

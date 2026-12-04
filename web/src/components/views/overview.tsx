@@ -42,9 +42,7 @@ export function OverviewView({ factory, state, onOpen }: { factory: Factory; sta
       <header className="space-y-1.5">
         <h1 className="text-xl font-semibold tracking-tight">{factory.name}</h1>
         {overview.data ? (
-          <p className="max-w-prose text-sm text-muted-foreground" data-testid="purpose">
-            {overview.data.purpose ?? "This factory's PRODUCT.md has no purpose paragraph yet."}
-          </p>
+          <Purpose text={overview.data.purpose} />
         ) : overview.error ? (
           <Warnings title="Could not read this factory" items={[overview.error]} />
         ) : (
@@ -60,6 +58,100 @@ export function OverviewView({ factory, state, onOpen }: { factory: Factory; sta
       </div>
     </div>
   )
+}
+
+/** PRODUCT.md's first paragraph with its inline Markdown read: `code` as code, *emphasis* as emphasis, a web link as a
+ * link, and a link into the repo, which has no page here, as its text. Three lines until opened, as it can run long. */
+function Purpose({ text }: { text: string | null }) {
+  const id = React.useId()
+  const ref = React.useRef<HTMLParagraphElement>(null)
+  const [open, setOpen] = React.useState(false)
+  const [long, setLong] = React.useState(false)
+  React.useLayoutEffect(() => {
+    const p = ref.current
+    if (!p || open) return
+    let live = true
+    const measure = () => live && setLong(p.scrollHeight > p.clientHeight + 1)
+    measure()
+    document.fonts?.ready.then(measure) // Geist arriving late can change the line count without resizing the box
+    const ro = new ResizeObserver(measure)
+    ro.observe(p)
+    return () => {
+      live = false
+      ro.disconnect()
+    }
+  }, [text, open])
+  if (!text) {
+    return (
+      <p className="max-w-prose text-sm text-muted-foreground" data-testid="purpose">
+        This factory's PRODUCT.md has no purpose paragraph yet.
+      </p>
+    )
+  }
+  return (
+    <div className="max-w-prose">
+      <p
+        ref={ref}
+        id={id}
+        data-testid="purpose"
+        // A link cut off by the clamp can still take focus: focus opens the paragraph so it shows.
+        onFocus={() => setOpen(true)}
+        className={cn("text-sm/6 text-pretty text-muted-foreground", !open && "line-clamp-3")}
+      >
+        {inline(text)}
+      </p>
+      {(long || open) && (
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto border-0 p-0 py-0.5 text-foreground"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Show less" : "Show more"}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+const INLINE = /(`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/
+
+/** Inline Markdown as React nodes, never as HTML: code spans, links, strong and emphasis, nothing else. */
+function inline(text: string): React.ReactNode[] {
+  return text.split(INLINE).map((part, i) => {
+    if (i % 2 === 0) return part.replace(/\\([\\`*_[\]()#])/g, "$1")
+    if (part.startsWith("`")) {
+      return (
+        <code key={i} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] text-foreground">
+          {part.slice(1, -1)}
+        </code>
+      )
+    }
+    if (part.startsWith("**")) {
+      return (
+        <strong key={i} className="font-medium text-foreground">
+          {inline(part.slice(2, -2))}
+        </strong>
+      )
+    }
+    if (part.startsWith("*")) return <em key={i}>{inline(part.slice(1, -1))}</em>
+    const [, label, href] = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!
+    return /^https?:\/\//.test(href) ? (
+      <a
+        key={i}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-foreground underline underline-offset-2 hover:decoration-2"
+      >
+        {inline(label)}
+      </a>
+    ) : (
+      <React.Fragment key={i}>{inline(label)}</React.Fragment>
+    )
+  })
 }
 
 function Head({ id, title, count, children }: { id: string; title: string; count?: number; children?: React.ReactNode }) {
