@@ -195,23 +195,30 @@ const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
 /** A connected repo and where hq found its checkout. */
 export type RepoCheckout = { repo: string; checkout: string | null; error: string | null }
 
-/** One setting: its plain name, the hq.yml key it writes, what it does, then its control. */
-function Setting({ label, yamlKey, help, changed, htmlFor, children }: {
+/** One setting: its plain name, the key it writes, what it does, then its control or value; `stack` puts a long
+ * value under its help instead of beside it. */
+export function Setting({ label, yamlKey, help, changed, htmlFor, stack, children }: {
   label: string
-  yamlKey: string
+  yamlKey?: string
   help: React.ReactNode
   changed?: boolean
   htmlFor?: string
+  stack?: boolean
   children: React.ReactNode
 }) {
   return (
-    <li className="grid gap-x-6 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)] sm:items-center">
+    <li
+      className={cn(
+        "grid gap-x-6 gap-y-2 px-4 py-3",
+        !stack && "sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)] sm:items-center",
+      )}
+    >
       <div className="min-w-0 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2">
           <Label htmlFor={htmlFor} className="text-sm font-medium">
             {label}
           </Label>
-          <code className="font-mono text-[11px] text-muted-foreground">{yamlKey}</code>
+          {yamlKey && <code className="font-mono text-[11px] text-muted-foreground">{yamlKey}</code>}
           {changed && <Unsaved id={htmlFor && `${htmlFor}-unsaved`} />}
         </div>
         <p id={htmlFor && `${htmlFor}-help`} className="text-xs text-muted-foreground">
@@ -223,7 +230,7 @@ function Setting({ label, yamlKey, help, changed, htmlFor, children }: {
   )
 }
 
-function Group({ title, help, children }: { title: string; help?: React.ReactNode; children: React.ReactNode }) {
+export function Group({ title, help, children }: { title: string; help?: React.ReactNode; children: React.ReactNode }) {
   const id = React.useId()
   return (
     <section className="space-y-2" aria-labelledby={id}>

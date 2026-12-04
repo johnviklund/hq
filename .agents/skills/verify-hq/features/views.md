@@ -12,7 +12,8 @@ which edit `hq.yml` and `roster.yml`.
   session`, `Start run` and GitHub on an issue. `J`/`K` move; after an answer, `Next` (test id `inbox-next`)
   opens the next item. At 390 px the list comes first and an item opens with a back button.
 - `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
-- `views-settings` the factories, their sources and the server.
+- `views-settings` one page in grouped rows: Sessions (default permissions, the backend and, with T3 Code, its sign-in),
+  Factories (each with its folder, source and a link to its Settings), Server and the startup flags that were set.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`. Queue groups the feed by board column, the board read right to left, each with a count; a row shows its hq web
   session and its checkout's run, and one action for its column (Decide, Review, Answer or Open session, Start run,

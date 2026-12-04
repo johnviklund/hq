@@ -1,10 +1,13 @@
-// The global views across every local factory: Settings.
+// The global views across every local factory: Settings, in the same grouped rows as a factory's Settings.
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { PermissionSelect } from "@/components/live-chat"
 import { formatBackend, post, type ChatBackend, type PermissionMode, type T3Auth } from "@/lib/api"
-import { DataTable, Loaded, Page, Section, useJSON, Warnings } from "./page"
+import { Badge } from "@/components/ui/badge"
+import { ChevronRightIcon } from "lucide-react"
+import { Group, Setting } from "./config-forms"
+import { Loaded, Page, useJSON } from "./page"
 
 type SettingsData = {
   url: string
@@ -17,56 +20,143 @@ type SettingsData = {
   overrides: Record<string, string | null>
 }
 
+const SOURCE: Record<string, string> = {
+  "--root": "The active factory: --root, $HQ_ROOT or the folder hq web started in",
+  "--factory": "From a --factory flag",
+  "factories.yml": "From factories.yml",
+}
+
+/** A path or address as data: mono, and allowed to break anywhere so it never pushes the page wide. */
+const Path = ({ children }: { children: React.ReactNode }) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{children}</span>
+
 export function GlobalSettings() {
   const settings = useJSON<SettingsData>("/api/settings")
   return (
-    <Page trail={["Settings"]}>
+    <Page trail={["Settings"]} width="max-w-3xl">
       <Loaded state={settings}>
-        {(s) => (
-          <>
-            <Section title="Factories">
-              <DataTable
-                label="Factories"
-                headers={["Name", "Id", "Folder", "Source", "Active"]}
-                rows={s.factories.map((f) => [f.name, f.id, f.root, f.source, f.active ? "yes" : ""])}
-              />
-              <Warnings
-                title={`Skipped entries in ${s.factories_file}`}
-                items={s.skipped.map((x) => `${x.entry}: ${x.warning}`)}
-              />
-            </Section>
-            <DefaultPermissions mode={s.default_permissions} file={s.factories_file} reload={settings.reload} />
-            <Section title="Server">
-              <DataTable
-                label="Server"
-                headers={["Setting", "Value"]}
-                rows={[
-                  ["Bind URL", s.url],
-                  ["--allow-host", s.allowed_hosts.join(", ") || "none"],
-                  ["Factories file", s.factories_file],
-                  ["Session backend", formatBackend(s.chat_backend)],
-                  ...(s.chat_backend.backend === "t3"
-                    ? [
-                        ["T3 Code endpoint", s.chat_backend.endpoint ?? ""],
-                        ["T3 Code open mode", s.chat_backend.open_mode ?? "web"],
-                      ]
-                    : []),
-                  ...Object.entries(s.overrides).map(([flag, v]) => [flag, v ?? "not set"]),
-                ]}
-              />
-            </Section>
-            {s.chat_backend.backend === "t3" && s.chat_backend.auth && (
-              <T3SignIn backend={s.chat_backend} auth={s.chat_backend.auth} reload={settings.reload} />
-            )}
-          </>
-        )}
+        {(s) => {
+          const set = Object.entries(s.overrides).filter(([, v]) => v)
+          const unset = Object.entries(s.overrides)
+            .filter(([, v]) => !v)
+            .map(([flag]) => flag)
+          return (
+            <div className="space-y-10 pb-10">
+              <p className="text-sm text-muted-foreground">
+                Settings for this hq web and every factory it serves. Each factory's own settings are under its Settings.
+              </p>
+
+              <Group title="Sessions">
+                <DefaultPermissions
+                  mode={s.default_permissions}
+                  pinned={!!s.overrides["--chat-permissions"]}
+                  reload={settings.reload}
+                />
+                <Setting
+                  label="Backend"
+                  help={
+                    s.chat_backend.backend === "t3"
+                      ? "Sessions run as T3 Code threads."
+                      : "Sessions run as ACP sessions on this machine. Set --t3-url, $HQ_T3_URL or t3.url in factories.yml to run them in T3 Code."
+                  }
+                >
+                  <span className="text-sm sm:float-right">{formatBackend(s.chat_backend).split(" · ")[0]}</span>
+                </Setting>
+                {s.chat_backend.backend === "t3" && (
+                  <>
+                    <Setting label="T3 Code endpoint" help="The T3 Code server's HTTP MCP endpoint." stack>
+                      <Path>{s.chat_backend.endpoint ?? ""}</Path>
+                    </Setting>
+                    <Setting label="Opens in" help="Where Open in T3 Code takes you.">
+                      <span className="text-sm sm:float-right">
+                        {s.chat_backend.open_mode === "desktop" ? "The desktop app" : "The browser"}
+                      </span>
+                    </Setting>
+                    {s.chat_backend.auth && (
+                      <T3SignIn auth={s.chat_backend.auth} reload={settings.reload} />
+                    )}
+                  </>
+                )}
+              </Group>
+
+              <Group title="Factories" help="Every local factory this hq web serves.">
+                {s.factories.map((f) => (
+                  <li key={f.id} className="flex items-start gap-3 px-4 py-3" data-testid="factory">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{f.name}</span>
+                        {f.id !== f.name && <code className="font-mono text-[11px] text-muted-foreground">{f.id}</code>}
+                        {f.active && <Badge variant="secondary">Active</Badge>}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        <Path>{f.root}</Path>
+                      </p>
+                      <p className="text-xs text-muted-foreground">{SOURCE[f.source] ?? f.source}</p>
+                    </div>
+                    <Button variant="ghost" size="sm" className="-my-1 shrink-0 text-muted-foreground" asChild>
+                      <a href={`#f/${f.id}/settings`}>
+                        Settings <span className="sr-only">of {f.name}</span>
+                        <ChevronRightIcon aria-hidden />
+                      </a>
+                    </Button>
+                  </li>
+                ))}
+                {s.skipped.map((x) => (
+                  <li key={x.entry} className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="skipped">
+                    Skipped <Path>{x.entry}</Path> from factories.yml: {x.warning}
+                  </li>
+                ))}
+              </Group>
+
+              <Group title="Server">
+                <Setting label="Address" help="hq web serves on 127.0.0.1 only." stack>
+                  <Path>{s.url}</Path>
+                </Setting>
+                <Setting
+                  label="Allowed hosts"
+                  help="Other Host names the server answers, from --allow-host. None: only 127.0.0.1 and localhost."
+                >
+                  <span className="text-sm sm:float-right">
+                    {s.allowed_hosts.length ? <Path>{s.allowed_hosts.join(", ")}</Path> : "None"}
+                  </span>
+                </Setting>
+                <Setting
+                  label="Factories file"
+                  help="Lists more factories, the default permissions and any T3 Code settings."
+                  stack
+                >
+                  <Path>{s.factories_file}</Path>
+                </Setting>
+              </Group>
+
+              <Group
+                title="Conductor and session flags"
+                help="Set when hq web starts: which conductor runs and what is passed to it, and the session settings. Changing one means starting hq web again."
+              >
+                {set.map(([flag, value]) => (
+                  <li key={flag} className="space-y-0.5 px-4 py-3" data-testid="flag">
+                    <code className="font-mono text-sm">{flag}</code>
+                    <p className="text-xs text-muted-foreground">
+                      <Path>{value}</Path>
+                    </p>
+                  </li>
+                ))}
+                {!set.length && (
+                  <li className="px-4 py-3 text-sm text-muted-foreground">
+                    None set: hq web uses its defaults for <span className="font-mono text-xs">{unset.join(", ")}</span>.
+                  </li>
+                )}
+              </Group>
+            </div>
+          )
+        }}
       </Loaded>
     </Page>
   )
 }
 
 /** Default session permissions for new sessions: saved to factories.yml and used at once, with no restart. */
-function DefaultPermissions({ mode, file, reload }: { mode: PermissionMode; file: string; reload: () => void }) {
+function DefaultPermissions({ mode, pinned, reload }: { mode: PermissionMode; pinned: boolean; reload: () => void }) {
+  const id = React.useId()
   const [value, setValue] = React.useState(mode)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -86,25 +176,39 @@ function DefaultPermissions({ mode, file, reload }: { mode: PermissionMode; file
     }
   }
   return (
-    <Section title="Sessions">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm font-medium">Default session permissions</span>
+    <Setting
+      label="Default session permissions"
+      yamlKey="chat_permissions"
+      htmlFor={id}
+      help={
+        <>
+          What a new session may do without asking. Saved to factories.yml and used at once, with no restart.
+          {pinned && " Until hq web starts again: its --chat-permissions flag sets the default at each start."}
+          {error && (
+            <span role="alert" className="mt-1 block text-destructive">
+              {error}
+            </span>
+          )}
+        </>
+      }
+    >
+      <div className="sm:flex sm:justify-end">
         <PermissionSelect
+          id={id}
+          describedBy={`${id}-help`}
           value={value}
           onChange={change}
           disabled={busy}
           label="Default session permissions"
           testId="default-permission-select"
         />
-        <span className="text-sm text-muted-foreground">New sessions start with this. Saved to {file}.</span>
       </div>
-      {error && <Warnings title="Default session permissions" items={[error]} />}
-    </Section>
+    </Setting>
   )
 }
 
 /** T3 Code's sign-in: its state, and Sign in or Sign out without restarting hq web. Never shows a token. */
-function T3SignIn({ backend, auth, reload }: { backend: ChatBackend; auth: T3Auth; reload: () => void }) {
+function T3SignIn({ auth, reload }: { auth: T3Auth; reload: () => void }) {
   const [busy, setBusy] = React.useState(false)
   const [waiting, setWaiting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -160,41 +264,40 @@ function T3SignIn({ backend, auth, reload }: { backend: ChatBackend; auth: T3Aut
         : waiting
           ? "Waiting for the sign-in tab"
           : "Signed out"
-  const token =
-    auth.source === "env"
-      ? `from ${variable}, which overrides the sign-in`
-      : auth.signed_in
-        ? `stored in ${auth.file}`
-        : "none"
   return (
-    <Section
-      title="T3 Code"
-      actions={
-        auth.source === "oauth" ? (
-          <Button variant="outline" size="sm" data-testid="t3-sign-out" onClick={signOut} disabled={busy}>
-            Sign out
-          </Button>
-        ) : (
-          <Button size="sm" data-testid="t3-sign-in" onClick={signIn} disabled={busy}>
-            Sign in
-          </Button>
-        )
-      }
-    >
-      <DataTable
-        label="T3 Code"
-        headers={["Setting", "Value"]}
-        rows={[
-          ["Endpoint", backend.endpoint ?? ""],
-          ["Open mode", backend.open_mode ?? "web"],
-          ["Sign-in", state],
-          ["Token", token],
-        ]}
-      />
-      <p data-testid="t3-auth-state" className="sr-only">
-        {state}
-      </p>
-      {error && <Warnings title="T3 Code sign-in" items={[error]} />}
-    </Section>
+    <>
+      <Setting
+        label="T3 Code sign-in"
+        help={
+          <>
+            {auth.source === "env"
+              ? `The token comes from ${variable}, which overrides a sign-in.`
+              : auth.signed_in
+                ? <>The token is stored in <Path>{auth.file}</Path>.</>
+                : "Sign in to let sessions run as T3 Code threads."}
+            {error && (
+              <span role="alert" className="mt-1 block text-destructive">
+                {error}
+              </span>
+            )}
+          </>
+        }
+      >
+        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+          <span className="text-xs text-muted-foreground" data-testid="t3-auth-state" role="status">
+            {state}
+          </span>
+          {auth.source === "oauth" ? (
+            <Button variant="outline" size="sm" data-testid="t3-sign-out" onClick={signOut} disabled={busy}>
+              Sign out
+            </Button>
+          ) : (
+            <Button size="sm" data-testid="t3-sign-in" onClick={signIn} disabled={busy}>
+              Sign in
+            </Button>
+          )}
+        </div>
+      </Setting>
+    </>
   )
 }
