@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>fbcaa06</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>46fc498</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -199,8 +199,9 @@ rebuilt when there are several.</p>
 <h3 id="any-harness-any-model">Any harness, any model</h3>
 <p>Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
 several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
-a scored comparison on the factory's own runs shows the newcomer is better for what it costs. No
-model is fixed by rule.</p>
+a scored comparison on the factory's own runs shows the newcomer is better for what it costs. New
+models listed in an instance's pool enter automatic fixed-horizon challenger trials against the
+incumbent, and winners land as reviewed config changes. No model is fixed by rule.</p>
 <h3 id="learning-that-compounds">Learning that compounds</h3>
 <p>What one session learns reaches every later session, in every repository of the factory. Each
 instance has one knowledge base: research from outside, and lessons from its own runs. Durable
@@ -256,7 +257,8 @@ factory needs access control beyond repository access.</p><h2 id="how-we-know-it
   independent check, done. Configuration changes what is made and how it is judged, not the steps.</li>
 <li>A second review on every change, only where the risk calls for it.</li>
 <li>Automatic fixes or releases after shipping.</li>
-<li>Cost in dollars per change: on subscriptions, sessions and time are what can be measured.</li>
+<li>Live provider billing integration: hq records tokens, active time and a per-instance
+  API-equivalent cost index from a dated price table, not real invoices.</li>
 </ul><h2 id="open-decisions">Open decisions</h2><ul>
 <li>Whether git stays the home for the knowledge base as it grows. Today it does, with transcripts
   kept off git.</li>
@@ -634,6 +636,9 @@ the first judge scorer is built.</p>
 <li>sessions, checks, fix rounds and whether the first check was clean;</li>
 <li>defects found by check, and escaped defects found within seven days of <code>done</code>;</li>
 <li>time from spec to done;</li>
+<li>active agent time and token counts per step, plus whole-loop API-equivalent cost computed at
+  read time from a dated per-instance price table, charging a builder for the build, fix and check
+  steps it induces;</li>
 <li>net lines of code, tests and docs, and tests per Proof row;</li>
 <li>slop: lint and type suppressions, unsafe casts and module mocks a run adds to Python and JS/TS
   code, read from its diff.</li>
@@ -651,9 +656,25 @@ Candidates, in order:</p>
 few minutes each, when the first of them is built. Grades stay in the instance whose runs they
 grade.</p>
 <h3 id="seats-and-effort">Seats and effort</h3>
-<p>A seat is a model plus an effort level, and both are benchmarked. All trial data so far is at
-<code>high</code>. The first replay compares check at medium and high on the known defects. <code>xhigh</code> is not a
-default anywhere.</p>
+<p>A seat is a harness, a model and an effort level, and each is scored as a unit. Lanes set the
+default reasoning effort, and <code>xhigh</code> is not a default anywhere.</p>
+<p>To validate new or cheaper builder models without manual trial setup, <code>roster.yml</code> may hold a
+<code>pool</code> of eligible models beside the incumbent. Adding a model queues a fixed-horizon challenger
+trial:</p>
+<ul>
+<li><strong>One challenger at a time.</strong> A pure hash of the committed trial and the issue id routes one in
+  three eligible <code>jflow</code>-lane runs to the challenger, pinned for the whole run, while keeping the
+  checker fixed and using the lane's effort. High-risk <code>jflow-plus-review</code> and zero-human-merge
+  work stay on the incumbent.</li>
+<li><strong>Fixed horizon with vetoes.</strong> Each trial runs for about 20 challenger runs against roughly 40
+  incumbent runs, stopping early only on a veto: a check-cap hit, a human rejection or a confirmed
+  escaped defect.</li>
+<li><strong>Quality first, then whole-loop cost.</strong> Quality must not regress, with differences inside two
+  standard errors treated as ties that keep the incumbent. Whole-loop API-equivalent cost breaks
+  ties, and <code>hq</code> opens a <code>roster.yml</code> change with the comparison table for a human to accept.</li>
+<li><strong>Checkers stay replay-gated.</strong> Live metrics reward a lazy checker with fewer fix rounds and
+  lower cost, so new checker models still pass the replay benchmark before taking live traffic.</li>
+</ul>
 <h3 id="replay-benchmark">Replay benchmark</h3>
 <p>Each finished run is a small benchmark: a base commit, a spec, and defects with the commit each was
 found at. A seat change, a new model, or a change to <code>check.md</code> replays check at those commits and
