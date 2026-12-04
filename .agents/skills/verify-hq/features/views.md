@@ -16,7 +16,9 @@ which edit `hq.yml` and `roster.yml`.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`. Queue groups the feed by board column, the board read right to left, each with a count; a row shows its hq web
   session and its checkout's run, and one action for its column (Decide, Review, Answer or Open session, Start run,
-  Spec in session), the rest in its `More for <ref>` menu. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
+  Spec in session), the rest in its `More for <ref>` menu. Settings is one always-editable `hq.yml` form in plain
+  groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base),
+  one save bar, then Workflows. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
   before, and all time), the check-seat gate and its replays, Seats, Repos and a filterable Runs table. The stub
   factories have no `.hq/scores.db` or `benchmarks/`, so they show the empty states; copy the repo's own into
   `<scratch>/work/inst` (`cp -p` keeps the index's date) to see it filled.

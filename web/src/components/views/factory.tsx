@@ -8,7 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Roster, type Seat } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type RepoCheckout, type Roster, type Seat } from "./config-forms"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
 import { QualityView, type Benchmarks, type Scorecard } from "./quality"
@@ -35,7 +35,7 @@ type Improvement = {
   decisions: { records: Decision[]; total?: number; missing?: string }
 }
 type Settings = {
-  repos: { repo: string; checkout: string | null; error: string | null }[]
+  repos: RepoCheckout[]
   switches: Record<string, unknown>
   workflows: { file: string; name: string | null; triggers: string[]; yaml: string }[]
 }
@@ -201,46 +201,53 @@ function DecisionsTab({ data }: { data: Improvement["decisions"] }) {
 }
 
 function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } & Saving) {
-  const repos = data.repos.map((r) => r.repo)
   const state = useSave(factory.id, onSaved)
   return (
-    <>
-      <Section title="hq.yml">
-        <SettingsForm key={JSON.stringify([data.switches, repos])} switches={data.switches} repos={repos} state={state} />
-      </Section>
-      <Section title="Local checkouts">
-        <DataTable
-          label="Connected repos"
-          headers={["Repo", "Local checkout"]}
-          rows={data.repos.map((r) => [r.repo, r.checkout ?? `missing: ${r.error}`])}
-        />
-      </Section>
-      <Section title="Workflows">
+    <div className="space-y-10 pb-10">
+      <p className="text-sm text-muted-foreground">
+        This factory's <code className="font-mono text-xs">hq.yml</code>. A save runs{" "}
+        <code className="font-mono text-xs">hq check all</code> first, then lands as a local commit or a pull request;
+        nothing is written if the check fails.
+      </p>
+      <SettingsForm key={`${JSON.stringify([data.switches, data.repos])}:${state.round}`} switches={data.switches} repos={data.repos} state={state} />
+      <section className="space-y-2" aria-labelledby="workflows-heading">
+        <div className="space-y-0.5">
+          <h2 id="workflows-heading" className="text-base font-semibold">
+            Workflows
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            The GitHub Actions in this factory's <code className="font-mono text-xs">.github/workflows</code>, to read.
+          </p>
+        </div>
         {data.workflows.length ? (
-          data.workflows.map((w) => (
-            <Collapsible key={w.file} className="group/wf rounded-lg border" data-testid="workflow">
-              <CollapsibleTrigger className="flex w-full items-center gap-2 p-3 text-left text-sm">
-                <ChevronRightIcon className="size-4 transition-transform group-data-[state=open]/wf:rotate-90" />
-                <span className="font-medium">{w.name ?? w.file}</span>
-                <span className="font-mono text-xs text-muted-foreground">{w.file}</span>
-                <span className="ml-auto flex flex-wrap gap-1">
-                  {w.triggers.map((t) => (
-                    <Badge key={t} variant="outline">
-                      {t}
-                    </Badge>
-                  ))}
-                </span>
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <pre className="overflow-x-auto px-3 pb-3 text-xs">{w.yaml}</pre>
-              </CollapsibleContent>
-            </Collapsible>
-          ))
+          <ul className="divide-y rounded-lg border">
+            {data.workflows.map((w) => (
+              <li key={w.file}>
+                <Collapsible className="group/wf" data-testid="workflow">
+                  <CollapsibleTrigger className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 text-left text-sm">
+                    <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/wf:rotate-90" />
+                    <span className="font-medium">{w.name ?? w.file}</span>
+                    <span className="font-mono text-xs text-muted-foreground">{w.file}</span>
+                    <span className="flex flex-wrap gap-1 sm:ml-auto">
+                      {w.triggers.map((t) => (
+                        <Badge key={t} variant="outline">
+                          {t}
+                        </Badge>
+                      ))}
+                    </span>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <pre className="overflow-x-auto border-t bg-muted/30 px-4 py-3 font-mono text-xs">{w.yaml}</pre>
+                  </CollapsibleContent>
+                </Collapsible>
+              </li>
+            ))}
+          </ul>
         ) : (
-          <Empty>No .github/workflows files.</Empty>
+          <p className="text-sm text-muted-foreground">No files in .github/workflows.</p>
         )}
-      </Section>
-    </>
+      </section>
+    </div>
   )
 }
 
@@ -301,7 +308,7 @@ export function FactoryView({
   actions: QueueActions
 }) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "settings" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
         <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
       ) : view === "queue" ? (

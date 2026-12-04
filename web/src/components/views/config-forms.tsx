@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
+import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { ArrowRightIcon, CheckIcon, GitCommitHorizontalIcon, GitPullRequestIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { Warnings } from "./page"
@@ -190,7 +192,81 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
 const TEXT_SWITCHES = ["name", "gate_label", "gate_column"] as const
 const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
 
-export function SettingsForm({ switches, repos, state }: { switches: Record<string, unknown>; repos: string[]; state: SaveState }) {
+/** A connected repo and where hq found its checkout. */
+export type RepoCheckout = { repo: string; checkout: string | null; error: string | null }
+
+/** One setting: its plain name, the hq.yml key it writes, what it does, then its control. */
+function Setting({ label, yamlKey, help, changed, htmlFor, children }: {
+  label: string
+  yamlKey: string
+  help: React.ReactNode
+  changed?: boolean
+  htmlFor?: string
+  children: React.ReactNode
+}) {
+  return (
+    <li className="grid gap-x-6 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,16rem)] sm:items-center">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Label htmlFor={htmlFor} className="text-sm font-medium">
+            {label}
+          </Label>
+          <code className="font-mono text-[11px] text-muted-foreground">{yamlKey}</code>
+          {changed && <Unsaved id={htmlFor && `${htmlFor}-unsaved`} />}
+        </div>
+        <p id={htmlFor && `${htmlFor}-help`} className="text-xs text-muted-foreground">
+          {help}
+        </p>
+      </div>
+      <div className="min-w-0">{children}</div>
+    </li>
+  )
+}
+
+function Group({ title, help, children }: { title: string; help?: React.ReactNode; children: React.ReactNode }) {
+  const id = React.useId()
+  return (
+    <section className="space-y-2" aria-labelledby={id}>
+      <div className="space-y-0.5">
+        <h2 id={id} className="text-base font-semibold">
+          {title}
+        </h2>
+        {help && <p className="text-sm text-muted-foreground">{help}</p>}
+      </div>
+      <ul className="divide-y rounded-lg border">{children}</ul>
+    </section>
+  )
+}
+
+/** On, off, or off because hq.yml does not set it: hq reads each of these as on only for `true`. Switching an unset
+ * setting on and off again leaves it unset, so undoing writes nothing. */
+function Toggle({ id, value, initial, onChange, describedBy, testid }: {
+  id: string
+  value: string | undefined
+  initial: string | undefined
+  onChange: (v: string | undefined) => void
+  describedBy: string
+  testid: string
+}) {
+  const on = value === "true"
+  return (
+    <div className="flex items-center gap-3 sm:justify-end">
+      <span id={`${id}-state`} className="text-xs text-muted-foreground">
+        {on ? "On" : value === "false" ? "Off" : "Off, not set"}
+      </span>
+      <Switch
+        id={id}
+        checked={on}
+        aria-describedby={`${describedBy} ${id}-state`}
+        onCheckedChange={(c) => onChange(c ? "true" : initial === undefined ? undefined : "false")}
+        data-testid={testid}
+      />
+    </div>
+  )
+}
+
+/** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
+export function SettingsForm({ switches, repos, state }: { switches: Record<string, unknown>; repos: RepoCheckout[]; state: SaveState }) {
   const initial = React.useMemo(
     () => ({
       values: {
@@ -198,12 +274,13 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
         ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, bool(switches[k])])),
         brain: switches.brain === undefined || switches.brain === null ? "" : String(switches.brain),
       } as Record<string, string | undefined>,
-      repos,
+      repos: repos.map((r) => r.repo),
     }),
     [switches, repos],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
+  const ids = React.useId()
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
@@ -216,45 +293,186 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
     },
   })
   const changed = JSON.stringify(form) !== JSON.stringify(initial)
+  const dirty = (k: string) => v[k] !== initial.values[k]
+  // A control's description: its help line, and Unsaved while it differs from the file.
+  const described = (k: string) => [`${ids}-${k}-help`, dirty(k) && `${ids}-${k}-unsaved`].filter(Boolean).join(" ")
+  const toggle = (k: (typeof BOOL_SWITCHES)[number]) => (
+    <Toggle
+      id={`${ids}-${k}`}
+      value={v[k]}
+      initial={initial.values[k]}
+      onChange={(x) => set(k, x)}
+      describedBy={described(k)}
+      testid={`switch-${k}`}
+    />
+  )
+  const found = new Map(repos.map((r) => [r.repo, r]))
+  const removed = initial.repos.filter((r) => !form.repos.includes(r))
+  const add = () => {
+    const name = adding.trim()
+    if (name && !form.repos.includes(name)) setRepos([...form.repos, name])
+    setAdding("")
+  }
+  const text = (k: (typeof TEXT_SWITCHES)[number] | "brain", placeholder?: string) => (
+    <Input
+      id={`${ids}-${k}`}
+      className="h-8 text-sm"
+      value={v[k] ?? ""}
+      placeholder={placeholder}
+      aria-describedby={described(k)}
+      data-testid={`switch-${k}`}
+      onChange={(e) => set(k, e.target.value)}
+    />
+  )
   return (
-    <div className="space-y-4" data-testid="settings-form">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {TEXT_SWITCHES.map((k) => (
-          <Field key={k} label={k} value={v[k] ?? ""} onChange={(x) => set(k, x)} testid={`switch-${k}`} />
-        ))}
-        {BOOL_SWITCHES.map((k) => (
-          <Pick key={k} label={k} value={v[k]} options={["true", "false"]} optional="unset" onChange={(x) => set(k, x)} testid={`switch-${k}`} />
-        ))}
-        <Field label="brain" value={v.brain ?? ""} placeholder="unset: path to hq-brain" onChange={(x) => set("brain", x)} testid="switch-brain" />
-      </div>
-      <div className="space-y-2">
-        <p className="text-xs text-muted-foreground">repos: the owner/name repos this factory connects</p>
-        <ul className="space-y-2" data-testid="repos-list">
-          {form.repos.map((r, i) => (
-            <li key={i} className="flex gap-2">
-              <Input aria-label={`Repo ${i + 1}`} className="h-8 text-sm" value={r} onChange={(e) => setRepos(form.repos.map((x, j) => (j === i ? e.target.value : x)))} />
-              <Button variant="ghost" size="icon" className="size-8" aria-label={`Remove ${r}`} onClick={() => setRepos(form.repos.filter((_, j) => j !== i))}>
+    <div className="space-y-8" data-testid="settings-form">
+      <Group title="Factory">
+        <Setting label="Name" yamlKey="name" help="What hq web and the hq CLI call this factory." changed={dirty("name")} htmlFor={`${ids}-name`}>
+          {text("name")}
+        </Setting>
+      </Group>
+
+      <Group
+        title="Repos"
+        help={
+          <>
+            The repos this factory connects, as owner/name. hq never clones: a checkout is the folder mapped in{" "}
+            <code className="font-mono text-xs">.hq/repos.yml</code>, else one beside this factory.
+          </>
+        }
+      >
+        {form.repos.map((r) => {
+          const at = found.get(r)
+          return (
+            <li key={r} className="flex items-start gap-3 px-4 py-3" data-testid="repo">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm">{r}</span>
+                  {!initial.repos.includes(r) && <Unsaved />}
+                </div>
+                {at?.checkout ? (
+                  <p className="truncate font-mono text-xs text-muted-foreground" title={at.checkout}>
+                    {at.checkout}
+                  </p>
+                ) : at ? (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">No local checkout: {at.error ?? "not found"}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">hq looks for its checkout once this is saved.</p>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-my-1 size-8 shrink-0 text-muted-foreground"
+                aria-label={`Remove ${r}`}
+                onClick={() => setRepos(form.repos.filter((x) => x !== r))}
+              >
                 <Trash2Icon />
               </Button>
             </li>
-          ))}
-        </ul>
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (adding.trim()) {
-              setRepos([...form.repos, adding.trim()])
-              setAdding("")
-            }
-          }}
+          )
+        })}
+        {!form.repos.length && <li className="px-4 py-3 text-sm text-muted-foreground">No repos connected.</li>}
+        {!!removed.length && (
+          <li className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="repos-removed">
+            Unsaved: removes {removed.join(", ")}.
+          </li>
+        )}
+        <li className="px-4 py-3">
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              add()
+            }}
+          >
+            <Input
+              aria-label="Repo to connect"
+              placeholder="owner/name"
+              className="h-8 min-w-0 flex-1 text-sm sm:max-w-xs"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={!adding.trim() || form.repos.includes(adding.trim())}>
+              <PlusIcon /> Add repo
+            </Button>
+          </form>
+        </li>
+      </Group>
+
+      <Group title="Escalation" help="How an issue that needs a person reaches one.">
+        <Setting
+          label="Label"
+          yamlKey="gate_label"
+          help="The GitHub label that hands an issue to a person."
+          changed={dirty("gate_label")}
+          htmlFor={`${ids}-gate_label`}
         >
-          <Input aria-label="Repo to connect" placeholder="owner/name" className="h-8 text-sm" value={adding} onChange={(e) => setAdding(e.target.value)} />
-          <Button type="submit" size="sm" variant="outline" disabled={!adding.trim()}>
-            <PlusIcon /> Add repo
-          </Button>
-        </form>
-      </div>
+          {text("gate_label")}
+        </Setting>
+        <Setting
+          label="Board column"
+          yamlKey="gate_column"
+          help="Where those issues sit on the GitHub project board; the project needs a Status option of this name."
+          changed={dirty("gate_column")}
+          htmlFor={`${ids}-gate_column`}
+        >
+          {text("gate_column")}
+        </Setting>
+      </Group>
+
+      <Group title="What may leave this machine" help="Both start off in a new hq.yml.">
+        <Setting
+          label="Jev"
+          yamlKey="jev"
+          help={
+            <>
+              Lets <code className="font-mono">hq route --suggest</code> ask Jev, a hosted model, to pick a run's lane.
+              Off, you pick the lane.
+            </>
+          }
+          changed={dirty("jev")}
+          htmlFor={`${ids}-jev`}
+        >
+          {toggle("jev")}
+        </Setting>
+        <Setting
+          label="Hosted agents"
+          yamlKey="hosted_agents"
+          help="Records whether this factory's work may go to agents hosted off this machine. hq does not act on it yet."
+          changed={dirty("hosted_agents")}
+          htmlFor={`${ids}-hosted_agents`}
+        >
+          {toggle("hosted_agents")}
+        </Setting>
+      </Group>
+
+      <Group title="Knowledge base" help="Where hq brain searches research, lessons and decisions for this factory.">
+        <Setting
+          label="Brain folder"
+          yamlKey="brain"
+          help="The factory's hq-brain checkout, relative to this factory's folder. Empty, none is set."
+          changed={dirty("brain")}
+          htmlFor={`${ids}-brain`}
+        >
+          {text("brain", "Not set")}
+        </Setting>
+        <Setting
+          label="Shared paths"
+          yamlKey="env_paths"
+          help={
+            <>
+              Also look in <code className="font-mono">$HQ_BRAIN</code>, <code className="font-mono">../hq-brain</code> and{" "}
+              <code className="font-mono">$HQ_CODE_DIRS</code>.
+            </>
+          }
+          changed={dirty("env_paths")}
+          htmlFor={`${ids}-env_paths`}
+        >
+          {toggle("env_paths")}
+        </Setting>
+      </Group>
+
       <SaveBar what="hq.yml" changed={changed} state={state} edits={edits} />
     </div>
   )
@@ -308,8 +526,8 @@ function Row({
   )
 }
 
-const Unsaved = () => (
-  <Badge variant="outline" className="shrink-0 border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-400">
+const Unsaved = ({ id }: { id?: string }) => (
+  <Badge id={id} variant="outline" className="shrink-0 border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-400">
     Unsaved
   </Badge>
 )
