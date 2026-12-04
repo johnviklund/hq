@@ -2,6 +2,22 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` factory Improvement is one page: lessons, then decisions by day
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Improvement has no tabs:
+  - **Lessons:** each `wiki/lessons/` page shows its title, summary, date, and an "In a skill" badge when its
+    front matter names `promoted-to`, otherwise its status. Opened, it shows the page as rendered Markdown,
+    through the same safe renderer as chat replies, and the skill it went into.
+  - **Decisions:** `scores/decisions.jsonl` as a log grouped by day. Each row has the local time, the issue
+    linked to GitHub, Approved or "Answered A", the stop it answered, and the full reason.
+
+  The server's `lessons()` now also returns each page's `summary`, `created`, `status` and `promoted-to`, and
+  drops the page's own title heading from the text. The view moved to `views/improvement.tsx`.
+- **Why:** the old page hid half its content behind tabs. Lessons opened as raw Markdown in a pre block.
+  Decisions were an 8-column table of ISO timestamps that cut every reason off, and on a phone it showed only
+  the date and repo columns. John picked "One page, two sections".
+- **Alternatives considered:** keeping the tabs and fixing each, or grouping decisions by issue.
+
 ## 2026-12-04 — `hq web` sessions read as one column, with tool calls folded per turn
 - **By:** John, in a design session on `hq web`
 - **What:** an open session reads like a working document:

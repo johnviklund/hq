@@ -1,18 +1,17 @@
 // One factory's six views: Overview, Queue, Setup, Quality, Improvement and Settings. Each reads
 // /api/factories/<id>/<view>, which reads the factory's own files, git, GitHub and .hq/scores.db and writes nothing.
 // Settings and Setup also edit hq.yml and roster.yml through config-forms.tsx, which saves only through git.
-import * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type RepoCheckout, type Roster, type Seat } from "./config-forms"
+import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
 import { QualityView, type Benchmarks, type Scorecard } from "./quality"
-import { DataTable, Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
+import { Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
 type Missing = { missing?: string; error?: string }
 
@@ -28,12 +27,6 @@ type Agents = Missing & {
   roster?: Roster
 }
 type Lanes = { source: string; default_lane: string | null; lanes: Record<string, { description?: string; steps?: string[]; effort?: string }> }
-type Lesson = { name: string; title: string; text: string }
-type Decision = Record<string, unknown>
-type Improvement = {
-  lessons: { brain: string | null; lessons: Lesson[]; missing?: string }
-  decisions: { records: Decision[]; total?: number; missing?: string }
-}
 type Settings = {
   repos: RepoCheckout[]
   switches: Record<string, unknown>
@@ -167,39 +160,6 @@ function SetupView({ data, factory, onSaved }: { data: { agents: Agents; lanes: 
   )
 }
 
-function LessonsTab({ data }: { data: Improvement["lessons"] }) {
-  if (!data.lessons.length) return <Empty>{data.missing ?? `No lessons in ${data.brain}/wiki/lessons.`}</Empty>
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">From {data.brain}/wiki/lessons</p>
-      {data.lessons.map((l) => (
-        <Collapsible key={l.name} className="group/lesson rounded-lg border">
-          <CollapsibleTrigger className="flex w-full items-center gap-2 p-3 text-left text-sm font-medium">
-            <ChevronRightIcon className="size-4 transition-transform group-data-[state=open]/lesson:rotate-90" />
-            {l.title}
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <pre className="overflow-x-auto px-3 pb-3 text-xs whitespace-pre-wrap text-muted-foreground">{l.text}</pre>
-          </CollapsibleContent>
-        </Collapsible>
-      ))}
-    </div>
-  )
-}
-
-function DecisionsTab({ data }: { data: Improvement["decisions"] }) {
-  if (!data.records.length) return <Empty>{data.missing ?? "No decisions logged."}</Empty>
-  const cols = ["at", "repo", "target", "kind", "decision", "reason", "actor", "source"]
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        scores/decisions.jsonl, newest first: {data.records.length} of {data.total}
-      </p>
-      <DataTable label="Decisions" headers={cols.map((c) => c[0].toUpperCase() + c.slice(1))} rows={data.records.map((r) => cols.map((c) => r[c]))} />
-    </div>
-  )
-}
-
 function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } & Saving) {
   const state = useSave(factory.id, onSaved)
   return (
@@ -251,26 +211,6 @@ function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } &
   )
 }
 
-/** A view with two tabs, each showing part of one loaded JSON. */
-function Tabbed<T>({ data, tabs }: { data: T; tabs: [string, (d: T) => React.ReactNode][] }) {
-  return (
-    <Tabs defaultValue={tabs[0][0]}>
-      <TabsList>
-        {tabs.map(([name]) => (
-          <TabsTrigger key={name} value={name}>
-            {name}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      {tabs.map(([name, render]) => (
-        <TabsContent key={name} value={name} className="pt-4">
-          {render(data)}
-        </TabsContent>
-      ))}
-    </Tabs>
-  )
-}
-
 function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "queue" | "overview"> }) {
   const state = useJSON<ViewData<{ agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks } & Improvement & Settings>>(
     `/api/factories/${factory.id}/${view}`,
@@ -284,10 +224,7 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
         ) : view === "quality" ? (
           <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} />
         ) : view === "improvement" ? (
-          <Tabbed
-            data={data}
-            tabs={[["Lessons", (d) => <LessonsTab data={d.lessons} />], ["Decisions", (d) => <DecisionsTab data={d.decisions} />]]}
-          />
+          <ImprovementView data={data} />
         ) : (
           <SettingsView data={data} {...saving} />
         )
@@ -308,7 +245,7 @@ export function FactoryView({
   actions: QueueActions
 }) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "settings" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "settings" || view === "improvement" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
         <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
       ) : view === "queue" ? (

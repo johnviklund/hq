@@ -715,7 +715,10 @@ waits for the access-control decision in `PRODUCT.md`:
   - Quality opens on `PRODUCT.md`'s measures for the last 30 days against the 30 before and all
     time, then the check-seat gate, seats, repos and a filterable runs table, from `.hq/scores.db`
     and `benchmarks/`.
-  - Improvement reads the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
+  - Improvement is one page from the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
+    Each lesson shows its title, summary, date and whether it was promoted into a skill, and opens to its
+    rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
+    answered, and the full reason.
   - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
     the escalation label and column, Jev and hosted agents, and the brain folder and shared paths. Each
     row shows its key and what it does. Workflow files follow, to read.

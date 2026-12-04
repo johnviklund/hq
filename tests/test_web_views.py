@@ -56,7 +56,9 @@ def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     brain = tmp_path / "brain"
     (brain / "raw").mkdir(parents=True)
     (brain / "wiki" / "lessons").mkdir(parents=True)
-    (brain / "wiki" / "lessons" / "small-diffs.md").write_text("---\ntitle: Small diffs\n---\nKeep diffs small.\n")
+    (brain / "wiki" / "lessons" / "small-diffs.md").write_text(
+        "---\ntitle: Small diffs\nsummary: Big diffs hide defects.\ncreated: 2026-10-13\nstatus: promoted\n"
+        "promoted-to: skills/jflow/SKILL.md\n---\n# Small diffs\n\nKeep diffs small.\n")
     monkeypatch.setenv("HQ_BRAIN", str(brain))
     b = factory(a.parent, "two", "org/two")
     (b / "roster.yml").unlink()
@@ -157,6 +159,10 @@ def test_improvement_keeps_each_factory_to_its_own_brain(two):
     c = console(two, two.two)
     a, b = (c.view(f, "improvement", False, False) for f in ("inst", "two"))
     assert [p["title"] for p in a["lessons"]["lessons"]] == ["Small diffs"]
+    page = a["lessons"]["lessons"][0]
+    assert (page["summary"], page["created"], page["status"], page["promoted_to"]) == (
+        "Big diffs hide defects.", "2026-10-13", "promoted", "skills/jflow/SKILL.md")
+    assert page["text"] == "Keep diffs small."  # the title heading is dropped: the view shows it above the text
     assert [r["reason"] for r in a["decisions"]["records"]] == ["leaked [redacted]", "old"]
     assert b["lessons"]["brain"] is None and b["lessons"]["lessons"] == []
     assert "Small diffs" not in json.dumps(b) and TOKEN not in json.dumps([a, b])
