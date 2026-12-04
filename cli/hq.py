@@ -174,6 +174,10 @@ class HqError(Exception):
     """A user-facing error: printed without a traceback, exit code 1."""
 
 
+class AmbiguousInstance(HqError):
+    """More than one instance lists a repo: no command may guess which factory's data it reads."""
+
+
 # ---------------------------------------------------------------- helpers
 
 def today() -> dt.date:
@@ -1388,7 +1392,9 @@ def upstream_brains(root: Path | None, own: Path | None) -> list[tuple[str, Path
     out, seen = [], {own}
     for entry in entries:
         if "/" in entry or entry.startswith((".", "~")):
-            path = root / Path(entry).expanduser()
+            # A run's linked worktree of the factory sits away from the main checkout's siblings (check-1 defect 3).
+            path = next((b / Path(entry).expanduser() for b in dict.fromkeys([root, main_checkout(root)])
+                         if (b / Path(entry).expanduser() / "raw").is_dir()), root / Path(entry).expanduser())
         else:
             named = named_brains()
             if entry not in named:
@@ -1608,6 +1614,7 @@ RECALL_LIMIT = 12  # sections across the layers; jflow.py fits them to the step'
 ENTRY_CHARS = 1600  # of one section, so one long page never fills a coding step's 1,500 tokens alone
 RECALL_STOPWORDS = {"a", "an", "and", "are", "as", "at", "be", "before", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "the", "to", "with"}  # brain.py's, for the any-word top-up
 RECALL_FIELDS = ("ref", "kind", "layer", "title", "text")
+INDEXED_REPOS = "indexed-repos.json"  # in the factory's repo index folder, written by each warm
 
 
 def brain_root(explicit: str | None, path: Path | None = None) -> Path | None:
@@ -1618,6 +1625,8 @@ def brain_root(explicit: str | None, path: Path | None = None) -> Path | None:
         return root
     try:
         return Path(find_instance(path or Path.cwd())["root"])
+    except AmbiguousInstance:
+        raise  # falling back to no factory would let $HQ_BRAIN answer for another factory's repo (check-1 defect 1)
     except HqError:
         return None
 
@@ -1627,6 +1636,10 @@ def warm_brains(layers: BrainLayers) -> str | None:
     as in conductor's sandbox, where brain.py's lock file and the ~/.cache/hq mirrors cannot be written."""
     try:
         layers.search(["search"], ["--", "warm"])
+        # Which checkout each repo name was indexed from, so a later read-only recall never trusts rows of a repo
+        # that was disconnected or remapped since (check-1 defect 2).
+        projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
+        (layers.repo_root() / INDEXED_REPOS).write_text(json.dumps(projects), encoding="utf-8")
     except (HqError, OSError) as e:
         return str(e).splitlines()[0] if str(e) else type(e).__name__
     return None
@@ -1658,13 +1671,15 @@ def index_hits(db: Path, words: list[str], kinds: list[str], projects: list[str]
 
 
 def page_sections(text: str) -> list[tuple[str, str]]:
-    """(heading, text) for each `## ` section of a page body, front matter left out."""
+    """(heading, text) for each `## ` section of a page body, front matter left out, and ("", text) for the text
+    before the first one when it holds more than the `# Title` line (check-1 defect 4)."""
     try:
         body = split_front_matter(text)[1]
     except yaml.YAMLError:
         body = text
     parts = re.split(r"(?m)^(?=## )", body)
-    return [(part.splitlines()[0][3:].strip(), part) for part in parts if part.startswith("## ")]
+    intro = [("", parts[0])] if re.sub(r"(?m)^# .*$", "", parts[0]).strip() else []
+    return intro + [(part.splitlines()[0][3:].strip(), part) for part in parts if part.startswith("## ")]
 
 
 def matched(words: list[str], text: str) -> int:
@@ -1673,8 +1688,8 @@ def matched(words: list[str], text: str) -> int:
 
 
 def worktree_memory(repo: Path, name: str, words: list[str]) -> list[dict]:
-    """The repo layer read straight from the worktree's memory/ pages, for when no index of the connected repos exists
-    to read: sections holding the most query words first."""
+    """A connected repo's memory/ pages read straight from its checkout or worktree, for when the index does not hold
+    that checkout: sections holding the most query words first."""
     scored = []
     for page in sorted((repo / "memory").rglob("*.md")) if (repo / "memory").is_dir() else []:
         try:
@@ -1685,8 +1700,9 @@ def worktree_memory(repo: Path, name: str, words: list[str]) -> list[dict]:
         for heading, body in page_sections(text):
             n = matched(words, body)
             if n:
-                scored.append((-n, len(scored), {"ref": f"{name}:{rel}#{heading}", "kind": "memory",
-                                                  "title": f"{page.stem}: {heading}", "text": body[:ENTRY_CHARS]}))
+                scored.append((-n, len(scored), {"ref": f"{name}:{rel}" + (f"#{heading}" if heading else ""),
+                                                  "kind": "memory", "title": f"{page.stem}: {heading}".rstrip(": "),
+                                                  "text": body[:ENTRY_CHARS]}))
     return [hit for *_, hit in sorted(scored, key=lambda x: x[:2])[:RECALL_LIMIT]]
 
 
@@ -1712,7 +1728,8 @@ def preference_entries(layers: BrainLayers, person: str, words: list[str]) -> li
         prefix = f"{layer}:" if layer.startswith(UPSTREAM_PREFIX) else ""
         found += [(-matched(words, body), len(found), {
             "ref": f"{prefix}wiki/people/{handle}.md#{heading}", "kind": "preference", "layer": layer,
-            "title": f"{handle}: {heading}", "text": body[:ENTRY_CHARS]}) for heading, body in page_sections(text)]
+            "title": f"{handle}: {heading}", "text": body[:ENTRY_CHARS]}) for heading, body in page_sections(text)
+            if heading]
     return [entry for *_, entry in sorted(found, key=lambda x: x[:2])]
 
 
@@ -1740,14 +1757,19 @@ def brain_recall(a) -> None:
 
     own = labelled(index_hits(layers.own / ".hq" / "brain.db", words, kinds, ["hq-brain"]), "factory") \
         if layers.own else []
-    projects = {f.split("=")[1]: Path(f.split("=", 2)[2]) for f in layers.projects()}
-    repo_db = layers.repo_root(create=False) / ".hq" / "brain.db"
-    if repo_db.is_file() or "memory" not in kinds:
-        connected = labelled(index_hits(repo_db, words, kinds, list(projects)), "repo")
-    else:  # no index of the connected repos yet: read this worktree's memory/ when it is one of them
-        origin = git_origin(repo)
-        name = next((n for n, path in projects.items() if origin and git_origin(path) == origin), None)
-        connected = labelled(worktree_memory(repo, name, words), "repo") if name else []
+    projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
+    cache = layers.repo_root(create=False)
+    try:
+        indexed = json.loads((cache / INDEXED_REPOS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        indexed = {}
+    fresh = [n for n, path in projects.items() if isinstance(indexed, dict) and indexed.get(n) == path]
+    connected = labelled(index_hits(cache / ".hq" / "brain.db", words, kinds, fresh), "repo")
+    origin = git_origin(repo)
+    for name, path in projects.items() if "memory" in kinds else []:
+        if name not in fresh:  # not indexed from this checkout: read it now, from this worktree when it is that repo
+            src = repo if origin and origin == git_origin(Path(path)) else Path(path)
+            connected += labelled(worktree_memory(src, name, words), "repo")
     local = [hit for pair in itertools.zip_longest(own, connected) for hit in pair if hit]
     upstream = [labelled(index_hits(mirror_path(path) / ".hq" / "brain.db", words, kinds, ["hq-brain"]),
                          UPSTREAM_PREFIX + name) for name, path in layers.upstream]
@@ -2409,7 +2431,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
     siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
     hits = [s for s in sorted(siblings) if searched(s)]
     if len(hits) > 1:
-        raise HqError(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
+        raise AmbiguousInstance(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
                       f"pick one with `git config hq.root <path>` in the repo or set HQ_ROOT")
     if hits:
         return result(hits[0])

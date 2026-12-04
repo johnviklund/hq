@@ -133,11 +133,13 @@ def test_recall_reads_warm_indexes_read_only(fac, tmp_path):  # row 4
 
 def test_recall_without_an_index_reads_the_worktree_memory(fac, tmp_path):
     _, _, _, app = fac
+    (app / "memory" / "plain.md").write_text("# Plain\n\nApplies when: pricing, with no sections\n")  # check-1 defect 4
     (tmp_path / "cache").mkdir()
     lock(tmp_path / "cache")  # nothing warmed and nothing can be: the repo layer comes from the worktree itself
     try:
         found = recall(app, "build", ["memory"])
-        assert [(e["layer"], e["ref"]) for e in found] == [("repo", "app:memory/m.md#Pricing")]
+        assert [(e["layer"], e["ref"]) for e in found] == [("repo", "app:memory/m.md#Pricing"),
+                                                           ("repo", "app:memory/plain.md")]
     finally:
         lock(tmp_path / "cache", mode=True)
 
@@ -211,3 +213,40 @@ def test_jflow_recall_runs_hq_brain_recall(fac, tmp_path, monkeypatch):  # row 9
     assert r.stdout.split("\n## ", 2)[1].startswith("alice: plain-tables")
     [record] = [json.loads(line) for line in (app / ".jflow" / "test-slug" / "run.jsonl").read_text().splitlines()]
     assert record["step"] == "retrieval" and record["status"] == "ok" and record["entries"]
+
+
+def test_recall_refuses_a_repo_two_factories_list(fac, tmp_path, monkeypatch):  # check-1 defect 1
+    f, own, _, app = fac
+    (tmp_path / "g").mkdir()
+    shutil.copy(f / "hq.yml", tmp_path / "g" / "hq.yml")
+    monkeypatch.setenv("HQ_BRAIN", str(own))
+    r = hq_cmd("brain", "recall", cwd=app, stdin=json.dumps({"v": 1, "step": "build", "kinds": ["lesson"],
+                                                              "query": "pricing", "repo": str(app)}))
+    assert r.returncode == 1 and "more than one hq instance" in r.stderr and not r.stdout
+
+
+def test_read_only_recall_skips_a_remapped_repos_old_rows(fac, tmp_path):  # check-1 defect 2
+    f, own, _, app = fac
+    assert any("pricing lives in app" in e["text"] for e in recall(app, "build", ["memory"]))
+    new = git_repo(tmp_path / "app2", "else/app")
+    write(new, {"memory/n.md": "# New\n\n## Pricing\n\npricing NEW_REPO\n"})
+    (f / "hq.yml").write_text((f / "hq.yml").read_text().replace("o/app", "else/app"))
+    (f / ".hq").mkdir()
+    (f / ".hq" / "repos.yml").write_text(f"else/app: {new}\n")
+    lock(own, tmp_path / "cache" / "hq")
+    try:
+        texts = [e["text"] for e in recall(new, "build", ["memory"])]
+    finally:
+        lock(own, tmp_path / "cache" / "hq", mode=True)
+    assert any("NEW_REPO" in t for t in texts) and not any("pricing lives in app" in t for t in texts)
+
+
+def test_relative_upstream_resolves_in_a_factory_worktree(fac, tmp_path):  # check-1 defect 3
+    f, _, up, _ = fac
+    (f / "hq.yml").write_text((f / "hq.yml").read_text().replace(str(up), "../up"))
+    git_repo(f, "o/f")
+    subprocess.run(["git", "-C", str(f), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(f), "commit", "-qm", "f"], check=True)
+    tree = tmp_path / "elsewhere" / "tree"
+    subprocess.run(["git", "-C", str(f), "worktree", "add", "-q", "-b", "run", str(tree)], check=True)
+    assert "upstream:up" in {e["layer"] for e in recall(tree, "build", ["lesson"])}
