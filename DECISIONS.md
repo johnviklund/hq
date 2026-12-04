@@ -2,6 +2,27 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` factory Settings is a grouped form that says what each setting does
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Settings is one always-editable `hq.yml` form in plain-language groups:
+  - **Factory:** the name.
+  - **Repos:** each repo with its local checkout, or why none was found.
+  - **Escalation:** the gate label and board column.
+  - **What may leave this machine:** Jev and hosted agents.
+  - **Knowledge base:** the brain folder and shared paths.
+
+  Each row shows its `hq.yml` key and one line on what it does. On/off settings are switches that read On, Off,
+  or "Off, not set". Switching an unset setting on and back off writes nothing. Changed rows are marked Unsaved,
+  and one save bar for the file stays in view. Workflows follow, to read. There is no server change.
+- **Why:** the old Settings was a grid of raw keys with true/false/unset dropdowns that never said what they do,
+  with repos kept apart from their checkouts. John picked "Grouped form".
+- **Alternatives considered:**
+  - The read-then-edit rows of Setup.
+  - Keeping the grid and adding help lines.
+
+  John picked the form.
+- **Note:** `hosted_agents` is validated but nothing reads it yet, and the page says so.
+
 ## 2026-12-04 — `hq web` factory Queue is the board read right to left, one action per row
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Queue groups the ranked feed by board column. The order is the board read right to left, as

@@ -713,7 +713,9 @@ waits for the access-control decision in `PRODUCT.md`:
     time, then the check-seat gate, seats, repos and a filterable runs table, from `.hq/scores.db`
     and `benchmarks/`.
   - Improvement reads the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
-  - Settings lists repo checkouts, `hq.yml` switches and workflow files.
+  - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
+    the escalation label and column, Jev and hosted agents, and the brain folder and shared paths. Each
+    row shows its key and what it does. Workflow files follow, to read.
 - The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
