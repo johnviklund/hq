@@ -45,7 +45,7 @@ for permission first.
 - Home's `Permissions` picker starts at the server's default, `Auto-allow all` unless Settings changed it: pick
   `Ask each time` before sending, or a permission request is auto-approved with no card.
 - An issue of another factory's repo never gets a Start run card in this chat.
-- The Queue's Start run buttons and a card's Start run button share a name: scope to the card.
+- A Queue row's Start run button is named `Start run on <ref>`; a card's is `Start run`: scope to the card.
 - Queue Start run still start a separate run thread (`POST /api/threads`); only the chat card continues
   in the chat.
 - A card's id (`start_…`) is the `messageId` of its `ACTIVITY_SNAPSHOT` in `/api/chats/<id>/events`.

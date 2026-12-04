@@ -13,7 +13,8 @@ decision log.
 - `runs-log` records each answer in `scores/decisions.jsonl`.
 
 ## How to get to it (user POV)
-- A factory's Queue view: `Issue to run in this factory` (Enter or its `Start run`), or `Start run` on an item.
+- A factory's Queue view: `Issue to run in this factory` (Enter or its `Start run`), or an item's `Start run on
+  org/demo#N` button (Ready and In Progress items; others have it in their `More for org/demo#N` menu).
 - A Start run card in a live chat (see [chat.md](chat.md)).
 - `control ui runs` drives the Queue field only.
 
