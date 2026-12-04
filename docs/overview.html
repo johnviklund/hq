@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>ba347ab</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>98a4a48</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1209,8 +1209,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   GitHub on an issue; after an answer, Next opens the next item. A repo GitHub fails on shows as a
   warning, and the rest stays listed. Activity is a timeline of every session, newest movement first
   and grouped by day, from the server's start and last-moved times, with search, factory and status
-  filters. Settings shows each factory and where it came from, skipped <code>factories.yml</code> entries, the
-  bind URL, <code>--allow-host</code> entries and the flags passed to conductor.</li>
+  filters. Settings uses the same grouped rows as a factory's Settings: Sessions (the default
+  permissions, saved to <code>factories.yml</code> at once, and the backend with its T3 Code endpoint and
+  sign-in), Factories (each one, where it came from, and a link to its Settings, plus skipped
+  <code>factories.yml</code> entries), Server (the bind URL, <code>--allow-host</code> entries and the factories file),
+  and the conductor and session flags hq web started with.</li>
 <li>A factory folder holds six views:</li>
 <li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, what in it needs you, its live
     sessions, then one line each for Queue, Health and Setup, each leading into its view.</li>
