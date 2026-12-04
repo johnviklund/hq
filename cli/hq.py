@@ -174,6 +174,10 @@ class HqError(Exception):
     """A user-facing error: printed without a traceback, exit code 1."""
 
 
+class AmbiguousInstance(HqError):
+    """More than one instance lists a repo: no command may guess which factory's data it reads."""
+
+
 # ---------------------------------------------------------------- helpers
 
 def today() -> dt.date:
@@ -268,6 +272,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors.append("hq.yml: brain must be non-empty text")
     if "upstream_brains" in data:
         errors += check_upstream_brains(data["upstream_brains"])
+    if "people" in data:
+        errors += check_people(data["people"])
     repos = data.get("repos", [])
     if not isinstance(repos, list):
         errors.append("hq.yml: repos must be a list of owner/name")
@@ -281,6 +287,20 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         else:
             seen.add(repo.casefold())
     return errors + (check_lanes(data) if lanes else [])
+
+
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}")  # brain.py's wiki/people/<handle>.md names
+
+
+def check_people(value) -> list[str]:
+    """Errors in hq.yml `people`, which maps a GitHub login to a brain person handle for `hq brain recall`."""
+    if not isinstance(value, dict):
+        return ["hq.yml: people must map a GitHub login to a person handle"]
+    return [f"hq.yml: people entry {redact(str(login))!r}: must map a GitHub login to a handle of lowercase letters, "
+            "digits, - and _" for login, handle in value.items()
+            if not isinstance(login, str) or not LOGIN_RE.fullmatch(login) or not isinstance(handle, str)
+            or not HANDLE_RE.fullmatch(handle) or SECRET_RE.search(f"{login} {handle}")]
 
 
 def check_lanes(data: dict) -> list[str]:
@@ -1106,14 +1126,22 @@ def jflow_seat(seat: dict | None) -> dict | None:
             "fallback": jflow_seat(seat.get("fallback"))}
 
 
-def jflow_config(roster: dict, repo: str) -> dict:
-    """The .jflow/config.json roster.yml gives a connected repo: the default seats, then its overrides."""
+KNOWLEDGE = {"command": ["hq", "brain", "recall"]}
+
+
+def jflow_config(roster: dict, repo: str, root: Path) -> dict:
+    """The .jflow/config.json roster.yml gives a connected repo: the default seats, then its overrides, and `hq brain
+    recall` as jflow's knowledge provider when hq.yml configures a brain. The rule reads hq.yml alone, so CI with no
+    brain checkout on disk writes and checks the same file."""
     seats = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
     config = {"schema_version": 1, "seats": {k: jflow_seat(seats[k]) for k in SEAT_STEPS if k in seats}}
     if "different_vendors" in roster:
         config["different_vendors"] = roster["different_vendors"]
     if "other_vendor" in roster:
         config["other_vendor"] = jflow_seat(roster["other_vendor"])
+    instance = load_instance(root)
+    if instance.get("brain") or instance.get("env_paths") is True or instance.get("upstream_brains"):
+        config["knowledge"] = KNOWLEDGE
     return config
 
 
@@ -1140,8 +1168,8 @@ def check_own_seats(root: Path) -> list[str]:
     repo = own_repo(root)
     if repo is None:
         return []
-    if not config_matches(root / ".jflow" / "config.json", jflow_config(load_roster(root), repo)):
-        return [f".jflow/config.json does not match roster.yml for {repo}; run `hq seats sync --repo {repo}`"]
+    if not config_matches(root / ".jflow" / "config.json", jflow_config(load_roster(root), repo, root)):
+        return [f".jflow/config.json does not match roster.yml and hq.yml for {repo}; run `hq seats sync --repo {repo}`"]
     return []
 
 
@@ -1283,14 +1311,16 @@ def shares_env(root: Path | None) -> bool:
 
 def brain_candidates(root: Path | None) -> list[tuple[str, str]]:
     """(source, path) where hq looks for a factory's own brain, in order after --brain: hq.yml `brain`, then with
-    env_paths only, $HQ_BRAIN and ../hq-brain. hq web's Settings shows the one found and where it came from."""
+    env_paths only, $HQ_BRAIN and ../hq-brain. In a linked worktree of the factory, as a run's, the relative paths
+    also count from its main checkout, where the brain sits beside it. hq web's Settings shows the one found and
+    where it came from."""
     configured = load_instance(root).get("brain")
-    out = [("hq.yml", str(root / configured))] if root and isinstance(configured, str) and configured else []
+    bases = list(dict.fromkeys([root, main_checkout(root)])) if root else []
+    out = [("hq.yml", str(b / configured)) for b in bases if isinstance(configured, str) and configured]
     if shares_env(root):
         if os.environ.get("HQ_BRAIN"):
             out.append(("$HQ_BRAIN", os.environ["HQ_BRAIN"]))
-        if root:
-            out.append(("../hq-brain", str(root.parent / "hq-brain")))
+        out += [("../hq-brain", str(b.parent / "hq-brain")) for b in bases]
     return out
 
 
@@ -1371,7 +1401,10 @@ def upstream_entries(root: Path | None, own: Path | None) -> list[dict]:
             continue
         is_path = "/" in entry or entry.startswith((".", "~"))
         if is_path:
-            path = (root or Path.cwd()) / Path(entry).expanduser()
+            # A run's linked worktree of the factory sits away from the main checkout's siblings (check-1 defect 3).
+            bases = list(dict.fromkeys([root, main_checkout(root)])) if root else [Path.cwd()]
+            rel = Path(entry).expanduser()
+            path = next((b / rel for b in bases if (b / rel / "raw").is_dir()), bases[0] / rel)
         else:
             named = named_brains() if named is None else named
             if entry not in named:
@@ -1416,17 +1449,22 @@ def upstream_brains(root: Path | None, own: Path | None) -> list[tuple[str, Path
     return out
 
 
-def cache_dir(*parts: str) -> Path:
+def cache_dir(*parts: str, create: bool = True) -> Path:
     path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache", "hq", *parts)
-    path.mkdir(parents=True, exist_ok=True)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def mirror_path(src: Path, create: bool = False) -> Path:
+    return cache_dir("upstream", hashlib.sha256(str(src).encode()).hexdigest()[:16], create=create)
 
 
 def mirror_brain(src: Path) -> Path:
     """A copy of a read-only brain's pages under ~/.cache/hq, kept in step by mtime and size, so brain.py can
     index it there. brain.py writes .hq/brain.db and a lock file into its --root; an upstream checkout gets neither,
     and its .hq/projects.yml repos never reach another factory."""
-    dst = cache_dir("upstream", hashlib.sha256(str(src).encode()).hexdigest()[:16])
+    dst = mirror_path(src, create=True)
     want = {f.relative_to(src): f for d in MIRROR_DIRS if (src / d).is_dir()
             for f in (src / d).rglob("*.md") if f.is_file()}
     for d in MIRROR_DIRS:
@@ -1507,11 +1545,11 @@ class BrainLayers:
     def local_root(self) -> Path:
         return self.own or self.repo_root()
 
-    def repo_root(self) -> Path:
+    def repo_root(self, create: bool = True) -> Path:
         """An empty brain folder of this factory's own, where brain.py keeps the index of its connected repos.
         Factories never share one, so one factory's index never holds another's private repos."""
-        key = str(self.root.resolve()) if self.root else "no-factory"
-        return cache_dir("repos", hashlib.sha256(key.encode()).hexdigest()[:16])
+        key = str(main_checkout(self.root)) if self.root else "no-factory"  # a run's worktree shares it
+        return cache_dir("repos", hashlib.sha256(key.encode()).hexdigest()[:16], create=create)
 
     def projects(self) -> list[str]:
         return repo_projects(self.root, {self.own, *(p for _, p in self.upstream)})
@@ -1600,6 +1638,186 @@ def brain_read(layers: BrainLayers, ref: str) -> int:
     if not layers.own:
         raise layers.own_error
     return run_brain(layers.script(), layers.own, "read", "--", ref).returncode
+
+
+# `hq brain recall` is jflow's knowledge provider (#207): `jflow.py recall` pipes one JSON request to it and reads
+# {"entries": [...]} back. It runs inside conductor's sandbox too, where nothing outside the worktree is writable, so it
+# warms the indexes when it can and otherwise reads them read-only, as `hq conduct` left them.
+
+RECALL_LIMIT = 12  # sections across the layers; jflow.py fits them to the step's token budget
+ENTRY_CHARS = 1600  # of one section, so one long page never fills a coding step's 1,500 tokens alone
+RECALL_STOPWORDS = {"a", "an", "and", "are", "as", "at", "be", "before", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "the", "to", "with"}  # brain.py's, for the any-word top-up
+RECALL_FIELDS = ("ref", "kind", "layer", "title", "text")
+INDEXED_REPOS = "indexed-repos.json"  # in the factory's repo index folder, written by each warm
+
+
+def brain_root(explicit: str | None, path: Path | None = None) -> Path | None:
+    """The factory a brain command works for: --root, $HQ_ROOT, the cwd or a parent with hq.yml, else the instance
+    that connects the git repo at `path` (default the cwd), a linked worktree included; None outside any."""
+    root = optional_root(explicit)
+    if root:
+        return root
+    try:
+        return Path(find_instance(path or Path.cwd())["root"])
+    except AmbiguousInstance:
+        raise  # falling back to no factory would let $HQ_BRAIN answer for another factory's repo (check-1 defect 1)
+    except HqError:
+        return None
+
+
+def warm_brains(layers: BrainLayers) -> str | None:
+    """Bring each layer's .hq/brain.db up to date, as one brain.py search does; the error when a write is blocked,
+    as in conductor's sandbox, where brain.py's lock file and the ~/.cache/hq mirrors cannot be written."""
+    try:
+        layers.search(["search"], ["--", "warm"])
+        # Which checkout each repo name was indexed from, so a later read-only recall never trusts rows of a repo
+        # that was disconnected or remapped since (check-1 defect 2).
+        projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
+        (layers.repo_root() / INDEXED_REPOS).write_text(json.dumps(projects), encoding="utf-8")
+    except (HqError, OSError) as e:
+        return str(e).splitlines()[0] if str(e) else type(e).__name__
+    return None
+
+
+def index_hits(db: Path, words: list[str], kinds: list[str], projects: list[str]) -> list[dict]:
+    """Ranked sections from a brain.py index, every word first, then any topic word, opened read-only and immutable:
+    no lock file, no journal, no write. A missing or unreadable index gives none."""
+    if not db.is_file() or not words or not kinds or not projects:
+        return []
+    topic = [w for w in words if w.lower() not in RECALL_STOPWORDS] or words
+    sql = (f"SELECT ref, kind, title, section, body FROM docs WHERE docs MATCH ? AND kind IN ({', '.join('?' * len(kinds))})"
+           f" AND status != 'retired' AND project IN ({', '.join('?' * len(projects))})"
+           " ORDER BY bm25(docs, 0, 2.0, 0, 0, 0, 0, 0, 5.0, 3.0, 4.0, 0, 1.0), ref LIMIT ?")
+    found = {}
+    try:
+        con = sqlite3.connect(f"{db.as_uri()}?mode=ro&immutable=1", uri=True)
+        try:
+            for match in (" ".join(f'"{w}"' for w in words), " OR ".join(f'"{w}"' for w in topic)):
+                for row in con.execute(sql, [match, *kinds, *projects, RECALL_LIMIT]):
+                    found.setdefault(row[0], row)
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        print(f"hq: brain recall skips {db}: {e}", file=sys.stderr)
+        return []
+    return [{"ref": ref, "kind": kind, "title": f"{title}: {heading}" if heading and heading != title else title,
+             "text": body[:ENTRY_CHARS]} for ref, kind, title, heading, body in list(found.values())[:RECALL_LIMIT]]
+
+
+def page_sections(text: str) -> list[tuple[str, str]]:
+    """(heading, text) for each `## ` section of a page body, front matter left out, and ("", text) for the text
+    before the first one when it holds more than the `# Title` line (check-1 defect 4)."""
+    try:
+        body = split_front_matter(text)[1]
+    except yaml.YAMLError:
+        body = text
+    parts = re.split(r"(?m)^(?=## )", body)
+    intro = [("", parts[0])] if re.sub(r"(?m)^# .*$", "", parts[0]).strip() else []
+    return intro + [(part.splitlines()[0][3:].strip(), part) for part in parts if part.startswith("## ")]
+
+
+def matched(words: list[str], text: str) -> int:
+    low = text.lower()
+    return sum(w.lower() in low for w in words)
+
+
+def worktree_memory(repo: Path, name: str, words: list[str]) -> list[dict]:
+    """A connected repo's memory/ pages read straight from its checkout or worktree, for when the index does not hold
+    that checkout: sections holding the most query words first."""
+    scored = []
+    for page in sorted((repo / "memory").rglob("*.md")) if (repo / "memory").is_dir() else []:
+        try:
+            text = page.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        try:
+            fm = split_front_matter(text)[0] or {}
+        except yaml.YAMLError:
+            fm = {}
+        if isinstance(fm, dict) and fm.get("status") == "retired":  # as the index leaves them out (check-2 defect 1)
+            continue
+        rel = page.relative_to(repo).as_posix()
+        for heading, body in page_sections(text):
+            n = matched(words, body)
+            if n:
+                scored.append((-n, len(scored), {"ref": f"{name}:{rel}" + (f"#{heading}" if heading else ""),
+                                                  "kind": "memory", "title": f"{page.stem}: {heading}".rstrip(": "),
+                                                  "text": body[:ENTRY_CHARS]}))
+    return [hit for *_, hit in sorted(scored, key=lambda x: x[:2])[:RECALL_LIMIT]]
+
+
+def preference_entries(layers: BrainLayers, person: str, words: list[str]) -> list[dict]:
+    """The person's active preferences in wiki/people/<handle>.md of the factory and upstream brains, those holding
+    query words first. hq.yml `people` maps a GitHub login to its handle; else the person is the handle."""
+    people = load_instance(layers.root).get("people")
+    handle = people.get(person, person) if isinstance(people, dict) else person
+    if not isinstance(handle, str) or not HANDLE_RE.fullmatch(handle):
+        return []
+    found = []
+    for layer, brain in [("factory", layers.own), *((UPSTREAM_PREFIX + n, p) for n, p in layers.upstream)]:
+        page = brain / "wiki" / "people" / f"{handle}.md" if brain else None
+        if not page or not page.is_file():
+            continue
+        text = page.read_text(encoding="utf-8")
+        try:
+            fm = split_front_matter(text)[0] or {}
+        except yaml.YAMLError:
+            continue
+        if fm.get("status", "active") != "active":
+            continue
+        prefix = f"{layer}:" if layer.startswith(UPSTREAM_PREFIX) else ""
+        found += [(-matched(words, body), len(found), {
+            "ref": f"{prefix}wiki/people/{handle}.md#{heading}", "kind": "preference", "layer": layer,
+            "title": f"{handle}: {heading}", "text": body[:ENTRY_CHARS]}) for heading, body in page_sections(text)
+            if heading]
+    return [entry for *_, entry in sorted(found, key=lambda x: x[:2])]
+
+
+def brain_recall(a) -> None:
+    """jflow_recall.py's provider contract: v, step, kinds, query, budget, repo and person in; entries out, the
+    person's preferences first, then the factory brain and connected repos' memory, then each upstream brain."""
+    try:
+        req = json.loads(sys.stdin.read())
+    except ValueError as e:
+        raise HqError(f"brain recall: stdin is not JSON: {e}") from e
+    if not isinstance(req, dict) or req.get("v") != 1:
+        raise HqError("brain recall: stdin must be one JSON request with v 1")
+    if not isinstance(req.get("query"), str) or not isinstance(req.get("kinds"), list) \
+            or not all(isinstance(k, str) for k in req["kinds"]):
+        raise HqError("brain recall: the request needs a query string and a kinds list")
+    repo = Path(req.get("repo") or ".").expanduser()
+    repo = repo.resolve() if repo.is_dir() else Path.cwd()
+    layers = BrainLayers(a, brain_root(a.root, repo))
+    warm_brains(layers)
+    words, kinds = re.findall(r"\w+", req["query"]), [k for k in req["kinds"] if k not in ("raw", "preference")]
+
+    def labelled(hits, layer):
+        return [dict(h, layer=layer, ref=f"{layer}:{h['ref']}" if layer.startswith(UPSTREAM_PREFIX) else h["ref"])
+                for h in hits]
+
+    own = labelled(index_hits(layers.own / ".hq" / "brain.db", words, kinds, ["hq-brain"]), "factory") \
+        if layers.own else []
+    projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
+    cache = layers.repo_root(create=False)
+    try:
+        indexed = json.loads((cache / INDEXED_REPOS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        indexed = {}
+    fresh = [n for n, path in projects.items() if isinstance(indexed, dict) and indexed.get(n) == path]
+    connected = labelled(index_hits(cache / ".hq" / "brain.db", words, kinds, fresh), "repo")
+    origin = git_origin(repo)
+    for name, path in projects.items() if "memory" in kinds else []:
+        if name not in fresh:  # not indexed from this checkout: read it now, from this worktree when it is that repo
+            src = repo if origin and origin == git_origin(Path(path)) else Path(path)
+            connected += labelled(worktree_memory(src, name, words), "repo")
+    local = [hit for pair in itertools.zip_longest(own, connected) for hit in pair if hit]
+    upstream = [labelled(index_hits(mirror_path(path) / ".hq" / "brain.db", words, kinds, ["hq-brain"]),
+                         UPSTREAM_PREFIX + name) for name, path in layers.upstream]
+    entries = budget([local, *upstream], RECALL_LIMIT)
+    person = req.get("person")
+    if "preference" in req["kinds"] and isinstance(person, str) and person:
+        entries = preference_entries(layers, person, words) + entries
+    print(json.dumps({"entries": [{k: str(e[k]) for k in RECALL_FIELDS} for e in entries]}))
 
 
 # ---------------------------------------------------------------- the human gate
@@ -2154,17 +2372,23 @@ def resolve_target(root: Path, target: str) -> tuple[str, int]:
     return pick_repo(connected_repos(root), name, f"#{number}"), number
 
 
+def main_checkout(path: Path) -> Path:
+    """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
+    path = path.resolve()
+    if (path / ".git").is_file():
+        common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True).stdout.strip()
+        main = Path(common).parent.resolve() if common else None
+        if main and main != path and (main / ".git").is_dir():
+            return main
+    return path
+
+
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
     repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones."""
     root = root.resolve()
-    bases = [root]
-    if (root / ".git").is_file():  # a linked worktree; a non-git folder never reaches a parent repo
-        common = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                capture_output=True, text=True).stdout.strip()
-        main = Path(common).parent.resolve() if common else None
-        if main and main != root and (main / ".git").is_dir():
-            bases.append(main)
+    bases = list(dict.fromkeys([root, main_checkout(root)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
         if not mapping.is_file():
@@ -2247,7 +2471,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
     siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
     hits = [s for s in sorted(siblings) if searched(s)]
     if len(hits) > 1:
-        raise HqError(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
+        raise AmbiguousInstance(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
                       f"pick one with `git config hq.root <path>` in the repo or set HQ_ROOT")
     if hits:
         return result(hits[0])
@@ -2355,6 +2579,10 @@ def cmd_conduct(a):
     for flag in ("config", "jflow", "answer"):
         if getattr(a, flag) is not None:
             args += [f"--{flag}", getattr(a, flag)]
+    # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first.
+    error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root))
+    if error:
+        print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
     sys.stdout.flush()
     code = subprocess.run(args).returncode
     if a.answer is not None:
@@ -2540,12 +2768,12 @@ def cmd_seats(a):
     drifted = []
     for repo, checkout in targets:
         path = checkout / ".jflow" / "config.json"
-        want = jflow_config(roster, repo)
+        want = jflow_config(roster, repo, root)
         if config_matches(path, want):
             print(f"{repo}: {path} is up to date")
         elif a.check:
             drifted.append(repo)
-            print(f"{repo}: {path} does not match roster.yml")
+            print(f"{repo}: {path} does not match roster.yml and hq.yml")
         else:
             path.parent.mkdir(exist_ok=True)
             path.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
@@ -2738,7 +2966,8 @@ SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clea
                 "hours_spec_to_end", "net_code", "tests", "docs", "rows")
 RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
 RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
-               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", *RUN_HEALTH)
+               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", "retrieval", *RUN_HEALTH)
+RETRIEVAL_STATES = ("on", "empty", "error", "off")
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
 
@@ -2799,6 +3028,16 @@ def run_health(records: list[dict], done: bool) -> dict:
             if reason:
                 break
     return dict(healthy=reason is None, health_reason=reason, exit_code=scalar(code), error=scalar(error), **counts)
+
+
+def retrieval_state(records: list[dict]) -> str:
+    """`jflow.py recall` for one run: on when a lookup returned knowledge, empty when lookups ran and found none,
+    error when every lookup failed, off when none ran."""
+    if not records:
+        return "off"
+    if any(r.get("status") == "ok" and (r.get("entries") or r.get("tokens")) for r in records):
+        return "on"
+    return "empty" if any(r.get("status") == "ok" for r in records) else "error"
 
 
 def judge_rows(root: Path):
@@ -2934,7 +3173,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
 
-    out, finished, groups = [], [], defaultdict(list)
+    out, finished, groups, lookups = [], [], defaultdict(list), {state: [] for state in RETRIEVAL_STATES}
     corrected = {r["key"]: [] for r in repo_rows}
     for r in rows:
         if since and not started_since(r, since, f"{r['repo']} {r['slug']}"):
@@ -2950,6 +3189,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
                     r["sweep"]])
         if r["status"] == "done":
             finished.append(s)
+            lookups[r["retrieval"]].append(dict(s, corrections=r["corrections"]))
             for role in ("builder", "checker"):
                 if r["healthy"] and r[f"{role}_model"]:  # a broken run says nothing about its seats
                     groups[(role, r[f"{role}_model"], r[f"{role}_effort"])].append(s)
@@ -2968,6 +3208,14 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
     # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
     labelled = [(r["name"] if shorts.count(r["short"]) > 1 else r["short"], corrected[r["key"]]) for r in repo_rows]
     overall = mid(finished, "sessions")
+    retrieval = []
+    for state, runs in lookups.items():
+        if not runs and state in ("empty", "error"):
+            continue
+        corrections = [s["corrections"] for s in runs if s["corrections"] is not None]
+        clean = [s["first_check_clean"] for s in runs if s.get("first_check_clean") is not None]
+        retrieval.append([state, len(runs), round(sum(corrections) / len(corrections), 2) if corrections else None,
+                          round(sum(clean) / len(clean), 2) if clean else None, mid(runs, "fix_rounds")])
     return {
         "Runs": (["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks", "Fix rounds",
                   "Defects", "First check clean", "Hours", "Net code", "Tests", "Docs", "Tests per row", "Slop",
@@ -2977,6 +3225,8 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         "Repos": (["Repo", "Scored runs", "Corrections", "Corrections per change"],
                   [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
                    for name, values in [*labelled, ("Total", everything)]]),
+        "Retrieval": (["Retrieval", "Finished runs", "Corrections per change", "First check clean share",
+                       "Median fix rounds"], retrieval),
         "footer": f"Median sessions: {overall if overall is not None else ''}",
     }
 
@@ -2995,7 +3245,8 @@ def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: 
     t = scores_tables(rows, repo_rows, since)
     for title in ("Runs", "Seats"):
         print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
-    print("\n".join(["Repos", *md_table(*t["Repos"])]))
+    for title in ("Repos", "Retrieval"):
+        print("\n".join([title, *md_table(*t[title])]))
     print(f"Skipped {skipped} runs with no run.jsonl")
 
 
@@ -3012,11 +3263,13 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
              "Each finished jflow run's code scores, from its `run.jsonl` records"
              + (f", for runs started on or after {since}." if since else "."),
              "Unhealthy runs are flagged in Runs and left out of Seats.",
+             "Retrieval splits finished runs by `jflow.py recall`: on when a lookup returned knowledge, empty when "
+             "lookups found none, error when every lookup failed, off when none ran.",
              f"Escaped counts the bugs logged against a finished run after done. Sweep is `swept` once `hq sweep` "
              f"has checked the {SWEEP_DAYS} days after done, `open` while those days run and `due` after them.", ""]
-    for title in ("Seats", "Repos", "Runs"):
+    for title in ("Seats", "Repos", "Retrieval", "Runs"):
         lines += [f"## {title}", "", *md_table(*t[title]), ""]
-        if title != "Repos":
+        if title not in ("Repos", "Retrieval"):
             lines += [t["footer"], ""]
     lines += [f"Skipped {skipped} runs with no run.jsonl.", ""]
     if judges[1]:
@@ -3059,11 +3312,18 @@ def cmd_scores_scorecard(root: Path, a):
     print(f"wrote {page}")
 
 
-def run_record(r):
-    """One run.jsonl record as scores and the sweep read it, None for a step neither reads."""
+def run_record(r, retrieval: bool = False):
+    """One run.jsonl record as scores and the sweep read it, None for a step neither reads. `retrieval` keeps
+    `jflow.py recall` lookups, which only scores reads."""
     if not isinstance(r, dict):
         raise ValueError("expected a JSON object")
     if r.get("step") == "conductor":  # read only for run health
+        return r
+    if r.get("step") == "retrieval":
+        if not retrieval:
+            return None
+        if not isinstance(r.get("status"), str) or not isinstance(r.get("entries", []), list):
+            raise ValueError("a retrieval record needs a string status and an entries list")
         return r
     if r.get("step") not in ("spec", "build", "check", "fix", "live", "accept", "done", "escaped"):
         return None
@@ -3078,9 +3338,9 @@ def run_record(r):
     return r
 
 
-def parse_record(text, where, warn) -> list[dict]:
+def parse_record(text, where, warn, retrieval: bool = False) -> list[dict]:
     try:
-        return [r for r in [run_record(json.loads(text))] if r]
+        return [r for r in [run_record(json.loads(text), retrieval)] if r]
     except (ValueError, UnicodeError) as e:
         warn(where, e)
         return []
@@ -3221,7 +3481,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
         return model, record.get("effort", "")
 
     def parse(text, where):
-        return parse_record(text, where, warn)
+        return parse_record(text, where, warn, retrieval=True)
 
     def file_runs(repo):
         nonlocal skipped
@@ -3314,7 +3574,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                              dict(key=group, short=repo.name, name=str(repo)))
         for repo_name, run_name, records, diff, requested in runs:
             escaped = [r for r in records if r["step"] == "escaped"]
-            records = [r for r in records if r["step"] != "escaped"]
+            lookups = [r for r in records if r["step"] == "retrieval"]  # never run health or session tokens
+            records = [r for r in records if r["step"] not in ("escaped", "retrieval")]
             steps = [r for r in records if r["step"] != "conductor"]
             if not steps:
                 continue
@@ -3343,7 +3604,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
             values = [group, repo_name, run_name, "done" if done else "open", start.get("at", ""), *seat(builder),
                       *seat(checker), *[s.get(k) for k in (*SCORE_FIELDS, "slop")], corrections,
                       len(escaped) if done else None,
-                      done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now)]
+                      done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now),
+                      retrieval_state(lookups)]
             rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
     return rows, repo_rows, skipped
 
@@ -3951,7 +4213,7 @@ def cmd_sweep(a):
 def cmd_learn(a):
     """Every `hq learn` subcommand runs brain.py learn, which owns `wiki/lessons/`. Search also reads the read-only
     upstream brains and labels each lesson with its layer; every other subcommand works on the factory's own brain."""
-    layers = BrainLayers(a, optional_root(a.root))
+    layers = BrainLayers(a, brain_root(a.root))
     if a.learn_cmd == "search":
         layers.readable()
         found = layers.search(["learn", "search"], [*(["--all"] if a.all else []), "--", *a.keywords])
@@ -4044,7 +4306,9 @@ BRAIN_PASS = ("add", "check", "fetch", "dream")  # their flags go to brain.py as
 
 
 def cmd_brain(a):
-    layers = BrainLayers(a, optional_root(a.root))
+    if a.brain_cmd == "recall":
+        return brain_recall(a)
+    layers = BrainLayers(a, brain_root(a.root))
     if a.brain_cmd == "fetch":
         code = run_brain(layers.script(), layers.local_root(), "fetch", *a.rest).returncode
     elif a.brain_cmd in BRAIN_PASS:  # add, check and dream write to, or judge, the factory's own brain only
@@ -4377,6 +4641,8 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--json", action="store_true")
     bp = bsub.add_parser("read", help="print one section of a search hit's ref, upstream:NAME: refs included")
     bp.add_argument("ref")
+    bsub.add_parser("recall", help="jflow's knowledge provider: read one JSON request on stdin, print its entries "
+                                   "from the brain layers; read-only where the indexes cannot be written")
     sp.set_defaults(fn=cmd_brain)
 
     return p

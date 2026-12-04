@@ -1,8 +1,8 @@
 """hq web's config edits: Settings and Setup change a factory's hq.yml and roster.yml, and nothing else.
 
 A save takes the edited keys, applies them to the files as committed at HEAD, and writes the result into a temporary
-linked git worktree. There it syncs the factory's own .jflow/config.json when roster.yml changed and the factory
-connects itself, then runs full `hq check all`, benchmark seat gate included. A failing check removes the worktree
+linked git worktree. There it syncs the factory's own .jflow/config.json when roster.yml or hq.yml changed and the
+factory connects itself, then runs full `hq check all`, benchmark seat gate included. A failing check removes the worktree
 and leaves the factory's files and git as they were. A passing save lands as a local commit on the checked-out branch,
 never pushed, or as a pull request from a new branch pushed from that worktree. Git is the only store.
 """
@@ -24,7 +24,8 @@ EDITABLE = {
 }
 OWN_CONFIG = ".jflow/config.json"
 MODES = ("commit", "pr")
-SYNC_REMINDER = ("roster.yml changed: run `hq seats sync` to write the other connected repos' .jflow/config.json; "
+SYNCED = ("roster.yml", "hq.yml")  # seats come from roster.yml, the knowledge provider from hq.yml
+SYNC_REMINDER = ("roster.yml or hq.yml changed: run `hq seats sync` to write the other connected repos' .jflow/config.json; "
                  "hq web never edits their checkouts.")
 LOCKS: dict[str, threading.Lock] = {}  # one save at a time per factory root
 
@@ -108,16 +109,16 @@ def refuse_dirty(h, root: Path, names: list[str]):
 
 
 def prepare(h, tree: Path, texts: dict[str, str]) -> list[str]:
-    """Write the edited files into the worktree, and the factory's own .jflow/config.json when roster.yml changed
-    and the factory connects itself. Returns the files that changed."""
+    """Write the edited files into the worktree, and the factory's own .jflow/config.json when roster.yml or hq.yml
+    changed and the factory connects itself. Returns the files that changed."""
     for name, text in texts.items():
         (tree / name).write_text(text, encoding="utf-8")
     changed = list(texts)
-    if "roster.yml" in texts and not h.check_roster(tree)[0]:
+    if any(name in texts for name in SYNCED) and not h.check_roster(tree)[0]:
         own = h.own_repo(tree)
         path = tree / OWN_CONFIG
         if own:
-            want = h.jflow_config(h.load_roster(tree), own)
+            want = h.jflow_config(h.load_roster(tree), own, tree)
             if not h.config_matches(path, want):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
@@ -127,7 +128,7 @@ def prepare(h, tree: Path, texts: dict[str, str]) -> list[str]:
 
 def message(changed: list[str]) -> str:
     names = [n for n in changed if n != OWN_CONFIG]
-    return f"hq web: edit {' and '.join(names)}" + (f"\n\nSync {OWN_CONFIG} from roster.yml." if OWN_CONFIG in changed
+    return f"hq web: edit {' and '.join(names)}" + (f"\n\nSync {OWN_CONFIG} from roster.yml and hq.yml." if OWN_CONFIG in changed
                                                     else "")
 
 
@@ -142,7 +143,7 @@ def save(h, root: Path, edits: dict, mode: str) -> dict:
     try:
         texts = proposed(h, root, edits)
         if mode == "commit":
-            refuse_dirty(h, root, [*texts, *([OWN_CONFIG] if "roster.yml" in texts else [])])
+            refuse_dirty(h, root, [*texts, *([OWN_CONFIG] if any(name in texts for name in SYNCED) else [])])
         return land(h, root, texts, mode)
     finally:
         lock.release()
@@ -162,7 +163,7 @@ def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
         if errors:
             raise Invalid(errors)
         result = {"mode": mode, "files": changed, "warnings": warnings,
-                  "reminder": SYNC_REMINDER if "roster.yml" in texts else None}
+                  "reminder": SYNC_REMINDER if OWN_CONFIG in changed or "roster.yml" in texts else None}
         if mode == "commit":
             commit(h, root, tree, changed)
             result["commit"] = git(h, root, "rev-parse", "HEAD").stdout.strip()
@@ -206,7 +207,7 @@ def pull_request(h, root: Path, tree: Path, branch: str, changed: list[str]) -> 
     base = git(h, root, "branch", "--show-current").stdout.strip()
     title = message(changed).splitlines()[0]
     body = (f"hq web changed {', '.join(changed)}. `hq check all` passed on this commit before it was pushed."
-            + (f"\n\n{SYNC_REMINDER}" if "roster.yml" in changed else ""))
+            + (f"\n\n{SYNC_REMINDER}" if OWN_CONFIG in changed or "roster.yml" in changed else ""))
     try:
         out = subprocess.run(["gh", "pr", "create", "--head", branch, *(["--base", base] if base else []),
                               "--title", title, "--body", body], cwd=tree, capture_output=True, text=True)

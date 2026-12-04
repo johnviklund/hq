@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq brain recall` is jflow's knowledge provider
+- **By:** John, in the spec for #207
+- **What:** `hq seats sync` writes `"knowledge": {"command": ["hq", "brain", "recall"]}` when `hq.yml`
+  sets a brain. Recall answers `jflow.py recall` from the factory, repo and upstream layers, with a spec's
+  person preferences first through `hq.yml` `people`. `hq conduct` warms the indexes, and sandboxed
+  steps read them read-only. `hq scores` compares runs by retrieval state.
+- **Why:** jflow shipped recall, but no hq repo named a provider, so lessons never reached a step, and
+  nothing could show whether they cut corrections per change.
+- **How:** brain.py cannot change in this run, so recall warms through one `brain.py search` and reads
+  `.hq/brain.db` itself with SQLite `mode=ro&immutable=1`.
+
 ## 2026-12-04 — The factory Overview clamps its purpose to three lines
 - **By:** John, asking for a polish of the factory Overview
 - **What:** the purpose, `PRODUCT.md`'s first paragraph, shows three lines with Show more and Show less, and

@@ -67,7 +67,7 @@ def fac(tmp_path, monkeypatch):
         (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
     (root / ".jflow").mkdir()
     (root / ".jflow" / "config.json").write_text(
-        json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst"), indent=2) + "\n")
+        json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst", root), indent=2) + "\n")
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
@@ -119,9 +119,12 @@ def test_a_valid_save_is_one_local_commit_that_passes_check_all(fac, edits):
     before = git(fac, "rev-parse", "HEAD")
     result = config.save(hq, fac, edits, "commit")
     [name] = edits
-    assert result["files"] == [name] and result["branch"] == "main"
+    synced = "brain" in edits[name]  # #207: a brain in hq.yml adds jflow's knowledge provider to the own config
+    want = [name, *([".jflow/config.json"] * synced)]
+    assert result["files"] == want and result["branch"] == "main"
     assert git(fac, "rev-parse", "HEAD^") == before and result["commit"] == git(fac, "rev-parse", "HEAD")
-    assert git(fac, "show", "--name-only", "--format=", "HEAD").split() == [name]
+    assert sorted(git(fac, "show", "--name-only", "--format=", "HEAD").split()) == sorted(want)
+    assert ("knowledge" in json.loads((fac / ".jflow" / "config.json").read_text())) == synced
     data = yaml.safe_load((fac / name).read_text())
     assert all(data[k] == v for k, v in edits[name].items())
     assert state(fac)[1] == "" and hq.check_root(fac, "all")[0] == []

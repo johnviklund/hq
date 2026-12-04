@@ -148,3 +148,44 @@ def test_check_all_fails_when_own_config_drifts(tmp_path):  # goal 6
     edit_roster(inst, lambda r: r["seats"]["build"].update(effort="high"))
     result = hq_run(inst, "check", "seats")
     assert result.returncode == 1 and ".jflow/config.json does not match roster.yml" in result.stdout
+
+
+def edit_hq(root, **keys):
+    data = yaml.safe_load((root / "hq.yml").read_text())
+    (root / "hq.yml").write_text(yaml.safe_dump({**data, **keys}, sort_keys=False))
+
+
+@pytest.mark.parametrize("keys, knowledge", [  # #207 row 2: hq.yml alone decides, no brain checkout on disk
+    ({"env_paths": True}, True),
+    ({"brain": "../no-brain-here"}, True),
+    ({"upstream_brains": ["shared"]}, True),
+    ({}, False),
+])
+def test_sync_adds_knowledge_when_hq_yml_sets_a_brain(root, keys, knowledge):
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://github.com/one/inst"], check=True)
+    edit_hq(root, repos=["one/inst", "one/a", "one/b"], **keys)
+    assert hq_run(root, "seats", "sync").returncode == 0
+    for path in (root / ".jflow" / "config.json", root.parent / "a" / ".jflow" / "config.json"):
+        assert json.loads(path.read_text()).get("knowledge") == ({"command": ["hq", "brain", "recall"]}
+                                                                 if knowledge else None)
+    for what in ("seats", "all"):
+        result = hq_run(root, "check", what)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("people, error", [  # #207 row 8
+    ({"alicegh": "alice", "Bob-GH": "bob_2"}, None),
+    (["alicegh"], "hq.yml: people must map a GitHub login to a person handle"),
+    ({"alicegh": "Alice"}, "hq.yml: people entry 'alicegh'"),
+    ({"alicegh": "../alice"}, "hq.yml: people entry 'alicegh'"),
+    ({"bad login": "alice"}, "hq.yml: people entry 'bad login'"),
+    ({"alicegh": ["alice"]}, "hq.yml: people entry 'alicegh'"),
+    ({"alicegh": "sk-" + "abcdefghij" * 3}, "hq.yml: people entry 'alicegh'"),
+])
+def test_check_all_validates_people(root, people, error):
+    edit_hq(root, people=people)
+    result = hq_run(root, "check", "all")
+    assert result.returncode == (1 if error else 0), result.stdout + result.stderr
+    if error:
+        assert error in result.stdout and "abcdefghij" not in result.stdout

@@ -77,7 +77,7 @@ def tables(output):
 
 def repos_table(output):
     return [tuple(cell.strip() for cell in line.strip("|").split("|"))
-            for line in output.split("Repos\n")[1].splitlines() if line.startswith("| ")][1:]
+            for line in output.split("Repos\n")[1].split("Retrieval\n")[0].splitlines() if line.startswith("| ")][1:]
 
 
 def test_scores_run_summaries_and_open_seats(scores, capsys):
@@ -804,3 +804,62 @@ def test_scorecard_needs_a_current_index(instance, capsys):
         assert "`hq scores index`" in capsys.readouterr().err
     assert hq.main(["--root", str(instance), "scores"]) == 1
     assert page.read_text() == "sentinel\n"
+
+
+def lookup(status, tokens, entries=()):
+    return {"v": 1, "step": "retrieval", "at": "2026-11-01T12:00:00+00:00", "for_step": "build", "query": "q",
+            "status": status, "tokens": tokens, "entries": [{"ref": r, "kind": "lesson", "layer": "factory",
+                                                            "tokens": tokens} for r in entries]}
+
+
+LOOKUPS = {"on": [lookup("ok", 250, ["a.md"])], "empty": [lookup("ok", 0)], "error": [lookup("error", 0)], "off": []}
+
+
+def retrieval_factory(tmp_path, runs):
+    """An instance scoring one file-mode repo whose finished runs each have (slug, retrieval state, fix rounds, clean)."""
+    root, repo = tmp_path / "inst", tmp_path / "repo"
+    root.mkdir()
+    (root / "hq.yml").write_text("schema_version: 1\nname: t\n")
+    (root / ".hq").mkdir()
+    (root / ".hq" / "scores-repos.txt").write_text(f"{repo}\n")
+    for slug, state, fix_rounds, clean in runs:
+        write_run(repo, slug, [step("spec"), *LOOKUPS[state], step("build", tokens=100), step("check", tokens=10),
+                               step("done", summary=dict(sessions=1, fix_rounds=fix_rounds, first_check_clean=clean))])
+    return root
+
+
+def retrieval_table(text, title="Retrieval\n"):
+    lines = text.split(title, 1)[1].strip().splitlines()
+    table = lines[:next((i for i, line in enumerate(lines) if not line.startswith("|")), len(lines))]
+    return [tuple(c.strip() for c in line.strip("|").split("|")) for line in table[2:]]
+
+
+@pytest.mark.parametrize("runs, want", [  # rows 6
+    ([("a", "on", 0, True), ("b", "on", 2, False), ("c", "empty", 1, False), ("d", "error", 3, False),
+      ("e", "off", 1, True), ("f", "off", 2, False), ("g", "off", 4, False)],
+     [("on", "2", "1", "0.5", "1"), ("empty", "1", "1", "0", "1"), ("error", "1", "3", "0", "3"),
+      ("off", "3", "2.33", "0.33", "2")]),
+    ([("a", "on", 1, True), ("e", "off", 2, False)],
+     [("on", "1", "1", "1", "1"), ("off", "1", "2", "0", "2")]),
+])
+def test_scores_retrieval_table(tmp_path, capsys, runs, want):
+    root = retrieval_factory(tmp_path, runs)
+    assert hq.main(["--root", str(root), "scores", "--live"]) == 0
+    assert retrieval_table(capsys.readouterr().out) == want
+    assert index(root) == 0 and hq.main(["--root", str(root), "scores"]) == 0
+    assert retrieval_table(capsys.readouterr().out) == want
+    assert scorecard(root) == 0
+    assert retrieval_table((root / "docs" / "scorecard.md").read_text(), "## Retrieval\n") == want
+
+
+def test_retrieval_records_leave_health_and_tokens_alone(tmp_path, capsys):  # row 7
+    root = retrieval_factory(tmp_path, [("a", "off", 0, True)])
+    path = root.parent / "repo" / ".jflow" / "a" / "run.jsonl"
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([lines[0], json.dumps(lookup("error", 0)), json.dumps(lookup("ok", 250, ["x.md"])),
+                               *lines[1:]]) + "\n")
+    assert index(root) == 0 and hq.main(["--root", str(root), "scores"]) == 0
+    out = capsys.readouterr().out
+    assert "| a | done |" in out and "unhealthy" not in out and retrieval_table(out)[0][:2] == ("on", "1")
+    con = sqlite3.connect(root / ".hq" / "scores.db")
+    assert con.execute("SELECT healthy, retrieval, tokens FROM runs").fetchall() == [(1, "on", 110)]
