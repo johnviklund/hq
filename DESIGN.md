@@ -235,7 +235,7 @@ machine that can be rebuilt at any time.
   `scores/`, with the scorer's version and the judge model.
 - **`hq scores index`** builds `.hq/scores.db`. A later web UI reads that file.
 - **`hq scores scorecard`** writes `docs/scorecard.md` from `.hq/scores.db` alone, with no GitHub
-  call: the same Seats, Repos and Runs tables as `hq scores`, then judge scores, one row for each
+  call: the same Seats, Repos, Retrieval and Runs tables as `hq scores`, then judge scores, one row for each
   scorer, scorer version and judge model. `--check` exits 1 when the page is missing or out of
   date and writes nothing. `hq check all` does not run it, because the index is local to a machine.
 - **`hq sweep`** logs escaped defects. Seven days after a run's `done`, it reads the commits that
@@ -586,8 +586,19 @@ its private repos never reach another factory. Each factory indexes its connecte
 with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.
 
+jflow reads the brain through `hq brain recall`, its knowledge provider. `hq seats sync` names it in
+each connected repo's `.jflow/config.json` when `hq.yml` sets `brain`, `env_paths: true` or
+`upstream_brains`. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
+request on stdin and returns sections from every layer. A spec also gets the person's active
+preferences first, from `wiki/people/<handle>.md`, and `hq.yml` `people` maps a GitHub login to that
+handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
+`hq conduct` brings the indexes up to date first, and recall opens them read-only, with no lock file.
+A repo the index does not hold from its current checkout is read straight from its `memory/` pages.
+A repo that two factories list gets no answer, never another factory's brain.
+
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
-rejected or sent back per run, and fewer fix rounds, per repo and in total.
+rejected or sent back per run, and fewer fix rounds, per repo and in total. The Retrieval table splits
+finished runs by what `jflow.py recall` gave them: knowledge, nothing, an error, or no lookup.
 
 ### Dreaming: learning from sessions
 
