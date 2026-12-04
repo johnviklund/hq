@@ -109,7 +109,8 @@ def test_factories_from_config_file_and_flags(chats, tmp_path):
 ])
 def test_discover_reads_brains(tmp_path, monkeypatch, config, error):
     import hq
-    root = factory(tmp_path, "one", "org/one")  # before XDG_CONFIG_HOME moves git's own config
+    root = tmp_path / "one"
+    hq.init_instance(root, "one")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     (tmp_path / "config" / "hq").mkdir(parents=True)
     (tmp_path / "config" / "hq" / "factories.yml").write_text(yaml.safe_dump(config))
