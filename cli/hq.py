@@ -1309,20 +1309,26 @@ def shares_env(root: Path | None) -> bool:
     return not root or not (root / "hq.yml").is_file() or load_instance(root).get("env_paths") is True
 
 
-def find_brain(explicit: str | None, root: Path | None = None) -> Path:
-    """--brain, hq.yml `brain`, then with env_paths $HQ_BRAIN and ../hq-brain. In a linked worktree of the factory,
-    as a run's, the relative paths also count from its main checkout, where the brain sits beside it."""
-    shared = shares_env(root)
+def brain_candidates(root: Path | None) -> list[tuple[str, str]]:
+    """(source, path) where hq looks for a factory's own brain, in order after --brain: hq.yml `brain`, then with
+    env_paths only, $HQ_BRAIN and ../hq-brain. In a linked worktree of the factory, as a run's, the relative paths
+    also count from its main checkout, where the brain sits beside it. hq web's Settings shows the one found and
+    where it came from."""
     configured = load_instance(root).get("brain")
     bases = list(dict.fromkeys([root, main_checkout(root)])) if root else []
-    candidates = [explicit, *(str(b / configured) for b in bases if isinstance(configured, str) and configured)]
-    if shared:
-        candidates.append(os.environ.get("HQ_BRAIN"))
-        candidates += [str(b.parent / "hq-brain") for b in bases]
-    for c in candidates:
+    out = [("hq.yml", str(b / configured)) for b in bases if isinstance(configured, str) and configured]
+    if shares_env(root):
+        if os.environ.get("HQ_BRAIN"):
+            out.append(("$HQ_BRAIN", os.environ["HQ_BRAIN"]))
+        out += [("../hq-brain", str(b.parent / "hq-brain")) for b in bases]
+    return out
+
+
+def find_brain(explicit: str | None, root: Path | None = None) -> Path:
+    for _, c in [("--brain", explicit), *brain_candidates(root)]:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
-    if not shared:
+    if not shares_env(root):
         raise HqError("hq-brain checkout not found; pass --brain or set brain in hq.yml "
                       "(env_paths: true also lets it use $HQ_BRAIN and ../hq-brain)")
     raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
@@ -1380,38 +1386,66 @@ def named_brains() -> dict[str, str]:
     return brains
 
 
-def upstream_brains(root: Path | None, own: Path | None) -> list[tuple[str, Path]]:
-    """(name, checkout) for each hq.yml `upstream_brains` entry, in order. A plain name comes from factories.yml
-    `brains`; an entry with a `/`, or starting with `.` or `~`, is a path from the factory root. Entries that
-    resolve to the factory's own brain, or to an earlier entry, drop out; a missing checkout is skipped with a
-    warning, so one absent clone does not stop a search."""
+def upstream_entries(root: Path | None, own: Path | None) -> list[dict]:
+    """Each hq.yml `upstream_brains` entry, in order, as {entry, name, path, skip, reason}. A plain name comes from
+    factories.yml `brains`; an entry with a `/`, or starting with `.` or `~`, is a path from the factory root. `skip`
+    says why an entry drops out: unknown (not in factories.yml), missing (no raw/ folder), own (the factory's own
+    brain), duplicate (an earlier entry's brain), clash (an earlier brain has its name) or invalid; else it is None."""
     entries = load_instance(root).get("upstream_brains") or []
-    errors = check_upstream_brains(entries)
-    if errors:
-        raise HqError("\n".join(errors))
-    out, seen = [], {own}
-    for entry in entries:
-        if "/" in entry or entry.startswith((".", "~")):
+    out, seen, named = [], {own: "own"}, None
+    for entry in entries if isinstance(entries, list) else []:
+        row = {"entry": entry, "name": None, "path": None, "skip": None, "reason": None}
+        out.append(row)
+        if not isinstance(entry, str) or not entry.strip():
+            row.update(skip="invalid", reason="not a brain name or path")
+            continue
+        is_path = "/" in entry or entry.startswith((".", "~"))
+        if is_path:
             # A run's linked worktree of the factory sits away from the main checkout's siblings (check-1 defect 3).
-            path = next((b / Path(entry).expanduser() for b in dict.fromkeys([root, main_checkout(root)])
-                         if (b / Path(entry).expanduser() / "raw").is_dir()), root / Path(entry).expanduser())
+            bases = list(dict.fromkeys([root, main_checkout(root)])) if root else [Path.cwd()]
+            rel = Path(entry).expanduser()
+            path = next((b / rel for b in bases if (b / rel / "raw").is_dir()), bases[0] / rel)
         else:
-            named = named_brains()
+            named = named_brains() if named is None else named
             if entry not in named:
-                print(f"hq: skipping upstream brain {entry}: not in {factories_file()} brains", file=sys.stderr)
+                row.update(skip="unknown", reason=f"not in {factories_file()} brains")
                 continue
             path = Path(named[entry]).expanduser()
         path = path.resolve()
+        row["path"] = str(path)
+        if path in seen and seen[path] == "own":
+            row.update(skip="own", reason="it is this factory's own brain")
+            continue
         if path in seen:
+            row.update(skip="duplicate", reason=f"the earlier entry {seen[path]} is the same brain")
             continue
         if not (path / "raw").is_dir():
-            print(f"hq: skipping upstream brain {entry}: {path} is not a brain checkout", file=sys.stderr)
+            row.update(skip="missing", reason=f"{path} is not a brain checkout (no raw/ folder)")
             continue
-        name = path.name if "/" in entry or entry.startswith((".", "~")) else entry
-        if any(name == n for n, _ in out):
-            raise HqError(f"hq.yml: upstream_brains has two brains named {name}; rename one in factories.yml brains")
-        seen.add(path)
-        out.append((name, path))
+        row["name"] = name = path.name if is_path else entry
+        if any(r["name"] == name for r in out if r is not row and not r["skip"]):
+            row.update(skip="clash", reason=f"an earlier upstream brain is also named {name}; rename one in "
+                                            "factories.yml brains")
+            continue
+        seen[path] = entry
+    return out
+
+
+def upstream_brains(root: Path | None, own: Path | None) -> list[tuple[str, Path]]:
+    """(name, checkout) for each upstream brain `hq brain` reads. Entries that resolve to the factory's own brain,
+    or to an earlier entry, drop out; a missing checkout is skipped with a warning, so one absent clone does not
+    stop a search."""
+    errors = check_upstream_brains(load_instance(root).get("upstream_brains") or [])
+    if errors:
+        raise HqError("\n".join(errors))
+    out = []
+    for row in upstream_entries(root, own):
+        if row["skip"] == "clash":
+            raise HqError(f"hq.yml: upstream_brains has two brains named {row['name']}; rename one in factories.yml brains")
+        if row["skip"] in ("unknown", "missing"):
+            print(f"hq: skipping upstream brain {row['entry']}: {row['reason']}", file=sys.stderr)
+        elif not row["skip"]:
+            out.append((row["name"], Path(row["path"])))
     return out
 
 
