@@ -292,17 +292,34 @@ def symbol_spans(src: Source) -> list[tuple[str, str, tuple[int, int], tuple[str
             spans.append((views, node.name, (node.lineno, node.end_lineno), pages))
             funcs.append((views, node, pages))
     for rel in sorted({f for f, _, _ in funcs}):
-        for node in src.tree(rel).body:
-            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                continue
-            for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+        body = src.tree(rel).body
+        helpers = {n.name: n for n in body if isinstance(n, ast.FunctionDef)}
+        for node in body:
+            targets = node.targets if isinstance(node, ast.Assign) else \
+                [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else []
+            for t in targets:
                 if not isinstance(t, ast.Name):
                     continue
-                pages = tuple(dict.fromkeys(p for f, scope, ps in funcs if f == rel and any(
-                    isinstance(n, ast.Name) and n.id == t.id for n in ast.walk(scope)) for p in ps))
+                pages = tuple(dict.fromkeys(p for f, scope, ps in funcs if f == rel
+                                            and t.id in reads(scope, helpers) for p in ps))
                 if pages:
                     spans.append((rel, t.id, (node.lineno, node.end_lineno), pages))
     return spans
+
+
+def reads(scope, helpers: dict) -> set[str]:
+    """The names a function reads, itself or through the same file's functions it calls, such as
+    default_permissions reading PERMISSION_MODES through validate_permissions."""
+    names, todo, seen = set(), [scope], set()
+    while todo:
+        node = todo.pop()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and n.id not in names:
+                names.add(n.id)
+                if n.id in helpers and n.id not in seen:
+                    seen.add(n.id)
+                    todo.append(helpers[n.id])
+    return names
 
 
 def drift(root: Path, base: str) -> list[str]:

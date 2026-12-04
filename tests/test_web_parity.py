@@ -126,6 +126,10 @@ DEFERRED = "  - schema: hq.yml\n    key: zz_new\n    category: deferred\n    rea
       (VIEWS + "quality.tsx", "\n", "\n// follows scorecard\n")], 0, ["web check passed"]),
     ([("cli/hq_web/views.py", '"hours_spec_to_end", ', "")],  # a module-level contract scorecard returns
      2, ["`cli/hq_web/views.py` `RUN_FIELDS` changed", VIEWS + "quality.tsx"]),
+    ([("cli/hq_web/views.py", "\n\n\ndef gate(", '\nRUN_FIELDS += ("retrieval",)\n\n\ndef gate(')],
+     2, ["`cli/hq_web/views.py` `RUN_FIELDS` changed", VIEWS + "quality.tsx"]),
+    ([("cli/hq_web/chat.py", '"auto-read", ', "")],  # read through validate_permissions, a helper
+     2, ["`cli/hq_web/chat.py` `PERMISSION_MODES` changed", VIEWS + "global.tsx"]),
     ([("tests/x.py", "", "x = 1\n"), ("README.md", "", "more\n")], 0, ["web check passed"]),
 ])
 def test_drift_since_base(engine, edits, code, names):
