@@ -171,6 +171,7 @@ hq scores index && hq scores scorecard               # rebuild SQLite index and 
 hq sweep [--dry-run]                                 # log escaped defects 7 days after done
 hq brain search <query> [--layer L]                  # search the factory brain, repo memory and upstream brains
 hq brain read <ref>                                  # print the section a search hit points at
+hq brain recall < request.json                       # jflow's knowledge provider: JSON request in, entries out
 hq learn search <query>                              # search lessons in the factory and upstream brains
 ```
 
@@ -183,7 +184,7 @@ Any harness that can read an issue or spec and push a branch can fill a seat. Bu
 - **Interactive and headless CLIs:** Claude Code, Codex, GitHub Copilot CLI, and Antigravity.
 - **Resident and webhook agents:** optional scheduled or chat-triggered agents for continuous research, triage, or notifications.
 
-Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`.
+Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`, with `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads.
 
 ## Running tests
 
