@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>8e79105</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>fbcaa06</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -594,7 +594,7 @@ machine that can be rebuilt at any time.</p>
   <code>scores/</code>, with the scorer's version and the judge model.</li>
 <li><strong><code>hq scores index</code></strong> builds <code>.hq/scores.db</code>. A later web UI reads that file.</li>
 <li><strong><code>hq scores scorecard</code></strong> writes <code>docs/scorecard.md</code> from <code>.hq/scores.db</code> alone, with no GitHub
-  call: the same Seats, Repos and Runs tables as <code>hq scores</code>, then judge scores, one row for each
+  call: the same Seats, Repos, Retrieval and Runs tables as <code>hq scores</code>, then judge scores, one row for each
   scorer, scorer version and judge model. <code>--check</code> exits 1 when the page is missing or out of
   date and writes nothing. <code>hq check all</code> does not run it, because the index is local to a machine.</li>
 <li><strong><code>hq sweep</code></strong> logs escaped defects. Seven days after a run's <code>done</code>, it reads the commits that
@@ -1110,8 +1110,18 @@ searches, so hq copies an upstream brain's <code>raw/</code>, <code>wiki/</code>
 its private repos never reach another factory. Each factory indexes its connected repos in its own <code>~/.cache/hq/repos/</code> folder, never shared
 with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.</p>
+<p>jflow reads the brain through <code>hq brain recall</code>, its knowledge provider. <code>hq seats sync</code> names it in
+each connected repo's <code>.jflow/config.json</code> when <code>hq.yml</code> sets <code>brain</code>, <code>env_paths: true</code> or
+<code>upstream_brains</code>. The rule reads <code>hq.yml</code> alone, so CI needs no brain on disk. Recall takes one JSON
+request on stdin and returns sections from every layer. A spec also gets the person's active
+preferences first, from <code>wiki/people/&lt;handle&gt;.md</code>, and <code>hq.yml</code> <code>people</code> maps a GitHub login to that
+handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
+<code>hq conduct</code> brings the indexes up to date first, and recall opens them read-only, with no lock file.
+A repo the index does not hold from its current checkout is read straight from its <code>memory/</code> pages.
+A repo that two factories list gets no answer, never another factory's brain.</p>
 <p>Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
-rejected or sent back per run, and fewer fix rounds, per repo and in total.</p>
+rejected or sent back per run, and fewer fix rounds, per repo and in total. The Retrieval table splits
+finished runs by what <code>jflow.py recall</code> gave them: knowledge, nothing, an error, or no lookup.</p>
 <h3 id="dreaming-learning-from-sessions">Dreaming: learning from sessions</h3>
 <p>Anthropic calls this dreaming: a background pass that reads finished session transcripts and turns
 them into small linked Markdown pages, while no task is running. Nothing is trained. The pages are
