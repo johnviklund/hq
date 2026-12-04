@@ -72,9 +72,9 @@ function entries(state: State): Entry[] {
   ].sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))
 }
 
-const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+export const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
-function dayLabel(d: Date | null, today: number): string {
+export function dayLabel(d: Date | null, today: number): string {
   if (!d) return "No time recorded"
   const day = startOfDay(d)
   if (day === today) return "Today"

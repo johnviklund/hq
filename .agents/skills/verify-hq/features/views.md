@@ -41,7 +41,8 @@ Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.
 
 ## Gotchas
 - At 390 px the sidebar is a sheet behind `Toggle Sidebar`; routes reach every view without it.
-- Improvement opens on Lessons; the seeded decision is under the `Decisions` tab.
+- Improvement is one page: Lessons (none in the stub: "No hq-brain for this factory"), then Decisions by day, each a
+  `decision` row; the seeded decision is one of them.
 - Queue reads the stub gh once a minute; reload with the `Refresh` button after relabelling an issue.
 - Settings and Setup save only in a factory whose root is a git checkout that passes `hq check all`. The seeded
   factories are neither, so their Save buttons return the error `... is not the top of a git checkout`. To prove

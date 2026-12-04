@@ -221,8 +221,15 @@ def lessons(h, root: Path) -> dict:
         except h.yaml.YAMLError:
             fm, body = None, text
         heading = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), None)
-        title = (fm.get("title") if isinstance(fm, dict) else None) or heading or path.stem
-        pages.append({"name": path.stem, "title": str(title), "text": body.strip()[:LESSON_CHARS]})
+        meta = fm if isinstance(fm, dict) else {}
+        title = meta.get("title") or heading or path.stem
+        lines = body.strip().splitlines()
+        if lines and lines[0].startswith("# "):  # the page's own title, which the view shows above the text
+            lines = lines[1:]
+        fields = {key.replace("-", "_"): str(meta[key]) if meta.get(key) not in (None, "") else None
+                  for key in ("summary", "created", "status", "promoted-to")}
+        pages.append({"name": path.stem, "title": str(title), "text": "\n".join(lines).strip()[:LESSON_CHARS],
+                      **fields})
     return {"brain": brain, "lessons": pages}
 
 

@@ -489,9 +489,10 @@ def views(s: Scenario):
             s.attempt(f"{route} at {size['width']} px shows {texts}",
                       lambda main=main, texts=texts: [expect(main).to_contain_text(t) for t in texts] and True)
             if route.endswith("/improvement"):
-                s.attempt(f"{route} Decisions tab at {size['width']} px lists the seeded decision",
-                          lambda main=main: (page.get_by_role("tab", name="Decisions").click(),
-                                   expect(main).to_contain_text("seeded decision")))
+                s.attempt(f"{route} Decisions at {size['width']} px lists the seeded decision under its day",
+                          lambda main=main: (expect(main.get_by_role("heading", name="Decisions")).to_be_visible(),
+                                   expect(main.get_by_test_id("decision").filter(has_text="seeded decision"))
+                                   .to_have_count(1)))
             s.capture(f"{size['width']}-{route.replace('/', '-')}")
 
 
