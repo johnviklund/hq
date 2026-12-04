@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>dfe024d</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>81433d4</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1228,7 +1228,10 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <li>Quality opens on <code>PRODUCT.md</code>'s measures for the last 30 days against the 30 before and all
     time, then the check-seat gate, seats, repos and a filterable runs table, from <code>.hq/scores.db</code>
     and <code>benchmarks/</code>.</li>
-<li>Improvement reads the factory's own brain's <code>wiki/lessons/</code> and <code>scores/decisions.jsonl</code>.</li>
+<li>Improvement is one page from the factory's own brain's <code>wiki/lessons/</code> and <code>scores/decisions.jsonl</code>.
+    Each lesson shows its title, summary, date and whether it was promoted into a skill, and opens to its
+    rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
+    answered, and the full reason.</li>
 <li>Settings edits <code>hq.yml</code> as a form in plain-language groups: the name, repos with their local checkouts,
     the escalation label and column, Jev and hosted agents, and the brain folder and shared paths. Each
     row shows its key and what it does. Workflow files follow, to read.</li>
