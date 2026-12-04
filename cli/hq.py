@@ -1696,6 +1696,12 @@ def worktree_memory(repo: Path, name: str, words: list[str]) -> list[dict]:
             text = page.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
+        try:
+            fm = split_front_matter(text)[0] or {}
+        except yaml.YAMLError:
+            fm = {}
+        if isinstance(fm, dict) and fm.get("status") == "retired":  # as the index leaves them out (check-2 defect 1)
+            continue
         rel = page.relative_to(repo).as_posix()
         for heading, body in page_sections(text):
             n = matched(words, body)
