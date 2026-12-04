@@ -288,10 +288,54 @@ def checkout(h, root: Path, repo: str) -> dict:
         return {"repo": repo, "checkout": None, "error": str(e).splitlines()[0]}
 
 
+def host_brains(h) -> dict:
+    """factories.yml `brains:`, read fresh: each name, its checkout and whether it holds raw/. A broken file or key is
+    a warning, never an error, so Settings still loads."""
+    try:
+        named = h.named_brains()
+    except h.HqError as e:
+        return {"file": str(h.factories_file()), "brains": [], "warning": str(e)}
+    brains = []
+    for name, path in named.items():
+        at = Path(path).expanduser()
+        brains.append({"name": name, "path": str(at), "valid": (at / "raw").is_dir()})
+    return {"file": str(h.factories_file()), "brains": brains, "warning": None}
+
+
+def own_brain(h, root: Path) -> dict:
+    """The factory's own brain checkout and where it came from: hq.yml, $HQ_BRAIN or ../hq-brain, as `hq brain`
+    finds it. Without `env_paths: true` only hq.yml counts, and the other two are never read."""
+    tried = h.brain_candidates(root)
+    for source, path in tried:
+        if (Path(path) / "raw").is_dir():
+            return {"path": str(Path(path).resolve()), "source": source, "missing": None}
+    why = [f"{source} {Path(path).resolve()} has no raw/ folder" for source, path in tried]
+    if not any(source == "hq.yml" for source, _ in tried):
+        why.insert(0, "hq.yml sets no brain")
+    if not h.shares_env(root):
+        why.append("Shared paths is off, so hq looks nowhere else")
+    elif not any(source == "$HQ_BRAIN" for source, _ in tried):
+        why.insert(-1, "$HQ_BRAIN is not set")
+    return {"path": None, "source": None, "missing": f"No brain checkout found: {'; '.join(why)}."}
+
+
+def knowledge(h, root: Path) -> dict:
+    own = own_brain(h, root)
+    try:
+        upstream, error = h.upstream_entries(root, Path(own["path"]) if own["path"] else None), None
+    except h.HqError as e:  # factories.yml brains: is broken, so named entries cannot resolve
+        upstream, error = [], str(e)
+    host = host_brains(h)
+    return {"own": own, "upstream": upstream, "upstream_error": error,
+            "host_brains": [b["name"] for b in host["brains"]]}
+
+
 def settings(h, root: Path) -> dict:
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
-    return {"repos": [checkout(h, root, repo) for repo in h.connected_repos(root)], "switches": switches, "workflows": workflows(h, root)}
+    return {"repos": [checkout(h, root, repo) for repo in h.connected_repos(root)], "switches": switches,
+            "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
+            "knowledge": knowledge(h, root), "workflows": workflows(h, root)}
 
 
 # ---------------------------------------------------------------- Overview and Queue
