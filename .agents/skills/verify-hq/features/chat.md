@@ -12,6 +12,10 @@ session from a Start run card once a named issue is open and `ready-for-agent`.
   later turns.
 - `chat-permission` a permission card waits for Allow or Reject in a session set to Ask each time. New sessions start in
   Auto-allow all unless Settings or `factories.yml` names another default.
+- `chat-layout` the session's header holds the title, the `status` dot, Open in T3 Code and Cancel; the composer bar
+  holds the "Permissions" picker, `chat-backend` (T3 chats) and `chat-seat`. Each turn's tool calls fold into one
+  `activity-group` line that counts failures; the stub ACP never fails a call, so a failed row needs a routed
+  `/events` stream to show.
 - `chat-start-run` Start run sends `conductor <issue URL>` as the chat's next turn, on the same ACP session (or T3
   thread); the card settles as `Started`, with no button, across reloads. No `/api/threads` run starts.
 

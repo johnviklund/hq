@@ -2,6 +2,25 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` sessions read as one column, with tool calls folded per turn
+- **By:** John, in a design session on `hq web`
+- **What:** an open session reads like a working document:
+  - The human's turns are tinted blocks. The agent's replies run the full column with no avatar.
+  - Each turn's tool calls fold into one muted line that counts them and names failures. Open, they are
+    compact rows. Only a failed row is red and shows its status, and a turn with a failure opens by itself.
+    A cancelled or interrupted call reads as stopped, not failed.
+  - The header keeps the title, a status dot, Open in T3 Code and Cancel. The permission picker, the
+    backend and the seat move to the composer bar, as on Home. On a phone the header no longer overlaps
+    itself, and the seat truncates.
+  - Issue runs and Inbox sessions share the same timeline. Their step headers count failed tool calls the
+    same way.
+
+  There is no server change.
+- **Why:** on the live instance, a 36-call spec session showed a bordered card per tool call, each saying
+  "completed", while its one failure barely stood out. The user's turns were heavy black bubbles, every reply
+  carried a bot avatar, and the phone header overlapped. John picked "Reading column".
+- **Alternatives considered:** refined bubbles with the header extras in a menu, or a right-hand details rail.
+
 ## 2026-12-04 — `hq web` Settings uses the grouped rows of factory Settings
 - **By:** John, in a design session on `hq web`
 - **What:** the console-wide Settings page uses the same groups and rows as a factory's Settings. Each row has
