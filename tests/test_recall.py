@@ -134,6 +134,7 @@ def test_recall_reads_warm_indexes_read_only(fac, tmp_path):  # row 4
 def test_recall_without_an_index_reads_the_worktree_memory(fac, tmp_path):
     _, _, _, app = fac
     (app / "memory" / "plain.md").write_text("# Plain\n\nApplies when: pricing, with no sections\n")  # check-1 defect 4
+    (app / "memory" / "gone.md").write_text("---\nstatus: retired\n---\n# Gone\n\npricing once\n\n## Pricing\n\npricing\n")
     (tmp_path / "cache").mkdir()
     lock(tmp_path / "cache")  # nothing warmed and nothing can be: the repo layer comes from the worktree itself
     try:
