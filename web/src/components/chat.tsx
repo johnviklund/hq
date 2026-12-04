@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { isYes, openT3, post, threadPath } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
-import { ArrowDownIcon, ArrowUpIcon, BotIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ExternalLinkIcon, LoaderIcon, WrenchIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, CircleXIcon, ExternalLinkIcon, LoaderIcon, WrenchIcon } from "lucide-react"
 
 /** The timeline at a server path: an issue's `threadPath(id)` or a chat's `chatPath(id)`. */
 export function useTimeline(path: string): Timeline {
@@ -32,33 +32,67 @@ export type Scope = { thread: string } | { chat: string }
 function Message({ role, text, markdown }: { role: string; text: string; markdown: boolean }) {
   if (role === "user") {
     return (
-      <div data-role="user" className="flex justify-end">
-        <div className="max-w-[80%] rounded-2xl bg-primary px-3 py-2 text-sm whitespace-pre-wrap text-primary-foreground">{text}</div>
+      <div data-role="user" className="mt-2 rounded-lg bg-muted px-3.5 py-2.5 text-sm whitespace-pre-wrap break-words first:mt-0">
+        {text}
       </div>
     )
   }
-  return (
-    <div data-role="assistant" className="flex gap-3">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-full ring-1 ring-border">
-        <BotIcon className="size-4" />
-      </div>
-      {markdown ? (
-        <div className="min-w-0 flex-1 pt-1 text-sm">
-          <Markdown text={text} />
-        </div>
-      ) : (
-        <div className="min-w-0 flex-1 pt-1 text-sm whitespace-pre-wrap break-words">{text}</div>
-      )}
+  return markdown ? (
+    <div data-role="assistant" className="min-w-0 text-sm">
+      <Markdown text={text} />
+    </div>
+  ) : (
+    <div data-role="assistant" className="min-w-0 text-sm whitespace-pre-wrap break-words">
+      {text}
     </div>
   )
 }
 
+/** A tool call's result reads as finished, failed, still running, or as the text the tool returned. */
+function toolState(status: string): "ok" | "failed" | "stopped" | "running" | "other" {
+  const s = status.trim().toLowerCase()
+  if (s === "running" || s === "pending" || s === "in_progress") return "running"
+  if (s === "cancelled" || s === "canceled" || s === "interrupted") return "stopped"
+  if (/^(fail|error)/.test(s)) return "failed"
+  if (s === "completed" || s === "done" || s === "") return "ok"
+  return "other"
+}
+
+const failedCount = (tools: { status: string }[]) => tools.filter((t) => toolState(t.status) === "failed").length
+
+/** A finished group or step: a red mark and "· N failed" when a call failed, otherwise a muted check. */
+function DoneMark({ failed, className }: { failed: number; className?: string }) {
+  return failed > 0 ? (
+    <CircleXIcon aria-hidden className={cn("shrink-0 text-destructive", className)} />
+  ) : (
+    <CheckIcon aria-hidden className={cn("shrink-0 text-muted-foreground", className)} />
+  )
+}
+
 function ToolLine({ name, status }: { name: string; status: string }) {
+  const state = toolState(status)
   return (
     <>
-      <WrenchIcon className="size-3 shrink-0 text-muted-foreground" />
-      <span className="truncate">{name}</span>
-      <span className="ml-auto shrink-0 text-muted-foreground">{status}</span>
+      {state === "running" ? (
+        <LoaderIcon aria-hidden className="size-3 shrink-0 animate-spin text-muted-foreground" />
+      ) : state === "failed" ? (
+        <CircleXIcon aria-hidden className="size-3 shrink-0 text-destructive" />
+      ) : (
+        <WrenchIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
+      )}
+      <span className={cn("min-w-0 truncate", state === "failed" && "text-destructive")} title={name}>
+        {name}
+      </span>
+      {state === "ok" ? (
+        <span className="sr-only">{status || "done"}</span>
+      ) : (
+        <span
+          className={cn("ml-auto max-w-[40%] shrink-0 truncate", state === "failed" ? "font-medium text-destructive" : "text-muted-foreground")}
+          title={status}
+        >
+          {status}
+        </span>
+      )}
     </>
   )
 }
@@ -72,7 +106,7 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
       return "thread" in scope ? <div data-kind="run" className="border-t pt-2 text-center text-xs text-muted-foreground">conductor run</div> : null
     case "tool":
       return (
-        <div data-kind="tool" className="flex items-center gap-2 rounded-lg border bg-card px-3 py-1.5 text-xs">
+        <div data-kind="tool" className="flex items-center gap-2 py-0.5 text-xs">
           <ToolLine name={item.name} status={item.status} />
         </div>
       )
@@ -96,9 +130,12 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
       return (
         <div data-kind="step" data-step={item.name} className="rounded-lg border bg-card px-3 py-2 text-sm">
           <div className="flex items-center gap-2">
-            {item.done ? <CheckIcon className="size-4 text-emerald-600" /> : <LoaderIcon className="size-4 animate-spin" />}
+            {item.done ? <DoneMark failed={failedCount(item.tools)} className="size-4" /> : <LoaderIcon className="size-4 animate-spin" />}
             <span className="font-medium">{item.name}</span>
-            <span className="truncate text-xs text-muted-foreground">{item.detail}</span>
+            <span className="min-w-0 truncate text-xs text-muted-foreground">{item.detail}</span>
+            {failedCount(item.tools) > 0 && (
+              <span className="ml-auto shrink-0 text-xs font-medium text-destructive">{failedCount(item.tools)} failed</span>
+            )}
           </div>
           {item.tools.length > 0 && (
             <ul className="mt-2 space-y-1 border-l pl-3">
@@ -195,7 +232,8 @@ function groupItems(items: Item[]): Segment[] {
 function ActivityGroup({ scope, items }: { scope: Scope; items: Item[] }) {
   const tools = items.filter((i): i is Extract<Item, { kind: "tool" }> => i.kind === "tool")
   const approvals = items.filter((i) => i.kind === "note" || i.kind === "card").length
-  const runningTool = [...tools].reverse().find((t) => t.status === "running")
+  const failed = failedCount(tools)
+  const runningTool = [...tools].reverse().find((t) => toolState(t.status) === "running")
   const parts: string[] = []
   if (tools.length > 0) parts.push(`${tools.length} tool call${tools.length === 1 ? "" : "s"}`)
   if (approvals > 0) parts.push(`${approvals} approval${approvals === 1 ? "" : "s"}`)
@@ -203,22 +241,23 @@ function ActivityGroup({ scope, items }: { scope: Scope; items: Item[] }) {
     ? `Running ${runningTool.name} · ${parts.join(" · ")}`
     : parts.join(" · ") || `${items.length} updates`
   return (
-    <Collapsible data-testid="activity-group" className="group/activity rounded-lg border bg-muted/30 text-xs">
+    <Collapsible data-testid="activity-group" defaultOpen={failed > 0} className="group/activity text-xs">
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-muted-foreground hover:text-foreground"
+          className="-mx-2 flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
-          <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]/activity:rotate-90" />
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]/activity:rotate-90" />
           {runningTool ? (
-            <LoaderIcon className="size-3.5 shrink-0 animate-spin text-foreground" />
+            <LoaderIcon aria-hidden className="size-3.5 shrink-0 animate-spin text-foreground" />
           ) : (
-            <CheckIcon className="size-3.5 shrink-0 text-emerald-600" />
+            <DoneMark failed={failed} className="size-3.5" />
           )}
           <span className="truncate">{summary}</span>
+          {failed > 0 && <span className="shrink-0 font-medium text-destructive">· {failed} failed</span>}
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-1.5 border-t px-3 py-2">
+      <CollapsibleContent className="mt-1 ml-[0.4rem] space-y-0.5 border-l pl-4">
         {items.map((item) => (
           <Entry key={`${item.kind}-${item.id}`} scope={scope} item={item} />
         ))}
@@ -294,8 +333,8 @@ export function Chat({ scope, timeline, empty, children }: { scope: Scope; timel
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto" data-testid="timeline">
-        <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-4 p-3 md:p-4">
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges] [scrollbar-color:var(--border)_transparent] [scrollbar-width:thin]" data-testid="timeline">
+        <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pt-4 pb-6 md:px-4 md:pt-6">
           {timeline.items.length === 0 && !timeline.running && <p className="text-sm text-muted-foreground">{empty}</p>}
           {segments.map((seg) =>
             seg.kind === "activity" ? (
@@ -307,22 +346,24 @@ export function Chat({ scope, timeline, empty, children }: { scope: Scope; timel
           <RunningIndicator timeline={timeline} />
         </div>
       </div>
-      {scrolledUp && (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            pinnedRef.current = true
-            setScrolledUp(false)
-            scrollToBottom(true)
-          }}
-          className="absolute right-4 bottom-24 z-10 rounded-full shadow-md"
-        >
-          <ArrowDownIcon className="size-3.5" /> Latest
-        </Button>
-      )}
-      <div className={cn("border-t bg-background")}>{children}</div>
+      <div className="relative bg-background pt-2">
+        {scrolledUp && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              pinnedRef.current = true
+              setScrolledUp(false)
+              scrollToBottom(true)
+            }}
+            className="absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 rounded-full shadow-md"
+          >
+            <ArrowDownIcon className="size-3.5" /> Latest
+          </Button>
+        )}
+        {children}
+      </div>
     </div>
   )
 }

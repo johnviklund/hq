@@ -746,6 +746,11 @@ waits for the access-control decision in `PRODUCT.md`:
   with `rel="noopener noreferrer"`. The human's messages and conductor's run text stay plain text,
   so their literal syntax and line breaks show as written. Cancel sends ACP `session/cancel`, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.
+- A session reads as one column. The human's turns are tinted blocks, and the agent's replies run
+  the full width with no avatar. Each turn's tool calls fold into one line that counts them and
+  names any that failed. A turn with a failure opens by itself, and a cancelled call is not counted
+  as a failure. The header holds the title, a status dot, Open in T3 Code and Cancel. The composer
+  bar holds the session's permissions, the backend and the seat.
 - A new chat's permission mode is `ask`, `auto-read` or `auto`, shown as Ask each time, Auto-allow
   reads and Auto-allow all; the composer can pick another for one chat. The default is `auto` unless
   `chat_permissions` in `factories.yml` names another, and `--chat-permissions` overrides both when
@@ -816,8 +821,9 @@ waits for the access-control decision in `PRODUCT.md`:
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
   opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
-  `t3-thread://v2/` in the desktop app. Thread mappings live in server memory only. Settings and the
-  chat header show the backend, the endpoint host and the open mode, and Settings shows whether the
+  `t3-thread://v2/` in the desktop app. Thread mappings live in server memory only. Settings shows the
+  backend, the endpoint host and the open mode, and a chat's composer bar names the backend with
+  both in its tooltip, and Settings shows whether the
   server holds a token and where it comes from.
 
 The overview page,
