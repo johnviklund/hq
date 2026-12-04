@@ -7,12 +7,14 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { CheckIcon, GitCommitHorizontalIcon, GitPullRequestIcon, PlusIcon, Trash2Icon } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { cn } from "@/lib/utils"
+import { ArrowRightIcon, CheckIcon, GitCommitHorizontalIcon, GitPullRequestIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { Warnings } from "./page"
 
 export type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string; fallback?: Seat | null }
 export type Roles = Record<string, { job: string; steps: string[]; skill?: string | null }>
-export type Harnesses = Record<string, { models: Record<string, string[]> }>
+export type Harnesses = Record<string, { name?: string; models: Record<string, string[]> }>
 export type Roster = {
   seats?: Record<string, Seat>
   repos?: Record<string, { seats: Record<string, Seat> }>
@@ -88,6 +90,9 @@ export function useSave(factory: string, onSaved: () => void) {
   const [busy, setBusy] = React.useState<null | "commit" | "pr">(null)
   const [saved, setSaved] = React.useState<Saved | null>(null)
   const [failed, setFailed] = React.useState<{ error: string; errors: string[] } | null>(null)
+  // Bumps on every save that lands. The form is keyed on it, so after a pull request opens its edits clear and
+  // the rows stop reading Unsaved; the result alert, kept here above the form, still links the PR.
+  const [round, setRound] = React.useState(0)
   const save = async (edits: Edits, mode: "commit" | "pr") => {
     setBusy(mode)
     setSaved(null)
@@ -102,6 +107,7 @@ export function useSave(factory: string, onSaved: () => void) {
       if (!res.ok) setFailed({ error: data.error ?? `HTTP ${res.status}`, errors: data.errors ?? [] })
       else {
         setSaved(data as Saved)
+        setRound((n) => n + 1)
         if (mode === "commit") onSaved()
       }
     } catch (e) {
@@ -110,7 +116,7 @@ export function useSave(factory: string, onSaved: () => void) {
       setBusy(null)
     }
   }
-  return { busy, saved, failed, save }
+  return { busy, saved, failed, save, round }
 }
 
 /** The two ways to save, and what the last save did. */
@@ -119,10 +125,25 @@ export type SaveState = ReturnType<typeof useSave>
 function SaveBar({ what, changed, state, edits }: { what: string; changed: boolean; state: SaveState; edits: () => Edits }) {
   const { busy, saved, failed, save } = state
   return (
-    <div className="space-y-3 rounded-lg border bg-muted/30 p-3" data-testid="save-bar">
-      <div className="flex flex-wrap items-center gap-2">
+    // `contents` lets the button row stick within the whole section, not within this wrapper.
+    <div className="contents">
+      <div
+        data-testid="save-bar"
+        className={cn(
+          "flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3",
+          // While there is something to save, the buttons stay in view at the foot of their section.
+          changed && "sticky bottom-3 z-10 bg-background shadow-[0_4px_16px_-4px_rgb(0_0_0/0.15)]",
+        )}
+      >
         <p className="mr-auto text-xs text-muted-foreground">
-          {changed ? `Unsaved changes to ${what}.` : `No changes to ${what}.`} hq check all runs before anything is written.
+          {failed ? (
+            <span className="text-destructive">Nothing was saved; the reason is below the form.</span>
+          ) : (
+            <>
+              {changed ? `Unsaved changes to ${what}.` : `No changes to ${what}.`} hq check all runs before anything is
+              written.
+            </>
+          )}
         </p>
         <Button size="sm" disabled={!changed || busy !== null} onClick={() => save(edits(), "commit")} data-testid="save-commit">
           <GitCommitHorizontalIcon /> {busy === "commit" ? "Checking…" : "Save as commit"}
@@ -131,6 +152,7 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
           <GitPullRequestIcon /> {busy === "pr" ? "Checking…" : "Open pull request"}
         </Button>
       </div>
+      <div className="mt-3 space-y-3 empty:hidden">
       {failed && <Warnings title={failed.errors.length ? failed.error : "Nothing was saved"} items={failed.errors.length ? failed.errors : [failed.error]} />}
       {saved && (
         <Alert data-testid="save-result">
@@ -158,6 +180,7 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
           </AlertDescription>
         </Alert>
       )}
+      </div>
     </div>
   )
 }
@@ -237,12 +260,111 @@ export function SettingsForm({ switches, repos, state }: { switches: Record<stri
   )
 }
 
-// ---------------------------------------------------------------- Setup Lanes: hq.yml lanes and default_lane
+// ---------------------------------------------------------------- Setup: read first, expand to edit
+
+/** A row that reads as text and opens its editor in place. `changed` marks an unsaved edit in it. */
+function Row({
+  label,
+  open,
+  onToggle,
+  changed,
+  editLabel,
+  children,
+  editor,
+  testid,
+}: {
+  label: React.ReactNode
+  open: boolean
+  onToggle?: () => void
+  changed?: boolean
+  editLabel: string
+  children: React.ReactNode
+  editor?: React.ReactNode
+  testid?: string
+}) {
+  return (
+    <li data-testid={testid}>
+      <div className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr_auto] sm:items-start">
+        <div className="flex items-center gap-2 text-sm font-medium">
+          {label}
+          {changed && <Unsaved />}
+        </div>
+        <div className="min-w-0 text-sm">{children}</div>
+        {onToggle && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2.5 justify-self-start text-muted-foreground sm:-my-1 sm:ml-0"
+            aria-expanded={open}
+            aria-label={`${open ? "Done editing" : "Edit"} ${editLabel}`}
+            onClick={onToggle}
+          >
+            {open ? <CheckIcon /> : <PencilIcon />} {open ? "Done" : "Edit"}
+          </Button>
+        )}
+      </div>
+      {open && editor && <div className="border-t bg-muted/30 px-4 py-3">{editor}</div>}
+    </li>
+  )
+}
+
+const Unsaved = () => (
+  <Badge variant="outline" className="shrink-0 border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-400">
+    Unsaved
+  </Badge>
+)
+
+const Rows = ({ children, label }: { children: React.ReactNode; label: string }) => (
+  <ul aria-label={label} className="divide-y overflow-hidden rounded-lg border">
+    {children}
+  </ul>
+)
+
+function Head({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      <h2 className="text-base font-semibold">{title}</h2>
+      <div className="ml-auto flex items-center gap-2">{children}</div>
+    </div>
+  )
+}
+
+const STEP_LABEL: Record<string, string> = { spec: "Spec", build: "Build", check: "Check", done: "Done" }
+
+/** A seat and its fallbacks as words: the harness by name, the model and effort, then each fallback. */
+export function SeatChain({ seat, harnesses, role }: { seat: Seat; harnesses: Record<string, { name?: string }>; role?: boolean }) {
+  const chain: Seat[] = []
+  for (let s: Seat | null | undefined = seat; s; s = s.fallback) chain.push(s)
+  const name = (h?: string) => (h && harnesses[h]?.name) || h || "no harness"
+  const one = (s: Seat) => (
+    <>
+      <span className="font-medium">{name(s.harness)}</span> <span title={s.vendor}>{s.model ?? "no model"}</span>
+      {s.effort && <span className="text-muted-foreground"> {s.effort}</span>}
+    </>
+  )
+  return (
+    <div className="space-y-0.5">
+      <div>
+        {role && seat.role && <span className="text-muted-foreground">{seat.role} · </span>}
+        {one(seat)}
+      </div>
+      {chain.slice(1).map((s, i) => (
+        <div key={i} className="text-xs text-muted-foreground">
+          then {one(s)}
+        </div>
+      ))}
+      {seat.reason && <div className="text-xs text-muted-foreground">Why: {seat.reason}</div>}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- Lanes: hq.yml lanes and default_lane
 
 type LaneRow = { name: string; description: string; steps: string; effort?: string }
 type Lane = { description?: string; steps?: string[]; effort?: string }
 
-export function LanesForm({ lanes, defaultLane, state }: { lanes: Record<string, Lane>; defaultLane: string | null; state: SaveState }) {
+/** The lanes as rows; Edit turns the list into the form, with its own save to hq.yml. */
+export function LanesForm({ lanes, defaultLane, source, state }: { lanes: Record<string, Lane>; defaultLane: string | null; source: string; state: SaveState }) {
   const initial = React.useMemo(
     () => ({
       rows: Object.entries(lanes).map(([name, l]) => ({ name, description: l.description ?? "", steps: (l.steps ?? []).join(", "), effort: l.effort })) as LaneRow[],
@@ -251,6 +373,7 @@ export function LanesForm({ lanes, defaultLane, state }: { lanes: Record<string,
     [lanes, defaultLane],
   )
   const [form, setForm] = React.useState(initial)
+  const [open, setOpen] = React.useState(false)
   const setRow = (i: number, patch: Partial<LaneRow>) => setForm((f) => ({ ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) }))
   const edits = (): Edits => ({
     "hq.yml": {
@@ -261,38 +384,76 @@ export function LanesForm({ lanes, defaultLane, state }: { lanes: Record<string,
     },
   })
   const changed = JSON.stringify(form) !== JSON.stringify(initial)
+  const laneChanged = (r: LaneRow) => JSON.stringify(r) !== JSON.stringify(initial.rows.find((x) => x.name === r.name))
   const names = form.rows.map((r) => r.name.trim()).filter(Boolean)
   return (
-    <div className="space-y-4" data-testid="lanes-form">
-      <div className="max-w-xs">
-        <Pick label="default_lane" value={form.default_lane} options={names} optional="unset" onChange={(v) => setForm((f) => ({ ...f, default_lane: v }))} testid="default-lane" />
-      </div>
-      <ul className="space-y-3">
-        {form.rows.map((r, i) => (
-          <li key={i} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[10rem_1fr_1fr_7rem_auto] sm:items-end" data-testid="lane-row">
-            <Field label="Lane" value={r.name} onChange={(v) => setRow(i, { name: v })} />
-            <Field label="Description" value={r.description} onChange={(v) => setRow(i, { description: v })} />
-            <Field label="Steps, comma-separated" value={r.steps} onChange={(v) => setRow(i, { steps: v })} />
-            <Pick label="Effort" value={r.effort} options={["low", "medium", "high"]} optional="none" onChange={(v) => setRow(i, { effort: v })} />
-            <Button variant="ghost" size="icon" className="size-8" aria-label={`Remove lane ${r.name}`} onClick={() => setForm((f) => ({ ...f, rows: f.rows.filter((_, j) => j !== i) }))}>
-              <Trash2Icon />
-            </Button>
-          </li>
-        ))}
-      </ul>
-      <Button size="sm" variant="outline" onClick={() => setForm((f) => ({ ...f, rows: [...f.rows, { name: "", description: "", steps: "" }] }))}>
-        <PlusIcon /> Add lane
-      </Button>
-      <SaveBar what="hq.yml lanes" changed={changed} state={state} edits={edits} />
-    </div>
+    <section className="space-y-3" aria-label="Lanes">
+      <Head title="Lanes">
+        <Button variant="outline" size="sm" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="edit-lanes">
+          {open ? <CheckIcon /> : <PencilIcon />} {open ? "Done" : "Edit lanes"}
+        </Button>
+      </Head>
+      <p className="-mt-1 text-sm text-muted-foreground">
+        The steps a run goes through, from {source}.
+      </p>
+      {!open ? (
+        <Rows label="Lanes">
+          {form.rows.map((r) => (
+            <li key={r.name} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr]" data-testid="lane">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                {r.name || "unnamed"}
+                {r.name === form.default_lane && <Badge variant="secondary">Default</Badge>}
+                {laneChanged(r) && <Unsaved />}
+              </div>
+              <div className="min-w-0 space-y-1 text-sm">
+                {r.description && <p className="text-muted-foreground">{r.description}</p>}
+                <p className="flex flex-wrap items-center gap-1.5">
+                  {list(r.steps).map((step, i) => (
+                    <React.Fragment key={i}>
+                      {i > 0 && <ArrowRightIcon className="size-3 text-muted-foreground" aria-hidden />}
+                      <span>{step}</span>
+                    </React.Fragment>
+                  ))}
+                  {r.effort && <span className="ml-2 text-xs text-muted-foreground">effort {r.effort}</span>}
+                </p>
+              </div>
+            </li>
+          ))}
+          {!form.rows.length && <li className="px-4 py-3 text-sm text-muted-foreground">No lanes: runs use the engine's default steps.</li>}
+        </Rows>
+      ) : (
+        <div className="space-y-4" data-testid="lanes-form">
+          <div className="max-w-xs">
+            <Pick label="Default lane" value={form.default_lane} options={names} optional="none" onChange={(v) => setForm((f) => ({ ...f, default_lane: v }))} testid="default-lane" />
+          </div>
+          <ul className="space-y-3">
+            {form.rows.map((r, i) => (
+              <li key={i} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[10rem_1fr_1fr_7rem_auto] sm:items-end" data-testid="lane-row">
+                <Field label="Lane" value={r.name} onChange={(v) => setRow(i, { name: v })} />
+                <Field label="Description" value={r.description} onChange={(v) => setRow(i, { description: v })} />
+                <Field label="Steps, comma-separated" value={r.steps} onChange={(v) => setRow(i, { steps: v })} />
+                <Pick label="Effort" value={r.effort} options={["low", "medium", "high"]} optional="none" onChange={(v) => setRow(i, { effort: v })} />
+                <Button variant="ghost" size="icon" className="size-8" aria-label={`Remove lane ${r.name}`} onClick={() => setForm((f) => ({ ...f, rows: f.rows.filter((_, j) => j !== i) }))}>
+                  <Trash2Icon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <Button size="sm" variant="outline" onClick={() => setForm((f) => ({ ...f, rows: [...f.rows, { name: "", description: "", steps: "" }] }))}>
+            <PlusIcon /> Add lane
+          </Button>
+        </div>
+      )}
+      {(open || changed || state.saved || state.failed) && <SaveBar what="hq.yml lanes" changed={changed} state={state} edits={edits} />}
+    </section>
   )
 }
 
-// ---------------------------------------------------------------- Setup Agents: roster.yml
+// ---------------------------------------------------------------- Seats: roster.yml
 
 /** One seat and its fallbacks. A top seat picks a role for its step; a per-repo seat also needs a reason. */
 function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true, override = false, testid }: {
-  label: string
+  label?: string
   seat: Seat
   onChange: (s: Seat) => void
   step: string
@@ -310,8 +471,8 @@ function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true,
   }
   return (
     <div className="space-y-2" data-testid={testid}>
-      <p className="text-xs font-medium">{label}</p>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      {label && <p className="text-xs font-medium">{label}</p>}
+      <div className={cn("grid grid-cols-2 gap-2 sm:grid-cols-3", top ? "lg:grid-cols-[1fr_1fr_1fr_1.5fr_0.8fr]" : "lg:grid-cols-[1fr_1fr_1.5fr_0.8fr]")}>
         {top && (
           <Pick label="Role" value={seat.role} options={Object.keys(roles).filter((r) => roles[r].steps?.includes(step))} onChange={(v) => set({ role: v })} />
         )}
@@ -320,11 +481,11 @@ function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true,
         <Pick label="Model" value={seat.model} options={offered[seat.vendor ?? ""] ?? []} onChange={(v) => set({ model: v })} testid={testid && `${testid}-model`} />
         <Pick label="Effort" value={seat.effort} options={EFFORTS} onChange={(v) => set({ effort: v })} />
       </div>
-      {override && <Field label="Reason for the change from the default" value={seat.reason ?? ""} onChange={(v) => set({ reason: v })} />}
+      {override && <Field label="Why this repo differs from the default" value={seat.reason ?? ""} onChange={(v) => set({ reason: v })} />}
       <div className="border-l pl-3">
         {seat.fallback ? (
           <div className="space-y-2">
-            <SeatEditor label="Fallback" seat={seat.fallback} onChange={(f) => set({ fallback: f })} step={step} roles={roles} harnesses={harnesses} top={false} />
+            <SeatEditor label="Then, if it is unavailable" seat={seat.fallback} onChange={(f) => set({ fallback: f })} step={step} roles={roles} harnesses={harnesses} top={false} />
             <Button variant="ghost" size="sm" onClick={() => set({ fallback: seat.fallback?.fallback ?? null })}>
               <Trash2Icon /> Remove this fallback
             </Button>
@@ -343,8 +504,12 @@ function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true,
   )
 }
 
-type Override = { repo: string; step: string; seat: Seat }
+/** A per-repo seat as the form holds it; `id` keeps a row's editor and its Unsaved diff with it when an earlier
+ * row is removed, and never reaches the file. */
+type Override = { id: string; repo: string; step: string; seat: Seat }
 
+/** roster.yml read as rows: seats by step, per-repo seats, the vendor rules, tools and secret names. Each row opens
+ * its editor in place; every edit waits in one form, and one bar saves them together. */
 export function AgentsForm({ roster, roles, harnesses, repos, state }: {
   roster: Roster
   roles: Roles
@@ -355,7 +520,7 @@ export function AgentsForm({ roster, roles, harnesses, repos, state }: {
   const initial = React.useMemo(
     () => ({
       seats: roster.seats ?? {},
-      overrides: Object.entries(roster.repos ?? {}).flatMap(([repo, e]) => Object.entries(e.seats ?? {}).map(([step, seat]) => ({ repo, step, seat }))) as Override[],
+      overrides: Object.entries(roster.repos ?? {}).flatMap(([repo, e]) => Object.entries(e.seats ?? {}).map(([step, seat]) => ({ repo, step, seat }))).map((o, i) => ({ ...o, id: `o${i}` })) as Override[],
       different_vendors: bool(roster.different_vendors),
       other_vendor: roster.other_vendor ?? null,
       tools: (roster.tools ?? []).join(", "),
@@ -364,11 +529,15 @@ export function AgentsForm({ roster, roles, harnesses, repos, state }: {
     [roster],
   )
   const [form, setForm] = React.useState(initial)
+  const [open, setOpen] = React.useState<Set<string>>(new Set())
+  const toggle = (key: string) => setOpen((o) => (o.has(key) ? new Set([...o].filter((k) => k !== key)) : new Set([...o, key])))
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }))
-  const setOverride = (i: number, patch: Partial<Override>) => set("overrides", form.overrides.map((o, j) => (j === i ? { ...o, ...patch } : o)))
+  const setOverride = (id: string, patch: Partial<Override>) => set("overrides", form.overrides.map((o) => (o.id === id ? { ...o, ...patch } : o)))
+  const added = React.useRef(0)
+  const removed = initial.overrides.filter((o) => !form.overrides.some((x) => x.id === o.id))
   const edits = (): Edits => {
     const byRepo: Record<string, { seats: Record<string, Seat> }> = {}
-    for (const o of form.overrides) (byRepo[o.repo] ??= { seats: {} }).seats[o.step] = o.seat
+    for (const o of form.overrides) (byRepo[o.repo] ??= { seats: {} }).seats[o.step] = o.seat // the id stays behind
     return {
       "roster.yml": {
         seats: form.seats,
@@ -380,61 +549,192 @@ export function AgentsForm({ roster, roles, harnesses, repos, state }: {
       },
     }
   }
-  const changed = JSON.stringify(form) !== JSON.stringify(initial)
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const changed = !same(form, initial)
   const blank = (step: string): Seat => ({ ...(form.seats[step] ?? form.seats.build ?? {}), reason: "" })
+  const add = (step: string) => {
+    set("seats", { ...form.seats, [step]: { ...form.seats.build, role: undefined, fallback: null } })
+    setOpen((o) => new Set([...o, `seat:${step}`]))
+  }
+  const vendors = form.different_vendors === "true" ? "Required" : form.different_vendors === "false" ? "Not required" : "Required (jflow's default)"
   return (
-    <div className="space-y-6" data-testid="agents-form">
-      <div className="space-y-4">
-        {STEPS.map((step) =>
-          form.seats[step] ? (
-            <div key={step} className="rounded-lg border p-3">
-              <SeatEditor label={`${step} seat`} seat={form.seats[step]} onChange={(s) => set("seats", { ...form.seats, [step]: s })} step={step} roles={roles} harnesses={harnesses} testid={`seat-${step}`} />
-            </div>
-          ) : (
-            <Button key={step} size="sm" variant="outline" onClick={() => set("seats", { ...form.seats, [step]: { ...form.seats.build, role: undefined, fallback: null } })}>
-              <PlusIcon /> Add {step} seat
-            </Button>
-          ),
-        )}
-      </div>
-      <div className="space-y-3">
-        <p className="text-sm font-semibold">Per-repo seats</p>
-        {form.overrides.map((o, i) => (
-          <div key={i} className="space-y-2 rounded-lg border p-3" data-testid="override">
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
-              <Pick label="Repo" value={o.repo} options={repos} onChange={(v) => setOverride(i, { repo: v ?? "" })} />
-              <Pick label="Step" value={o.step} options={STEPS} onChange={(v) => setOverride(i, { step: v ?? "build" })} />
-              <Button variant="ghost" size="sm" onClick={() => set("overrides", form.overrides.filter((_, j) => j !== i))}>
-                <Trash2Icon /> Remove
-              </Button>
-            </div>
-            <SeatEditor label="Seat" seat={o.seat} onChange={(s) => setOverride(i, { seat: s })} step={o.step} roles={roles} harnesses={harnesses} override />
-          </div>
-        ))}
-        <Button size="sm" variant="outline" disabled={!repos.length} onClick={() => set("overrides", [...form.overrides, { repo: repos[0], step: "build", seat: blank("build") }])}>
-          <PlusIcon /> Add per-repo seat
-        </Button>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Pick label="different_vendors" value={form.different_vendors} options={["true", "false"]} optional="unset" onChange={(v) => set("different_vendors", v)} />
-        <Field label="tools, comma-separated" value={form.tools} onChange={(v) => set("tools", v)} testid="roster-tools" />
-        <Field label="secrets: names only, such as GH_TOKEN" value={form.secrets} onChange={(v) => set("secrets", v)} testid="roster-secrets" className="sm:col-span-2" />
-      </div>
-      <div className="space-y-2 rounded-lg border p-3">
-        {form.other_vendor ? (
-          <>
-            <SeatEditor label="other_vendor: the check seat jflow uses when build and check share a vendor" seat={form.other_vendor} onChange={(s) => set("other_vendor", s)} step="check" roles={roles} harnesses={harnesses} />
-            <Button variant="ghost" size="sm" onClick={() => set("other_vendor", null)}>
-              <Trash2Icon /> Remove other_vendor
-            </Button>
-          </>
-        ) : (
-          <Button size="sm" variant="outline" onClick={() => set("other_vendor", { ...(form.seats.check ?? {}), fallback: null })}>
-            <PlusIcon /> Set other_vendor
+    <div className="space-y-8" data-testid="agents-form">
+      <section className="space-y-3" aria-label="Seats">
+        <Head title="Seats" />
+        <p className="-mt-1 text-sm text-muted-foreground">Who runs each step of a run, and who takes over when that harness is unavailable.</p>
+        <Rows label="Seats">
+          {STEPS.map((step) => {
+            const seat = form.seats[step]
+            const key = `seat:${step}`
+            return seat ? (
+              <Row
+                key={step}
+                label={STEP_LABEL[step]}
+                editLabel={`the ${step} seat`}
+                open={open.has(key)}
+                onToggle={() => toggle(key)}
+                changed={!same(seat, initial.seats[step])}
+                testid={`seat-row-${step}`}
+                editor={
+                  <SeatEditor
+                    seat={seat}
+                    onChange={(s) => set("seats", { ...form.seats, [step]: s })}
+                    step={step}
+                    roles={roles}
+                    harnesses={harnesses}
+                    testid={`seat-${step}`}
+                  />
+                }
+              >
+                <SeatChain seat={seat} harnesses={harnesses} role />
+              </Row>
+            ) : (
+              <li key={step} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[7rem_1fr_auto] sm:items-center">
+                <div className="text-sm font-medium">{STEP_LABEL[step]}</div>
+                <div className="text-sm text-muted-foreground">No seat set.</div>
+                <Button size="sm" variant="ghost" className="-ml-2.5 justify-self-start text-muted-foreground sm:-my-1 sm:ml-0" onClick={() => add(step)}>
+                  <PlusIcon /> Add {step} seat
+                </Button>
+              </li>
+            )
+          })}
+        </Rows>
+      </section>
+
+      <section className="space-y-3" aria-label="Per-repo seats">
+        <Head title="Per-repo seats">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!repos.length}
+            onClick={() => {
+              const id = `n${added.current++}`
+              set("overrides", [...form.overrides, { id, repo: repos[0], step: "build", seat: blank("build") }])
+              setOpen((o) => new Set([...o, `override:${id}`]))
+            }}
+          >
+            <PlusIcon /> Add per-repo seat
           </Button>
+        </Head>
+        {!!removed.length && (
+          <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="overrides-removed">
+            Unsaved: removes {removed.map((o) => `${o.repo} ${o.step}`).join(", ")}.
+          </p>
         )}
-      </div>
-      <SaveBar what="roster.yml" changed={changed} state={state} edits={edits} />
+        {form.overrides.length ? (
+          <Rows label="Per-repo seats">
+            {form.overrides.map((o) => (
+              <Row
+                key={o.id}
+                label={STEP_LABEL[o.step] ?? o.step}
+                editLabel={`the ${o.repo} ${o.step} seat`}
+                open={open.has(`override:${o.id}`)}
+                onToggle={() => toggle(`override:${o.id}`)}
+                changed={!same(o, initial.overrides.find((x) => x.id === o.id))}
+                testid="override"
+                editor={
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
+                      <Pick label="Repo" value={o.repo} options={repos} onChange={(v) => setOverride(o.id, { repo: v ?? "" })} />
+                      <Pick label="Step" value={o.step} options={STEPS} onChange={(v) => setOverride(o.id, { step: v ?? "build" })} />
+                      <Button variant="ghost" size="sm" onClick={() => set("overrides", form.overrides.filter((x) => x.id !== o.id))}>
+                        <Trash2Icon /> Remove
+                      </Button>
+                    </div>
+                    <SeatEditor seat={o.seat} onChange={(s) => setOverride(o.id, { seat: s })} step={o.step} roles={roles} harnesses={harnesses} override />
+                  </div>
+                }
+              >
+                <div className="truncate font-mono text-xs text-muted-foreground" title={o.repo}>
+                  {o.repo}
+                </div>
+                <SeatChain seat={o.seat} harnesses={harnesses} role />
+              </Row>
+            ))}
+          </Rows>
+        ) : (
+          !removed.length && <p className="text-sm text-muted-foreground">Every repo uses the seats above.</p>
+        )}
+      </section>
+
+      <section className="space-y-3" aria-label="Rules">
+        <Head title="Rules" />
+        <Rows label="Rules">
+          <Row
+            label="Vendors"
+            editLabel="the vendor rule"
+            open={open.has("vendors")}
+            onToggle={() => toggle("vendors")}
+            changed={form.different_vendors !== initial.different_vendors || !same(form.other_vendor, initial.other_vendor)}
+            editor={
+              <div className="space-y-3">
+                <div className="max-w-xs">
+                  <Pick
+                    label="Builder and checker on different vendors"
+                    value={form.different_vendors}
+                    options={["true", "false"]}
+                    optional="not set"
+                    onChange={(v) => set("different_vendors", v)}
+                  />
+                </div>
+                {form.other_vendor ? (
+                  <div className="space-y-2">
+                    <SeatEditor label="The check seat to use when build and check share a vendor" seat={form.other_vendor} onChange={(s) => set("other_vendor", s)} step="check" roles={roles} harnesses={harnesses} />
+                    <Button variant="ghost" size="sm" onClick={() => set("other_vendor", null)}>
+                      <Trash2Icon /> Remove this check seat
+                    </Button>
+                  </div>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => set("other_vendor", { ...(form.seats.check ?? {}), fallback: null })}>
+                    <PlusIcon /> Set a check seat for a shared vendor
+                  </Button>
+                )}
+              </div>
+            }
+          >
+            <p>
+              Builder and checker on different vendors: <span className="font-medium">{vendors}</span>
+            </p>
+            {form.other_vendor && (
+              <div className="mt-1 text-xs text-muted-foreground">
+                When they share one, check with <SeatChain seat={form.other_vendor} harnesses={harnesses} />
+              </div>
+            )}
+          </Row>
+          <Row
+            label="Tools"
+            editLabel="tools and secret names"
+            open={open.has("tools")}
+            onToggle={() => toggle("tools")}
+            changed={form.tools !== initial.tools || form.secrets !== initial.secrets}
+            editor={
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Tools, comma-separated" value={form.tools} onChange={(v) => set("tools", v)} testid="roster-tools" />
+                <Field label="Secret names, comma-separated, such as GH_TOKEN" value={form.secrets} onChange={(v) => set("secrets", v)} testid="roster-secrets" />
+              </div>
+            }
+          >
+            <div className="flex flex-wrap gap-1">
+              {list(form.tools).map((t) => (
+                <Badge key={t} variant="secondary">
+                  {t}
+                </Badge>
+              ))}
+              {!list(form.tools).length && <span className="text-muted-foreground">No tools</span>}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              <span className="mr-1 text-xs text-muted-foreground">Secret names</span>
+              {list(form.secrets).map((x) => (
+                <Badge key={x} variant="outline" className="font-mono">
+                  {x}
+                </Badge>
+              ))}
+              {!list(form.secrets).length && <span className="text-xs text-muted-foreground">none</span>}
+            </div>
+          </Row>
+        </Rows>
+      </section>
+      {(changed || state.saved || state.failed) && <SaveBar what="roster.yml" changed={changed} state={state} edits={edits} />}
     </div>
   )
 }
