@@ -582,7 +582,8 @@ and every `hq learn` write work only on the factory's own brain, and fail withou
 No command writes into an upstream brain. brain.py keeps its index and lock file in the folder it
 searches, so hq copies an upstream brain's `raw/`, `wiki/` and `memory/` pages to
 `~/.cache/hq/upstream/` and searches the copy. The upstream's `.hq/projects.yml` is never copied, so
-its private repos never reach another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
+its private repos never reach another factory. Each factory indexes its connected repos in its own `~/.cache/hq/repos/` folder, never shared
+with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.
 
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
