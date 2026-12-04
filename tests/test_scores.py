@@ -863,3 +863,19 @@ def test_retrieval_records_leave_health_and_tokens_alone(tmp_path, capsys):  # r
     assert "| a | done |" in out and "unhealthy" not in out and retrieval_table(out)[0][:2] == ("on", "1")
     con = sqlite3.connect(root / ".hq" / "scores.db")
     assert con.execute("SELECT healthy, retrieval, tokens FROM runs").fetchall() == [(1, "on", 110)]
+
+
+def test_gh_api_retries_with_allow_escape_sequences(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        if "--allow-escape-sequences" not in cmd:
+            raise subprocess.CalledProcessError(
+                1, cmd, stderr="the response contains terminal escape sequences; pass --allow-escape-sequences")
+        return subprocess.CompletedProcess(cmd, 0, stdout="diff \x1b[31mred\x1b[0m\n", stderr="")
+
+    monkeypatch.setattr(hq.subprocess, "run", fake_run)
+    assert hq.gh("api", "repos/o/r/compare/a...b") == "diff \x1b[31mred\x1b[0m\n"
+    assert seen == [["gh", "api", "repos/o/r/compare/a...b"],
+                    ["gh", "api", "--allow-escape-sequences", "repos/o/r/compare/a...b"]]

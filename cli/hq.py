@@ -402,6 +402,8 @@ def gh(*args: str, parse_json: bool = False):
     except FileNotFoundError:
         raise HqError("the gh CLI is not installed") from None
     except subprocess.CalledProcessError as e:
+        if args[:1] == ("api",) and "--allow-escape-sequences" in e.stderr and "--allow-escape-sequences" not in args:
+            return gh("api", "--allow-escape-sequences", *args[1:], parse_json=parse_json)
         raise HqError(f"gh {' '.join(args[:3])} failed: {e.stderr.strip()}") from e
     return json.loads(out) if parse_json else out
 
@@ -3473,7 +3475,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
 
     def lost(where, e):
         if strict:
-            raise IndexStop(f"{where}: {e}; .hq/scores.db is unchanged") from e
+            raise IndexStop(f"{where}: {e}; .hq/scores.db is unchanged") from (e if isinstance(e, BaseException) else None)
         warn(where, e)
 
     def seat(record):
