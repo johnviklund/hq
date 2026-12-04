@@ -11,6 +11,7 @@ An instance repo holds the data: `hq.yml` (with its connected `repos`), `routing
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import hashlib
 import json
@@ -2912,41 +2913,58 @@ def parse_record(text, where, warn) -> list[dict]:
         return []
 
 
-def github_records(nwo: str, parse, lost):
-    """A repo's GitHub-mode runs from writers' jflow:record comments on each issue and its jflow/<issue> pull
-    request: records by issue, each spec's Base, each issue's current pull request, each pull request's merge
-    commit, and the writer lookup."""
-    pulls, current, merged = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100"), {}, {}
+def _parse_record_comment(nwo: str, number: int, comment: dict, parse) -> list[dict]:
+    body = (comment.get("body") or "").replace("\r\n", "\n")
+    where = f"{nwo}#{number} comment {comment['id']}"
+    mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
+    block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
+    return parse(block[1], where) if block else scores_warn(where, "holds no marked JSON record") or []
 
+
+def _writer_permission(nwo: str, login: str, lost) -> bool | None:
+    """True or False for a repo writer, None when the permission lookup failed."""
+    try:
+        perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
+        return perm.get("permission") in ("admin", "maintain", "write")
+    except HqError as e:
+        if "HTTP 404" in str(e):
+            return False
+        lost(f"{nwo} permission for {login}", e)
+        return None
+
+
+def _current_jflow_prs(nwo: str, pulls: list[dict]) -> tuple[dict[int, int], dict[int, str | None]]:
+    """Current jflow/<issue> pull request and its merge commit per issue: open non-fork, else open, else newest."""
     def fork(pr):
         return (pr["head"].get("repo", {"full_name": nwo}) or {}).get("full_name", "").casefold() != nwo.casefold()
 
-    # A run reads only its current pull request, as jflow does: an open one from this repo, else any open one,
-    # else the newest.
+    current, merged = {}, {}
     for pr in sorted(pulls, key=lambda pr: (pr.get("state") == "open" and not fork(pr), pr.get("state") == "open",
                                             pr["number"])):
-        m = re.fullmatch(r"jflow/(\d+)", pr["head"]["ref"])
+        m = re.fullmatch(r"jflow/(\d+)", (pr.get("head") or {}).get("ref") or "")
         # A fork's pull request belongs to the run only when it says Closes #<issue>, as jflow requires.
         if m and fork(pr) and not re.search(rf"(?i)\bcloses #{m[1]}\b", pr.get("body") or ""):
             continue
         if m:
             current[int(m[1])] = pr["number"]
             merged[pr["number"]] = pr.get("merge_commit_sha")
+    return current, merged
+
+
+def github_records(nwo: str, parse, lost):
+    """A repo's GitHub-mode runs from writers' jflow:record comments on each issue and its jflow/<issue> pull
+    request: records by issue, each spec's Base, each issue's current pull request, each pull request's merge
+    commit, and the writer lookup."""
+    pulls = gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100")
+    current, merged = _current_jflow_prs(nwo, pulls)
     issue_of = {number: issue for issue, number in current.items()}
     pull_numbers = {pr["number"] for pr in pulls}
     comments = gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
     runs, trust, bases = defaultdict(list), {}, {}
 
     def writer(login):
-        """True or False for a repo writer, None when the permission lookup failed."""
         if login not in trust:
-            try:
-                perm = gh("api", f"repos/{nwo}/collaborators/{login}/permission", parse_json=True)
-                trust[login] = perm.get("permission") in ("admin", "maintain", "write")
-            except HqError as e:
-                trust[login] = False if "HTTP 404" in str(e) else None
-                if trust[login] is None:
-                    lost(f"{nwo} permission for {login}", e)
+            trust[login] = _writer_permission(nwo, login, lost)
         return trust[login]
 
     for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
@@ -2964,11 +2982,54 @@ def github_records(nwo: str, parse, lost):
             base = re.search(r"^Base:\s*(\S+)", body, re.M)
             bases[issue] = base[1] if base else None
             continue
-        where = f"{nwo}#{number} comment {c['id']}"
-        mark = re.match(r"<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n", body)
-        block = mark and re.match(r"```json\n(.*?)\n```", body[mark.end():], re.S)
-        runs[issue] += parse(block[1], where) if block else scores_warn(where, "holds no marked JSON record") or []
+        runs[issue] += _parse_record_comment(nwo, number, c, parse)
     return runs, bases, current, merged, writer
+
+
+def open_github_records(nwo: str, issues: list[dict], pulls: list[dict], parse, lost, writer_fn=None) -> dict:
+    """GitHub-mode jflow:record comments for currently open issues and their open jflow/<issue> pull requests,
+    without paginating closed pull requests or historical repo comments."""
+    runs = defaultdict(list)
+    open_issues = {i["number"] for i in issues}
+    if not open_issues:
+        return runs
+    current, _ = _current_jflow_prs(nwo, pulls)
+    issue_of = {pr_num: issue_num for issue_num, pr_num in current.items() if issue_num in open_issues}
+    targets = [(i["number"], i["number"]) for i in issues if i.get("comments") != 0]
+    targets += [(pr["number"], issue_of[pr["number"]]) for pr in pulls
+                if pr["number"] in issue_of and pr.get("comments") != 0]
+    if not targets:
+        return runs
+
+    def fetch_comments(number: int):
+        return gh_paged(f"repos/{nwo}/issues/{number}/comments", "per_page=100")
+
+    max_workers = min(8, len(targets))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        fetched = list(pool.map(lambda t: (t[0], t[1], fetch_comments(t[0])), targets))
+
+    candidates = []
+    for number, issue, comments in fetched:
+        for c in comments:
+            body = (c.get("body") or "").replace("\r\n", "\n")
+            login = (c.get("user") or {}).get("login", "")
+            if body.startswith("<!-- jflow:record") and login:
+                candidates.append((c["created_at"], c["id"], number, issue, login, c))
+    if not candidates:
+        return runs
+
+    logins_needed = list(dict.fromkeys(item[4] for item in candidates))
+    check = writer_fn or (lambda repo, who, on_lost: _writer_permission(repo, who, on_lost))
+    if len(logins_needed) == 1:
+        trust = {logins_needed[0]: check(nwo, logins_needed[0], lost)}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(logins_needed))) as pool:
+            trust = dict(zip(logins_needed, pool.map(lambda who: check(nwo, who, lost), logins_needed)))
+
+    for _, _, number, issue, login, c in sorted(candidates, key=lambda x: (x[0], x[1])):
+        if trust.get(login):
+            runs[issue] += _parse_record_comment(nwo, number, c, parse)
+    return runs
 
 
 def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False, swept=frozenset()):
@@ -3160,8 +3221,16 @@ def label_names(item: dict) -> list[str]:
 
 def open_items(nwo: str) -> tuple[list[dict], list[dict]]:
     """A repo's open issues, without pull requests, and its open pull requests."""
-    issues = [i for i in gh_paged(f"repos/{nwo}/issues", "state=open", "per_page=100") if "pull_request" not in i]
-    return issues, gh_paged(f"repos/{nwo}/pulls", "state=open", "per_page=100")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        issues_f = pool.submit(gh_paged, f"repos/{nwo}/issues", "state=open", "per_page=100")
+        pulls_f = pool.submit(gh_paged, f"repos/{nwo}/pulls", "state=open", "per_page=100")
+        raw_issues, pulls = issues_f.result(), pulls_f.result()
+    pr_comments = {i["number"]: i["comments"] for i in raw_issues if "pull_request" in i and "comments" in i}
+    if pr_comments:
+        pulls = [dict(p, comments=pr_comments[p["number"]]) if "comments" not in p and p["number"] in pr_comments else p
+                 for p in pulls]
+    issues = [i for i in raw_issues if "pull_request" not in i]
+    return issues, pulls
 
 
 def pr_links(pr: dict, issues: dict) -> list[int]:
@@ -3237,10 +3306,28 @@ def run_state(records: list[dict]) -> dict:
             "check": counts, "reason": reason}
 
 
-def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[list[dict], list[dict]]:
+def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
+              writer_fn=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
     item with its open jflow run, and the checkout's open .jflow/ runs."""
-    issues, pulls = open_items(nwo)
+    def local_runs():
+        try:
+            checkout = find_checkout(root, nwo)
+        except HqError:
+            return None, {}, {}  # an uncloned repo still has its GitHub state
+        return checkout, *checkout_runs(checkout)
+
+    fetch_open = open_fn or open_items
+    if with_runs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            open_f = pool.submit(fetch_open, nwo)
+            local_f = pool.submit(local_runs)
+            issues, pulls = open_f.result()
+            checkout, files, logs = local_f.result()
+    else:
+        issues, pulls = fetch_open(nwo)
+        checkout, files, logs = None, {}, {}
+
     by_number = {i["number"]: i for i in issues}
     linked, items = defaultdict(list), []
     for pr in pulls:
@@ -3257,16 +3344,14 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str) -> tuple[
                               gate_label, gate_column)["Status"]
         items.append(dict(feed_item(nwo, issue, "issue", column), body=issue.get("body"),
                           pulls=[p["number"] for p in prs]))
-    try:
-        checkout = find_checkout(root, nwo)
-    except HqError:
-        checkout = None  # an uncloned repo still has its GitHub state
-    files, logs = checkout_runs(checkout)
+    if not with_runs:
+        return items, []
 
     def lost(where, e):
         raise HqError(f"{where}: {e}")
 
-    runs = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn), lost)[0]
+    runs = open_github_records(nwo, issues, pulls, lambda text, where: parse_record(text, where, scores_warn), lost,
+                               writer_fn=writer_fn)
     for item in items:
         records = current_run(runs.get(item["number"], []) + logs.get(item["number"], []))
         item["run"] = run_state(records) if records else None
@@ -3306,19 +3391,31 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None) -> tuple[list[str], list[dict], list[dict]]:
+         errors: list[str] | None = None, open_fn=None, writer_fn=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
     columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if backlog else [])))
     items, local = [], []
-    for nwo in chosen:
+
+    def one(nwo: str):
         try:
-            more, runs = feed_repo(root, nwo, gate_label, gate_column)
+            return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise
-            errors.append(redact(f"{nwo}: {getattr(e, 'stderr', '') or e}".strip()))
+            return None, redact(f"{nwo}: {getattr(e, 'stderr', '') or e}".strip())
+
+    if len(chosen) <= 1:
+        results = [one(nwo) for nwo in chosen]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(chosen))) as pool:
+            results = list(pool.map(one, chosen))
+
+    for result, err in results:
+        if err is not None:
+            errors.append(err)
             continue
+        more, runs = result
         items += [i for i in more if i["column"] in columns or i["run"]]
         local += runs
     # roadmap.py numbers Next from 1 up to its size, at least 5, across the repos it reads.
@@ -3344,9 +3441,9 @@ def cmd_feed(a):
     print(redact("\n".join(out) or "Nothing in the feed."))
 
 
-def queue_items(nwo: str, gate_label: str, gate_column: str) -> list[dict]:
+def queue_items(nwo: str, gate_label: str, gate_column: str, open_fn=None) -> list[dict]:
     """A repo's items that wait on a human: escalated issues, Review issues and open ready pull requests."""
-    issues, pulls = open_items(nwo)
+    issues, pulls = (open_fn or open_items)(nwo)
     by_number = {i["number"]: i for i in issues}
     items = []
     for issue in issues:
@@ -3379,9 +3476,12 @@ def waits_on(item: dict, person: str) -> bool:
 def cmd_queue(a):
     _, repos, chosen = scoped_repos(a)
     gate_label, gate_column = gate_settings(a)
-    person = None if a.all else (a.person or gh("api", "user", parse_json=True)["login"]).lstrip("@")
-    items = [i for nwo in chosen for i in queue_items(nwo, gate_label, gate_column)
-             if person is None or waits_on(i, person.casefold())]
+    need_login = not a.all and not a.person
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(chosen) + int(need_login) or 1)) as pool:
+        login_f = pool.submit(gh, "api", "user", parse_json=True) if need_login else None
+        repo_fs = [pool.submit(queue_items, nwo, gate_label, gate_column) for nwo in chosen]
+        person = None if a.all else (a.person or login_f.result()["login"]).lstrip("@")
+        items = [i for f in repo_fs for i in f.result() if person is None or waits_on(i, person.casefold())]
     items = ranked(items, repos, [gate_column, "Review"])
     if a.json:
         print(json.dumps(redact_data({"person": person, "items": items}), indent=2))
