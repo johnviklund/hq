@@ -17,7 +17,7 @@ hq = "hq:main"
 
 [tool.setuptools]
 package-dir = {"" = "cli"}
-py-modules = ["hq"]
+py-modules = ["hq", "web_parity"]
 packages = ["hq_templates", "hq_web"]
 
 [tool.setuptools.package-data]
