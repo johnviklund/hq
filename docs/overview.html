@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>81433d4</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>811bfae</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -212,7 +212,10 @@ template. What makes an instance its own is configuration: its purpose, its conn
 the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
 Access to the repositories decides who can see and do the work. One person or a team can run an
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
-within it. Instances share the engine and the skills, and nothing else. One hq host runs one or
+within it. Instances share the engine and the skills. Each factory has its own read-write brain,
+and may also opt in to read one or more upstream brains, such as the host's brain of engineering
+lessons and human preferences. An upstream brain is read-only, so no factory's private data flows
+into it. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.</p><h2 id="how-we-know-it-works">How we know it works</h2><ul>
@@ -307,7 +310,8 @@ data or their ways of working:</p>
   media production factory differ in this configuration and in nothing else.</li>
 <li><strong>One or many.</strong> One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
-  engine and the skills, and nothing else.</li>
+  engine and the skills. A factory may also read upstream brains it opts into, and never writes to
+  them.</li>
 <li><strong>Access.</strong> Access to the connected repos decides who can see and do the work. The instance's
   settings cover what repo access cannot say: which harnesses and models may read the work, and
   what may leave the machine.</li>
@@ -326,7 +330,11 @@ data or their ways of working:</p>
 </ul>
 <p><code>hq.yml</code> names each setting it controls, with no instance kind. <code>jev</code> and <code>hosted_agents</code> say what
 may leave the machine. <code>brain</code> names the instance's knowledge base, relative to the instance root.
-<code>env_paths</code> says whether <code>hq brain</code> may also read <code>$HQ_BRAIN</code>, <code>../hq-brain</code> and <code>$HQ_CODE_DIRS</code>.
+<code>env_paths</code> says whether <code>hq brain</code> may also read <code>$HQ_BRAIN</code> and <code>../hq-brain</code>.
+<code>upstream_brains</code> lists the read-only brains the instance opts into, in search order. A plain name
+such as <code>host</code> comes from <code>brains:</code> in <code>~/.config/hq/factories.yml</code>, a map of name to checkout path
+on that machine. An entry with a <code>/</code>, or starting with <code>.</code> or <code>~</code>, is a path from the instance root.
+<code>hq check all</code> checks only the syntax, so CI needs no brain checkout.
 <code>hq init</code> copies one template and writes all three switches as <code>false</code>.</p>
 <p><code>repos</code> lists the instance's connected repos as <code>owner/name</code>, and <code>hq repos</code> prints them. <code>hq init</code>
 writes <code>repos: []</code>, and <code>hq check all</code> rejects a leftover <code>projects/</code> folder. This repository is
@@ -1060,7 +1068,47 @@ and one lesson.</p>
 </table></div>
 <p>Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
 reads every connected repo's memory too, so one search spans the factory, and each hit names its
-kind, scope and repo. A repo's lesson becomes an instance lesson when a second repo meets it, with
+kind, scope and repo.</p>
+<p><code>hq brain</code> and <code>hq learn</code> run <code>scripts/brain.py</code>, which owns the brain's schema, index and lesson
+rules. hq takes the script from <code>--brain-script</code>, <code>$HQ_BRAIN_SCRIPT</code>, the factory's brain, then each
+upstream brain. hq passes the connected repos from <code>hq.yml</code> <code>repos</code> to it, not <code>.hq/projects.yml</code>.</p>
+<p>A factory's brains come in layers:</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>What</th>
+<th>Access</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>factory</code></td>
+<td>the instance's own brain, <code>hq.yml</code> <code>brain</code></td>
+<td>read and write</td>
+</tr>
+<tr>
+<td><code>repo</code></td>
+<td><code>memory/</code> of each connected repo with a local checkout</td>
+<td>read and write, through the repo's own PRs</td>
+</tr>
+<tr>
+<td><code>upstream:&lt;name&gt;</code></td>
+<td>each brain in <code>hq.yml</code> <code>upstream_brains</code>, such as <code>host</code></td>
+<td>read-only</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>hq brain search</code> gives 60 percent of <code>--limit</code> to local hits and splits the rest across the
+upstream brains in list order. Room a layer does not use goes to the others, and <code>--layer</code> filters.
+Each hit names its layer, and its ref opens with <code>hq brain read</code>. <code>hq learn search</code> reads lessons
+from the factory brain and every upstream brain, labelled the same way. <code>add</code>, <code>check</code>, <code>dream</code>
+and every <code>hq learn</code> write work only on the factory's own brain, and fail without one.</p>
+<p>No command writes into an upstream brain. brain.py keeps its index and lock file in the folder it
+searches, so hq copies an upstream brain's <code>raw/</code>, <code>wiki/</code> and <code>memory/</code> pages to
+<code>~/.cache/hq/upstream/</code> and searches the copy. The upstream's <code>.hq/projects.yml</code> is never copied, so
+its private repos never reach another factory. Each factory indexes its connected repos in its own <code>~/.cache/hq/repos/</code> folder, never shared
+with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.</p>
 <p>Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
 rejected or sent back per run, and fewer fix rounds, per repo and in total.</p>
@@ -1123,7 +1171,7 @@ a layer git should not hold.</p>
 </tr>
 <tr>
 <td>Index</td>
-<td><code>.hq/brain.db</code> on each machine, rebuilt from git</td>
+<td><code>.hq/brain.db</code> on each machine, rebuilt from git; an upstream brain's lives in <code>~/.cache/hq/upstream/</code></td>
 <td>fast search. Embeddings can be added here later without changing the pages</td>
 </tr>
 </tbody>
@@ -1142,7 +1190,8 @@ the pages pass a few thousand.</p>
 <li><strong>Feed, queue and scoreboard are views.</strong> Each one is rebuilt from git and GitHub, like
   <code>scores.db</code>, so no new store has to be kept in sync.</li>
 <li><strong>The instance is the unit of data rules.</strong> Scores, benchmarks and the knowledge index stay inside
-  the instance. Instances share nothing except j-skills and the hq engine.</li>
+  the instance. Instances share j-skills and the hq engine, and read the upstream brains they opt
+  into without writing to them.</li>
 <li><strong>Review stays, scaled by risk.</strong> Every change passes automated review, security checks, CI and
   the three safety rules. Low-risk, reversible changes may merge without a human when an instance
   enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.</li>
