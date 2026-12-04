@@ -1471,7 +1471,13 @@ class BrainLayers:
             raise self.own_error
 
     def local_root(self) -> Path:
-        return self.own or cache_dir("empty-brain")
+        return self.own or self.repo_root()
+
+    def repo_root(self) -> Path:
+        """An empty brain folder of this factory's own, where brain.py keeps the index of its connected repos.
+        Factories never share one, so one factory's index never holds another's private repos."""
+        key = str(self.root.resolve()) if self.root else "no-factory"
+        return cache_dir("repos", hashlib.sha256(key.encode()).hexdigest()[:16])
 
     def projects(self) -> list[str]:
         return repo_projects(self.root, {self.own, *(p for _, p in self.upstream)})
@@ -1501,7 +1507,7 @@ class BrainLayers:
             local.append(hits(self.own, ["--no-projects"] if brain_search else [], "factory"))
         projects = self.projects() if brain_search and keep("repo") else []
         if projects:
-            local.append(hits(cache_dir("empty-brain"), projects, "repo"))
+            local.append(hits(self.repo_root(), projects, "repo"))
         found = [[hit for group in itertools.zip_longest(*local) for hit in group if hit]]  # alternate the two
         for name, path in self.upstream:
             label = UPSTREAM_PREFIX + name
@@ -1556,7 +1562,7 @@ def brain_read(layers: BrainLayers, ref: str) -> int:
         projects = [f for f in layers.projects() if f.startswith(f"--project={origin}=")]
         if not projects:
             raise HqError(f"{ref}: {origin} is not a connected repo with a local checkout")
-        return run_brain(layers.script(), cache_dir("empty-brain"), "read", *projects, "--", ref).returncode
+        return run_brain(layers.script(), layers.repo_root(), "read", *projects, "--", ref).returncode
     if not layers.own:
         raise layers.own_error
     return run_brain(layers.script(), layers.own, "read", "--", ref).returncode
@@ -3887,6 +3893,20 @@ def cmd_init(a):
     print(f"hq: instance ready in {a.dir}; check it with `hq --root {a.dir} check all`", file=sys.stderr)
 
 
+def check_dream_projects(rest: list[str], projects: list[str]) -> None:
+    """brain.py dream works in every --project NAME=PATH it gets, so a caller may only narrow it to a connected
+    repo by name; hq passes the paths itself. brain.py's argparse takes abbreviations, so --proj counts too."""
+    names = {f.split("=")[1] for f in projects}
+    for i, arg in enumerate(rest):
+        flag, eq, value = arg.partition("=")
+        if len(flag) < len("--pro") or not "--project".startswith(flag):
+            continue
+        value = value if eq else (rest[i + 1] if i + 1 < len(rest) else "")
+        if "=" in value or value not in names:
+            raise HqError(f"hq brain dream: {arg} {'' if eq else value}".rstrip() + " is not a connected repo; "
+                          f"--project takes only a name from hq.yml repos with a checkout: {', '.join(sorted(names))}")
+
+
 BRAIN_PASS = ("add", "check", "fetch", "dream")  # their flags go to brain.py as they are
 
 
@@ -3901,6 +3921,8 @@ def cmd_brain(a):
             raise HqError(f"{brain}/.hq/projects.yml lists {', '.join(stray)}, which are not connected repos in "
                           "hq.yml repos or are upstream brains; remove them, or the file, since hq passes the repos")
         extra = layers.projects() if a.brain_cmd == "dream" else []
+        if a.brain_cmd == "dream":
+            check_dream_projects(a.rest, extra)
         code = run_brain(layers.script(), brain, a.brain_cmd, *extra, *a.rest).returncode
     elif a.brain_cmd == "read":
         layers.readable()

@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -488,6 +489,15 @@ def test_brain_search_labels_layers_and_never_writes_upstream(layered, capsys):
     assert not list(f.parent.rglob("hq-index.db"))
 
 
+def test_each_factory_indexes_its_repos_apart(layered, tmp_path, capsys):  # check-2 defect 1
+    f, _, _ = layered
+    g = tmp_path / "g"
+    shutil.copytree(f, g)
+    assert run(f, "brain", "search", "--layer", "repo", "x") == run(g, "brain", "search", "--layer", "repo", "x") == 0
+    roots = [c[c.index("--root") + 1] for c in calls(f)]
+    assert len(set(roots)) == 2 and all("cache" in r for r in roots)
+
+
 def test_brain_read_opens_each_layers_ref(layered):
     f, _, _ = layered
     assert run(f, "brain", "read", "upstream:host:wiki/x.md#H") == 0
@@ -519,6 +529,9 @@ def test_brain_search_layer_filter(layered, capsys, layer):  # check-1 defect 2
 
 def test_a_leftover_projects_file_reaches_no_command(layered, stub_brain, capsys):  # check-1 defect 1
     f, host, before = layered
+    for flag in (["--project", f"legacy={host}"], [f"--proj=legacy={host}"], ["--project", "legacy"]):  # check-2 defect 2
+        assert run(f, "brain", "dream", "--mock", *flag) == 1
+        assert "not a connected repo" in capsys.readouterr().err and not (f.parent / "calls.jsonl").exists()
     (stub_brain / ".hq").mkdir()
     (stub_brain / ".hq" / "projects.yml").write_text(f"projects:\n  legacyhost: {host}\n")
     assert run(f, "brain", "dream", "--mock") == 1
