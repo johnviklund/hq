@@ -268,6 +268,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors.append("hq.yml: brain must be non-empty text")
     if "upstream_brains" in data:
         errors += check_upstream_brains(data["upstream_brains"])
+    if "people" in data:
+        errors += check_people(data["people"])
     repos = data.get("repos", [])
     if not isinstance(repos, list):
         errors.append("hq.yml: repos must be a list of owner/name")
@@ -281,6 +283,20 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         else:
             seen.add(repo.casefold())
     return errors + (check_lanes(data) if lanes else [])
+
+
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}")  # brain.py's wiki/people/<handle>.md names
+
+
+def check_people(value) -> list[str]:
+    """Errors in hq.yml `people`, which maps a GitHub login to a brain person handle for `hq brain recall`."""
+    if not isinstance(value, dict):
+        return ["hq.yml: people must map a GitHub login to a person handle"]
+    return [f"hq.yml: people entry {redact(str(login))!r}: must map a GitHub login to a handle of lowercase letters, "
+            "digits, - and _" for login, handle in value.items()
+            if not isinstance(login, str) or not LOGIN_RE.fullmatch(login) or not isinstance(handle, str)
+            or not HANDLE_RE.fullmatch(handle) or SECRET_RE.search(f"{login} {handle}")]
 
 
 def check_lanes(data: dict) -> list[str]:
@@ -1106,14 +1122,22 @@ def jflow_seat(seat: dict | None) -> dict | None:
             "fallback": jflow_seat(seat.get("fallback"))}
 
 
-def jflow_config(roster: dict, repo: str) -> dict:
-    """The .jflow/config.json roster.yml gives a connected repo: the default seats, then its overrides."""
+KNOWLEDGE = {"command": ["hq", "brain", "recall"]}
+
+
+def jflow_config(roster: dict, repo: str, root: Path) -> dict:
+    """The .jflow/config.json roster.yml gives a connected repo: the default seats, then its overrides, and `hq brain
+    recall` as jflow's knowledge provider when hq.yml configures a brain. The rule reads hq.yml alone, so CI with no
+    brain checkout on disk writes and checks the same file."""
     seats = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
     config = {"schema_version": 1, "seats": {k: jflow_seat(seats[k]) for k in SEAT_STEPS if k in seats}}
     if "different_vendors" in roster:
         config["different_vendors"] = roster["different_vendors"]
     if "other_vendor" in roster:
         config["other_vendor"] = jflow_seat(roster["other_vendor"])
+    instance = load_instance(root)
+    if instance.get("brain") or instance.get("env_paths") is True or instance.get("upstream_brains"):
+        config["knowledge"] = KNOWLEDGE
     return config
 
 
@@ -1140,8 +1164,8 @@ def check_own_seats(root: Path) -> list[str]:
     repo = own_repo(root)
     if repo is None:
         return []
-    if not config_matches(root / ".jflow" / "config.json", jflow_config(load_roster(root), repo)):
-        return [f".jflow/config.json does not match roster.yml for {repo}; run `hq seats sync --repo {repo}`"]
+    if not config_matches(root / ".jflow" / "config.json", jflow_config(load_roster(root), repo, root)):
+        return [f".jflow/config.json does not match roster.yml and hq.yml for {repo}; run `hq seats sync --repo {repo}`"]
     return []
 
 
@@ -2507,12 +2531,12 @@ def cmd_seats(a):
     drifted = []
     for repo, checkout in targets:
         path = checkout / ".jflow" / "config.json"
-        want = jflow_config(roster, repo)
+        want = jflow_config(roster, repo, root)
         if config_matches(path, want):
             print(f"{repo}: {path} is up to date")
         elif a.check:
             drifted.append(repo)
-            print(f"{repo}: {path} does not match roster.yml")
+            print(f"{repo}: {path} does not match roster.yml and hq.yml")
         else:
             path.parent.mkdir(exist_ok=True)
             path.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
