@@ -2,6 +2,33 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-04 — `hq web` factory Queue is the board read right to left, one action per row
+- **By:** John, in a design session on `hq web`
+- **What:** a factory's Queue groups the ranked feed by board column. The order is the board read right to left, as
+  `hq feed` ranks it, so what needs a person comes first: the gate column, Review, In Progress, Ready, Next, and
+  Backlog when it is on. John chose this over the board's own left-to-right order. Each group has a count and a line on what it means.
+  - **Each row** shows the issue's hq web session and its checkout's run, with a conductor stop cut to its
+    headline.
+  - **The row's one action follows its state:**
+    - Answer or Open session for a live session.
+    - Decide on GitHub for the gate.
+    - Review for Review.
+    - Start run for Ready and In Progress with no open run.
+    - Spec in session for Next and Backlog.
+  - **The More menu** holds the rest. It offers Start run only where the board says the issue is ready or being
+    built, and never on the gate or a live run.
+  - **The field** to start any issue stays in the toolbar.
+  - **No server change.** The old shared item table is gone.
+- **Why:** the old Queue was a flat table with the same four buttons on every row, including Start run on items
+  that wait on a person. It ignored runs started in hq web and was cut off on a phone. John picked "Grouped by
+  column".
+- **Alternatives considered:**
+  - A Kanban board, which repeats GitHub's own board.
+  - A split view like the Inbox, which needs issue bodies from the server.
+
+  John picked grouped.
+- **See:** `DESIGN.md`'s `hq web` section, which still says "Spec in chat", waits for John's yes.
+
 ## 2026-12-04 — `hq web` factory Setup reads as the pipeline; each row opens to edit in place
 - **By:** John, in a design session on `hq web`
 - **What:** a factory's Setup is one page with no tabs:

@@ -4,21 +4,18 @@
 import * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { VIEW_LABELS, type Factory, type State, type FeedItem, type ViewData, type ViewName } from "@/lib/api"
-import { ChevronRightIcon, MessageSquareIcon, PlayIcon } from "lucide-react"
+import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
+import { ChevronRightIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Roster, type Seat } from "./config-forms"
-import { ItemTable } from "./global"
 import { OverviewView } from "./overview"
+import { QueueView, type QueueActions } from "./queue"
 import { QualityView, type Benchmarks, type Scorecard } from "./quality"
-import { DataTable, Empty, Loaded, Page, RefreshButton, Section, useJSON, Warnings } from "./page"
+import { DataTable, Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
 type Missing = { missing?: string; error?: string }
 
-type Queue = { columns: string[]; items: FeedItem[]; local_runs: { repo: string; slug: string; run: FeedItem["run"] }[]; errors: string[] }
 type Agents = Missing & {
   source: string | null
   seats?: Record<string, Seat[]>
@@ -48,95 +45,6 @@ type Settings = {
 function MissingState({ data }: { data: Missing }) {
   if (data.error) return <Warnings title="Could not read" items={[data.error]} />
   return data.missing ? <Empty>{data.missing}</Empty> : null
-}
-
-export type QueueActions = {
-  onOpen: (id: string) => void
-  onStart: (target: string, factory: string) => Promise<void>
-  onSpec: (target: string, factory: string) => Promise<void>
-}
-
-function QueueView({ factory, actions }: { factory: Factory; actions: QueueActions }) {
-  const [backlog, setBacklog] = React.useState(false)
-  const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue${backlog ? "?backlog=1" : ""}`)
-  const [target, setTarget] = React.useState("")
-  const [error, setError] = React.useState<string | null>(null)
-  const act = async (fn: () => Promise<void>) => {
-    setError(null)
-    try {
-      await fn()
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-  return (
-    <>
-      <div className="flex flex-wrap items-center gap-2">
-        <Tabs value={backlog ? "backlog" : "feed"} onValueChange={(v) => setBacklog(v === "backlog")}>
-          <TabsList data-testid="backlog-toggle">
-            <TabsTrigger value="feed">Feed</TabsTrigger>
-            <TabsTrigger value="backlog">With Backlog</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        <RefreshButton loading={queue.loading} onClick={() => queue.reload(true)} />
-        <form
-          className="ml-auto flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (target.trim()) act(() => actions.onStart(target.trim(), factory.id))
-          }}
-        >
-          <Input aria-label="Issue to run in this factory" placeholder="repo#N" value={target} onChange={(e) => setTarget(e.target.value)} className="h-8 w-40" />
-          <Button type="submit" size="sm" disabled={!target.trim()}>
-            <PlayIcon /> Start run
-          </Button>
-          <Button type="button" size="sm" variant="outline" disabled={!target.trim()} onClick={() => act(() => actions.onSpec(target.trim(), factory.id))}>
-            <MessageSquareIcon /> Spec in session
-          </Button>
-        </form>
-      </div>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
-      <Loaded state={queue}>
-        {(data) => (
-          <>
-            <Warnings title="Some repos could not be read" items={data.errors} />
-            <ItemTable
-              label="Queue"
-              items={data.items}
-              actions={(i) =>
-                i.kind === "issue" && (
-                  <>
-                    <Button variant="ghost" size="sm" onClick={() => actions.onOpen(`${i.repo}#${i.number}`)}>
-                      Open
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => act(() => actions.onStart(`${i.repo}#${i.number}`, factory.id))}>
-                      <PlayIcon /> Start run
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => act(() => actions.onSpec(`${i.repo}#${i.number}`, factory.id))}>
-                      <MessageSquareIcon /> Spec in session
-                    </Button>
-                  </>
-                )
-              }
-            />
-            {data.local_runs.length > 0 && (
-              <Section title="Local runs">
-                <DataTable
-                  label="Local runs"
-                  headers={["Repo", "Run", "Stage", "Seat", "Stop"]}
-                  rows={data.local_runs.map((r) => [r.repo, `.jflow/${r.slug}`, r.run?.stage, r.run?.seat, r.run?.reason])}
-                />
-              </Section>
-            )}
-          </>
-        )}
-      </Loaded>
-    </>
-  )
 }
 
 type Saving = { factory: Factory; onSaved: () => void }
@@ -393,11 +301,11 @@ export function FactoryView({
   actions: QueueActions
 }) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : view === "setup" ? "max-w-4xl" : undefined}>
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
         <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
       ) : view === "queue" ? (
-        <QueueView factory={factory} actions={actions} />
+        <QueueView factory={factory} state={state} actions={actions} />
       ) : (
         <Loader key={`${factory.id}/${view}`} factory={factory} view={view} />
       )}

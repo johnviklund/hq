@@ -1,82 +1,10 @@
-// The global views across every local factory: Settings, and the item table the Queue shares.
+// The global views across every local factory: Settings.
 import * as React from "react"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { PermissionSelect } from "@/components/live-chat"
-import { formatBackend, post, type ChatBackend, type FeedItem, type Factory, type PermissionMode, type T3Auth } from "@/lib/api"
-import { ExternalLinkIcon } from "lucide-react"
-import { DataTable, Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
-
-const factoryName = (factories: Factory[], id: string | null | undefined) =>
-  factories.find((f) => f.id === id)?.name ?? id ?? ""
-
-const itemRef = (i: FeedItem) => (i.kind === "issue" ? `${i.repo}#${i.number}` : `${i.repo} PR #${i.number}`)
-
-/** Queue or feed items: column, reference, title, the factory when asked, a GitHub link and the item's actions. */
-export function ItemTable({
-  items,
-  factories,
-  actions,
-  label,
-}: {
-  items: FeedItem[]
-  factories?: Factory[]
-  actions?: (item: FeedItem) => React.ReactNode
-  label: string
-}) {
-  if (!items.length) return <Empty>Nothing here.</Empty>
-  return (
-    <div className="rounded-lg border">
-      <Table aria-label={label}>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Column</TableHead>
-            {factories && <TableHead>Factory</TableHead>}
-            <TableHead>Item</TableHead>
-            <TableHead className="w-full">Title</TableHead>
-            <TableHead />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {items.map((i) => (
-            <TableRow key={`${i.factory ?? ""}${itemRef(i)}`} data-testid="item">
-              <TableCell>
-                <Badge variant="outline">
-                  {i.column}
-                  {i.order ? ` ${i.order}` : ""}
-                </Badge>
-              </TableCell>
-              {factories && <TableCell>{factoryName(factories, i.factory)}</TableCell>}
-              <TableCell className="font-mono text-xs">{itemRef(i)}</TableCell>
-              <TableCell className="max-w-0 whitespace-normal">
-                <span className="line-clamp-2">{i.title}</span>
-                {i.run && (
-                  <span className="block text-xs text-muted-foreground">
-                    run: {[i.run.stage, i.run.seat, i.run.reason && `stop: ${i.run.reason}`].filter(Boolean).join(" · ")}
-                  </span>
-                )}
-              </TableCell>
-              <TableCell>
-                <div className="flex justify-end gap-1">
-                  {actions?.(i)}
-                  {i.url && (
-                    <Button variant="ghost" size="icon" asChild>
-                      <a href={i.url} target="_blank" rel="noreferrer" aria-label={`Open ${itemRef(i)} on GitHub`}>
-                        <ExternalLinkIcon />
-                      </a>
-                    </Button>
-                  )}
-                </div>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  )
-}
+import { formatBackend, post, type ChatBackend, type PermissionMode, type T3Auth } from "@/lib/api"
+import { DataTable, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
 type SettingsData = {
   url: string
