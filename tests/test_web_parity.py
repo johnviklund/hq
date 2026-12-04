@@ -85,7 +85,7 @@ def test_web_page_must_handle_key(engine, page, key, schema):
 def test_live_drifts_are_deferred():
     entries = {(e["schema"], e["key"]): e for e in yaml.safe_load((REPO / "cli/web_parity.yml").read_text())["allow"]}
     for key in (("hq.yml", "people"), ("scores_tables", "Retrieval")):
-        assert entries[key]["category"] == "deferred" and entries[key]["reason"].strip()
+        assert entries[key]["category"] == "deferred" and "PR #211" in entries[key]["reason"]  # not cut at a # comment
 
 
 @pytest.mark.parametrize(("entry", "error"), [

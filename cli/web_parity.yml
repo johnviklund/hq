@@ -6,11 +6,11 @@ allow:
   - schema: hq.yml
     key: people
     category: deferred
-    reason: PR #211 (#207) added the GitHub login to brain person map for `hq brain recall`; Factory Settings does not show or edit it yet.
+    reason: "PR #211 (#207) added the GitHub login to brain person map for `hq brain recall`; Factory Settings does not show or edit it yet."
   - schema: scores_tables
     key: Retrieval
     category: deferred
-    reason: PR #211 (#207) added the Retrieval table to `hq scores`; Quality does not show it yet.
+    reason: "PR #211 (#207) added the Retrieval table to `hq scores`; Quality does not show it yet."
   - schema: hq.yml
     key: schema_version
     category: permanent

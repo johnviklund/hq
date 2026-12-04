@@ -310,7 +310,7 @@ def drift(root: Path, base: str) -> list[str]:
             if e["category"] == "deferred" and before.get((e["schema"], e["key"])) != e:
                 pages = SCHEMAS[e["schema"]][1]
                 items.append(f"`{e['schema']}` key `{e['key']}` is deferred, not shown in hq web: {e['reason'].strip()} "
-                             f"Update {', '.join(pages)}, then remove its entry from {ALLOWLIST}.")
+                             f"Show it through cli/hq_web/ in {', '.join(pages)}, then remove its entry from {ALLOWLIST}.")
     by_file: dict[str, list[tuple[int, int]]] = {}
     for rel, symbol, (first, last), pages in symbol_spans(src):
         if rel not in changed or not stale(pages):
