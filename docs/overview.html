@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>98a4a48</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>dfe024d</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1259,6 +1259,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   with <code>rel="noopener noreferrer"</code>. The human's messages and conductor's run text stay plain text,
   so their literal syntax and line breaks show as written. Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.</li>
+<li>A session reads as one column. The human's turns are tinted blocks, and the agent's replies run
+  the full width with no avatar. Each turn's tool calls fold into one line that counts them and
+  names any that failed. A turn with a failure opens by itself, and a cancelled call is not counted
+  as a failure. The header holds the title, a status dot, Open in T3 Code and Cancel. The composer
+  bar holds the session's permissions, the backend and the seat.</li>
 <li>A new chat's permission mode is <code>ask</code>, <code>auto-read</code> or <code>auto</code>, shown as Ask each time, Auto-allow
   reads and Auto-allow all; the composer can pick another for one chat. The default is <code>auto</code> unless
   <code>chat_permissions</code> in <code>factories.yml</code> names another, and <code>--chat-permissions</code> overrides both when
@@ -1329,8 +1334,9 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
   opens T3 Code's web page by default, built from <code>web_url</code> or the endpoint's origin, or
-  <code>t3-thread://v2/</code> in the desktop app. Thread mappings live in server memory only. Settings and the
-  chat header show the backend, the endpoint host and the open mode, and Settings shows whether the
+  <code>t3-thread://v2/</code> in the desktop app. Thread mappings live in server memory only. Settings shows the
+  backend, the endpoint host and the open mode, and a chat's composer bar names the backend with
+  both in its tooltip, and Settings shows whether the
   server holds a token and where it comes from.</li>
 </ul>
 <p>The overview page,
