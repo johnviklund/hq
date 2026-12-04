@@ -15,6 +15,7 @@ type SettingsData = {
   factories_file: string
   factories: { id: string; name: string; root: string; source: string; active: boolean }[]
   skipped: { entry: string; warning: string }[]
+  brains: { file: string; brains: { name: string; path: string; valid: boolean }[]; warning: string | null }
   default_permissions: PermissionMode
   chat_backend: ChatBackend
   overrides: Record<string, string | null>
@@ -105,6 +106,51 @@ export function GlobalSettings() {
                     Skipped <Path>{x.entry}</Path> from factories.yml: {x.warning}
                   </li>
                 ))}
+              </Group>
+
+              <Group
+                title="Host brains"
+                help={
+                  <>
+                    The brains named under <code className="font-mono text-xs">brains:</code> in factories.yml, which a
+                    factory's <code className="font-mono text-xs">upstream_brains</code> can list by name. Read fresh on
+                    each load; edit the file to change them.
+                  </>
+                }
+              >
+                {s.brains.brains.map((b) => (
+                  <li key={b.name} className="space-y-0.5 px-4 py-3" data-testid="host-brain">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm">{b.name}</span>
+                      {b.valid ? (
+                        <Badge variant="secondary">Brain checkout</Badge>
+                      ) : (
+                        <Badge variant="outline" className="border-amber-600/40 text-amber-700 dark:text-amber-400">
+                          Not a brain checkout
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      <Path>{b.path}</Path>
+                    </p>
+                    {!b.valid && (
+                      <p className="text-xs text-amber-700 dark:text-amber-400">
+                        No <code className="font-mono">raw/</code> folder there, so hq skips this brain.
+                      </p>
+                    )}
+                  </li>
+                ))}
+                {s.brains.warning && (
+                  <li role="alert" className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="host-brains-warning">
+                    Cannot read host brains: {s.brains.warning}
+                  </li>
+                )}
+                {!s.brains.brains.length && !s.brains.warning && (
+                  <li className="px-4 py-3 text-sm text-muted-foreground" data-testid="host-brains-empty">
+                    No host brains: add <code className="font-mono text-xs">brains:</code> to{" "}
+                    <Path>{s.brains.file}</Path> to name one.
+                  </li>
+                )}
               </Group>
 
               <Group title="Server">

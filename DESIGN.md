@@ -729,7 +729,9 @@ waits for the access-control decision in `PRODUCT.md`:
   filters. Settings uses the same grouped rows as a factory's Settings: Sessions (the default
   permissions, saved to `factories.yml` at once, and the backend with its T3 Code endpoint and
   sign-in), Factories (each one, where it came from, and a link to its Settings, plus skipped
-  `factories.yml` entries), Server (the bind URL, `--allow-host` entries and the factories file),
+  `factories.yml` entries), Host brains (each `factories.yml` `brains:` name with its checkout and
+  whether it holds `raw/`, read fresh on each load, read-only, with a warning instead of an error
+  when the key is broken), Server (the bind URL, `--allow-host` entries and the factories file),
   and the conductor and session flags hq web started with.
 - A factory folder holds six views:
   - Overview is the factory's front page: its `PRODUCT.md` purpose, three lines until opened with its
@@ -751,14 +753,17 @@ waits for the access-control decision in `PRODUCT.md`:
     rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
     answered, and the full reason.
   - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
-    the escalation label and column, Jev and hosted agents, and the brain folder and shared paths. Each
-    row shows its key and what it does. Workflow files follow, to read.
+    the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
+    brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
+    was), and `upstream_brains`, each with its resolved checkout or why `hq brain` skips it, the host's
+    brain names offered as suggestions. Each row shows its key and what it does. Workflow files
+    follow, to read.
 - The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
   Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches and `repos`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos` and `upstream_brains`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the

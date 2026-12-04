@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type RepoCheckout, type Roster, type Seat } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type RepoCheckout, type Roster, type Seat } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
@@ -30,6 +30,8 @@ type Lanes = { source: string; default_lane: string | null; lanes: Record<string
 type Settings = {
   repos: RepoCheckout[]
   switches: Record<string, unknown>
+  upstream_brains: string[]
+  knowledge: Knowledge
   workflows: { file: string; name: string | null; triggers: string[]; yaml: string }[]
 }
 
@@ -169,7 +171,14 @@ function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } &
         <code className="font-mono text-xs">hq check all</code> first, then lands as a local commit or a pull request;
         nothing is written if the check fails.
       </p>
-      <SettingsForm key={`${JSON.stringify([data.switches, data.repos])}:${state.round}`} switches={data.switches} repos={data.repos} state={state} />
+      <SettingsForm
+        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.knowledge])}:${state.round}`}
+        switches={data.switches}
+        repos={data.repos}
+        upstream={data.upstream_brains}
+        knowledge={data.knowledge}
+        state={state}
+      />
       <section className="space-y-2" aria-labelledby="workflows-heading">
         <div className="space-y-0.5">
           <h2 id="workflows-heading" className="text-base font-semibold">

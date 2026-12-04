@@ -319,3 +319,77 @@ def test_new_endpoints_answer_locally_only(two):
     assert two.call("GET", "/api/factories/nope/overview")[0] == 404
     state = two.call("GET", "/api/state")[1]
     assert [(f["id"], f["source"]) for f in state["factories"]] == [("inst", "--root"), ("two", "--factory")]
+
+
+# ---- Settings' knowledge base: where each brain resolves, and the host's factories.yml brains (#209)
+
+def brain_at(path: Path) -> Path:
+    (path / "raw").mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def brains(tmp_path, monkeypatch):
+    """A work folder holding ../hq-brain, $HQ_BRAIN and a host brain listed in factories.yml `brains:`."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    work = tmp_path / "work"
+    brain_at(work / "hq-brain")
+    monkeypatch.setenv("HQ_BRAIN", str(brain_at(tmp_path / "env-brain")))
+    (tmp_path / "config" / "hq").mkdir(parents=True)
+    (tmp_path / "config" / "hq" / "factories.yml").write_text(
+        yaml.safe_dump({"brains": {"host": str(brain_at(tmp_path / "host-brain")), "bare": str(tmp_path / "bare")}}, sort_keys=False))
+    (tmp_path / "bare").mkdir()
+    return tmp_path
+
+
+def at(work: Path, name: str, **cfg) -> Path:
+    root = work / name
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": name, **cfg}))
+    return root
+
+
+@pytest.mark.parametrize("cfg, env, want", [
+    ({"brain": "../own-brain"}, True, ("work/own-brain", "hq.yml")),
+    ({"env_paths": True}, True, ("env-brain", "$HQ_BRAIN")),
+    ({"env_paths": True}, False, ("work/hq-brain", "../hq-brain")),
+    ({"env_paths": False}, True, (None, None)),
+], ids=["hq.yml", "HQ_BRAIN", "sibling", "isolated"])
+def test_settings_shows_where_the_factorys_own_brain_resolves(brains, monkeypatch, cfg, env, want):
+    brain_at(brains / "work" / "own-brain")
+    if not env:
+        monkeypatch.delenv("HQ_BRAIN")
+    own = hq_web.views.own_brain(hq, at(brains / "work", "f", **cfg))
+    assert (own["path"], own["source"]) == ((str(brains / want[0]), want[1]) if want[0] else want)
+    if not want[0]:  # an isolated factory names neither shared place's path
+        assert "env-brain" not in json.dumps(own) and "hq-brain" not in json.dumps(own) and own["missing"]
+
+
+def test_settings_explains_each_upstream_brain(brains):
+    work = brains / "work"
+    brain_at(work / "shared")
+    (work / "plain").mkdir()
+    root = at(work, "f", brain="../own", upstream_brains=["host", "../shared", "nope", "../plain", "../own",
+                                                          str(brains / "host-brain")])
+    brain_at(work / "own")
+    k = hq_web.views.knowledge(hq, root)
+    assert k["own"]["source"] == "hq.yml" and k["host_brains"] == ["host", "bare"]
+    got = {u["entry"]: (u["skip"], u["path"]) for u in k["upstream"]}
+    assert got == {"host": (None, str(brains / "host-brain")), "../shared": (None, str(work / "shared")),
+                   "nope": ("unknown", None), "../plain": ("missing", str(work / "plain")),
+                   "../own": ("own", str(work / "own")),
+                   str(brains / "host-brain"): ("duplicate", str(brains / "host-brain"))}
+    assert all(u["reason"] for u in k["upstream"] if u["skip"])
+
+
+def test_global_settings_reads_host_brains_fresh(two, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    c = console(two)
+    assert c.settings()["brains"]["brains"] == [] and c.settings()["brains"]["warning"] is None
+    (tmp_path / "config" / "hq").mkdir(parents=True)
+    file = tmp_path / "config" / "hq" / "factories.yml"
+    file.write_text(yaml.safe_dump({"brains": {"good": str(brain_at(tmp_path / "good")), "bad": str(tmp_path)}}, sort_keys=False))
+    assert [(b["name"], b["valid"]) for b in c.settings()["brains"]["brains"]] == [("good", True), ("bad", False)]
+    file.write_text("brains: [bad]\n")
+    s = c.settings()["brains"]
+    assert s["brains"] == [] and "brains must map a brain name" in s["warning"]
