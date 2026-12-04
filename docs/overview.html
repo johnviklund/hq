@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>3d44a33</code>, 2026-12-03.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>6821282</code>, 2026-12-04.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1198,28 +1198,44 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   has a run, a request for another factory is refused. A start request holds the issue from
   binding its factory until conductor runs, so two requests in two factories start one process and
   the second gets HTTP 409.</li>
-<li>The sidebar has New chat, Inbox, Activity and Settings, which span every factory; a short list of
-  active sessions, meaning runs going or waiting and open live chats; and one folder per factory.
-  The page opens on Inbox.</li>
-<li>Inbox lists every factory's waiting conductor runs and each factory's <code>hq queue</code> items for the
-  logged-in GitHub user, with an Everyone toggle and a refresh button. A repo GitHub fails on shows
-  as a warning, and the rest stays listed. Activity lists every run and chat, filtered by factory
-  and status. Settings shows each factory and where it came from, skipped <code>factories.yml</code> entries,
-  the bind URL, <code>--allow-host</code> entries and the flags passed to conductor.</li>
-<li>A factory folder holds six views. Overview shows the <code>PRODUCT.md</code> purpose, repos, runs,
-  the benchmark gate and the scores index's medians. Queue is the factory's ranked <code>hq feed</code>, with a
-  Backlog toggle and Start run and Spec in chat for each issue. Setup reads <code>roster.yml</code>, <code>agents/</code>,
-  <code>harnesses/</code> or <code>.jflow/config.json</code>, and the lanes. Quality reads <code>.hq/scores.db</code> and
-  <code>benchmarks/</code>. Improvement reads the factory's own brain's <code>wiki/lessons/</code> and
-  <code>scores/decisions.jsonl</code>. Settings lists repo checkouts, <code>hq.yml</code> switches and workflow files.</li>
+<li>The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
+  Home, Inbox and Activity, which span every factory; a short list of active sessions, meaning runs
+  going or waiting and open live chats, with a button for a new one; one folder per factory; and
+  Settings at its foot. The page opens on Home: the session composer, then Needs you (sessions
+  waiting for an answer and the <code>hq queue</code> items for the logged-in GitHub user) and recent sessions.</li>
+<li>Inbox is a triage split view over every factory: waiting sessions to answer, escalated issues to
+  decide and items to review, for the logged-in GitHub user or, with the Everyone toggle, for all.
+  The pane beside the list answers a session in place, or offers Spec in session, Start run and
+  GitHub on an issue; after an answer, Next opens the next item. A repo GitHub fails on shows as a
+  warning, and the rest stays listed. Activity is a timeline of every session, newest movement first
+  and grouped by day, from the server's start and last-moved times, with search, factory and status
+  filters. Settings shows each factory and where it came from, skipped <code>factories.yml</code> entries, the
+  bind URL, <code>--allow-host</code> entries and the flags passed to conductor.</li>
+<li>A factory folder holds six views:</li>
+<li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, what in it needs you, its live
+    sessions, then one line each for Queue, Health and Setup, each leading into its view.</li>
+<li>Queue is the factory's ranked <code>hq feed</code> grouped by board column, the board read right to left
+    so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
+    and its checkout's run, and one action for its state: Answer or Open session, Decide or Review
+    on GitHub, Start run on a Ready or In Progress issue with no open run, else Spec in session. A
+    menu holds the rest, and a field starts any issue.</li>
+<li>Setup reads as the factory's pipeline on one page: lanes, each step's seat with its fallbacks,
+    per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
+    <code>roster.yml</code>, <code>agents/</code>, <code>harnesses/</code> or <code>.jflow/config.json</code>, and the lanes.</li>
+<li>Quality opens on <code>PRODUCT.md</code>'s measures for the last 30 days against the 30 before and all
+    time, then the check-seat gate, seats, repos and a filterable runs table, from <code>.hq/scores.db</code>
+    and <code>benchmarks/</code>.</li>
+<li>Improvement reads the factory's own brain's <code>wiki/lessons/</code> and <code>scores/decisions.jsonl</code>.</li>
+<li>Settings lists repo checkouts, <code>hq.yml</code> switches and workflow files.</li>
 <li>The views read the factory's files, git, GitHub and <code>.hq/scores.db</code> through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
   Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  <code>hq.yml</code> switches and <code>repos</code>, Setup Lanes the <code>lanes</code> and <code>default_lane</code>, and Setup Agents the
+  <code>hq.yml</code> switches and <code>repos</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
   <code>roster.yml</code> seats, fallbacks, per-repo seats with their reason, <code>different_vendors</code>,
-  <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A save applies the
+  <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A Setup row opens its editor in
+  place, and each file's save bar stays in view while it has changes. A save applies the
   edited keys to the files at <code>HEAD</code> in a temporary linked git worktree. There it syncs the
   factory's own <code>.jflow/config.json</code> when <code>roster.yml</code> changed and the factory connects itself, and
   runs full <code>hq check all</code>, the benchmark seat gate included. A failing check returns its redacted
@@ -1229,7 +1245,7 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   the checkout alone. Git is the only store: comments and hand formatting in an edited file are not
   kept, a factory without <code>roster.yml</code> has read-only seats, and sibling repos wait for
   <code>hq seats sync</code>.</li>
-<li>New chat opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
+<li>Home's composer opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's <code>spec</code> seat from
   <code>roster.yml</code>, or from <code>.jflow/config.json</code> without a roster, as an ACP session in the factory's
   root, with the same ACP servers conductor uses. It streams each turn as AG-UI events over SSE.
@@ -1239,11 +1255,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   so their literal syntax and line breaks show as written. Cancel sends ACP <code>session/cancel</code>, settles any open permission request as cancelled, and stops
   the ACP server's process group; the next message starts a new one.</li>
 <li>A new chat's permission mode is <code>ask</code>, <code>auto-read</code> or <code>auto</code>, shown as Ask each time, Auto-allow
-  reads and Auto-allow all; New chat can pick another for one chat. The default is <code>auto</code> unless
+  reads and Auto-allow all; the composer can pick another for one chat. The default is <code>auto</code> unless
   <code>chat_permissions</code> in <code>factories.yml</code> names another, and <code>--chat-permissions</code> overrides both when
   the server starts. Settings changes the default: the server writes <code>chat_permissions</code> to
   <code>factories.yml</code>, creating it when missing and keeping its other keys, through a temporary file and
-  a rename, then uses the new default for every later chat, Spec in chat included, with no restart.
+  a rename, then uses the new default for every later chat, Spec in session included, with no restart.
   A file that is not a YAML mapping is left as it is and the change is refused.</li>
 <li>A chat's actions are A2UI cards too. An ACP permission request waits on a card with one button per
   option. A turn that names a factory's issue as <code>owner/repo#N</code> or an issue URL, or <code>#N</code> when the
@@ -1256,7 +1272,7 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   The card comes only once GitHub says the issue is open, is not a pull request and carries
   <code>ready-for-agent</code>. An issue that is not ready, or that <code>gh</code> cannot be asked about, gets no card
   and is asked about again after each later turn, until it gets its one card. The No spec yet
-  card has a Spec in chat button, which opens a chat that sends <code>jflow spec</code> for the issue; that
+  card has a Spec in session button, which opens a chat that sends <code>jflow spec</code> for the issue; that
   chat's Start run card waits for <code>ready-for-agent</code> the same way.</li>
 <li>Chats live in the server's memory only: no database and no transcript on disk. A reload replays
   every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
