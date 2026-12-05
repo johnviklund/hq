@@ -4699,27 +4699,26 @@ def trial_bucket(trial_id: str, repo: str, number: int) -> str:
     return "challenger" if n % TRIAL_SHARE == 0 else "incumbent"
 
 
-def issue_facts(root: Path, repo: str, number: int, lane: str | None, zero_human_merge: bool,
-                fetch: bool = True) -> dict:
-    """The lane and zero-human-merge flag routing reads: the flags first, then the issue's `- **Run:**` line and
-    labels, then hq.yml default_lane. An issue that cannot be read routes to the incumbent."""
+def issue_facts(root: Path, repo: str, number: int, lane: str | None, zero_human_merge: bool) -> dict:
+    """The lane and zero-human-merge flag routing reads: the flags first, then the issue's `- **Run:**` line, then
+    hq.yml default_lane; the `zero-human-merge` label counts whatever the flags say. An issue that cannot be read
+    routes to the incumbent."""
     facts = {"lane": lane, "zero_human_merge": zero_human_merge, "unread": None}
-    if fetch:
-        try:
-            issue = gh("issue", "view", str(number), "--repo", repo, "--json", "body,labels", parse_json=True)
-            if facts["lane"] is None:
-                m = RUN_LINE_RE.search(issue.get("body") or "")
-                facts["lane"] = m[1] if m else None
-            facts["zero_human_merge"] |= ZERO_HUMAN_MERGE in label_names(issue)
-        except HqError as e:
-            facts["unread"] = str(e).splitlines()[0] if str(e) else "gh failed"
+    try:
+        issue = gh("issue", "view", str(number), "--repo", repo, "--json", "body,labels", parse_json=True)
+        if facts["lane"] is None:
+            m = RUN_LINE_RE.search(issue.get("body") or "")
+            facts["lane"] = m[1] if m else None
+        facts["zero_human_merge"] |= ZERO_HUMAN_MERGE in label_names(issue)
+    except HqError as e:
+        facts["unread"] = str(e).splitlines()[0] if str(e) else "gh failed"
     facts["lane"] = facts["lane"] or load_instance(root).get("default_lane") or DEFAULT_LANE
     return facts
 
 
 def route_trial(trial: dict, repo: str, number: int, facts: dict) -> dict:
     """{arm, selection_policy, reason} for one issue under the active trial."""
-    if facts.get("unread") and not facts.get("lane_given"):
+    if facts.get("unread"):
         arm, reason = "incumbent", f"issue unreadable ({facts['unread']}), so the incumbent builds"
     elif facts["lane"] != TRIAL_LANE:
         arm, reason = "incumbent", f"lane {facts['lane']} never runs a challenger"
@@ -4733,17 +4732,25 @@ def route_trial(trial: dict, repo: str, number: int, facts: dict) -> dict:
             "selection_policy": arm, "eligible": False, "reason": reason}
 
 
+def recorded_seat(record: dict, live: dict) -> dict:
+    """A seat the trial recorded, as jflow takes it. Its fallback is the live roster seat's when that is still the
+    recorded model, else the live seat itself, so an edited roster.yml never changes the model a trial compares."""
+    fallback = live.get("fallback") if same_model(live, record) else live
+    return {"model": record["model"], "vendor": record["vendor"], "effort": record["effort"],
+            "fallback": jflow_seat(fallback)}
+
+
 def trial_config(root: Path, trial: dict, arm: str, eligible: bool) -> dict:
-    """The jflow config one run gets: the arm's builder, at the trial's lane effort when eligible, with the
-    incumbent behind a challenger as its fallback, and the check seat as roster.yml has it."""
+    """The jflow config one run gets: the check seat and, when eligible, the arm's builder as the trial recorded
+    them, with the incumbent behind a challenger as its fallback. A run off the trial builds with roster.yml's seat."""
     seats = load_roster(root)["seats"]
     build = jflow_seat(seats["build"])
     if eligible:
-        build = {**build, "effort": trial["incumbent"]["effort"]}
+        build = recorded_seat(trial["incumbent"], seats["build"])
         if arm == "challenger":
             c = trial["challenger"]
             build = {"model": c["model"], "vendor": c["vendor"], "effort": c["effort"], "fallback": build}
-    return {"schema_version": 1, "seats": {"build": build, "check": jflow_seat(seats["check"])}}
+    return {"schema_version": 1, "seats": {"build": build, "check": recorded_seat(trial["checker"], seats["check"])}}
 
 
 def run_dir(worktree: Path, number: int) -> Path:
@@ -4767,9 +4774,7 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     trial = active_trial(root)
     if trial is None or (folder / "conductor.jsonl").exists():
         return None
-    facts = issue_facts(root, repo, number, lane, zero_human_merge)
-    facts["lane_given"] = lane is not None
-    data = route_trial(trial, repo, number, facts)
+    data = route_trial(trial, repo, number, issue_facts(root, repo, number, lane, zero_human_merge))
     folder.mkdir(parents=True, exist_ok=True)
     (folder / TRIAL_CONFIG).write_text(json.dumps(trial_config(root, trial, data["arm"], data["eligible"]), indent=2) + "\n",
                                        encoding="utf-8")
@@ -4863,14 +4868,17 @@ def trial_veto(arms: dict) -> str | None:
 
 def stratified(arms: dict, value) -> dict | None:
     """The challenger-minus-incumbent mean difference across Proof-row strata, each stratum with runs on both arms
-    weighted by its share of those runs, and its standard error; None when no stratum has both."""
-    parts = []
+    weighted by its share of those runs, and its standard error; None when no stratum has both. `unmatched` counts
+    the runs in a stratum only one arm has, which the difference cannot see, so they keep it from deciding a win."""
+    parts, unmatched = [], 0
     for _, fits in TRIAL_STRATA:
         c, i = ([v for r in arms[arm] if fits(r.get("rows")) for v in [value(r)] if v is not None]
                 for arm in ("challenger", "incumbent"))
         if c and i:
             var = sum((variance(x) if len(x) > 1 else 0.0) / len(x) for x in (c, i))
             parts.append((len(c) + len(i), mean(c), mean(i), var))
+        else:
+            unmatched += len(c) + len(i)
     if not parts:
         return None
     total = sum(p[0] for p in parts)
@@ -4878,7 +4886,7 @@ def stratified(arms: dict, value) -> dict | None:
     c_mean, i_mean = (sum(wi * p[k] for wi, p in zip(w, parts)) for k in (1, 2))
     se = math.sqrt(sum(wi * wi * p[3] for wi, p in zip(w, parts)))
     return {"challenger": round(c_mean, 4), "incumbent": round(i_mean, 4), "diff": round(c_mean - i_mean, 4),
-            "se": round(se, 4)}
+            "se": round(se, 4), "unmatched": unmatched}
 
 
 def worse(m: dict | None) -> bool:
@@ -4891,7 +4899,8 @@ def better(m: dict | None) -> bool:
 
 def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices: dict) -> dict:
     """The pre-registered rule: {status, verdict, veto_reason, summary}. Status stays active below the horizon unless
-    a veto fires."""
+    a veto fires, and at it until `hq sweep` has swept runs on both arms to compare escaped defects. A win needs
+    both quality measures over every run: a stratum only one arm has, or no corrections, keeps the incumbent."""
     arms = trial_arms(trial, priced(rows, prices), decisions)
     counts = {a: len(v) for a, v in arms.items()}
     summary = {"runs": counts, "strata": {name: {a: sum(1 for r in arms[a] if fits(r.get("rows"))) for a in arms}
@@ -4911,11 +4920,18 @@ def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices:
                "cost": stratified(arms, lambda r: r.get("cost")) if cost_known else None}
     summary.update(metrics=metrics, cost_known=cost_known)
     corrections, escaped, cost = metrics["corrections"], metrics["escaped"], metrics["cost"]
+    blind = [label for key, label in TRIAL_METRICS[:2] for m in [metrics[key]] if m is None or m["unmatched"]]
     if worse(corrections) or worse(escaped):
         status, why = "lost", "quality regressed beyond 2 standard errors"
+    elif escaped is None:
+        return {"status": "active", "verdict": "at the horizon, waiting for `hq sweep` to sweep runs on both arms "
+                "before escaped defects can be compared", "veto_reason": None, "summary": summary}
+    elif blind:
+        status, why = "tie", (f"{' and '.join(blind).lower()} cannot cover every run, as a Proof-row stratum has runs "
+                              "on one arm only or no run has the measure")
     elif better(corrections):
         status, why = "won", "fewer corrections beyond 2 standard errors with no escaped-defect regression"
-    elif cost_known and better(cost):
+    elif cost_known and better(cost) and not cost["unmatched"]:
         status, why = "won", "quality held within 2 standard errors and whole-loop cost fell beyond 2 standard errors"
     elif not cost_known:
         status, why = "tie", "quality held, but a trial run has no known price, so cost cannot break the tie"
@@ -5040,30 +5056,45 @@ def close_trial(root: Path, trial: dict, result: dict, mode: str) -> str:
     remote = run_git(root, "remote", "get-url", "--push", "origin").strip()  # where the push would land
     if subprocess.run(["git", "-C", str(root), "ls-remote", "--exit-code", "--heads", remote, branch],
                       capture_output=True).returncode == 0:
-        return f"{branch} is already pushed; its pull request waits for your approval"
-    tmp = Path(tempfile.mkdtemp(prefix="hq-trial-"))
-    tree = tmp / "tree"
-    run_git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
-    try:
-        changed = winning_files(root, tree, trial, closing)
-        run_git(tree, "add", "--", *changed)
-        run_git(tree, "commit", "--quiet", "-m", message)
-        run_git(tree, "push", "--quiet", "origin", f"{branch}:refs/heads/{branch}")
-        base = run_git(root, "branch", "--show-current").strip()
-        title = message.splitlines()[0]
-        body = message.split("\n", 2)[2] + "\nMerge to promote the challenger; close to keep the incumbent.\n"
+        # Pushed by an earlier sync: its pull request may exist, or may have failed after the push.
+        found = trial_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1")
         try:
-            out = subprocess.run(["gh", "pr", "create", "--head", branch, *(["--base", base] if base else []),
-                                  "--title", title, "--body", body], cwd=tree, capture_output=True, text=True)
-        except FileNotFoundError:
-            raise HqError(f"the gh CLI is not installed; {branch} is pushed, so open its pull request by hand") from None
-        if out.returncode:
-            raise HqError(f"gh pr create failed: {(out.stderr or out.stdout).strip()}; {branch} is pushed")
-        return f"opened {out.stdout.strip()} from {branch}"
-    finally:
-        subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tree)], capture_output=True)
-        subprocess.run(["git", "-C", str(root), "branch", "-D", branch], capture_output=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+            prs = json.loads(found or "[]")
+        except ValueError:
+            raise HqError(f"gh pr list printed no JSON list for {branch}") from None
+        if prs:
+            return f"{branch} has pull request {prs[0].get('url')}; it waits for your approval"
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="hq-trial-"))
+        tree = tmp / "tree"
+        run_git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
+        try:
+            changed = winning_files(root, tree, trial, closing)
+            run_git(tree, "add", "--", *changed)
+            run_git(tree, "commit", "--quiet", "-m", message)
+            run_git(tree, "push", "--quiet", "origin", f"{branch}:refs/heads/{branch}")
+        finally:
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tree)], capture_output=True)
+            subprocess.run(["git", "-C", str(root), "branch", "-D", branch], capture_output=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+    base = run_git(root, "branch", "--show-current").strip()
+    body = message.split("\n", 2)[2] + "\nMerge to promote the challenger; close to keep the incumbent.\n"
+    url = trial_gh(root, "pr", "create", "--head", branch, *(["--base", base] if base else []),
+                   "--title", message.splitlines()[0], "--body", body)
+    return f"opened {url} from {branch}"
+
+
+def trial_gh(root: Path, *args: str) -> str:
+    """gh in the instance, for a trial's pull request; a failure names the pushed branch, which the next sync retries."""
+    try:
+        out = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise HqError("the gh CLI is not installed; the trial branch is pushed, so open its pull request by hand, "
+                      "or rerun once gh is installed") from None
+    if out.returncode:
+        raise HqError(f"gh {' '.join(args[:2])} failed: {(out.stderr or out.stdout).strip()}; the trial branch is "
+                      "pushed, and the next `hq trials sync` retries the pull request")
+    return out.stdout.strip()
 
 
 def trial_rows(root: Path) -> list[dict]:
@@ -5104,9 +5135,7 @@ def cmd_trials(a):
         out = []
         for target in a.targets:
             repo, number = resolve_target(root, target)
-            facts = issue_facts(root, repo, number, a.lane, a.zero_human_merge, fetch=a.lane is None)
-            facts["lane_given"] = a.lane is not None
-            out.append(route_trial(trial, repo, number, facts))
+            out.append(route_trial(trial, repo, number, issue_facts(root, repo, number, a.lane, a.zero_human_merge)))
         if a.json:
             print(json.dumps(out, indent=2))
         else:
@@ -5307,7 +5336,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="how a win lands: a pull request from trial/<id> (default) or a local commit")
     tp = tsub.add_parser("route", help="read-only: the arm the active trial gives each issue")
     tp.add_argument("targets", nargs="+", metavar="TARGET", help="owner/repo#N, repo#N or an issue URL")
-    tp.add_argument("--lane", help="the issues' lane; given, the issues are not read from GitHub")
+    tp.add_argument("--lane", help="the issues' lane, in place of their `- **Run:**` lines; labels are still read")
     tp.add_argument("--zero-human-merge", action="store_true", help="the issues merge with no human")
     tp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_trials)
