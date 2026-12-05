@@ -1,0 +1,10 @@
+[Unit]
+Description=hq improve: propose one skill, brain or seat-pool change as a draft pull request
+
+[Service]
+Type=oneshot
+# The factory instance to run in. Point a drop-in at another one with: systemctl --user edit hq-improve.service
+WorkingDirectory=%h/hq
+# hq improve reads .hq/scores.db, so bring it up to date first.
+ExecStartPre=hq scores index
+ExecStart=hq improve --open-prs
