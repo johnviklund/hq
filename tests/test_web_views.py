@@ -149,10 +149,38 @@ def test_quality_health_compares_the_last_30_days_with_the_30_before():
     assert (h["days"], h["until"]) == (30, "2026-12-01")
     # 2026-11-01 is exactly 30 days back, so it belongs to the earlier window; 2026-12-02 is after the index's date.
     assert h["recent"] == {"runs": 3, "done": 2, "corrections_per_change": 0.5, "sessions": 3.5, "fix_rounds": 1,
-                           "hours": 2.0, "escaped": 0, "unswept": 2}
+                           "hours": 2.0, "escaped": 0, "unswept": 2, "active_minutes": None, "cost": None}
     assert h["earlier"] == {"runs": 1, "done": 1, "corrections_per_change": 3, "sessions": 4, "fix_rounds": 1,
-                            "hours": 2.0, "escaped": 1, "unswept": 0}
+                            "hours": 2.0, "escaped": 1, "unswept": 0, "active_minutes": None, "cost": None}
     assert h["all"]["runs"] == 7 and h["all"]["done"] == 5 and h["all"]["corrections_per_change"] == 3
+
+
+def test_quality_api_prices_runs_at_read_time(two):
+    """/api/factories/<id>/quality: active minutes and cost in tables, health and runs, unknown where usage is missing,
+    repriced from prices.yml without a re-index (#216)."""
+    tokens = dict(input=1_000_000, cached_input=0, cache_write_input=0, output=100_000)  # $6 on m
+    step = dict.fromkeys(hq.STEP_USAGE_COLUMNS[1:]) | dict(model="m", **tokens, active_seconds=90)
+    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "status": "done", "retrieval": "off",
+                                          "healthy": 1, "builder_model": "m", "checker_model": "m"}
+    hq.scores_write(two.root, [run | {"slug": "full", "steps": [step | {"step": "spec", "active_seconds": None},
+                                                                  step | {"step": "build"}, step | {"step": "check"}]},
+                               run | {"slug": "none", "steps": [step | {"step": "build"}, step | {"step": "check", "input": None, "active_seconds": None}]}],
+                    [{"key": "g", "short": "demo", "name": "org/demo"}], 0)
+    (two.root / "prices.yml").write_text(yaml.safe_dump({"schema_version": 1, "currency": "USD", "as_of": "2026-12-05",
+                                                         "unit": "per_million_tokens", "models": {"m": {
+                                                             "input": 4, "cached_input": 0.4, "output": 20}}}))
+    two.start()
+    code, q = two.call("GET", "/api/factories/inst/quality")
+    card = q["scorecard"]
+    assert code == 200
+    assert [(r["slug"], r["active_minutes"], r["cost"]) for r in card["runs"]] == [("full", 3, 12), ("none", None, None)]
+    assert (card["health"]["all"]["active_minutes"], card["health"]["all"]["cost"]) == (3, 12)
+    tables = {t["title"]: t for t in card["tables"]}
+    assert [r[-2:] for r in tables["Runs"]["rows"]] == [[3, 12], ["unknown", "unknown"]]
+    seats = {r[0]: r[-2:] for r in tables["Seats"]["rows"]}
+    assert seats == {"builder": [3, 12], "checker": [1.5, 6]}
+    (two.root / "prices.yml").write_text((two.root / "prices.yml").read_text().replace("input: 4", "input: 8"))
+    assert two.call("GET", "/api/factories/inst/quality")[1]["scorecard"]["runs"][0]["cost"] == 20
 
 
 def test_improvement_keeps_each_factory_to_its_own_brain(two):

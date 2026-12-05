@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime as dt
 import hashlib
 import itertools
@@ -2698,6 +2699,7 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
             errors += str(e).splitlines()
         errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
         errors += check_decisions(root)
+        errors += check_prices(root)
     if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
         e, w = check_roster(root)
         errors += e or check_own_seats(root)
@@ -2986,9 +2988,18 @@ def cmd_scorecard(a):
 SCORE_FIELDS = ("sessions", "checks", "fix_rounds", "defects", "first_check_clean",
                 "hours_spec_to_end", "net_code", "tests", "docs", "rows")
 RUN_HEALTH = ("healthy", "health_reason", "exit_code", "error", "turns", "tool_calls", "tokens")
+USAGE_RUN_FIELDS = ("active_seconds", "lane", "builder_harness", "checker_harness", "selection_policy")
 RUN_COLUMNS = ("grp", "repo", "slug", "status", "start_at", "builder_model", "builder_effort", "checker_model",
-               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", "retrieval", *RUN_HEALTH)
+               "checker_effort", *SCORE_FIELDS, "slop", "corrections", "escaped", "sweep", "retrieval", *RUN_HEALTH,
+               *USAGE_RUN_FIELDS)
+USAGE_TOKENS = ("input", "cached_input", "cache_write_input", "output")
+USAGE_TEXT = ("lane", "harness", "selection_policy")
+# One row per recorded flow step of a run, with the usage its step record or a `step: "usage"` record gave it.
+STEP_USAGE_COLUMNS = ("run", "step", "n", "model", "effort", *USAGE_TOKENS, "active_seconds", *USAGE_TEXT)
+FLOW_STEPS = ("spec", "build", "check", "fix", "live", "accept", "done")
+POST_SPEC = FLOW_STEPS[1:]  # a run's whole loop: what the builder's work costs once the spec is agreed
 RETRIEVAL_STATES = ("on", "empty", "error", "off")
+UNKNOWN = "unknown"  # active minutes or cost with some usage or a price missing: never a partial figure or $0
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
 
@@ -3061,6 +3072,141 @@ def retrieval_state(records: list[dict]) -> str:
     return "empty" if any(r.get("status") == "ok" for r in records) else "error"
 
 
+def model_key(model) -> str:
+    """A model id with dotted and dashed versions spelled one way: claude-opus-5-5 and claude-opus-5.5 match."""
+    return re.sub(r"(?<=\d)-(?=\d)", ".", str(model or "").replace(".", "-"))
+
+
+def usage_fields(r: dict) -> dict:
+    """The usage a step or usage record carries; a missing or malformed value is left out, so it counts as unknown."""
+    tokens = r.get("tokens") if isinstance(r.get("tokens"), dict) else {}
+    out = {k: v for k, v in tokens.items() if k in USAGE_TOKENS and type(v) is int and v >= 0}
+    seconds = r.get("active_seconds")
+    if type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0:
+        out["active_seconds"] = seconds
+    out.update({k: r[k] for k in USAGE_TEXT if isinstance(r.get(k), str) and r[k].strip()})
+    return out
+
+
+def step_usage(records: list[dict]) -> list[dict]:
+    """Each recorded flow step of a run in order, as STEP_USAGE_COLUMNS without `run`. A `step: "usage"` record adds
+    to the step it names: its `for_step` with that `n`, else the latest such step before it, else a step of its own."""
+    steps = []
+    for r in records:
+        if r["step"] in FLOW_STEPS:
+            n = sum(s["step"] == r["step"] for s in steps) + 1
+            steps.append(dict(step=r["step"], n=n, model=r.get("model") or None, effort=r.get("effort") or None,
+                              **usage_fields(r)))
+        elif r["step"] == "usage":
+            same = [s for s in steps if s["step"] == r["for_step"]]
+            n = r.get("n") if type(r.get("n")) is int else None
+            target = next((s for s in same if s["n"] == n), None) if n else same[-1] if same else None
+            if target is None:
+                target = dict(step=r["for_step"], n=n or len(same) + 1, model=None, effort=None)
+                steps.append(target)
+            target.update(usage_fields(r))
+            target.update({k: r[k] for k in ("model", "effort") if isinstance(r.get(k), str) and r[k]})
+    return [{k: s.get(k) for k in STEP_USAGE_COLUMNS if k != "run"} for s in steps]
+
+
+def usage_summary(steps: list[dict]) -> dict:
+    """USAGE_RUN_FIELDS for one run: active seconds only when every post-spec step has them, the rest from its first
+    build (else fix, live or done) and first check."""
+    post = [s for s in steps if s["step"] in POST_SPEC]
+    builder = next((s for s in steps if s["step"] == "build"),
+                   next((s for s in steps if s["step"] in ("fix", "live", "done")), {}))
+    checker = next((s for s in steps if s["step"] == "check"), {})
+    return dict(active_seconds=known_sum([s["active_seconds"] for s in post]),
+                lane=builder.get("lane") or next((s["lane"] for s in steps if s["lane"]), None),
+                builder_harness=builder.get("harness"), checker_harness=checker.get("harness"),
+                selection_policy=builder.get("selection_policy"))
+
+
+def check_prices(root: Path) -> list[str]:
+    """prices.yml at the instance root, when there is one: a dated USD price per million tokens for each model."""
+    path = root / "prices.yml"
+    if not path.is_file():
+        return []
+    errors = check_secrets(root, [path])
+    if errors:
+        return errors
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeError, ValueError) as e:  # ValueError: a date such as 2026-13-01
+        return [f"prices.yml: cannot read: {type(e).__name__}"]
+    if not isinstance(data, dict):
+        return ["prices.yml: must be a map"]
+    errors += [f"prices.yml: unknown key '{k}'" for k in data
+               if k not in ("schema_version", "currency", "unit", "as_of", "models")]
+    for key, want in (("schema_version", 1), ("currency", "USD"), ("unit", "per_million_tokens")):
+        if data.get(key) != want or type(data.get(key)) is not type(want):
+            errors.append(f"prices.yml: {key} must be {want}")
+    as_of = data.get("as_of")
+    if isinstance(as_of, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+        with contextlib.suppress(ValueError):  # 2026-13-01 stays a string, so it fails below
+            as_of = dt.date.fromisoformat(as_of)
+    if type(as_of) is not dt.date:
+        errors.append("prices.yml: as_of must be a date, YYYY-MM-DD")
+    models = data.get("models")
+    if not isinstance(models, dict) or not models:
+        return [*errors, "prices.yml: models must map each model id to its prices"]
+    for model, price in models.items():
+        where = f"prices.yml: models.{model}"
+        if not isinstance(model, str) or not price or not isinstance(price, dict):
+            errors.append(f"{where}: must map input, cached_input and output to prices")
+            continue
+        errors += [f"{where}: unknown key '{k}'" for k in price if k not in USAGE_TOKENS]
+        errors += [f"{where}: {k} is missing" for k in ("input", "cached_input", "output") if k not in price]
+        errors += [f"{where}: {k} must be a finite number of 0 or more" for k, v in price.items() if k in USAGE_TOKENS
+                   and (type(v) not in (int, float) or not math.isfinite(v) or v < 0)]
+    keys = [model_key(m) for m in models]
+    errors += [f"prices.yml: models lists {k} twice" for k in sorted({k for k in keys if keys.count(k) > 1})]
+    return errors
+
+
+def load_prices(root: Path | None) -> dict:
+    """prices.yml's models by model_key, with cache_write_input defaulting to input; {} without a valid one, so every
+    cost reads unknown. A bad file warns, never stops a report."""
+    if root is None or not (root / "prices.yml").is_file():
+        return {}
+    errors = check_prices(root)
+    if errors:
+        scores_warn(root / "prices.yml", "not used, every cost is unknown: " + "; ".join(errors))
+        return {}
+    models = yaml.safe_load((root / "prices.yml").read_text(encoding="utf-8"))["models"]
+    return {model_key(m): dict(p, cache_write_input=p.get("cache_write_input", p["input"])) for m, p in models.items()}
+
+
+def step_cost(s: dict, prices: dict) -> float | None:
+    """A step's API-equivalent USD cost, None when its input or output tokens or its model's price is missing."""
+    price = prices.get(model_key(s.get("model")))
+    if price is None or s.get("input") is None or s.get("output") is None:
+        return None
+    return sum((s.get(k) or 0) * price[k] for k in USAGE_TOKENS) / 1_000_000
+
+
+def known_sum(values: list):
+    """The sum, or None when there is nothing to add or any value is unknown."""
+    return sum(values) if values and None not in values else None
+
+
+def priced(rows: list[dict], prices: dict) -> list[dict]:
+    """Each run with its whole-loop active minutes and cost over every post-spec step, and its check steps' minutes
+    and costs, computed now from its steps and prices.yml; unknown is None."""
+    out = []
+    for r in rows:
+        steps = r.get("steps") or []
+        post = [s for s in steps if s["step"] in POST_SPEC]
+        checks = [s for s in steps if s["step"] == "check"]
+        seconds, cost = known_sum([s["active_seconds"] for s in post]), known_sum([step_cost(s, prices) for s in post])
+        check_seconds, check_costs = [s["active_seconds"] for s in checks], [step_cost(s, prices) for s in checks]
+        out.append(dict(r, active_minutes=None if seconds is None else round(seconds / 60, 2),
+                        cost=None if cost is None else round(cost, 4),
+                        check_minutes=None if None in check_seconds else [v / 60 for v in check_seconds],
+                        check_costs=None if None in check_costs else check_costs))
+    return out
+
+
 def judge_rows(root: Path):
     """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
     for path in sorted((root / "scores").glob("*.jsonl")):
@@ -3126,16 +3272,17 @@ def cmd_scores(a):
     if not repos and not index and not a.live:
         db = root / ".hq" / "scores.db"
         if db.exists():
-            scores_report(*scores_read(db), a.since)
+            scores_report(*scores_read(db), a.since, load_prices(root))
             return
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
-    swept = set(sweep_state(root or optional_root(a.root)))
+    instance = root or optional_root(a.root)
+    swept = set(sweep_state(instance))
     collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index, swept=swept)
     if index:
         scores_write(root, *collected)
     else:
-        scores_report(*collected, a.since)
+        scores_report(*collected, a.since, load_prices(instance))
 
 
 def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int):
@@ -3147,9 +3294,13 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
     con = sqlite3.connect(tmp)
     try:
         with con:
-            con.execute(f"CREATE TABLE runs ({', '.join(RUN_COLUMNS)})")
-            con.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * len(RUN_COLUMNS))})",
-                            [[r[c] for c in RUN_COLUMNS] for r in rows])
+            con.execute(f"CREATE TABLE runs (id INTEGER PRIMARY KEY, {', '.join(RUN_COLUMNS)})")
+            con.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * (len(RUN_COLUMNS) + 1))})",
+                            [[n, *[r[c] for c in RUN_COLUMNS]] for n, r in enumerate(rows, 1)])
+            con.execute(f"CREATE TABLE step_usage ({', '.join(STEP_USAGE_COLUMNS)})")
+            con.executemany(f"INSERT INTO step_usage VALUES ({', '.join('?' * len(STEP_USAGE_COLUMNS))})",
+                            [[n, *[s[c] for c in STEP_USAGE_COLUMNS[1:]]]
+                             for n, r in enumerate(rows, 1) for s in r.get("steps") or []])
             con.execute("CREATE TABLE repos (key, short, name)")
             con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
             con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
@@ -3173,9 +3324,16 @@ def scores_read(db: Path):
         try:
             con.row_factory = sqlite3.Row
             missing = set(RUN_COLUMNS) - {c["name"] for c in con.execute("PRAGMA table_info(runs)")}
-            if missing:
-                raise HqError(f"{db} has no {', '.join(sorted(missing))} column; rebuild it with `hq scores index`")
-            rows = [dict(r) for r in con.execute("SELECT * FROM runs ORDER BY rowid")]
+            lacks = [f"{', '.join(sorted(missing))} column"] if missing else []
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'step_usage'").fetchone():
+                lacks.append("step_usage table")
+            if lacks:
+                raise HqError(f"{db} has no {' and no '.join(lacks)}; rebuild it with `hq scores index`")
+            steps = defaultdict(list)
+            for s in con.execute("SELECT * FROM step_usage ORDER BY rowid"):
+                steps[s["run"]].append({k: s[k] for k in STEP_USAGE_COLUMNS[1:]})
+            rows = [{k: r[k] for k in RUN_COLUMNS} | {"steps": steps[r["id"]]}
+                    for r in con.execute("SELECT * FROM runs ORDER BY rowid")]
             repo_rows = [dict(r) for r in con.execute("SELECT * FROM repos ORDER BY rowid")]
             skipped = con.execute("SELECT value FROM meta WHERE key = 'skipped'").fetchone()[0]
         finally:
@@ -3188,18 +3346,27 @@ def scores_read(db: Path):
     return rows, repo_rows, skipped
 
 
-def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None) -> dict:
-    """The Runs, Seats and Repos tables as {title: (headers, rows)}, plus the median sessions."""
+def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None, prices: dict | None = None) -> dict:
+    """The Runs, Seats and Repos tables as {title: (headers, rows)}, plus the median sessions. Active minutes and cost
+    are computed now from each run's steps and `prices`, prices.yml's models, so a price change needs no re-index."""
     def mid(summaries, key):
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
 
+    def known(v, digits):
+        return UNKNOWN if v is None else round(v, digits)
+
+    def spread(summaries, key, digits):
+        """A checker's median over its check steps, from runs whose every check step has the value."""
+        values = [v for s in summaries if s.get(key) is not None for v in s[key]]
+        return known(median(values) if values else None, digits)
+
     out, finished, groups, lookups = [], [], defaultdict(list), {state: [] for state in RETRIEVAL_STATES}
     corrected = {r["key"]: [] for r in repo_rows}
-    for r in rows:
+    for r in priced(rows, prices or {}):
         if since and not started_since(r, since, f"{r['repo']} {r['slug']}"):
             continue
-        s = {k: r[k] for k in (*SCORE_FIELDS, "slop")}
+        s = {k: r[k] for k in (*SCORE_FIELDS, "slop", "active_minutes", "cost", "check_minutes", "check_costs")}
         if r["corrections"] is not None:
             corrected[r["grp"]].append(r["corrections"])
         status = r["status"] + ("" if r["healthy"] else f" (unhealthy: {r['health_reason']})")
@@ -3207,7 +3374,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
         out.append([r["repo"], r["slug"], status, f"{r['builder_model']} {r['builder_effort']}".strip(),
                     f"{r['checker_model']} {r['checker_effort']}".strip(),
                     *[s[k] for k in SCORE_FIELDS[:-1]], per_row, s["slop"], r["corrections"], r["escaped"],
-                    r["sweep"]])
+                    r["sweep"], known(s["active_minutes"], 2), known(s["cost"], 4)])
         if r["status"] == "done":
             finished.append(s)
             lookups[r["retrieval"]].append(dict(s, corrections=r["corrections"]))
@@ -3223,7 +3390,10 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
                       mid(summaries, "fix_rounds"),
                       sum(s.get("defects") or 0 for s in summaries) / checks if role == "checker" and checks else None,
                       sum(clean) / len(clean) if role == "checker" and clean else None,
-                      round(mean(slop), 2) if slop else None])
+                      round(mean(slop), 2) if slop else None,
+                      *([spread(summaries, "check_minutes", 2), spread(summaries, "check_costs", 4)]
+                        if role == "checker" else
+                        [known(mid(summaries, "active_minutes"), 2), known(mid(summaries, "cost"), 4)])])
     everything = [c for values in corrected.values() for c in values]
     shorts = [r["short"] for r in repo_rows]
     # Two repos with the same short name, such as team-a/service and team-b/service, show their full names.
@@ -3240,9 +3410,10 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
     return {
         "Runs": (["Repo", "Slug", "Status", "Builder seat", "Checker seat", "Sessions", "Checks", "Fix rounds",
                   "Defects", "First check clean", "Hours", "Net code", "Tests", "Docs", "Tests per row", "Slop",
-                  "Corrections", "Escaped", "Sweep"], out),
+                  "Corrections", "Escaped", "Sweep", "Active min", "Cost"], out),
         "Seats": (["Role", "Model", "Effort", "Finished runs", "Median sessions", "Median fix rounds",
-                   "Defects per check", "First check clean share", "Slop per run"], seats),
+                   "Defects per check", "First check clean share", "Slop per run", "Median active min",
+                   "Median cost"], seats),
         "Repos": (["Repo", "Scored runs", "Corrections", "Corrections per change"],
                   [[name, len(values), sum(values), round(sum(values) / len(values), 2) if values else None]
                    for name, values in [*labelled, ("Total", everything)]]),
@@ -3262,8 +3433,8 @@ def md_table(headers, rows) -> list[str]:
             *["| " + " | ".join(map(cell, row)) + " |" for row in rows]]
 
 
-def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None):
-    t = scores_tables(rows, repo_rows, since)
+def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None, prices: dict):
+    t = scores_tables(rows, repo_rows, since, prices)
     for title in ("Runs", "Seats"):
         print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
     for title in ("Repos", "Retrieval"):
@@ -3278,12 +3449,16 @@ SCORECARD_NOTICE = ("<!-- Generated by `hq scores scorecard` from .hq/scores.db.
 def scorecard_page(db: Path, since: dt.date | None) -> str:
     """docs/scorecard.md from the scores index alone: the same tables as `hq scores`, then the judge scores."""
     rows, repo_rows, skipped = scores_read(db)
-    t = scores_tables(rows, repo_rows, since)
+    t = scores_tables(rows, repo_rows, since, load_prices(db.parent.parent))
     judges = judge_table(db, since)
     lines = [SCORECARD_NOTICE, "", "# Scorecard", "",
              "Each finished jflow run's code scores, from its `run.jsonl` records"
              + (f", for runs started on or after {since}." if since else "."),
              "Unhealthy runs are flagged in Runs and left out of Seats.",
+             "Active min and Cost cover every step after the spec: build, fix, every check, live, accept and done. "
+             "Cost is the API-equivalent USD from prices.yml at read time; a builder's runs are charged the checks "
+             "they caused, a checker's medians are per check step. Either is unknown when a step lacks its usage or "
+             "its model has no price.",
              "Retrieval splits finished runs by `jflow.py recall`: on when a lookup returned knowledge, empty when "
              "lookups found none, error when every lookup failed, off when none ran.",
              f"Escaped counts the bugs logged against a finished run after done. Sweep is `swept` once `hq sweep` "
@@ -3335,14 +3510,18 @@ def cmd_scores_scorecard(root: Path, a):
 
 def run_record(r, retrieval: bool = False):
     """One run.jsonl record as scores and the sweep read it, None for a step neither reads. `retrieval` keeps
-    `jflow.py recall` lookups, which only scores reads."""
+    `jflow.py recall` lookups and `jflow.py usage` records, which only scores reads."""
     if not isinstance(r, dict):
         raise ValueError("expected a JSON object")
     if r.get("step") == "conductor":  # read only for run health
         return r
-    if r.get("step") == "retrieval":
+    if r.get("step") in ("retrieval", "usage"):
         if not retrieval:
             return None
+        if r["step"] == "usage":
+            if r.get("for_step") not in FLOW_STEPS:
+                raise ValueError("a usage record needs a for_step that names a jflow step")
+            return r
         if not isinstance(r.get("status"), str) or not isinstance(r.get("entries", []), list):
             raise ValueError("a retrieval record needs a string status and an entries list")
         return r
@@ -3498,8 +3677,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
         warn(where, e)
 
     def seat(record):
-        model = re.sub(r"(?<=\d)-(?=\d)", ".", record.get("model", "").replace(".", "-"))
-        return model, record.get("effort", "")
+        return model_key(record.get("model", "")), record.get("effort", "")
 
     def parse(text, where):
         return parse_record(text, where, warn, retrieval=True)
@@ -3596,7 +3774,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
         for repo_name, run_name, records, diff, requested in runs:
             escaped = [r for r in records if r["step"] == "escaped"]
             lookups = [r for r in records if r["step"] == "retrieval"]  # never run health or session tokens
-            records = [r for r in records if r["step"] not in ("escaped", "retrieval")]
+            steps_used = step_usage(records)  # usage records feed this only, never the counts below
+            records = [r for r in records if r["step"] not in ("escaped", "retrieval", "usage")]
             steps = [r for r in records if r["step"] != "conductor"]
             if not steps:
                 continue
@@ -3627,7 +3806,11 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                       len(escaped) if done else None,
                       done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now),
                       retrieval_state(lookups)]
-            rows.append({**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done))})
+            row = {**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done)), **usage_summary(steps_used),
+                   "steps": steps_used}
+            if row["tokens"] is None and any(s[k] is not None for s in steps_used for k in USAGE_TOKENS):
+                row["tokens"] = sum(s[k] or 0 for s in steps_used for k in USAGE_TOKENS)
+            rows.append(row)
     return rows, repo_rows, skipped
 
 
