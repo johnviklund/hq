@@ -13,10 +13,10 @@ Escaped counts the bugs logged against a finished run after done. Sweep is `swep
 |---|---|---|---|---|---|---|---|---|
 | builder | claude-opus-5.5 | high | 2 | 4 | 1 |  |  | 0 |
 | builder | claude-opus-5.5 | low | 1 | 3 | 0 |  |  | 0 |
-| builder | claude-opus-5.5 | medium | 104 | 5 | 1 |  |  | 0.46 |
+| builder | claude-opus-5.5 | medium | 108 | 5 | 1 |  |  | 0.44 |
 | builder | gpt-6.1-sol | high | 6 | 4.5 | 1.5 |  |  | 0 |
 | checker | claude-opus-5.5 | high | 5 | 5 | 2 | 0.5714285714285714 | 0.2 | 0 |
-| checker | gpt-6.1-sol | high | 91 | 4 | 1 | 1.0365296803652968 | 0.15384615384615385 | 0.44 |
+| checker | gpt-6.1-sol | high | 95 | 4 | 1 | 1.0486725663716814 | 0.15789473684210525 | 0.43 |
 | checker | gpt-6.2-sol | high | 17 | 5 | 2 | 2.6 | 0.11764705882352941 | 0.41 |
 
 Median sessions: 5
@@ -25,18 +25,18 @@ Median sessions: 5
 
 | Repo | Scored runs | Corrections | Corrections per change |
 |---|---|---|---|
-| hq | 47 | 76 | 1.62 |
-| conductor | 12 | 16 | 1.33 |
+| hq | 49 | 78 | 1.59 |
+| conductor | 13 | 17 | 1.31 |
 | hq-brain | 19 | 27 | 1.42 |
-| j-skills | 32 | 53 | 1.66 |
+| j-skills | 33 | 53 | 1.61 |
 | j-skills-evals | 3 | 7 | 2.33 |
-| Total | 113 | 179 | 1.58 |
+| Total | 117 | 182 | 1.56 |
 
 ## Retrieval
 
 | Retrieval | Finished runs | Corrections per change | First check clean share | Median fix rounds |
 |---|---|---|---|---|
-| on | 0 |  |  |  |
+| on | 4 | 0.75 | 0.25 | 0.5 |
 | error | 1 | 3 | 0 | 3 |
 | off | 112 | 1.57 | 0.15 | 1 |
 
@@ -44,9 +44,9 @@ Median sessions: 5
 
 | Repo | Slug | Status | Builder seat | Checker seat | Sessions | Checks | Fix rounds | Defects | First check clean | Hours | Net code | Tests | Docs | Tests per row | Slop | Corrections | Escaped | Sweep |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| hq | engine-split | done | claude-opus-5.5 medium | gpt-6.2-sol high | 6 | 4 | 5 | 17 | false | 3.4 | 167 | 163 | 103 | 18.11 | 1 | 5 | 0 | due |
-| hq | hq-py39 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 7 | 3 | 2 | 2 | false | 1.6 | 0 | 29 | 0 | 5.8 | 1 | 2 | 0 | due |
-| hq | kanban-queue | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 5 | false | 0.8 | 1 | 24 | 0 | 3.43 | 0 | 2 | 0 | due |
+| hq | engine-split | done | claude-opus-5.5 medium | gpt-6.2-sol high | 6 | 4 | 5 | 17 | false | 3.4 | 167 | 163 | 103 | 18.11 | 1 | 5 | 6 | swept |
+| hq | hq-py39 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 7 | 3 | 2 | 2 | false | 1.6 | 0 | 29 | 0 | 5.8 | 1 | 2 | 5 | swept |
+| hq | kanban-queue | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 5 | false | 0.8 | 1 | 24 | 0 | 3.43 | 0 | 2 | 5 | swept |
 | hq | project-files | done | gpt-6.1-sol high | claude-opus-5.5 high | 4 | 2 | 1 | 0 | true | 0.8 | 82 | 120 | 1 | 15 | 0 | 1 | 0 | swept |
 | hq | scores-v0 | done | gpt-6.1-sol high | claude-opus-5.5 high | 6 | 2 | 2 | 1 | false | 0.2 | 126 | 186 | 30 | 18.6 | 0 | 2 | 1 | swept |
 | hq | #78 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 5 | false | 0.4 | 271 | 217 | 2 | 31 | 0 | 1 | 0 | open |
@@ -54,23 +54,23 @@ Median sessions: 5
 | hq | #84 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 1 | 1 | false | 0.3 | 43 | 45 | 4 | 5.62 | 0 | 1 | 0 | open |
 | hq | #85 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.3 | 299 | 171 | 7 | 19 | 1 | 1 | 0 | open |
 | hq | #86 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 3 | 5 | false | 0.6 | 300 | 189 | 10 | 21 | 0 | 3 | 0 | open |
-| hq | #93 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 3 | 1 | 0 | 1 | false | 0.5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | due |
+| hq | #93 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 3 | 1 | 0 | 1 | false | 0.5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | swept |
 | hq | #94 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.3 | 5 | 3 | -32 | 0.43 | 0 | 1 | 0 | open |
 | hq | #97 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 6 | false | 0.4 | 180 | 176 | 0 | 19.56 | 1 | 1 | 0 | open |
 | hq | #100 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 1 | 0 | true | 0.3 | 75 | 109 | 100 | 13.62 | 0 | 1 | 0 | open |
-| hq | #101 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 3 | 16 | false | 4 | 740 | 232 | 1144 | 25.78 | 0 | 3 | 0 | due |
+| hq | #101 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 3 | 16 | false | 4 | 740 | 232 | 1144 | 25.78 | 0 | 3 | 1 | swept |
 | hq | #102 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 3 | 5 | false | 0.7 | 318 | 239 | 17 | 29.88 | 0 | 3 | 0 | open |
-| hq | #104 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 6 | false | 2.6 | 49 | 93 | 0 | 13.29 | 0 | 2 | 0 | due |
-| hq | #108 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 3 | false | 0.4 | -8 | 29 | 2 | 3.62 | 4 | 2 | 2 | due |
-| hq | #109 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 3 | 18 | false | 1 | 143 | 158 | 2 | 22.57 | 0 | 3 | 0 | due |
-| hq | #111 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 4 | 2 | 2 | 8 | false | 0.7 | 20 | 22 | -576 | 2.44 | 0 | 2 | 0 | due |
-| hq | #115 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 9 | false | 0.4 | 73 | 122 | 0 | 15.25 | 0 | 2 | 0 | due |
-| hq | #117 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.5 | 178 | 182 | 17 | 26 | 0 | 1 | 0 | open |
-| hq | #118 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 1 | 0 | true | 0.2 | -3 | 21 | 0 | 2.1 | 0 | 1 | 0 | open |
-| hq | #119 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 1 | false | 0.2 | -77 | -103 | -27 | -11.44 | 0 | 0 | 0 | open |
-| hq | #120 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 1 | false | 0.3 | 16 | 29 | 0 | 4.83 | 0 | 1 | 0 | due |
+| hq | #104 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 6 | false | 2.6 | 49 | 93 | 0 | 13.29 | 0 | 2 | 1 | swept |
+| hq | #108 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 3 | false | 0.4 | -8 | 29 | 2 | 3.62 | 4 | 2 | 2 | swept |
+| hq | #109 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 3 | 18 | false | 1 | 143 | 158 | 2 | 22.57 | 0 | 3 | 1 | swept |
+| hq | #111 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 4 | 2 | 2 | 8 | false | 0.7 | 20 | 22 | -576 | 2.44 | 0 | 2 | 0 | swept |
+| hq | #115 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 9 | false | 0.4 | 73 | 122 | 0 | 15.25 | 0 | 2 | 1 | swept |
+| hq | #117 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.5 | 178 | 182 | 17 | 26 | 0 | 1 | 2 | swept |
+| hq | #118 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 1 | 0 | true | 0.2 | -3 | 21 | 0 | 2.1 | 0 | 1 | 2 | swept |
+| hq | #119 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 1 | false | 0.2 | -77 | -103 | -27 | -11.44 | 0 | 0 | 3 | swept |
+| hq | #120 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 1 | false | 0.3 | 16 | 29 | 0 | 4.83 | 0 | 1 | 1 | swept |
 | hq | #121 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.1 | 0 | 23 | 0 | 4.6 | 0 | 0 | 0 | open |
-| hq | #126 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 2 | 3 | false | 0.3 | 70 | 126 | 5 | 18 | 0 | 2 | 0 | open |
+| hq | #126 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 2 | 3 | false | 0.3 | 70 | 126 | 5 | 18 | 0 | 2 | 2 | swept |
 | hq | #134 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 2 | 3 | false | 0.4 | -119 | 28 | -79 | 3.11 | 0 | 2 | 0 | open |
 | hq | #135 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 3 | 1 | 0 | true | 1.3 | -48 | 33 | -1078 | 3.67 | 0 | 1 | 0 | open |
 | hq | #140 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 0 | 0 | false | 0.5 | 0 | 18 | 0 | 3 | 0 | 0 | 0 | open |
@@ -90,30 +90,33 @@ Median sessions: 5
 | hq | #192 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 8 | 3 | 1 | 1 | false | 3.3 | 148 | 191 | 16 | 23.88 | 0 | 1 | 0 | open |
 | hq | #198 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 4 | false | 1.3 | 178 | 126 | 54 | 14 | 0 | 2 | 0 | open |
 | hq | #207 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 3 | 5 | false | 1.4 | 266 | 356 | 23 | 35.6 | 0 | 3 | 0 | open |
+| hq | #208 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 3 | false | 0.8 | 385 | 165 | 50 | 20.62 | 0 | 2 | 0 | open |
 | hq | #209 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 1 | false | 0.6 | 273 | 75 | 5 | 10.71 | 0 | 0 | 0 | open |
-| conductor | #1 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 1 | 1 | false | 1 | 34 | 72 | 8 | 9 | 0 | 1 | 0 | due |
+| hq | #215 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.2 | 12 | 103 | 5 | 12.88 | 0 | 0 | 0 | open |
+| conductor | #1 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 1 | 1 | false | 1 | 34 | 72 | 8 | 9 | 0 | 1 | 0 | swept |
 | conductor | #4 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 2 | 3 | false | 2.2 | 126 | 163 | 54 | 20.38 | 0 | 2 | 0 | open |
-| conductor | #5 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 4 | false | 0.5 | 70 | 190 | 33 | 21.11 | 0 | 1 | 0 | due |
-| conductor | #7 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.5 | 15 | 91 | 19 | 18.2 | 0 | 0 | 0 | due |
-| conductor | #9 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 23 | 31 | 8 | 4.43 | 0 | 0 | 0 | due |
+| conductor | #5 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 4 | false | 0.5 | 70 | 190 | 33 | 21.11 | 0 | 1 | 0 | swept |
+| conductor | #7 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.5 | 15 | 91 | 19 | 18.2 | 0 | 0 | 0 | swept |
+| conductor | #9 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 23 | 31 | 8 | 4.43 | 0 | 0 | 0 | swept |
 | conductor | #16 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 1 | 1 | false | 1 | 40 | 195 | 13 | 27.86 | 1 | 1 | 0 | open |
 | conductor | #18 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 8 | 6 | 1 | 2 | false | 3.7 | 349 | 392 | 61 | 43.56 | 0 | 1 | 0 | open |
+| conductor | #22 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 5 | false | 1.1 | 115 | 331 | 29 | 47.29 | 0 | 1 | 0 | open |
 | conductor | codex-seat-commits | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 2 | false | 10.6 | 28 | 50 | 2 | 8.33 | 0 | 2 | 0 | swept |
 | conductor | conductor-drives-jflow | done | claude-opus-5.5 medium | gpt-6.1-sol high | 8 | 6 | 5 | 6 | false | 10.8 | 234 | 362 | -34 | 32.91 | 1 | 5 | 0 | swept |
-| conductor | conductor-github-mode | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 2 | false | 1.1 | 47 | 188 | 20 | 23.5 | 0 | 2 | 0 | due |
-| conductor | copilot-work-probe | done | claude-opus-5.5 medium | gpt-6.2-sol high | 3 | 1 | 0 | 0 | true | 0.5 | 15 | 27 | 0 | 4.5 | 0 | 0 | 0 | due |
-| conductor | headless-done-wait-point | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 5 | 60 | 2 | 7.5 | 0 | 1 | 0 | due |
-| hq-brain | #3 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 2 | false | 1.8 | 103 | 94 | 43 | 10.44 | 0 | 0 | 1 | due |
-| hq-brain | #4 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 3 | false | 0.5 | 364 | 256 | 38 | 28.44 | 1 | 1 | 1 | due |
-| hq-brain | #5 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 4 | false | 0.7 | 242 | 151 | 70 | 16.78 | 0 | 1 | 1 | due |
-| hq-brain | #6 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 13 | 6 | 4 | 11 | false | 1.5 | 458 | 321 | 19 | 32.1 | 1 | 4 | 0 | open |
+| conductor | conductor-github-mode | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 2 | false | 1.1 | 47 | 188 | 20 | 23.5 | 0 | 2 | 0 | swept |
+| conductor | copilot-work-probe | done | claude-opus-5.5 medium | gpt-6.2-sol high | 3 | 1 | 0 | 0 | true | 0.5 | 15 | 27 | 0 | 4.5 | 0 | 0 | 0 | swept |
+| conductor | headless-done-wait-point | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 5 | 60 | 2 | 7.5 | 0 | 1 | 0 | swept |
+| hq-brain | #3 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 2 | false | 1.8 | 103 | 94 | 43 | 10.44 | 0 | 0 | 1 | swept |
+| hq-brain | #4 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 3 | false | 0.5 | 364 | 256 | 38 | 28.44 | 1 | 1 | 1 | swept |
+| hq-brain | #5 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 4 | false | 0.7 | 242 | 151 | 70 | 16.78 | 0 | 1 | 1 | swept |
+| hq-brain | #6 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 13 | 6 | 4 | 11 | false | 1.5 | 458 | 321 | 19 | 32.1 | 1 | 4 | 1 | swept |
 | hq-brain | #7 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 1 | 2 | false | 1.3 | 229 | 205 | 22 | 22.78 | 1 | 1 | 0 | open |
-| hq-brain | #8 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 2.2 | 388 | 239 | 91 | 29.88 | 1 | 2 | 0 | due |
-| hq-brain | #10 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 0 | 43 | 185 | 5.38 | 0 | 1 | 1 | due |
-| hq-brain | #21 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.3 | 34 | 38 | 15 | 3.8 | 0 | 1 | 1 | due |
-| hq-brain | #23 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 0 | 4 | 34 | 0.5 | 0 | 0 | 0 | due |
-| hq-brain | #28 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 8 | 26 | 0 | 5.2 | 0 | 1 | 0 | open |
-| hq-brain | #32 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 3 | false | 0.2 | 94 | 66 | -2 | 8.25 | 0 | 1 | 0 | due |
+| hq-brain | #8 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 2.2 | 388 | 239 | 91 | 29.88 | 1 | 2 | 1 | swept |
+| hq-brain | #10 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 0 | 43 | 185 | 5.38 | 0 | 1 | 1 | swept |
+| hq-brain | #21 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.3 | 34 | 38 | 15 | 3.8 | 0 | 1 | 1 | swept |
+| hq-brain | #23 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 0 | 4 | 34 | 0.5 | 0 | 0 | 1 | swept |
+| hq-brain | #28 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.4 | 8 | 26 | 0 | 5.2 | 0 | 1 | 0 | swept |
+| hq-brain | #32 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 3 | false | 0.2 | 94 | 66 | -2 | 8.25 | 0 | 1 | 1 | swept |
 | hq-brain | #43 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 7 | 4 | 2 | 3 | false | 2.1 | 46 | 105 | 83 | 10.5 | 0 | 2 | 0 | open |
 | hq-brain | #69 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 2 | 2 | 0 | true | 2.9 | 6 | 84 | 73 | 12 | 0 | 2 | 0 | open |
 | hq-brain | #73 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 7 | false | 1.2 | 290 | 283 | 9 | 35.38 | 0 | 2 | 0 | open |
@@ -122,17 +125,17 @@ Median sessions: 5
 | hq-brain | #106 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 3 | false | 4.8 | 179 | 140 | 16 | 15.56 | 1 | 2 | 0 | open |
 | hq-brain | #111 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 1 | false | 0.4 | 88 | 66 | 5 | 7.33 | 2 | 0 | 0 | open |
 | hq-brain | #119 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.6 | 261 | 239 | 11 | 34.14 | 3 | 1 | 0 | open |
-| j-skills | #3 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 8 | 5 | 5 | 12 | false | 5.9 | 122 | 172 | -6 | 28.67 | 0 | 5 | 1 | due |
-| j-skills | #4 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.3 | 0 | 0 | 20 | 0 | 0 | 1 | 0 | due |
-| j-skills | #6 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 0.9 | 148 | 141 | 73 | 23.5 | 0 | 2 | 0 | due |
-| j-skills | #7 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 13.1 | 27 | 59 | 13 | 9.83 | 0 | 1 | 1 | due |
-| j-skills | #10 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 1.1 | 32 | 44 | 14 | 5.5 | 0 | 1 | 0 | due |
-| j-skills | #11 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 6 | 18 | 0 | 3 | 0 | 0 | 0 | due |
-| j-skills | #13 | done | claude-opus-5.5 low | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 8 | 0 | -14 | 0 | 0 | 0 | 0 | due |
-| j-skills | #14 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.2 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | due |
-| j-skills | #20 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 3 | false | 0.4 | 69 | 49 | 56 | 5.44 | 0 | 1 | 0 | due |
-| j-skills | #23 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.3 | 1 | 4 | 8 | 0.67 | 0 | 0 | 0 | open |
-| j-skills | #24 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 4 | false | 0.4 | 128 | 133 | 3 | 19 | 0 | 1 | 0 | open |
+| j-skills | #3 | done | claude-opus-5.5 medium | gpt-6.2-sol high | 8 | 5 | 5 | 12 | false | 5.9 | 122 | 172 | -6 | 28.67 | 0 | 5 | 0 | swept |
+| j-skills | #4 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.3 | 0 | 0 | 20 | 0 | 0 | 1 | 0 | swept |
+| j-skills | #6 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 0.9 | 148 | 141 | 73 | 23.5 | 0 | 2 | 0 | swept |
+| j-skills | #7 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 13.1 | 27 | 59 | 13 | 9.83 | 0 | 1 | 0 | swept |
+| j-skills | #10 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 1.1 | 32 | 44 | 14 | 5.5 | 0 | 1 | 0 | swept |
+| j-skills | #11 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 6 | 18 | 0 | 3 | 0 | 0 | 0 | swept |
+| j-skills | #13 | done | claude-opus-5.5 low | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.4 | 8 | 0 | -14 | 0 | 0 | 0 | 0 | swept |
+| j-skills | #14 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.2 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | swept |
+| j-skills | #20 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 3 | false | 0.4 | 69 | 49 | 56 | 5.44 | 0 | 1 | 0 | swept |
+| j-skills | #23 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.3 | 1 | 4 | 8 | 0.67 | 0 | 0 | 1 | swept |
+| j-skills | #24 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 4 | false | 0.4 | 128 | 133 | 3 | 19 | 0 | 1 | 1 | swept |
 | j-skills | #27 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 2 | 1 | false | 0.4 | 0 | 0 | 34 | 0 | 0 | 2 | 0 | open |
 | j-skills | #28 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 5 | false | 0.6 | 97 | 126 | 47 | 14 | 0 | 2 | 0 | open |
 | j-skills | #29 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.3 | 3 | 8 | 28 | 0.89 | 0 | 0 | 0 | open |
@@ -140,22 +143,23 @@ Median sessions: 5
 | j-skills | #35 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 0 | true | 0.2 | 14 | 25 | 10 | 3.12 | 0 | 0 | 0 | open |
 | j-skills | #39 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 2 | false | 0.7 | 188 | 236 | 15 | 33.71 | 0 | 1 | 0 | open |
 | j-skills | #40 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 3 | false | 0.6 | 82 | 183 | 20 | 26.14 | 0 | 1 | 0 | open |
+| j-skills | #45 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 3 | 1 | 0 | 2 | false | 0.4 | 123 | 168 | 23 | 28 | 0 | 0 | 0 | open |
 | j-skills | check-reach | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 5 | false | 1.8 | -14 | 21 | 5 | 3 | 0 | 2 | 0 | swept |
 | j-skills | check-scope | done | claude-opus-5.5 medium | gpt-6.2-sol high | 9 | 5 | 5 | 10 | false | 12.2 | 48 | 83 | 13 | 10.38 | 0 | 5 | 0 | swept |
-| j-skills | delete-workflow | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 3 | false | 11.9 | -1632 | -1839 | -2485 | -262.71 |  | 2 | 0 | due |
+| j-skills | delete-workflow | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 3 | false | 11.9 | -1632 | -1839 | -2485 | -262.71 |  | 2 | 0 | swept |
 | j-skills | drive-py-at-done | done | claude-opus-5.5 high | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 7.9 | 0 | 0 | 10 | 0 | 0 | 1 | 0 | swept |
-| j-skills | headless-done-wait-point | done | claude-opus-5.5 medium | gpt-6.2-sol high | 6 | 4 | 3 | 9 | false | 2.3 | 5 | 86 | 9 | 14.33 | 0 | 3 | 0 | due |
+| j-skills | headless-done-wait-point | done | claude-opus-5.5 medium | gpt-6.2-sol high | 6 | 4 | 3 | 9 | false | 2.3 | 5 | 86 | 9 | 14.33 | 0 | 3 | 1 | swept |
 | j-skills | jflow-config | done | gpt-6.1-sol high | claude-opus-5.5 high | 7 | 5 | 4 | 4 | false | 1.5 | 83 | 101 | 11 | 10.1 | 0 | 4 | 0 | swept |
-| j-skills | jflow-issue-pr-mode | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 9 | false | 3.1 | 294 | 458 | 115 | 50.89 | 0 | 3 | 0 | due |
+| j-skills | jflow-issue-pr-mode | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 9 | false | 3.1 | 294 | 458 | 115 | 50.89 | 0 | 3 | 1 | swept |
 | j-skills | jflow-next | done | claude-opus-5.5 medium | gpt-6.1-sol high | 7 | 5 | 4 | 5 | false | 6.7 | 111 | 95 | -5 | 8.64 | 0 | 4 | 0 | swept |
-| j-skills | jflow-next-properties | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 9 | false | 2.8 | 0 | 184 | 0 | 26.29 | 1 | 2 | 0 | due |
+| j-skills | jflow-next-properties | done | claude-opus-5.5 medium | gpt-6.2-sol high | 5 | 3 | 2 | 9 | false | 2.8 | 0 | 184 | 0 | 26.29 | 1 | 2 | 0 | swept |
 | j-skills | jflow-size-room | done | gpt-6.1-sol high | gpt-6.2-sol high | 4 | 1 | 1 | 0 | true | 0.7 | 0 | 6 | 4 | 1.2 | 0 | 1 | 0 | swept |
 | j-skills | jflow-validate | done | gpt-6.1-sol high | claude-opus-5.5 high | 5 | 3 | 2 | 2 | false | 1.8 | 106 | 236 | 4 | 23.6 | 0 | 2 | 0 | swept |
 | j-skills | receipt-evidence-cap | done | gpt-6.1-sol high | claude-opus-5.5 high | 4 | 2 | 1 | 1 | false | 0.5 | 0 | 0 | 6 | 0 | 0 | 1 | 0 | swept |
 | j-skills | spec-why | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 3 | 7 | false | 9.3 | 8 | 34 | 1 | 6.8 | 0 | 3 | 0 | swept |
 | j-skills | wait-points | done | claude-opus-5.5 medium | gpt-6.1-sol high | 4 | 2 | 1 | 1 | false | 0.6 | 27 | 27 | 9 | 3 | 0 | 1 | 0 | swept |
-| j-skills-evals | #1 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 4 | 3 | false | 10.2 | 173 | 230 | 102 | 28.75 | 2 | 4 | 1 | due |
-| j-skills-evals | #2 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 4 | false | 0.7 | 348 | 300 | 26 | 37.5 | 2 | 2 | 0 | due |
+| j-skills-evals | #1 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 6 | 4 | 4 | 3 | false | 10.2 | 173 | 230 | 102 | 28.75 | 2 | 4 | 1 | swept |
+| j-skills-evals | #2 | done | claude-opus-5.5 medium | gpt-6.1-sol high | 5 | 3 | 2 | 4 | false | 0.7 | 348 | 300 | 26 | 37.5 | 2 | 2 | 0 | swept |
 | j-skills-evals | replay-seed | done | claude-opus-5.5 high | gpt-6.1-sol high | 4 | 2 | 1 | 0 | false | 1 | 151 | 0 | 34 | 0 | 0 | 1 | 0 | swept |
 
 Median sessions: 5
