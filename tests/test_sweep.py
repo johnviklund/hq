@@ -142,7 +142,7 @@ def github(tmp_path, monkeypatch):
             return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": "me"},
                          issue_url=f"https://api.github.com/repos/owner/r/issues/{n}")
                     for i, (n, body) in enumerate(comments)]
-        assert path == "repos/owner/r/commits" and "sha=main" in fields
+        assert path == "repos/owner/r/commits" and "sha=m3" in fields
         return [commit("m3", "Merge branch late", 1, parents=["m2", "late"]), late,
                 commit("m2", "Merge branch edge", 4, parents=["f1", "old"]),
                 commit("f1", "Fix regression introduced in #20", 5, parents=["m1"]),
@@ -164,7 +164,7 @@ def github(tmp_path, monkeypatch):
         if path == "repos/owner/r":
             return {"default_branch": "main"}
         if path == "repos/owner/r/branches/main":
-            return {"commit": {"sha": "m3"}}
+            return {"commit": {"sha": "m3", "commit": {"committer": {"date": ago(1)}}}}
         if path.endswith("...m1"):
             return {"commits": [commit("c10", "Build the run", 11)]}
         if path.endswith("...m2"):
@@ -203,6 +203,105 @@ def test_sweep_github_runs_post_on_the_pull_request_or_issue(github, capsys):
         ("owner/r", "#10", ["old", "f1"]), ("owner/r", "#11", ["old", "f1"]), ("owner/r", "#12", [])]
 
 
+def one_run_github(tmp_path, monkeypatch, head, head_days, listed, files):
+    """owner/r with #100, done 10 days ago, which changed docs/scorecard.md and cli/hq.py. `listed` is what the
+    commits call returns as (sha, message, days); `files` maps a sha to the files it touched."""
+    root = tmp_path / "inst"
+    root.mkdir()
+    (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/r]\n")
+    done = json.dumps(dict(v=1, step="done", at=ago(10), sha="d100", model="m", effort="high"))
+    comments = [(100, "<!-- jflow:spec v1 sha=x -->\n# s\nBase: b100\n"),
+                (100, f"<!-- jflow:record v1 sha=x -->\n```json\n{done}\n```")]
+    calls, posts = [], []
+
+    def gh_paged(path, *fields):
+        if path.endswith("/pulls"):
+            return []
+        if path.endswith("/issues/comments"):
+            return [dict(id=i, created_at=f"t{i:03}", body=body, user={"login": "me"},
+                         issue_url=f"https://api.github.com/repos/owner/r/issues/{n}")
+                    for i, (n, body) in enumerate(comments)]
+        calls.append((path, fields))
+        return [{"sha": sha, "parents": [{"sha": "p"}], "commit": {"message": m, "committer": {"date": ago(days)}}}
+                for sha, m, days in listed]
+
+    def gh(*args, parse_json=False):
+        path = args[1]
+        calls.append((path, ()))
+        if path.endswith("/comments"):
+            posts.append(args[3])
+            return ""
+        if path.endswith("/permission"):
+            return {"permission": "write"}
+        if path == "repos/owner/r":
+            return {"default_branch": "main"}
+        if path == "repos/owner/r/branches/main":
+            return {"commit": {"sha": head, "commit": {"committer": {"date": ago(head_days)}}}}
+        if "/compare/" in path:
+            return {"files": [{"filename": "docs/scorecard.md"}, {"filename": "cli/hq.py"}], "commits": []}
+        return {"files": [{"filename": f} for f in files[path.rsplit("/", 1)[1]]]}
+
+    monkeypatch.setattr(hq, "gh_paged", gh_paged)
+    monkeypatch.setattr(hq, "gh", gh)
+    return root, calls, posts
+
+
+def test_sweep_github_reads_the_head_first_and_skips_refresh_commits(tmp_path, monkeypatch, capsys):
+    listed = [("h", "Fix a crash in hq", 5), ("r", "Refresh scorecard and roadmap page after merging #100", 6)]
+    root, calls, posts = one_run_github(tmp_path, monkeypatch, "h", 5, listed, {
+        "h": ["cli/hq.py"], "r": ["docs/scorecard.md", "docs/roadmap.html"]})
+    assert hq.main(["--root", str(root), "sweep"]) == 0
+    paths = [p for p, _ in calls]
+    assert paths.index("repos/owner/r/branches/main") < paths.index("repos/owner/r/commits")
+    assert "sha=h" in dict(calls)["repos/owner/r/commits"]
+    assert len(posts) == 1 and "sha=h " in posts[0] and "Refresh" not in capsys.readouterr().out
+    assert [e["escaped"] for e in lines(root / "scores" / "sweeps.jsonl")] == [["h"]]
+
+
+@pytest.mark.parametrize("head_days, listed, ok", [
+    (2, [("old", "Fix a crash in hq", 5)], False),  # main moved: the head is in the window but not listed
+    (12, [], True),  # a quiet repo whose head predates done
+])
+def test_sweep_github_leaves_a_run_unswept_when_the_head_is_missing(tmp_path, monkeypatch, capsys, head_days,
+                                                                    listed, ok):
+    root, _, posts = one_run_github(tmp_path, monkeypatch, "h_missing", head_days, listed, {"old": ["cli/hq.py"]})
+    state = root / "scores" / "sweeps.jsonl"
+    if ok:
+        assert hq.main(["--root", str(root), "sweep"]) == 0
+        assert capsys.readouterr().err == "" and [e["escaped"] for e in lines(state)] == [[]]
+    else:
+        assert hq.main(["--root", str(root), "sweep"]) != 0
+        assert "owner/r#100" in (err := capsys.readouterr().err) and "not swept" in err
+        assert not state.exists()
+    assert posts == []
+
+
+def test_sweep_skips_generated_pages_refreshes_and_retros(tmp_path, capsys):
+    repo = tmp_path / "project"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: []\n")
+    pages = ("docs/scorecard.md", "docs/overview.html", "docs/roadmap.html")
+    commit(repo, "start", 20, *pages, "cli/hq.py", "AGENTS.md", "TODO.md")
+    base = git(repo, "rev-parse", "HEAD")
+    done = commit(repo, "build demo-run", 10.5, *pages, "cli/hq.py", "AGENTS.md", "TODO.md")
+    (repo / ".jflow" / "demo-run").mkdir(parents=True)
+    (repo / ".jflow" / "demo-run" / "spec.md").write_text(f"# demo-run\nBase: {base}\n")
+    log = repo / ".jflow" / "demo-run" / "run.jsonl"
+    log.write_text(json.dumps(dict(v=1, step="done", at=ago(10), sha=done, model="m", effort="high")) + "\n")
+    for page in pages:
+        commit(repo, f"Fix {page} for demo-run", 9, page)
+    for subject, path in (("Refresh scorecard and roadmap page after merging demo-run", "AGENTS.md"),
+                          ("Run hq sweep and refresh docs/scorecard.md after demo-run", "TODO.md"),
+                          ("Rebuild overview page after demo-run", "AGENTS.md"),
+                          ("retro demo-run: carve out conductor", "TODO.md")):
+        commit(repo, subject, 8, path)
+    fix = commit(repo, "Fix crash after merging demo-run", 7, "cli/hq.py")
+    assert sweep(repo) == 0
+    assert [r["sha"] for r in lines(log)[1:]] == [fix]
+    assert capsys.readouterr().out.count("logged hq sweep:") == 1
+
+
 def test_scores_show_escaped_and_sweep_status(project, capsys):
     repo, _ = project
     (repo / "scores").mkdir()
@@ -235,3 +334,7 @@ def test_defect_sweep_workflow_runs_daily_and_skips_without_its_token():
     assert any("hq.py sweep" in s.get("run", "") for s in steps)
     assert any("hq.py decisions sync" in s.get("run", "") for s in steps)  # queue-decisions row 7
     assert "scores/decisions.jsonl" in steps[-1]["run"]
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
+    assert checkout["with"]["token"] == "${{ secrets.HQ_SWEEP_TOKEN }}"  # github.token cannot push to protected main
+    push = steps[-1]["run"]
+    assert "git pull --rebase" in push and push.index("git pull --rebase") < push.index("git push")
