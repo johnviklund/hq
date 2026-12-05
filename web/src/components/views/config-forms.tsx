@@ -14,7 +14,9 @@ import { cn } from "@/lib/utils"
 import { ArrowRightIcon, CheckIcon, GitCommitHorizontalIcon, GitPullRequestIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { Warnings } from "./page"
 
-export type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string; fallback?: Seat | null }
+/** A builder challenger in seats.build.pool: the trial gives it the jflow lane's effort, so it names none. */
+export type PoolEntry = { harness?: string; model?: string; vendor?: string }
+export type Seat = { role?: string; harness?: string; model?: string; vendor?: string; effort?: string; reason?: string; fallback?: Seat | null; pool?: PoolEntry[] }
 export type Roles = Record<string, { job: string; steps: string[]; skill?: string | null }>
 export type Harnesses = Record<string, { name?: string; models: Record<string, string[]> }>
 export type Roster = {
@@ -995,6 +997,80 @@ function SeatEditor({ label, seat, onChange, step, roles, harnesses, top = true,
   )
 }
 
+/** seats.build.pool: untried builders. A save that leaves one here while no trial runs starts a trial in
+ * scores/trials.jsonl; a candidate on the check seat's vendor fails `hq check all` unless different_vendors is false. */
+function PoolEditor({ build, initial, checkVendor, harnesses, onChange }: {
+  build: Seat
+  initial: PoolEntry[]
+  checkVendor?: string
+  harnesses: Harnesses
+  onChange: (pool: PoolEntry[]) => void
+}) {
+  const pool = build.pool ?? []
+  const taken = (v: string, m: string) => (v === build.vendor && m === build.model) || pool.some((p) => p.vendor === v && p.model === m)
+  // The first offered model that is neither the incumbent, already listed, nor on the check seat's vendor.
+  const next = (): PoolEntry | undefined => {
+    for (const [h, x] of Object.entries(harnesses))
+      for (const [v, models] of Object.entries(x.models))
+        for (const m of models) if (v !== checkVendor && !taken(v, m)) return { harness: h, vendor: v, model: m }
+  }
+  const candidate = next()
+  const setAt = (i: number, entry: PoolEntry) => onChange(pool.map((p, j) => (j === i ? entry : p)))
+  return (
+    <section className="space-y-3" aria-label="Challenger pool">
+      <Head title="Challenger pool">
+        <Button size="sm" variant="outline" disabled={!candidate} onClick={() => candidate && onChange([...pool, candidate])} data-testid="pool-add">
+          <PlusIcon /> Add challenger
+        </Button>
+      </Head>
+      <p className="-mt-1 text-sm text-muted-foreground">
+        Untried builders for the build seat. Saving with a challenger here starts a trial when none is running: it builds one in three
+        jflow runs, 20 against the incumbent's 40, with the same check seat. Quality and Trials show how it goes.
+      </p>
+      {pool.length ? (
+        <Rows label="Challenger pool">
+          {pool.map((p, i) => {
+            const offered = harnesses[p.harness ?? ""]?.models ?? {}
+            const changed = JSON.stringify(p) !== JSON.stringify(initial[i])
+            return (
+              <li key={i} className="space-y-2 px-4 py-3" data-testid={`pool-entry-${i}`}>
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  Challenger {i + 1}
+                  {changed && <Unsaved />}
+                  {checkVendor && p.vendor === checkVendor && (
+                    <span className="text-xs font-normal text-red-700 dark:text-red-400">Same vendor as the check seat</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_1fr_1.5fr_auto] sm:items-end">
+                  <Pick
+                    label="Harness"
+                    value={p.harness}
+                    options={Object.keys(harnesses)}
+                    onChange={(h) => {
+                      const vendor = Object.keys(harnesses[h ?? ""]?.models ?? {})[0]
+                      setAt(i, { harness: h, vendor, model: harnesses[h ?? ""]?.models[vendor]?.[0] })
+                    }}
+                  />
+                  <Pick label="Vendor" value={p.vendor} options={Object.keys(offered)} onChange={(v) => setAt(i, { ...p, vendor: v, model: offered[v ?? ""]?.[0] })} />
+                  <Pick label="Model" value={p.model} options={offered[p.vendor ?? ""] ?? []} onChange={(m) => setAt(i, { ...p, model: m })} testid={`pool-model-${i}`} />
+                  <Button variant="ghost" size="sm" className="col-span-2 justify-self-start sm:col-span-1" onClick={() => onChange(pool.filter((_, j) => j !== i))}>
+                    <Trash2Icon /> Remove
+                  </Button>
+                </div>
+              </li>
+            )
+          })}
+        </Rows>
+      ) : (
+        <p className="text-sm text-muted-foreground">No challengers: the build seat builds every run.</p>
+      )}
+      {initial.length > pool.length && !pool.length && (
+        <p className="text-sm text-amber-700 dark:text-amber-400">Unsaved: removes every challenger.</p>
+      )}
+    </section>
+  )
+}
+
 /** A per-repo seat as the form holds it; `id` keeps a row's editor and its Unsaved diff with it when an earlier
  * row is removed, and never reaches the file. */
 type Override = { id: string; repo: string; step: string; seat: Seat }
@@ -1091,6 +1167,20 @@ export function AgentsForm({ roster, roles, harnesses, repos, state }: {
           })}
         </Rows>
       </section>
+
+      {form.seats.build && (
+        <PoolEditor
+          build={form.seats.build}
+          initial={initial.seats.build?.pool ?? []}
+          checkVendor={form.different_vendors === "false" ? undefined : form.seats.check?.vendor}
+          harnesses={harnesses}
+          onChange={(pool) => {
+            const build = { ...form.seats.build }
+            delete build.pool // an empty pool leaves no key in roster.yml
+            set("seats", { ...form.seats, build: pool.length ? { ...build, pool } : build })
+          }}
+        />
+      )}
 
       <section className="space-y-3" aria-label="Per-repo seats">
         <Head title="Per-repo seats">

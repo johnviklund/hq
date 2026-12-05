@@ -24,9 +24,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
-from statistics import mean, median
+from statistics import mean, median, variance
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -1006,7 +1007,7 @@ def check_seat(where: str, seat, step: str, roles: dict, harnesses: dict, top: b
     if not isinstance(seat, dict):
         return [f"{where}: must be a seat map with harness, model, vendor and effort"]
     allowed = {"harness", "model", "vendor", "effort", "fallback"} | ({"role"} if top else set()) | (
-        {"reason"} if override else set())
+        {"reason"} if override else set()) | ({"pool"} if top and step == "build" and not override else set())
     errors = [f"{where}: unknown key '{k}'" for k in seat if k not in allowed]
     errors += [f"{where}: {k} must be non-empty text" for k in ("harness", "model", "vendor", "effort")
                if not isinstance(seat.get(k), str) or not seat[k].strip()]
@@ -1030,6 +1031,8 @@ def check_seat(where: str, seat, step: str, roles: dict, harnesses: dict, top: b
             errors.append(f"{where}: harness '{harness}' does not offer model '{model}' for vendor '{vendor}'")
     if seat.get("fallback") is not None:
         errors += check_seat(f"{where}.fallback", seat["fallback"], step, roles, harnesses, top=False)
+    if "pool" in seat and "pool" in allowed:
+        errors += check_pool(where, seat, harnesses)
     return errors
 
 
@@ -1076,6 +1079,7 @@ def check_roster(root: Path) -> tuple[list[str], list[str]]:
     for step in SEAT_STEPS:
         if step in seats:
             errors += check_seat(f"roster.yml seats.{step}", seats[step], step, roles, harnesses)
+    errors += pool_vendor_errors(roster, seats)
     if "different_vendors" in roster and type(roster["different_vendors"]) is not bool:
         errors.append("roster.yml: different_vendors must be true or false")
     if "other_vendor" in roster:
@@ -2583,12 +2587,17 @@ def cmd_conduct(a):
     for flag in ("config", "jflow", "answer"):
         if getattr(a, flag) is not None:
             args += [f"--{flag}", getattr(a, flag)]
+    pin = pin_trial(root, repo, number, worktree, a.lane, a.zero_human_merge)
+    extra, env = trial_launch(pin)
+    args += extra
+    if pin:
+        print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
     # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first.
     error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root))
     if error:
         print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
     sys.stdout.flush()
-    code = subprocess.run(args).returncode
+    code = subprocess.run(args, env={**os.environ, **env} if env else None).returncode
     if a.answer is not None:
         log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                    "hq conduct")
@@ -2698,6 +2707,7 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
             errors += str(e).splitlines()
         errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
         errors += check_decisions(root)
+        errors += check_trials(root)
         errors += check_prices(root)
     if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
         e, w = check_roster(root)
@@ -3209,7 +3219,7 @@ def priced(rows: list[dict], prices: dict) -> list[dict]:
 def judge_rows(root: Path):
     """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
     for path in sorted((root / "scores").glob("*.jsonl")):
-        if path.name in (SWEEP_STATE.name, DECISIONS_LOG.name):  # hq sweep's state and the decision log
+        if path.name in (SWEEP_STATE.name, DECISIONS_LOG.name, TRIALS_LOG.name):  # sweep state, decisions, trials
             continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -3271,7 +3281,7 @@ def cmd_scores(a):
     if not repos and not index and not a.live:
         db = root / ".hq" / "scores.db"
         if db.exists():
-            scores_report(*scores_read(db), a.since, load_prices(root))
+            scores_report(*scores_read(db), a.since, load_prices(root), trial_states(read_trials(root)))
             return
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
@@ -3281,7 +3291,7 @@ def cmd_scores(a):
     if index:
         scores_write(root, *collected)
     else:
-        scores_report(*collected, a.since, load_prices(instance))
+        scores_report(*collected, a.since, load_prices(instance), trial_states(read_trials(instance)) if instance else [])
 
 
 def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int):
@@ -3345,9 +3355,11 @@ def scores_read(db: Path):
     return rows, repo_rows, skipped
 
 
-def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None, prices: dict | None = None) -> dict:
-    """The Runs, Seats and Repos tables as {title: (headers, rows)}, plus the median sessions. Active minutes and cost
-    are computed now from each run's steps and `prices`, prices.yml's models, so a price change needs no re-index."""
+def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None, prices: dict | None = None,
+                  trials: list[dict] = ()) -> dict:
+    """The Runs, Seats, Repos, Retrieval and Trials tables as {title: (headers, rows)}, plus the median sessions. Active
+    minutes and cost are computed now from each run's steps and `prices`, prices.yml's models, so a price change needs
+    no re-index. `trials` are scores/trials.jsonl's trials, each as its newest line."""
     def mid(summaries, key):
         values = [s[key] for s in summaries if s.get(key) is not None]
         return median(values) if values else None
@@ -3418,6 +3430,7 @@ def scores_tables(rows: list[dict], repo_rows: list[dict], since: dt.date | None
                    for name, values in [*labelled, ("Total", everything)]]),
         "Retrieval": (["Retrieval", "Finished runs", "Corrections per change", "First check clean share",
                        "Median fix rounds"], retrieval),
+        "Trials": trials_table(list(trials), rows, prices or {}),
         "footer": f"Median sessions: {overall if overall is not None else ''}",
     }
 
@@ -3432,11 +3445,12 @@ def md_table(headers, rows) -> list[str]:
             *["| " + " | ".join(map(cell, row)) + " |" for row in rows]]
 
 
-def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None, prices: dict):
-    t = scores_tables(rows, repo_rows, since, prices)
+def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None, prices: dict,
+                  trials: list[dict] = ()):
+    t = scores_tables(rows, repo_rows, since, prices, trials)
     for title in ("Runs", "Seats"):
         print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
-    for title in ("Repos", "Retrieval"):
+    for title in ("Repos", "Retrieval", *(["Trials"] if t["Trials"][1] else [])):
         print("\n".join([title, *md_table(*t[title])]))
     print(f"Skipped {skipped} runs with no run.jsonl")
 
@@ -3448,7 +3462,8 @@ SCORECARD_NOTICE = ("<!-- Generated by `hq scores scorecard` from .hq/scores.db.
 def scorecard_page(db: Path, since: dt.date | None) -> str:
     """docs/scorecard.md from the scores index alone: the same tables as `hq scores`, then the judge scores."""
     rows, repo_rows, skipped = scores_read(db)
-    t = scores_tables(rows, repo_rows, since, load_prices(db.parent.parent))
+    root = db.parent.parent
+    t = scores_tables(rows, repo_rows, since, load_prices(root), trial_states(read_trials(root)))
     judges = judge_table(db, since)
     lines = [SCORECARD_NOTICE, "", "# Scorecard", "",
              "Each finished jflow run's code scores, from its `run.jsonl` records"
@@ -3467,6 +3482,10 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
         if title not in ("Repos", "Retrieval"):
             lines += [t["footer"], ""]
     lines += [f"Skipped {skipped} runs with no run.jsonl.", ""]
+    if t["Trials"][1]:
+        lines += ["## Trials", "", "Builder challenger trials from roster.yml seats.build.pool and scores/trials.jsonl: "
+                  "runs so far against the horizon and, once closed, each measure as challenger vs incumbent "
+                  "(± 2 standard errors) and the verdict.", "", *md_table(*t["Trials"]), ""]
     if judges[1]:
         lines += ["## Judge scores", "", *md_table(*judges), ""]
     return "\n".join(lines)
@@ -4456,6 +4475,663 @@ def cmd_learn(a):
         raise SystemExit(code)
 
 
+# ---------------------------------------------------------------- builder challenger trials
+
+TRIALS_LOG = Path("scores") / "trials.jsonl"
+TRIAL_STATUSES = ("active", "won", "lost", "tie", "vetoed")
+TRIAL_ENDED = ("lost", "tie", "vetoed")  # a candidate with one of these, unchanged, is not tried again
+TRIAL_HORIZON = {"challenger": 20, "incumbent": 40}
+TRIAL_SHARE = 3  # one in three eligible runs goes to the challenger
+TRIAL_SE = 2  # a gap counts once it passes this many standard errors
+VETO_RUNS = 2  # challenger check-cap hits or escaped-defect runs before a veto
+VETO_GAP = 0.20  # ... and their rate over the incumbent's
+TRIAL_LANE = "jflow"  # the only lane a challenger runs in
+ZERO_HUMAN_MERGE = "zero-human-merge"
+TRIAL_PIN = "trial.json"  # in <worktree-git-dir>/jflow/<N>/: the run's arm, kept across reruns
+TRIAL_CONFIG = "trial-config.json"  # beside it: the jflow config conductor gets through JFLOW_CONFIG
+POOL_KEYS = ("harness", "model", "vendor")
+RUN_LINE_RE = re.compile(r"(?im)^\s*[-*]\s+\*\*Run:\*\*\s*`?([\w-]+)")
+# Proof-row strata: a run whose row count is unknown counts with the small ones.
+TRIAL_STRATA = (("<= 7 rows", lambda n: n is None or n <= 7), (">= 8 rows", lambda n: n is not None and n >= 8))
+TRIAL_METRICS = (("corrections", "Corrections per run"), ("escaped", "Escaped-defect rate"),
+                 ("cost", "Whole-loop cost (USD)"))
+
+
+def same_model(a, b) -> bool:
+    """Two seats or pool entries name the same vendor and model."""
+    return isinstance(a, dict) and isinstance(b, dict) and a.get("vendor") == b.get("vendor") \
+        and model_key(a.get("model")) == model_key(b.get("model"))
+
+
+def check_pool(where: str, seat: dict, harnesses: dict) -> list[str]:
+    """seats.build.pool: untried builders, each a harness, model and vendor the harness offers, none the incumbent's
+    model and no two the same."""
+    pool = seat.get("pool")
+    if not isinstance(pool, list):
+        return [f"{where}.pool: must be a list of harness, model and vendor maps"]
+    errors = []
+    for i, entry in enumerate(pool):
+        at = f"{where}.pool[{i}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{at}: must be a map with harness, model and vendor")
+            continue
+        errors += [f"{at}: unknown key '{k}'" for k in entry if k not in POOL_KEYS]
+        bad = [k for k in POOL_KEYS if not isinstance(entry.get(k), str) or not entry[k].strip()]
+        errors += [f"{at}: {k} must be non-empty text" for k in bad]
+        if bad:
+            continue
+        offered = harnesses.get(entry["harness"], {}).get("models", {})
+        if entry["harness"] not in harnesses:
+            errors.append(f"{at}: harness '{entry['harness']}' has no harnesses/{entry['harness']}.yml")
+        elif entry["model"] not in offered.get(entry["vendor"], []):
+            errors.append(f"{at}: harness '{entry['harness']}' does not offer model '{entry['model']}' "
+                          f"for vendor '{entry['vendor']}'")
+        if same_model(entry, seat):
+            errors.append(f"{at}: {entry['model']} is the incumbent build seat; a challenger must differ")
+        if any(same_model(entry, other) for other in pool[:i]):
+            errors.append(f"{at}: {entry['model']} is listed twice")
+    return errors
+
+
+def pool_vendor_errors(roster: dict, seats: dict) -> list[str]:
+    """A challenger on the check seat's vendor would be checked by its own vendor, which jflow allows only with
+    different_vendors: false."""
+    build, check = (seats.get(k) if isinstance(seats.get(k), dict) else {} for k in ("build", "check"))
+    pool = build.get("pool") if isinstance(build.get("pool"), list) else []
+    vendor = check.get("vendor")
+    if roster.get("different_vendors") is False or not vendor:
+        return []
+    return [f"roster.yml seats.build.pool[{i}]: vendor {vendor} is also the check seat's vendor, and different_vendors "
+            f"is not false; a {vendor} builder needs a checker from another vendor, and a new checker must first be "
+            "certified through the benchmarks/ replay gate (`hq benchmark`). Pick a builder on another vendor, or "
+            "set different_vendors: false"
+            for i, entry in enumerate(pool) if isinstance(entry, dict) and entry.get("vendor") == vendor]
+
+
+def trial_errors(r) -> list[str]:
+    """What is wrong with one scores/trials.jsonl line, by field name only."""
+    if not isinstance(r, dict):
+        return ["not a JSON object"]
+    errors = [] if r.get("v") == 1 else ["v must be 1"]
+    errors += [f"{k} must be a non-empty string" for k in ("trial_id", "started_at", "skill_hash")
+               if not isinstance(r.get(k), str) or not r[k]]
+    for k in ("incumbent", "challenger", "checker"):
+        seat = r.get(k)
+        if not isinstance(seat, dict) or any(not isinstance(seat.get(f), str) or not seat[f]
+                                             for f in ("model", "vendor", "effort")):
+            errors.append(f"{k} must be a seat with model, vendor and effort")
+    horizon = r.get("horizon")
+    if not isinstance(horizon, dict) or any(type(horizon.get(arm)) is not int or horizon[arm] < 1
+                                            for arm in TRIAL_HORIZON):
+        errors.append("horizon must give challenger and incumbent run counts")
+    if r.get("status") not in TRIAL_STATUSES:
+        errors.append(f"status must be one of {', '.join(TRIAL_STATUSES)}")
+    elif r["status"] != "active":
+        errors += [f"{k} must be a non-empty string once the trial is closed" for k in ("ended_at", "verdict")
+                   if not isinstance(r.get(k), str) or not r[k]]
+        if not isinstance(r.get("summary"), dict):
+            errors.append("summary must be an object once the trial is closed")
+        if r["status"] == "vetoed" and (not isinstance(r.get("veto_reason"), str) or not r["veto_reason"]):
+            errors.append("veto_reason must say why the trial was vetoed")
+    return errors
+
+
+def read_trials(root: Path) -> list[dict]:
+    """The valid scores/trials.jsonl lines in order; a bad line warns and is skipped."""
+    path = root / TRIALS_LOG
+    if not path.is_file():
+        return []
+    lines = []
+    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            r = None
+        problems = trial_errors(r)
+        if problems:
+            scores_warn(f"{TRIALS_LOG.as_posix()}:{n}", "; ".join(problems))
+            continue
+        lines.append(r)
+    return lines
+
+
+def trial_states(lines: list[dict]) -> list[dict]:
+    """Each trial as its newest line, in the order the trials started."""
+    latest = {}
+    for r in lines:
+        latest[r["trial_id"]] = r
+    return list(latest.values())
+
+
+def check_trials(root: Path) -> list[str]:
+    """scores/trials.jsonl: secrets, each line a valid trial record, and at most one active trial."""
+    path = root / TRIALS_LOG
+    if not path.is_file():
+        return []
+    errors = check_secrets(root, [path])
+    valid = []
+    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            errors.append(f"{TRIALS_LOG.as_posix()}:{n}: not valid JSON")
+            continue
+        problems = trial_errors(r)
+        errors += [f"{TRIALS_LOG.as_posix()}:{n}: {p}" for p in problems]
+        valid += [] if problems else [r]
+    active = [t["trial_id"] for t in trial_states(valid) if t["status"] == "active"]
+    if len(active) > 1:
+        errors.append(f"{TRIALS_LOG.as_posix()}: {len(active)} trials are active ({', '.join(active)}); "
+                      "at most one may run at a time")
+    return errors
+
+
+def active_trial(root: Path) -> dict | None:
+    return next((t for t in trial_states(read_trials(root)) if t["status"] == "active"), None)
+
+
+def append_trial(path: Path, record: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    with path.open("a", encoding="utf-8") as f:
+        f.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(redact_data(record)) + "\n")
+
+
+def lane_effort(root: Path, lane: str = TRIAL_LANE) -> str | None:
+    lanes = load_instance(root).get("lanes")
+    lanes = lanes if isinstance(lanes, dict) else DEFAULT_LANES
+    entry = lanes.get(lane) if isinstance(lanes.get(lane), dict) else {}
+    return entry.get("effort") or DEFAULT_LANES.get(lane, {}).get("effort")
+
+
+def trial_seat(seat: dict, effort: str | None = None) -> dict:
+    return {"harness": seat.get("harness"), "model": seat.get("model"), "vendor": seat.get("vendor"),
+            "effort": effort or seat.get("effort")}
+
+
+def skill_hash(lines: list[dict]) -> str:
+    """The installed jflow skill's text, hashed; else the newest trial's, so a machine without the skill, such as CI,
+    never re-queues a finished candidate; else unknown."""
+    for d in SKILL_DIRS:
+        folder = Path(d).expanduser() / "jflow"
+        if (folder / "SKILL.md").is_file():
+            files = [folder / "SKILL.md", *sorted((folder / "references").glob("*.md")),
+                     *[folder / n for n in ("flow.json", "config.json") if (folder / n).is_file()]]
+            return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()[:12]
+    return lines[-1]["skill_hash"] if lines else "unknown"
+
+
+def queue_trial(root: Path, hash_: str | None = None, now: dt.datetime | None = None) -> dict | None:
+    """Start a trial for the first untried seats.build.pool candidate when none is active; returns its line."""
+    lines = read_trials(root)
+    states = trial_states(lines)
+    if any(t["status"] == "active" for t in states):
+        return None
+    seats = load_roster(root).get("seats") or {}
+    build, check = seats.get("build") or {}, seats.get("check") or {}
+    hash_ = hash_ or skill_hash(lines)
+    effort = lane_effort(root)
+    incumbent = trial_seat(build, effort)
+    for entry in build.get("pool") or []:
+        challenger = trial_seat(entry, effort)
+        if any(t["status"] in TRIAL_ENDED and same_model(t["incumbent"], incumbent)
+               and same_model(t["challenger"], challenger) and t["challenger"]["effort"] == effort
+               and t["skill_hash"] == hash_ for t in states):
+            continue
+        started = (now or utc_now()).isoformat(timespec="seconds")
+        record = {"v": 1, "trial_id": f"t{started[:10].replace('-', '')}-"
+                                      f"{digest(incumbent, challenger, hash_, started)[:8]}",
+                  "started_at": started, "incumbent": incumbent, "challenger": challenger,
+                  "checker": trial_seat(check), "horizon": dict(TRIAL_HORIZON), "skill_hash": hash_,
+                  "status": "active"}
+        append_trial(root / TRIALS_LOG, record)
+        return record
+    return None
+
+
+def trial_bucket(trial_id: str, repo: str, number: int) -> str:
+    """The arm a hash of the trial and the issue picks: the same answer on every machine, every time."""
+    n = int(hashlib.sha256(f"{trial_id}|{repo.casefold()}|{number}".encode()).hexdigest(), 16)
+    return "challenger" if n % TRIAL_SHARE == 0 else "incumbent"
+
+
+def issue_facts(root: Path, repo: str, number: int, lane: str | None, zero_human_merge: bool,
+                fetch: bool = True) -> dict:
+    """The lane and zero-human-merge flag routing reads: the flags first, then the issue's `- **Run:**` line and
+    labels, then hq.yml default_lane. An issue that cannot be read routes to the incumbent."""
+    facts = {"lane": lane, "zero_human_merge": zero_human_merge, "unread": None}
+    if fetch:
+        try:
+            issue = gh("issue", "view", str(number), "--repo", repo, "--json", "body,labels", parse_json=True)
+            if facts["lane"] is None:
+                m = RUN_LINE_RE.search(issue.get("body") or "")
+                facts["lane"] = m[1] if m else None
+            facts["zero_human_merge"] |= ZERO_HUMAN_MERGE in label_names(issue)
+        except HqError as e:
+            facts["unread"] = str(e).splitlines()[0] if str(e) else "gh failed"
+    facts["lane"] = facts["lane"] or load_instance(root).get("default_lane") or DEFAULT_LANE
+    return facts
+
+
+def route_trial(trial: dict, repo: str, number: int, facts: dict) -> dict:
+    """{arm, selection_policy, reason} for one issue under the active trial."""
+    if facts.get("unread") and not facts.get("lane_given"):
+        arm, reason = "incumbent", f"issue unreadable ({facts['unread']}), so the incumbent builds"
+    elif facts["lane"] != TRIAL_LANE:
+        arm, reason = "incumbent", f"lane {facts['lane']} never runs a challenger"
+    elif facts["zero_human_merge"]:
+        arm, reason = "incumbent", "zero-human-merge work never runs a challenger"
+    else:
+        arm = trial_bucket(trial["trial_id"], repo, number)
+        return {"trial_id": trial["trial_id"], "repo": repo, "number": number, "lane": facts["lane"], "arm": arm,
+                "selection_policy": arm, "eligible": True, "reason": f"hash of {trial['trial_id']}, {repo} and #{number}"}
+    return {"trial_id": trial["trial_id"], "repo": repo, "number": number, "lane": facts["lane"], "arm": arm,
+            "selection_policy": arm, "eligible": False, "reason": reason}
+
+
+def trial_config(root: Path, trial: dict, arm: str, eligible: bool) -> dict:
+    """The jflow config one run gets: the arm's builder, at the trial's lane effort when eligible, with the
+    incumbent behind a challenger as its fallback, and the check seat as roster.yml has it."""
+    seats = load_roster(root)["seats"]
+    build = jflow_seat(seats["build"])
+    if eligible:
+        build = {**build, "effort": trial["incumbent"]["effort"]}
+        if arm == "challenger":
+            c = trial["challenger"]
+            build = {"model": c["model"], "vendor": c["vendor"], "effort": c["effort"], "fallback": build}
+    return {"schema_version": 1, "seats": {"build": build, "check": jflow_seat(seats["check"])}}
+
+
+def run_dir(worktree: Path, number: int) -> Path:
+    return Path(git("-C", str(worktree), "rev-parse", "--absolute-git-dir").strip()) / "jflow" / str(number)
+
+
+def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
+              zero_human_merge: bool = False) -> dict | None:
+    """The run's pinned arm: the one a first launch wrote, else a new one under the active trial, else None. A pin
+    outlives the trial, so a rerun after the trial closes keeps its builder."""
+    folder = run_dir(worktree, number)
+    pin = folder / TRIAL_PIN
+    if pin.is_file():
+        try:
+            data = json.loads(pin.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and (folder / TRIAL_CONFIG).is_file():
+                return dict(data, config_path=str(folder / TRIAL_CONFIG))
+        except ValueError:
+            pass
+    trial = active_trial(root)
+    if trial is None:
+        return None
+    facts = issue_facts(root, repo, number, lane, zero_human_merge)
+    facts["lane_given"] = lane is not None
+    data = route_trial(trial, repo, number, facts)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / TRIAL_CONFIG).write_text(json.dumps(trial_config(root, trial, data["arm"], data["eligible"]), indent=2) + "\n",
+                                       encoding="utf-8")
+    pin.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return dict(data, config_path=str(folder / TRIAL_CONFIG))
+
+
+def trial_launch(pin: dict | None) -> tuple[list[str], dict]:
+    """conductor's extra arguments and environment for a pinned run; none without a pin."""
+    if not pin:
+        return [], {}
+    return (["--lane", pin["lane"], "--selection-policy", pin["selection_policy"]],
+            {"JFLOW_CONFIG": pin["config_path"]})
+
+
+def read_decisions(root: Path) -> list[dict]:
+    path = root / DECISIONS_LOG
+    out = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []:
+        with contextlib.suppress(ValueError):
+            r = json.loads(line)
+            out += [r] if isinstance(r, dict) and not decision_errors(r) else []
+    return out
+
+
+def decision_key(repo: str, target: str) -> tuple[str, str]:
+    return str(repo).casefold(), target
+
+
+def run_key(r: dict) -> tuple[str, str]:
+    slug = str(r.get("slug") or "")
+    return str(r.get("grp") or "").casefold(), slug if slug.startswith("#") else f".jflow/{slug}"
+
+
+def trial_arms(trial: dict, rows: list[dict], decisions: list[dict]) -> dict:
+    """The trial's finished, healthy jflow-lane runs since it started, by arm, each with the signals evaluation reads:
+    human rejections, a check-cap hit and a confirmed escaped defect."""
+    try:
+        since = parse_time(trial["started_at"])
+    except ValueError:
+        since = None
+    rejects, caps = defaultdict(int), set()
+    for d in decisions:
+        key = decision_key(d["repo"], d["target"])
+        if d["decision"] == "reject":
+            rejects[key] += 1
+        if d["kind"] == "wait-point" and (d.get("context") or {}).get("point") == "checks allowed":
+            caps.add(key)
+    checker, effort = trial["checker"], trial["incumbent"]["effort"]
+    arms = {"challenger": [], "incumbent": []}
+    for r in rows:
+        if r.get("status") != "done" or not r.get("healthy") or r.get("lane") != TRIAL_LANE:
+            continue
+        try:
+            if since and parse_time(r.get("start_at") or "") < since:
+                continue
+        except ValueError:
+            continue
+        if model_key(r.get("checker_model")) != model_key(checker["model"]) or \
+                (r.get("checker_effort") or "") != checker["effort"] or (r.get("builder_effort") or "") != effort:
+            continue
+        arm = next((a for a in arms if model_key(r.get("builder_model")) == model_key(trial[a]["model"])), None)
+        if arm is None:
+            continue
+        key = run_key(r)
+        requested = r["corrections"] - r["fix_rounds"] if None not in (r.get("corrections"), r.get("fix_rounds")) else 0
+        arms[arm].append(dict(r, rejections=max(requested, 0) + rejects[key],
+                              cap_hit=(r.get("checks") or 0) > 3 or key in caps,
+                              escaped_run=r.get("sweep") == "swept" and (r.get("escaped") or 0) > 0))
+    return arms
+
+
+def run_name(r: dict) -> str:
+    return f"{r.get('repo')} {r.get('slug')}"
+
+
+def trial_veto(arms: dict) -> str | None:
+    challenger, incumbent = arms["challenger"], arms["incumbent"]
+    rejected = [r for r in challenger if r["rejections"]]
+    if rejected:
+        return f"human rejection on challenger run {', '.join(map(run_name, rejected))}"
+    for key, label in (("cap_hit", "check-cap hits"), ("escaped_run", "confirmed escaped-defect runs")):
+        hits = [r for r in challenger if r[key]]
+        rate = len(hits) / len(challenger) if challenger else 0.0
+        base = sum(1 for r in incumbent if r[key]) / len(incumbent) if incumbent else 0.0
+        if len(hits) >= VETO_RUNS and rate - base >= VETO_GAP - 1e-9:
+            return (f"challenger {label} {len(hits)} of {len(challenger)} ({rate:.0%}) against the incumbent's "
+                    f"{base:.0%}: {', '.join(map(run_name, hits))}")
+    return None
+
+
+def stratified(arms: dict, value) -> dict | None:
+    """The challenger-minus-incumbent mean difference across Proof-row strata, each stratum with runs on both arms
+    weighted by its share of those runs, and its standard error; None when no stratum has both."""
+    parts = []
+    for _, fits in TRIAL_STRATA:
+        c, i = ([v for r in arms[arm] if fits(r.get("rows")) for v in [value(r)] if v is not None]
+                for arm in ("challenger", "incumbent"))
+        if c and i:
+            var = sum((variance(x) if len(x) > 1 else 0.0) / len(x) for x in (c, i))
+            parts.append((len(c) + len(i), mean(c), mean(i), var))
+    if not parts:
+        return None
+    total = sum(p[0] for p in parts)
+    w = [p[0] / total for p in parts]
+    c_mean, i_mean = (sum(wi * p[k] for wi, p in zip(w, parts)) for k in (1, 2))
+    se = math.sqrt(sum(wi * wi * p[3] for wi, p in zip(w, parts)))
+    return {"challenger": round(c_mean, 4), "incumbent": round(i_mean, 4), "diff": round(c_mean - i_mean, 4),
+            "se": round(se, 4)}
+
+
+def worse(m: dict | None) -> bool:
+    return m is not None and m["diff"] > TRIAL_SE * m["se"]
+
+
+def better(m: dict | None) -> bool:
+    return m is not None and m["diff"] < -TRIAL_SE * m["se"]
+
+
+def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices: dict) -> dict:
+    """The pre-registered rule: {status, verdict, veto_reason, summary}. Status stays active below the horizon unless
+    a veto fires."""
+    arms = trial_arms(trial, priced(rows, prices), decisions)
+    counts = {a: len(v) for a, v in arms.items()}
+    summary = {"runs": counts, "strata": {name: {a: sum(1 for r in arms[a] if fits(r.get("rows"))) for a in arms}
+                                          for name, fits in TRIAL_STRATA}}
+    veto = trial_veto(arms)
+    if veto:
+        return {"status": "vetoed", "verdict": f"vetoed: {veto}; the incumbent stays", "veto_reason": veto,
+                "summary": summary}
+    if any(counts[a] < trial["horizon"][a] for a in TRIAL_HORIZON):
+        return {"status": "active", "verdict": f"{counts['challenger']} of {trial['horizon']['challenger']} challenger "
+                f"and {counts['incumbent']} of {trial['horizon']['incumbent']} incumbent runs", "veto_reason": None,
+                "summary": summary}
+    every = arms["challenger"] + arms["incumbent"]
+    cost_known = all(r.get("cost") is not None for r in every)
+    metrics = {"corrections": stratified(arms, lambda r: r.get("corrections")),
+               "escaped": stratified(arms, lambda r: float(r["escaped_run"]) if r.get("sweep") == "swept" else None),
+               "cost": stratified(arms, lambda r: r.get("cost")) if cost_known else None}
+    summary.update(metrics=metrics, cost_known=cost_known)
+    corrections, escaped, cost = metrics["corrections"], metrics["escaped"], metrics["cost"]
+    if worse(corrections) or worse(escaped):
+        status, why = "lost", "quality regressed beyond 2 standard errors"
+    elif better(corrections):
+        status, why = "won", "fewer corrections beyond 2 standard errors with no escaped-defect regression"
+    elif cost_known and better(cost):
+        status, why = "won", "quality held within 2 standard errors and whole-loop cost fell beyond 2 standard errors"
+    elif not cost_known:
+        status, why = "tie", "quality held, but a trial run has no known price, so cost cannot break the tie"
+    else:
+        status, why = "tie", "every gap is within 2 standard errors"
+    keep = "the challenger replaces the incumbent" if status == "won" else "the incumbent stays"
+    return {"status": status, "verdict": f"{status}: {why}; {keep}", "veto_reason": None, "summary": summary}
+
+
+def trial_table(trial: dict, summary: dict) -> str:
+    """The comparison as markdown: each measure's stratified means, difference and 2 standard errors."""
+    runs = summary.get("runs") or {}
+    lines = [f"Trial `{trial['trial_id']}`: challenger {trial['challenger']['model']} against incumbent "
+             f"{trial['incumbent']['model']} at {trial['incumbent']['effort']} effort, checked by "
+             f"{trial['checker']['model']} {trial['checker']['effort']}; {runs.get('challenger', 0)} challenger and "
+             f"{runs.get('incumbent', 0)} incumbent runs.", "",
+             *md_table(["Stratum", "Challenger runs", "Incumbent runs"],
+                       [[name, v.get("challenger", 0), v.get("incumbent", 0)]
+                        for name, v in (summary.get("strata") or {}).items()]), ""]
+    metrics = summary.get("metrics") or {}
+    rows = [[label, *((m["challenger"], m["incumbent"], m["diff"], round(TRIAL_SE * m["se"], 4)) if m else
+                      ("unknown",) * 4)] for key, label in TRIAL_METRICS for m in [metrics.get(key)]]
+    if metrics:
+        lines += [*md_table(["Measure", "Challenger", "Incumbent", "Difference", "2 SE"], rows), ""]
+    return "\n".join(lines)
+
+
+def metric_cell(m: dict | None) -> str | None:
+    return f"{m['challenger']} vs {m['incumbent']} (±{round(TRIAL_SE * m['se'], 4)})" if m else None
+
+
+def trials_table(trials: list[dict], rows: list[dict], prices: dict) -> tuple[list[str], list[list]]:
+    """The Trials table: each trial's state, its runs so far and, once closed, its comparison and verdict."""
+    out = []
+    for t in reversed(trials):
+        if t["status"] == "active":
+            counts = {a: len(v) for a, v in trial_arms(t, priced(rows, prices), []).items()}
+            metrics, verdict = {}, "running"
+        else:
+            summary = t.get("summary") or {}
+            counts, metrics, verdict = summary.get("runs") or {}, summary.get("metrics") or {}, t.get("verdict")
+        out.append([t["trial_id"], t["status"], t["challenger"]["model"], t["incumbent"]["model"],
+                    t["incumbent"]["effort"], f"{counts.get('challenger', 0)} of {t['horizon']['challenger']}",
+                    f"{counts.get('incumbent', 0)} of {t['horizon']['incumbent']}",
+                    *[metric_cell(metrics.get(k)) for k, _ in TRIAL_METRICS], verdict])
+    return (["Trial", "Status", "Challenger", "Incumbent", "Effort", "Challenger runs", "Incumbent runs",
+             *[label for _, label in TRIAL_METRICS], "Verdict"], out)
+
+
+def promote(roster: dict, trial: dict) -> dict:
+    """roster.yml with the challenger in seats.build: role and fallback kept, the old incumbent the fallback when the
+    fallback was the winner, and the winner out of the pool."""
+    roster = json.loads(json.dumps(roster))
+    build, won = roster["seats"]["build"], trial["challenger"]
+    old = {k: build.get(k) for k in ("harness", "model", "vendor", "effort")}
+    fallback = build.get("fallback")
+    if same_model(fallback, won):
+        fallback = {**old, "fallback": fallback.get("fallback")}
+    new = {**({"role": build["role"]} if "role" in build else {}),
+           **{k: won[k] for k in ("harness", "model", "vendor", "effort")}, "fallback": fallback}
+    pool = [p for p in build.get("pool") or [] if not same_model(p, won)]
+    if pool:
+        new["pool"] = pool
+    roster["seats"]["build"] = new
+    return roster
+
+
+def trial_message(trial: dict, result: dict) -> str:
+    return "\n".join([f"Trial {trial['trial_id']}: {result['status']} for {trial['challenger']['model']}", "",
+                      result["verdict"], "", trial_table(trial, result["summary"])]).rstrip() + "\n"
+
+
+def winning_files(root: Path, tree: Path, trial: dict, closing: dict) -> list[str]:
+    """Write the promotion into `tree`, a checkout of `root`'s HEAD or the checkout itself; returns the changed files."""
+    roster = promote(load_roster(tree), trial)
+    (tree / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False, allow_unicode=True, width=120),
+                                     encoding="utf-8")
+    append_trial(tree / TRIALS_LOG, closing)
+    changed = ["roster.yml", TRIALS_LOG.as_posix()]
+    own = own_repo(tree)
+    if own:
+        path = tree / ".jflow" / "config.json"
+        want = jflow_config(roster, own, tree)
+        if not config_matches(path, want):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
+            changed.append(".jflow/config.json")
+    return changed
+
+
+def close_trial(root: Path, trial: dict, result: dict, mode: str) -> str:
+    """Record a closed trial. A win lands as a local commit or as a pull request from trial/<id>, never in the
+    caller's working tree in pr mode; any other verdict appends the closing line, committed in commit mode."""
+    closing = {**trial, "status": result["status"], "ended_at": utc_now().isoformat(timespec="seconds"),
+               "verdict": result["verdict"], "veto_reason": result["veto_reason"], "summary": result["summary"]}
+    message = trial_message(trial, result)
+
+    def run_git(cwd, *args):
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        if p.returncode:
+            raise HqError(f"git {' '.join(args[:2])} failed: {(p.stderr or p.stdout).strip()}")
+        return p.stdout
+
+    if result["status"] != "won":
+        append_trial(root / TRIALS_LOG, closing)
+        if mode == "commit":
+            run_git(root, "add", "--", TRIALS_LOG.as_posix())
+            run_git(root, "commit", "--quiet", "-m", message, "--", TRIALS_LOG.as_posix())
+            return f"committed {TRIALS_LOG.as_posix()} at {run_git(root, 'rev-parse', '--short', 'HEAD').strip()}"
+        return f"appended the closing line to {TRIALS_LOG.as_posix()}"
+    if mode == "commit":
+        dirty = run_git(root, "status", "--porcelain", "--", "roster.yml", ".jflow/config.json").strip()
+        if dirty:
+            raise HqError("roster.yml or .jflow/config.json has uncommitted edits; commit or discard them, or use "
+                          "--mode pr")
+        changed = winning_files(root, root, trial, closing)
+        run_git(root, "add", "--", *changed)
+        run_git(root, "commit", "--quiet", "-m", message, "--", *changed)
+        return f"committed {', '.join(changed)} at {run_git(root, 'rev-parse', '--short', 'HEAD').strip()}; push it " \
+               "when you approve"
+    branch = f"trial/{trial['trial_id']}"
+    remote = run_git(root, "remote", "get-url", "--push", "origin").strip()  # where the push would land
+    if subprocess.run(["git", "-C", str(root), "ls-remote", "--exit-code", "--heads", remote, branch],
+                      capture_output=True).returncode == 0:
+        return f"{branch} is already pushed; its pull request waits for your approval"
+    tmp = Path(tempfile.mkdtemp(prefix="hq-trial-"))
+    tree = tmp / "tree"
+    run_git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
+    try:
+        changed = winning_files(root, tree, trial, closing)
+        run_git(tree, "add", "--", *changed)
+        run_git(tree, "commit", "--quiet", "-m", message)
+        run_git(tree, "push", "--quiet", "origin", f"{branch}:refs/heads/{branch}")
+        base = run_git(root, "branch", "--show-current").strip()
+        title = message.splitlines()[0]
+        body = message.split("\n", 2)[2] + "\nMerge to promote the challenger; close to keep the incumbent.\n"
+        try:
+            out = subprocess.run(["gh", "pr", "create", "--head", branch, *(["--base", base] if base else []),
+                                  "--title", title, "--body", body], cwd=tree, capture_output=True, text=True)
+        except FileNotFoundError:
+            raise HqError(f"the gh CLI is not installed; {branch} is pushed, so open its pull request by hand") from None
+        if out.returncode:
+            raise HqError(f"gh pr create failed: {(out.stderr or out.stdout).strip()}; {branch} is pushed")
+        return f"opened {out.stdout.strip()} from {branch}"
+    finally:
+        subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tree)], capture_output=True)
+        subprocess.run(["git", "-C", str(root), "branch", "-D", branch], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def trial_rows(root: Path) -> list[dict]:
+    """The runs evaluation reads: .hq/scores.db, else every repo live, as `hq scores` does."""
+    db = root / ".hq" / "scores.db"
+    if db.exists():
+        return scores_read(db)[0]
+    print("hint: reading runs live; run `hq scores index` to build .hq/scores.db for a fast local read",
+          file=sys.stderr)
+    return scores_collect(scores_repos(root), None, swept=set(sweep_state(root)))[0]
+
+
+def evaluate_active(root: Path, mode: str) -> tuple[dict | None, dict | None, str | None]:
+    """(trial, result, what was written) for the active trial; (None, None, None) without one."""
+    trial = active_trial(root)
+    if trial is None:
+        return None, None, None
+    result = evaluate_trial(trial, trial_rows(root), read_decisions(root), load_prices(root))
+    done = None if result["status"] == "active" else close_trial(root, trial, result, mode)
+    return trial, result, done
+
+
+def cmd_trials(a):
+    root = find_root(a.root).resolve()
+    if a.trials_cmd == "status":
+        lines = read_trials(root)
+        if not lines:
+            print("no trials yet; add a model to roster.yml seats.build.pool and run `hq trials sync`")
+            return
+        db = root / ".hq" / "scores.db"
+        rows = scores_read(db)[0] if db.exists() else []
+        print("\n".join(["Trials", *md_table(*trials_table(trial_states(lines), rows, load_prices(root)))]))
+        return
+    if a.trials_cmd == "route":
+        trial = active_trial(root)
+        if trial is None:
+            raise HqError("no active trial: every run uses the incumbent build seat")
+        out = []
+        for target in a.targets:
+            repo, number = resolve_target(root, target)
+            facts = issue_facts(root, repo, number, a.lane, a.zero_human_merge, fetch=a.lane is None)
+            facts["lane_given"] = a.lane is not None
+            out.append(route_trial(trial, repo, number, facts))
+        if a.json:
+            print(json.dumps(out, indent=2))
+        else:
+            for r in out:
+                print(f"{r['repo']}#{r['number']}\t{r['arm']}\t{r['reason']}")
+        return
+    errors, _ = check_roster(root)
+    errors += check_trials(root)
+    if errors:
+        raise HqError("fix these first (`hq check all`):\n" + "\n".join(errors))
+    trial, result, done = evaluate_active(root, a.mode)
+    if trial:
+        print(f"{trial['trial_id']}: {result['verdict']}" + (f"; {done}" if done else ""))
+    if a.trials_cmd == "evaluate":
+        if trial is None:
+            print("no active trial to evaluate")
+        return
+    if trial is None or result["status"] not in ("active", "won"):
+        queued = queue_trial(root, a.skill_hash)
+        if queued:
+            print(f"{queued['trial_id']}: started {queued['challenger']['model']} against "
+                  f"{queued['incumbent']['model']} at {queued['incumbent']['effort']} effort; wrote {TRIALS_LOG}")
+        elif trial is None:
+            print("no untried candidate in roster.yml seats.build.pool")
+
+
 # ---------------------------------------------------------------- CLI
 
 def cmd_gate(a):
@@ -4610,7 +5286,30 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--answer", help="passed to conductor: the human's answer at a stop")
     sp.add_argument("--reason", help="why, recorded with the answer in scores/decisions.jsonl; never passed to "
                                      "conductor. Needed for a no")
+    sp.add_argument("--lane", help="the issue's lane for trial routing; default: its `- **Run:**` line, else "
+                                   "hq.yml default_lane")
+    sp.add_argument("--zero-human-merge", action="store_true",
+                    help="the issue merges with no human, so it never runs a challenger builder")
     sp.set_defaults(fn=cmd_conduct)
+
+    sp = sub.add_parser("trials", help="builder challenger trials from roster.yml seats.build.pool, logged in "
+                                       "scores/trials.jsonl")
+    tsub = sp.add_subparsers(dest="trials_cmd", required=True)
+    tsub.add_parser("status", help="read-only: each trial's runs so far and, once closed, its comparison and verdict")
+    tp = tsub.add_parser("sync", help="evaluate the active trial, else start one for the next untried pool candidate")
+    tp.add_argument("--skill-hash", help="the jflow skill version trials are tied to; default: the installed jflow "
+                                         "skill's hash, else the newest trial's")
+    tp.add_argument("--mode", choices=("pr", "commit"), default="pr",
+                    help="how a win lands: a pull request from trial/<id> (default) or a local commit")
+    tp = tsub.add_parser("evaluate", help="close the active trial when a veto fires or its horizon is reached")
+    tp.add_argument("--mode", choices=("pr", "commit"), default="pr",
+                    help="how a win lands: a pull request from trial/<id> (default) or a local commit")
+    tp = tsub.add_parser("route", help="read-only: the arm the active trial gives each issue")
+    tp.add_argument("targets", nargs="+", metavar="TARGET", help="owner/repo#N, repo#N or an issue URL")
+    tp.add_argument("--lane", help="the issues' lane; given, the issues are not read from GitHub")
+    tp.add_argument("--zero-human-merge", action="store_true", help="the issues merge with no human")
+    tp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_trials)
 
     sp = sub.add_parser("web", help="serve a page on 127.0.0.1 to start, watch, cancel and answer conductor runs "
                                     "across the connected repos")
