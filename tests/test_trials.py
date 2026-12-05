@@ -244,9 +244,14 @@ def test_conduct_and_web_pin_the_arm_and_keep_risky_work_on_the_incumbent(fac, m
                 call["config"]["seats"]["check"]["model"])
 
     assert seat(conduct(plain)) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
+    started = hq.run_dir(hq.jflow_worktree(fac.parent / "demo", "org/demo", unmerged)[0], unmerged)
+    started.mkdir(parents=True)
+    (started / "conductor.jsonl").write_text("{}\n")  # a run from before the trial keeps its builder
+    assert calls(tmp) and conduct(unmerged)["config"] is None
     close(fac, t, "tie")
     assert seat(conduct(plain, "--answer", "yes")) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
     hq.append_trial(fac / hq.TRIALS_LOG, {**t, "trial_id": "t20261205-again"})  # a trial active again for the rest
+    (started / "conductor.jsonl").unlink()
     for n, want in ((risky, "jflow-plus-review"), (unmerged, "jflow")):
         lane, policy, model, _, check = seat(conduct(n))
         assert (lane, policy, model, check) == (want, "incumbent", "claude-opus-5-5", "gpt-6.1-sol")
