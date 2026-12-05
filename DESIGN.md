@@ -899,6 +899,33 @@ The overview page,
 `docs/overview.html`, is a view rebuilt from `PRODUCT.md` and this file; it leaves the issues out
 so it can be shared on its own.
 
+### Keeping hq web in step with the CLI
+
+`hq check web` compares hq web with the config keys and CLI contracts the engine validates. It reads
+each schema's keys from the code that validates it, by source: `factories.yml` and its `t3` block,
+`hq.yml` and its `lanes`, `roster.yml` and its seats, `agents/*.yml`, `harnesses/*.yml`, the
+`scores_tables` titles and the `hq web` flags. Each key must appear in `cli/hq_web/` and in that
+schema's `web/src/` page, such as `config-forms.tsx` for `hq.yml`. The check matches source text only,
+with no TypeScript parsing. A key hq web does not show is listed in `cli/web_parity.yml` with a
+category and a reason:
+
+- `permanent` means hq web never needs it, such as `schema_version`, the locked `roster.yml` `rules`
+  and the `t3` link-template keys.
+- `deferred` means hq web should show it and does not yet, such as `hq.yml` `people` and the
+  `Retrieval` scores table from #207.
+
+An unlisted key, a blank reason, or a stale entry fails the check. A stale entry names a key that no
+longer exists, or one that both sides now handle. `hq check all` runs it only where `cli/hq_web/` and
+`web/src/` exist, so a factory made by `hq init` skips it.
+
+`hq check web --base <Base>` adds drift for a finished run. It reads `<Base>..HEAD` and flags a new or
+changed `deferred` entry, and a changed hunk in a schema's validator or an `hq web` view function in
+`cli/hq_web/views.py` whose mapped `web/src/` page did not change. Drift exits with code 2 and prints
+an `After merge, tell an agent:` block that files a Backlog issue labelled `todo`. The issue names what
+changed and which pages need updating. `jflow done` in this repo runs it, as `AGENTS.md` says, and puts
+that block in the pull request under **What you need to do**. A clean run exits 0, and a parity error
+or a bad revision exits 1.
+
 ### Built for one host, ready for several
 
 `hq web` manages one host today, and one host working well comes first. In the long run a person

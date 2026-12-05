@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-05 — `hq check web` keeps hq web in step with the CLI
+- **By:** John, in the spec for #208
+- **What:** `hq check web` reads each config schema's keys and two CLI contracts from the code that
+  validates them, and fails on any key `cli/hq_web/` or its `web/src/` page does not name, unless
+  `cli/web_parity.yml` lists it as `permanent` or `deferred` with a reason. `--base <Base>` at `jflow done`
+  turns new deferred entries and unfollowed validator or view changes into a ready-to-paste Backlog issue.
+- **Why:** PR #204 and PR #211 each changed config that hq web shows, and nothing noticed until a later
+  issue. `hq.yml` `people` and the `Retrieval` table are still missing, so they start as `deferred`.
+- **How:** keys come from the Python source by `ast`, never by running it, and the web side is a word
+  match in the mapped pages, so the check needs no Node.
+
 ## 2026-12-05 — Track per-step token cost index and validate new builder models with automatic fixed-horizon challenger trials
 - **By:** John, after reviewing `hq-brain` evidence and a Claude Fable 5.2 architectural critique
 - **What:**
