@@ -56,7 +56,7 @@ VIEW_PAGES = {
     "queue": (VIEWS_DIR + "queue.tsx",), "filter_queue": (VIEWS_DIR + "queue.tsx",),
     "scorecard": (VIEWS_DIR + "quality.tsx",), "health": (VIEWS_DIR + "quality.tsx",),
     "health_numbers": (VIEWS_DIR + "quality.tsx",), "benchmarks": (VIEWS_DIR + "quality.tsx",),
-    "quality": (VIEWS_DIR + "quality.tsx",),
+    "quality": (VIEWS_DIR + "quality.tsx",), "trials": (VIEWS_DIR + "quality.tsx",),
     "improvement": (VIEWS_DIR + "improvement.tsx",), "lessons": (VIEWS_DIR + "improvement.tsx",),
     "decisions": (VIEWS_DIR + "improvement.tsx",),
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
