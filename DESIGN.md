@@ -243,14 +243,19 @@ machine that can be rebuilt at any time.
   and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
   or the run's `#N` or slug anywhere in its message. A commit is dated by when it reached the default
   branch, so a fix merged in from an older branch counts. The run's own commits, its merge commit,
-  its `jflow <step> <slug>` commits and `check-N` fixes do not count. Each counted commit is written
-  once, by SHA, in the run's
-  own home: an `"step": "escaped"` line in a file-mode run's `run.jsonl`, or a `jflow:record`
+  its `jflow <step> <slug>` commits and `check-N` fixes do not count, and neither do follow-ups that
+  are not defects: a commit whose subject starts with `retro`, or one that refreshes or rebuilds the
+  scorecard, overview or roadmap page with no fix word. The generated pages `docs/scorecard.md`,
+  `docs/overview.html` and `docs/roadmap.html` never count as a shared file. For a GitHub-mode run it
+  reads the default branch's head first and lists commits from that SHA, so a push in between cannot
+  hide the window; when the head should be in that list and is not, the run warns, stays unswept and
+  the command exits 1. Each counted commit is written once, by SHA, in the run's own home: an `"step": "escaped"` line in a file-mode run's `run.jsonl`, or a `jflow:record`
   comment on a GitHub-mode run's pull request, else its issue. A clean run gets no comment. Each
   swept run gets a line in `scores/sweeps.jsonl`, tracked in hq, so a rerun skips it. `--dry-run`
   writes and posts nothing. `.github/workflows/defect-sweep.yml` runs it daily over `hq.yml` `repos`
   with the `HQ_SWEEP_TOKEN` secret, skips when the secret is missing, and commits the state file and
-  any `run.jsonl` it appended to. `hq scores` and `docs/scorecard.md` show each finished run's
+  any `run.jsonl` it appended to. It checks out with `HQ_SWEEP_TOKEN`, so the push reaches the
+  protected `main`, and runs `git pull --rebase` before `git push` in case `main` moved meanwhile. `hq scores` and `docs/scorecard.md` show each finished run's
   Escaped count and its Sweep status: `swept`, `open` while the seven days run, or `due` after them.
 - **`scores/decisions.jsonl`** records each human decision with its reason, so the dream pass can
   learn how a person decides. One JSON line per decision holds `v`, `id`, `at`, `repo`, `target`,
