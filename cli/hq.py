@@ -4925,13 +4925,15 @@ def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices:
     summary.update(metrics=metrics, cost_known=cost_known, swept=swept)
     corrections, escaped, cost = metrics["corrections"], metrics["escaped"], metrics["cost"]
     blind = [label for key, label in TRIAL_METRICS[:2] for m in [metrics[key]] if m is None or m["unmatched"] or m["thin"]]
-    if worse(corrections):
+    estimable = {key: metrics[key] is not None and not metrics[key]["unmatched"] and not metrics[key]["thin"]
+                 for key in metrics}  # only these may decide a loss as well as a win
+    if worse(corrections) and estimable["corrections"]:
         status, why = "lost", "corrections regressed beyond 2 standard errors"
     elif any(swept[a] < trial["horizon"][a] for a in TRIAL_HORIZON):
         return {"status": "active", "verdict": f"at the horizon, waiting for `hq sweep`: {swept['challenger']} of "
                 f"{trial['horizon']['challenger']} challenger and {swept['incumbent']} of {trial['horizon']['incumbent']} "
                 "incumbent runs swept", "veto_reason": None, "summary": summary}
-    elif worse(escaped):
+    elif worse(escaped) and estimable["escaped"]:
         status, why = "lost", "escaped defects regressed beyond 2 standard errors"
     elif blind:
         status, why = "tie", (f"{' and '.join(blind).lower()} cannot cover every run with an estimable standard error: "
@@ -5062,24 +5064,24 @@ def close_trial(root: Path, trial: dict, result: dict, mode: str) -> str:
                "when you approve"
     branch = f"trial/{trial['trial_id']}"
     remote = run_git(root, "remote", "get-url", "--push", "origin").strip()  # where the push would land
+    # An earlier sync's pull request decides first, even when the human deleted its branch on closing it.
+    found = trial_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json", "url,state", "--limit", "1")
+    try:
+        prs = json.loads(found or "[]")
+    except ValueError:
+        raise HqError(f"gh pr list printed no JSON list for {branch}") from None
+    if prs and prs[0].get("state") == "CLOSED":  # the human turned the promotion down
+        why = f"the human closed {prs[0].get('url')} without merging"
+        append_trial(root / TRIALS_LOG, {**closing, "status": "vetoed", "veto_reason": why,
+                                         "verdict": f"vetoed: {why}; the incumbent stays"})
+        return f"{why}, so the trial is vetoed in {TRIALS_LOG.as_posix()} and the incumbent stays"
+    if prs and prs[0].get("state") == "MERGED":
+        return f"{prs[0].get('url')} is merged; pull it to get the promotion and the closing line"
+    if prs:
+        return f"{branch} has pull request {prs[0].get('url')}; it waits for your approval"
+    # No pull request yet: push the branch unless an earlier sync pushed it before its gh pr create failed.
     if subprocess.run(["git", "-C", str(root), "ls-remote", "--exit-code", "--heads", remote, branch],
-                      capture_output=True).returncode == 0:
-        # Pushed by an earlier sync: its pull request may exist, or may have failed after the push.
-        found = trial_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json", "url,state", "--limit", "1")
-        try:
-            prs = json.loads(found or "[]")
-        except ValueError:
-            raise HqError(f"gh pr list printed no JSON list for {branch}") from None
-        if prs and prs[0].get("state") == "CLOSED":  # the human turned the promotion down
-            why = f"the human closed {prs[0].get('url')} without merging"
-            append_trial(root / TRIALS_LOG, {**closing, "status": "vetoed", "veto_reason": why,
-                                             "verdict": f"vetoed: {why}; the incumbent stays"})
-            return f"{why}, so the trial is vetoed in {TRIALS_LOG.as_posix()} and the incumbent stays"
-        if prs and prs[0].get("state") == "MERGED":
-            return f"{prs[0].get('url')} is merged; pull it to get the promotion and the closing line"
-        if prs:
-            return f"{branch} has pull request {prs[0].get('url')}; it waits for your approval"
-    else:
+                      capture_output=True).returncode != 0:
         tmp = Path(tempfile.mkdtemp(prefix="hq-trial-"))
         tree = tmp / "tree"
         run_git(root, "worktree", "add", "--quiet", "-b", branch, str(tree), "HEAD")
