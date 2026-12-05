@@ -184,7 +184,7 @@ Any harness that can read an issue or spec and push a branch can fill a seat. Bu
 - **Interactive and headless CLIs:** Claude Code, Codex, GitHub Copilot CLI, and Antigravity.
 - **Resident and webhook agents:** optional scheduled or chat-triggered agents for continuous research, triage, or notifications.
 
-Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`, with `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads.
+Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`, with `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads. An optional `prices.yml` holds dated USD prices per million tokens for each model; `hq scores`, `docs/scorecard.md` and hq web Quality use it at read time to show each run's active agent minutes and API-equivalent cost, `unknown` where a step lacks usage or a model lacks a price, and `hq check all` validates it.
 
 ## Running tests
 

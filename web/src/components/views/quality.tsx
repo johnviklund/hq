@@ -21,6 +21,8 @@ type Numbers = {
   sessions: number | null
   fix_rounds: number | null
   hours: number | null
+  active_minutes: number | null
+  cost: number | null
   escaped: number | null
   unswept: number
 }
@@ -44,6 +46,8 @@ type Run = {
   corrections: number | null
   escaped: number | null
   sweep: string | null
+  active_minutes: number | null
+  cost: number | null
 }
 export type Scorecard = Missing & {
   tables?: Table[]
@@ -80,6 +84,11 @@ function num(v: number | null | undefined, digits = 2): string {
   return String(Math.round(v * 10 ** digits) / 10 ** digits)
 }
 const pct = (v: unknown) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "–")
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 })
+/** Active agent minutes or API-equivalent cost: "unknown" where some step's usage or a model's price is missing. */
+const minutes = (v: unknown) => (typeof v === "number" ? num(v, 1) : "unknown")
+const dollars = (v: unknown) =>
+  typeof v !== "number" ? "unknown" : v > 0 && v < 0.01 ? "<$0.01" : usd.format(v)
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
 /** An ISO time's UTC date, the date the server counts a run by, as a local Date at midnight. */
 function utcDay(iso: string | null | undefined): Date | null {
@@ -156,11 +165,30 @@ export function QualityView({ scorecard, benchmarks }: { scorecard: Scorecard; b
   )
 }
 
-const MEASURES: { key: keyof Numbers; label: string; note: string; digits?: number }[] = [
+const MEASURES: {
+  key: keyof Numbers
+  label: string
+  note: string
+  digits?: number
+  show?: (v: number | null) => string
+}[] = [
   { key: "corrections_per_change", label: "Corrections per change", note: "PRs or queue items sent back, per run" },
   { key: "sessions", label: "Sessions per run", note: "median of finished runs", digits: 1 },
   { key: "fix_rounds", label: "Fix rounds per run", note: "median of finished runs", digits: 1 },
   { key: "hours", label: "Hours from spec to done", note: "median of finished runs", digits: 1 },
+  {
+    key: "active_minutes",
+    label: "Active agent minutes per run",
+    note: "median of finished runs with usage on every step after the spec",
+    digits: 1,
+    show: minutes,
+  },
+  {
+    key: "cost",
+    label: "Cost per run",
+    note: "API-equivalent USD from prices.yml, every step after the spec, median",
+    show: dollars,
+  },
   { key: "escaped", label: "Escaped defects", note: "fixes found within seven days of done" },
 ]
 
@@ -202,6 +230,8 @@ function Health({ card }: { card: Scorecard }) {
             {MEASURES.map((m) => {
               const now = h.recent[m.key]
               const was = h.earlier[m.key]
+              // A window with no finished runs has nothing to measure: a dash, not unknown.
+              const show = (n: Numbers) => (n.done && m.show ? m.show(n[m.key]) : num(n[m.key], m.digits))
               return (
                 <TableRow key={m.key}>
                   <TableCell className="py-2.5 whitespace-normal">
@@ -217,11 +247,13 @@ function Health({ card }: { card: Scorecard }) {
                       {enough && !(m.key === "escaped" && h.recent.unswept) && (
                         <Change now={now} was={was} digits={m.digits} />
                       )}
-                      <span className="text-base font-semibold">{num(now, m.digits)}</span>
+                      <span className="text-base font-semibold">{show(h.recent)}</span>
                     </span>
                   </Num>
-                  <Num className="hidden text-muted-foreground sm:table-cell">{num(was, m.digits)}</Num>
-                  <Num className="hidden sm:table-cell">{num(h.all[m.key], m.digits)}</Num>
+                  <Num className="hidden text-muted-foreground sm:table-cell">
+                    {show(h.earlier)}
+                  </Num>
+                  <Num className="hidden sm:table-cell">{show(h.all)}</Num>
                 </TableRow>
               )
             })}
@@ -384,13 +416,17 @@ function Seats({ table }: { table?: Table }) {
     number | null,
     number | null,
     number | null,
+    number | string | null,
+    number | string | null,
   ][]
   const role = (r: string) => rows.filter((x) => x[0] === r).sort((a, b) => b[3] - a[3])
   return (
     <Section title="Seats">
       <p className="-mt-1 text-sm text-muted-foreground">
         Finished, healthy runs only. Sessions and fix rounds are medians; slop is the average number of slop lines a
-        run's diff adds. A seat with fewer than {FEW} runs is greyed: too few to compare.
+        run's diff adds. A builder's active minutes and cost are medians over its whole runs after the spec, the checks
+        they caused included; a checker's are medians per check. A seat with fewer than {FEW} runs is greyed: too few to
+        compare.
       </p>
       <div className="space-y-6">
         {(["builder", "checker"] as const).map((r) => (
@@ -409,6 +445,12 @@ function Seats({ table }: { table?: Table }) {
                       <NumHead title="Share of runs whose first check found nothing">First check clean</NumHead>
                     )}
                     <NumHead>Slop</NumHead>
+                    <NumHead title={r === "builder" ? "Median active agent minutes per run" : "Median per check"}>
+                      Active min
+                    </NumHead>
+                    <NumHead title={r === "builder" ? "Median API-equivalent cost per run" : "Median per check"}>
+                      Cost
+                    </NumHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -424,11 +466,13 @@ function Seats({ table }: { table?: Table }) {
                       {r === "checker" && <Num>{num(x[6])}</Num>}
                       {r === "checker" && <Num>{pct(x[7])}</Num>}
                       <Num>{num(x[8])}</Num>
+                      <Num>{minutes(x[9])}</Num>
+                      <Num>{dollars(x[10])}</Num>
                     </TableRow>
                   ))}
                   {!role(r).length && (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center text-muted-foreground">
+                      <TableCell colSpan={9} className="text-center text-muted-foreground">
                         No finished runs yet
                       </TableCell>
                     </TableRow>
@@ -588,6 +632,8 @@ function Runs({ runs, repo, setRepo }: { runs: Run[]; repo: string; setRepo: (re
               <NumHead>Hours</NumHead>
               <NumHead>Corrections</NumHead>
               <NumHead>Escaped</NumHead>
+              <NumHead title="Active agent minutes over every step after the spec">Active min</NumHead>
+              <NumHead title="API-equivalent USD over every step after the spec, from prices.yml">Cost</NumHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -636,11 +682,13 @@ function Runs({ runs, repo, setRepo }: { runs: Run[]; repo: string; setRepo: (re
                   {num(r.escaped)}
                   {(r.sweep === "open" || r.sweep === "due") && <span className="text-muted-foreground">*</span>}
                 </Num>
+                <Num>{minutes(r.active_minutes)}</Num>
+                <Num>{dollars(r.cost)}</Num>
               </TableRow>
             ))}
             {!shown.length && (
               <TableRow>
-                <TableCell colSpan={11} className="py-6 text-center text-muted-foreground">
+                <TableCell colSpan={13} className="py-6 text-center text-muted-foreground">
                   No runs match.{" "}
                   <Button
                     variant="link"

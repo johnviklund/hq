@@ -1,0 +1,19 @@
+# API-equivalent list prices that `hq scores`, docs/scorecard.md and hq web Quality use to cost each run at read
+# time: USD per million tokens. `input`, `cached_input` (cache reads) and `cache_write_input` are separate token
+# buckets; `cache_write_input` defaults to `input`. Model ids match with dotted or dashed versions. A model missing
+# here costs `unknown`, never $0. Edit a rate and the reports change without `hq scores index`.
+schema_version: 1
+currency: USD
+unit: per_million_tokens
+as_of: 2026-12-05
+models:
+  # Anthropic first-party API rates; a cache write is 1.25 times input.
+  claude-opus-5-5: {input: 4.00, cached_input: 0.20, cache_write_input: 5.00, output: 20.00}
+  claude-sonnet-5-5: {input: 2.00, cached_input: 0.10, cache_write_input: 2.50, output: 10.00}
+  claude-haiku-5-5: {input: 0.10, cached_input: 0.01, cache_write_input: 0.125, output: 0.50}
+  claude-fable-5-1: {input: 10.00, cached_input: 1.00, cache_write_input: 12.50, output: 50.00}
+  # OpenAI and Google: reference rates to review before relying on them.
+  gpt-6.1-sol: {input: 2.50, cached_input: 0.25, output: 10.00}
+  gpt-6.2-sol: {input: 2.50, cached_input: 0.25, output: 10.00}
+  gpt-6-astra: {input: 0.50, cached_input: 0.05, output: 2.00}
+  gemini-4-neon: {input: 1.25, cached_input: 0.125, output: 10.00}
