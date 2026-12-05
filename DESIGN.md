@@ -234,6 +234,11 @@ machine that can be rebuilt at any time.
 - **Judge scores** cost money and vary between runs, so they are stored as JSON lines in hq under
   `scores/`, with the scorer's version and the judge model.
 - **`hq scores index`** builds `.hq/scores.db`. A later web UI reads that file.
+- **Cost is priced when read.** The index keeps each step's tokens and active seconds in
+  `step_usage`; `prices.yml` at the instance root holds dated USD prices per million tokens, so a
+  price change needs no re-index. A run's active minutes and cost cover every step after the spec
+  and read `unknown` when any of them lacks usage or a price, never a partial figure or $0. A
+  checker's medians are per check, since the builder's cost already carries the checks it caused.
 - **`hq scores scorecard`** writes `docs/scorecard.md` from `.hq/scores.db` alone, with no GitHub
   call: the same Seats, Repos, Retrieval and Runs tables as `hq scores`, then judge scores, one row for each
   scorer, scorer version and judge model. `--check` exits 1 when the page is missing or out of
