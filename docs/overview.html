@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>a8ce655</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>00df865</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -668,40 +668,62 @@ grade.</p>
 <h3 id="seats-and-effort">Seats and effort</h3>
 <p>A seat is a harness, a model and an effort level, and each is scored as a unit. Lanes set the
 default reasoning effort, and <code>xhigh</code> is not a default anywhere.</p>
-<p>To validate new or cheaper builder models without manual trial setup, <code>roster.yml</code> may hold a
-<code>pool</code> of eligible models beside the incumbent. Adding a model queues a fixed-horizon challenger
-trial:</p>
+<p>To validate new or cheaper builder models without manual trial setup, <code>roster.yml</code>
+<code>seats.build.pool</code> may list eligible models beside the incumbent, each a <code>harness</code>, <code>model</code> and
+<code>vendor</code> its harness offers. <code>hq check all</code> refuses a candidate on the check seat's vendor unless
+<code>different_vendors</code> is false, since a new checker must pass the replay gate first. <code>hq seats sync</code>
+never writes the pool to <code>.jflow/config.json</code>. Adding a model queues a fixed-horizon challenger
+trial in the committed ledger <code>scores/trials.jsonl</code>, one JSON line per state, through
+<code>hq trials sync</code>, which the daily defect-sweep workflow runs, or a Setup save in hq web:</p>
 <ul>
-<li><strong>One challenger at a time.</strong> A pure hash of the committed trial and the issue id routes one in
-  three eligible <code>jflow</code>-lane runs to the challenger, pinned for the whole run, while keeping the
-  checker fixed and using the lane's effort. High-risk <code>jflow-plus-review</code> and zero-human-merge
-  work stay on the incumbent.</li>
-<li><strong>Fixed horizon with vetoes.</strong> Each trial runs for about 20 challenger runs against roughly 40
-  incumbent runs, stopping early only on a veto: a check-cap hit, a human rejection or a confirmed
-  escaped defect.</li>
-<li><strong>Quality first, then whole-loop cost.</strong> Quality must not regress, with differences inside two
-  standard errors treated as ties that keep the incumbent. Whole-loop API-equivalent cost breaks
-  ties, and <code>hq</code> opens a <code>roster.yml</code> change with the comparison table for a human to accept.</li>
+<li><strong>One challenger at a time.</strong> At most one trial is active per instance. A finished <code>lost</code>, <code>tie</code>
+  or <code>vetoed</code> candidate is not tried again until the candidate, the incumbent, the effort or the
+  jflow skill's hash changes.</li>
+<li><strong>Pinned, deterministic routing.</strong> A hash of the trial id, the repo and the issue number routes
+  one in three eligible <code>jflow</code>-lane runs to the challenger. <code>hq conduct</code> and hq web's run launch
+  pin the arm in the run's <code>&lt;worktree-git-dir&gt;/jflow/&lt;N&gt;/</code> and pass conductor a <code>JFLOW_CONFIG</code>
+  with that builder at the lane's effort and the check seat unchanged, plus <code>--lane</code> and
+  <code>--selection-policy</code>. Reruns keep the pin even after the trial closes. <code>jflow-plus-review</code>, other
+  lanes and zero-human-merge issues stay on the incumbent; the lane comes from <code>--lane</code>, the
+  issue's <code>- **Run:**</code> line or <code>default_lane</code>. <code>hq trials route</code> shows the arm without running.</li>
+<li><strong>Fixed horizon with vetoes.</strong> Each trial runs for 20 challenger runs against 40 incumbent runs,
+  counting finished, healthy <code>jflow</code>-lane runs with the trial's checker and effort. It stops early
+  on one human rejection of a challenger run, or when challenger check-cap hits or confirmed
+  escaped-defect runs reach two and beat the incumbent's rate by 20 points.</li>
+<li><strong>Quality first, then whole-loop cost.</strong> At the horizon <code>hq trials evaluate</code> splits runs into
+  Proof-row strata of 7 or fewer and 8 or more, and compares corrections per run, the swept
+  escaped-defect rate and whole-loop cost from <code>prices.yml</code> as stratified mean differences with
+  standard errors. A regression beyond two standard errors loses. The trial waits until <code>hq sweep</code>
+  has swept 20 challenger and 40 incumbent runs. Fewer corrections beyond two wins. With quality
+  inside two, lower cost beyond two wins only when every run has a price. A measure with a stratum
+  only one arm has, or with a single run on an arm, decides neither a win nor a loss, and anything
+  else is a tie that keeps the incumbent. A promotion pull request closed without merging vetoes
+  the trial, even when its branch was deleted, and the next sync moves on. Pinned runs get the seats the trial recorded, even if
+  <code>roster.yml</code> changes during the trial. A win promotes the challenger in a pull request
+  from <code>trial/&lt;id&gt;</code> with the comparison table, or a local commit with <code>--mode commit</code>, for a human
+  to accept; <code>hq scores</code>, <code>docs/scorecard.md</code> and hq web Quality show every trial.</li>
 <li><strong>Checkers stay replay-gated.</strong> Live metrics reward a lazy checker with fewer fix rounds and
   lower cost, so new checker models still pass the replay benchmark before taking live traffic.</li>
 </ul>
 <h3 id="replay-benchmark">Replay benchmark</h3>
 <p>Each finished run is a small benchmark: a base commit, a spec, and defects with the commit each was
 found at. A seat change, a new model, or a change to <code>check.md</code> replays check at those commits and
-counts what it finds. A change must not lose defects. Another instance's runs are never part of it.</p>
+counts what it finds. A change must not clearly lose defects. Another instance's runs are never part of it.</p>
 <p>The seed, the runner and every kept result live in the instance's <code>benchmarks/</code>, and
 <code>benchmarks/README.md</code> holds the rule in full. <code>hq check all</code>, which CI runs on every push, gates
 the primary check seat in <code>.jflow/config.json</code>. The seat needs a
-complete replay result for its vendor, model and effort with 0 false alarms on the clean runs. It
-must find at least as many seed defects as the incumbent in <code>benchmarks/incumbent.json</code>, or 1 fewer
-while cutting check minutes or check tokens by at least 30 percent. That trade-off needs the
-incumbent's cost, so it is off while the cost is unknown. Fallback seats are not gated, and an
+complete replay result for its vendor, model and effort with at most 2 false alarms across the 3
+clean runs. It must find at most 5 fewer seed defects than the incumbent in
+<code>benchmarks/incumbent.json</code>, and at least 1 when the incumbent found any. The gate is coarse because
+one replay is noisy: two fresh runs of the incumbent seat found 19 and 12 of 36 defects. One run per
+candidate is enough, and cost does not change the verdict. Fallback seats are not gated, and an
 instance without <code>benchmarks/</code> has no gate. An edit to <code>check.md</code> lives in j-skills, outside hq's
-CI, so it follows a manual rule: before it merges, the full replay runs on the current check seat
-with the edited file and must pass the same gate.</p>
+CI, so it follows a manual rule: before an edit that changes checker behavior merges, such as its
+checking steps, verdict rules, defect criteria or what a checker reads, the full replay runs on the
+current check seat with the edited file and must pass the same gate.</p>
 <p>Benchmarks spend the same subscription limits as real work, so:</p>
 <ul>
-<li><strong>On demand only.</strong> A replay runs before a seat change, a new model or a <code>check.md</code> change, never
+<li><strong>On demand only.</strong> A replay runs before a seat change, a new model or a <code>check.md</code> behavior change, never
   on a schedule.</li>
 <li><strong>Cost is a column.</strong> Each arm records tokens and minutes beside defects found, and a seat is
   judged on what it finds for what it costs. The first replay, 0.6, ran 76 checks and 76 judge
@@ -1316,11 +1338,15 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     on GitHub, Start run on a Ready or In Progress issue with no open run, else Spec in session. A
     menu holds the rest, and a field starts any issue.</li>
 <li>Setup reads as the factory's pipeline on one page: lanes, each step's seat with its fallbacks,
-    per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
+    the build seat's challenger pool, per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
     <code>roster.yml</code>, <code>agents/</code>, <code>harnesses/</code> or <code>.jflow/config.json</code>, and the lanes.</li>
 <li>Quality opens on <code>PRODUCT.md</code>'s measures for the last 30 days against the 30 before and all
-    time, then the check-seat gate, seats, repos and a filterable runs table, from <code>.hq/scores.db</code>
-    and <code>benchmarks/</code>.</li>
+    time, then the check-seat gate, the builder challenger trials from <code>scores/trials.jsonl</code> with
+    the active one's runs against its horizon and each closed one's numbers and verdict, seats,
+    repos, the Retrieval table of <code>hq scores</code>, and a filterable runs table, from <code>.hq/scores.db</code>
+    and <code>benchmarks/</code>. Retrieval splits finished runs by
+    whether <code>jflow.py recall</code> returned knowledge, with each state's corrections per change, first
+    check clean share and median fix rounds.</li>
 <li>Improvement is one page from the factory's own brain's <code>wiki/lessons/</code> and <code>scores/decisions.jsonl</code>.
     Each lesson shows its title, summary, date and whether it was promoted into a skill, and opens to its
     rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
@@ -1329,20 +1355,23 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (<code>hq.yml</code>, <code>$HQ_BRAIN</code> or <code>../hq-brain</code>, or why none
     was), and <code>upstream_brains</code>, each with its resolved checkout or why <code>hq brain</code> skips it, the host's
-    brain names offered as suggestions. Each row shows its key and what it does. Workflow files
-    follow, to read.</li>
+    brain names offered as suggestions. People follows: each <code>people</code> login with its brain person
+    handle, editable in place, and the brain layers whose <code>wiki/people/&lt;handle&gt;.md</code> holds that
+    person's preferences, or a note that none does. Each row shows its key and what it does.
+    Workflow files follow, to read.</li>
 <li>The views read the factory's files, git, GitHub and <code>.hq/scores.db</code> through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
   Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  <code>hq.yml</code> switches, <code>repos</code> and <code>upstream_brains</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
-  <code>roster.yml</code> seats, fallbacks, per-repo seats with their reason, <code>different_vendors</code>,
+  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code> and <code>people</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
+  <code>roster.yml</code> seats, fallbacks, the build seat's challenger <code>pool</code>, per-repo seats with their reason, <code>different_vendors</code>,
   <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
   edited keys to the files at <code>HEAD</code> in a temporary linked git worktree. There it syncs the
-  factory's own <code>.jflow/config.json</code> when <code>roster.yml</code> changed and the factory connects itself, and
-  runs full <code>hq check all</code>, the benchmark seat gate included. A failing check returns its redacted
+  factory's own <code>.jflow/config.json</code> when <code>roster.yml</code> changed and the factory connects itself,
+  starts a trial in <code>scores/trials.jsonl</code> when the pool has an untried candidate and none is
+  active, and runs full <code>hq check all</code>, the benchmark seat gate included. A failing check returns its redacted
   errors and writes nothing. A passing save is a local commit of only those files on the
   checked-out branch, never pushed, refused while they hold uncommitted edits or anything is
   staged; or a new branch pushed from the worktree with a pull request opened by <code>gh</code>, which leaves
