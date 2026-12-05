@@ -3,7 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>hq web</title>
+    <script>
+      // Apply the saved theme before first paint; src/lib/theme.ts owns it after that.
+      try {
+        var t = localStorage.getItem("hq-theme")
+        var d = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
+        document.documentElement.classList.toggle("dark", d)
+        document.documentElement.style.colorScheme = d ? "dark" : "light"
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
