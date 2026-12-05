@@ -5352,8 +5352,8 @@ def improve_argv(root: Path, seat: dict, prompt: str) -> list[str]:
     }.get(seat["harness"], [*cmd, prompt])
 
 
-def improve_index(root: Path) -> tuple[list[dict], list[dict]]:
-    """(runs, retrieval entries) from .hq/scores.db; an index from before retrieval_entries gives no entries."""
+def improve_index(root: Path) -> tuple[list[dict], list[dict] | None]:
+    """(runs, retrieval entries) from .hq/scores.db; an index from before retrieval_entries gives None, unknown use."""
     db = root / ".hq" / "scores.db"
     if not db.exists():
         raise HqError(f"{db} is missing; run `hq scores index` first")
@@ -5363,7 +5363,7 @@ def improve_index(root: Path) -> tuple[list[dict], list[dict]]:
         con.row_factory = sqlite3.Row
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'retrieval_entries'").fetchone():
             scores_warn(db, "no retrieval_entries table, so no lesson counts as unused; rerun `hq scores index`")
-            return rows, []
+            return rows, None
         return rows, [dict(r) for r in con.execute("SELECT * FROM retrieval_entries")]
     finally:
         con.close()
@@ -5521,8 +5521,10 @@ def improve_errors(c: dict, tree: Path, start: str, roster: dict, layers) -> lis
     if c["category"] == "skill":
         seats = roster.get("seats") or {}
         models = [(seats.get(s) or {}).get("model") for s in ("build", "check")]
-        added = [line[1:] for line in run_git_in(tree, "diff", "--cached", "-U0", start, "--", SKILL_IMPACT).splitlines()
-                 if line.startswith("+|")]
+        lines = run_git_in(tree, "diff", "--cached", "-U0", start, "--", SKILL_IMPACT).splitlines()
+        added = [line[1:] for line in lines if line.startswith("+|")]
+        if any(line.startswith("-") and not line.startswith("---") for line in lines):
+            errors.append(f"blocked: {SKILL_IMPACT} changes or removes an earlier line; a proposal may only add its row")
         if not any(line.strip().strip("|").split("|")[-1].strip() == "proposed" and "Judge:" in line
                    and all(m and m in line for m in models) for line in added):
             errors.append(f"{SKILL_IMPACT}: the diff must add a row with Outcome proposed, a Judge: prediction and the "
@@ -5618,13 +5620,12 @@ def append_improvement(root: Path, records: list[dict], message: str) -> None:
 
 
 def open_improve_pr(repo: str) -> str | None:
-    """The url of the repo's open improve-agent pull request; None when it has none or gh cannot tell."""
+    """The url of the repo's open improve-agent pull request, or why gh could not tell; None when it has none."""
     try:
         prs = gh("pr", "list", "--repo", repo, "--state", "open", "--json", "headRefName,url", "--limit", "100",
                  parse_json=True)
     except (HqError, ValueError) as e:
-        scores_warn(repo, f"open pull requests unreadable, so none is assumed: {e}")
-        return None
+        return f"unknown, since gh could not list its pull requests ({e})"
     return next((p["url"] for p in prs if str(p.get("headRefName", "")).startswith(IMPROVE_BRANCH)), None)
 
 
@@ -5737,7 +5738,7 @@ def cmd_improve(a):
             raise HqError(f"hq learn report failed: {report.stderr.strip()}")
         cands += promotion_candidates(report.stdout, skills_repo) if skills_repo else []
         for rel, runs in unused_lessons(layers.own, rows, entries, today(), a.max_unused_days, a.min_retrieval_runs)\
-                if brain_repo else []:
+                if brain_repo and entries is not None else []:
             cands.append(candidate("brain", brain_repo, f"retire: {rel}", f"retire unused lesson {rel}",
                                    [f"0 retrievals in {a.max_unused_days} days over {runs} retrieval: on runs"],
                                    lesson=rel))
@@ -5761,7 +5762,7 @@ def cmd_improve(a):
         for c in cands:
             busy = open_improve_pr(c["repo"])
             if busy:
-                print(f"skipped {c['repo']}: improve-agent pull request {busy} is still open")
+                print(f"skipped {c['repo']}: open improve-agent pull request: {busy}")
                 continue
             record = propose(root, c, seat, roster, ledger, layers, skills_repo, a.open_prs)
             if record:

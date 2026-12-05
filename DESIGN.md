@@ -282,11 +282,12 @@ machine that can be rebuilt at any time.
   - a **skill edit** in the connected `j-skills` clone, for a failure seen in at least two runs or a
     lesson `hq learn report` marks ready to promote. The diff may touch only Markdown under
     `skills/` and must add a `proposed` row to `skills/checkup/SKILL-IMPACT.md` with a `Judge:`
-    prediction and the build and check seats' models;
+    prediction and the build and check seats' models, changing no earlier line;
   - **brain upkeep** in the factory's own brain: retiring an active lesson with no factory-layer
     retrieval in `--max-unused-days` (30) after at least `--min-retrieval-runs` (10) `retrieval: on`
     runs since its `last-confirmed` date. Only `wiki/lessons/` may change, and `hq brain check` must
-    pass. Read-only `upstream_brains` are never read for this or written;
+    pass. An index built before `retrieval_entries` existed retires nothing. Read-only
+    `upstream_brains` are never read for this or written;
   - a **seat-pool update** in the instance: one builder added to `seats.build.pool`. A YAML diff of
     `roster.yml` refuses any other key, and `hq check all` must pass in the worktree.
 
@@ -298,7 +299,8 @@ machine that can be rebuilt at any time.
   anything outside the category's allowlist, rejects the candidate before a push. Without
   `--open-prs` it is a dry run that prints the diff and writes nothing. With it, hq pushes an
   `improve-agent/<category>-<time>` branch, never the default branch, and opens a draft pull request.
-  It skips a repo that already has an open `improve-agent/` pull request, and files a `todo` issue
+  It skips a repo that already has an open `improve-agent/` pull request, or whose pull requests `gh`
+  cannot list, and files a `todo` issue
   for a High-confidence research claim naming `PRODUCT.md`, or for a check seat with escaped defects
   in two runs. It never adds `next` or merges. `systemd/hq-improve.{service,timer}` run
   `hq scores index` and then `hq improve --open-prs` nightly on the host, like hq-brain's dream timer.
