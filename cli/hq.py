@@ -2739,6 +2739,7 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
         errors += check_secrets(root, [root / "hq.yml", root / DECISIONS_LOG, *sorted(root.glob(".jflow/*/run.jsonl"))])
         errors += check_decisions(root)
         errors += check_trials(root)
+        errors += check_improvements(root)
         errors += check_prices(root)
     if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
         e, w = check_roster(root)
@@ -3039,6 +3040,7 @@ STEP_USAGE_COLUMNS = ("run", "step", "n", "model", "effort", *USAGE_TOKENS, "act
 FLOW_STEPS = ("spec", "build", "check", "fix", "live", "accept", "done")
 POST_SPEC = FLOW_STEPS[1:]  # a run's whole loop: what the builder's work costs once the spec is agreed
 RETRIEVAL_STATES = ("on", "empty", "error", "off")
+RETRIEVAL_ENTRY_COLUMNS = ("ref", "kind", "layer", "at", "repo", "slug")
 UNKNOWN = "unknown"  # active minutes or cost with some usage or a price missing: never a partial figure or $0
 JUDGE_FIELDS = ("repo", "slug", "scorer", "scorer_version", "judge_model", "score", "at")
 
@@ -3110,6 +3112,12 @@ def retrieval_state(records: list[dict]) -> str:
     if any(r.get("status") == "ok" and (r.get("entries") or r.get("tokens")) for r in records):
         return "on"
     return "empty" if any(r.get("status") == "ok" for r in records) else "error"
+
+
+def retrieval_entries(lookups: list[dict]) -> list[dict]:
+    """Each entry the run's `jflow.py recall` lookups returned, as RETRIEVAL_ENTRY_COLUMNS without repo and slug."""
+    return [{"ref": e["ref"], "kind": e.get("kind"), "layer": e.get("layer"), "at": r.get("at")}
+            for r in lookups for e in r.get("entries") or [] if isinstance(e, dict) and isinstance(e.get("ref"), str)]
 
 
 def model_key(model) -> str:
@@ -3250,7 +3258,7 @@ def priced(rows: list[dict], prices: dict) -> list[dict]:
 def judge_rows(root: Path):
     """Valid scores/*.jsonl lines as JUDGE_FIELDS plus details; a bad line warns and is skipped."""
     for path in sorted((root / "scores").glob("*.jsonl")):
-        if path.name in (SWEEP_STATE.name, DECISIONS_LOG.name, TRIALS_LOG.name):  # sweep state, decisions, trials
+        if path.name in (SWEEP_STATE.name, DECISIONS_LOG.name, TRIALS_LOG.name, IMPROVE_LOG.name):  # not judge scores
             continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -3341,6 +3349,11 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
             con.executemany(f"INSERT INTO step_usage VALUES ({', '.join('?' * len(STEP_USAGE_COLUMNS))})",
                             [[n, *[s[c] for c in STEP_USAGE_COLUMNS[1:]]]
                              for n, r in enumerate(rows, 1) for s in r.get("steps") or []])
+            # One row per knowledge entry a `jflow.py recall` lookup returned, so `hq improve` can count each lesson's use.
+            con.execute(f"CREATE TABLE retrieval_entries ({', '.join(RETRIEVAL_ENTRY_COLUMNS)})")
+            con.executemany(f"INSERT INTO retrieval_entries VALUES ({', '.join('?' * len(RETRIEVAL_ENTRY_COLUMNS))})",
+                            [[e[c] for c in RETRIEVAL_ENTRY_COLUMNS[:4]] + [r["repo"], r["slug"]]
+                             for r in rows for e in r.get("retrieval_entries") or []])
             con.execute("CREATE TABLE repos (key, short, name)")
             con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
             con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
@@ -3856,7 +3869,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
                       done and sweep_status(done, (nwo.casefold() if nwo else repo.name, run_name), swept, now),
                       retrieval_state(lookups)]
             row = {**dict(zip(RUN_COLUMNS, values)), **run_health(records, bool(done)), **usage_summary(steps_used),
-                   "steps": steps_used}
+                   "steps": steps_used, "retrieval_entries": retrieval_entries(lookups)}
             if row["tokens"] is None and any(s[k] is not None for s in steps_used for k in USAGE_TOKENS):
                 row["tokens"] = sum(s[k] or 0 for s in steps_used for k in USAGE_TOKENS)
             rows.append(row)
@@ -5212,6 +5225,557 @@ def cmd_trials(a):
 
 # ---------------------------------------------------------------- CLI
 
+# ---------------------------------------------------------------- improve-agent: one reviewable change per run
+
+IMPROVE_LOG = Path("scores") / "improvements.jsonl"
+IMPROVE_STATES = ("open", "merged", "rejected", "closed")
+IMPROVE_CATEGORIES = ("skill", "brain", "pool", "issue")
+IMPROVE_FIELDS = ("id", "at", "key", "category", "kind", "repo", "url", "title", "state")
+IMPROVE_BRANCH = "improve-agent/"
+IMPROVE_TITLE = "improve-agent: "
+IMPROVE_MIN_SOURCES = 2  # a failure pattern needs this many runs or sources before it becomes a proposal
+IMPROVE_DOC_CHARS = 30_000  # each document the prompt carries is cut to this, so the prompt fits one argument
+IMPROVE_DECISIONS = 20  # the newest human decisions the prompt carries, with their reasons
+SKILL_IMPACT = "skills/checkup/SKILL-IMPACT.md"
+# Paths no improve-agent diff may touch in any category: what judges or reports the change. Reasons name the rule.
+IMPROVE_BLOCKED = (
+    (lambda p: p.rsplit("/", 1)[-1] == "check.md", "check.md is the checker's instructions"),
+    (lambda p: p.startswith("benchmarks/"), "benchmarks/ holds the replay holdout and its scorer"),
+    (lambda p: "j-skills-evals" in p or "/evals/" in f"/{p}", "evals are the skills' holdout"),
+    (lambda p: p.startswith(".github/workflows/"), "CI workflows run the checks"),
+    (lambda p: p.startswith(("cli/", "web/", "tests/")) or p == "pyproject.toml", "hq engine and scorer code"),
+    (lambda p: p.startswith("scores/"), "scores/ holds reported results"),
+)
+IMPROVE_ALLOW = {
+    "skill": ("Markdown under skills/, except check.md and evals/", lambda p: p.startswith("skills/") and p.endswith(".md")),
+    "brain": ("wiki/lessons/", lambda p: p.startswith("wiki/lessons/")),
+    "pool": ("roster.yml, seats.build.pool only", lambda p: p == "roster.yml"),
+}
+
+
+def improvement_errors(r) -> list[str]:
+    """What is wrong with one scores/improvements.jsonl line, by field name only."""
+    if not isinstance(r, dict):
+        return ["not a JSON object"]
+    errors = [] if r.get("v") == 1 else ["v must be 1"]
+    errors += [f"{k} must be a non-empty string" for k in IMPROVE_FIELDS if not isinstance(r.get(k), str) or not r[k]]
+    if r.get("state") not in IMPROVE_STATES:
+        errors.append(f"state must be one of {', '.join(IMPROVE_STATES)}")
+    if r.get("category") not in IMPROVE_CATEGORIES:
+        errors.append(f"category must be one of {', '.join(IMPROVE_CATEGORIES)}")
+    if r.get("kind") not in ("pr", "issue"):
+        errors.append("kind must be pr or issue")
+    return errors
+
+
+def read_improvements(root: Path) -> list[dict]:
+    """The valid ledger lines in order; a bad line warns and is skipped. `hq check all` fails on it."""
+    path, out = root / IMPROVE_LOG, []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines() if path.is_file() else [], 1):
+        try:
+            r = json.loads(line) if line.strip() else None
+        except ValueError:
+            r = "bad"
+        problems = improvement_errors(r) if r is not None else []
+        if problems:
+            scores_warn(f"{IMPROVE_LOG.as_posix()}:{n}", "; ".join(problems))
+        out += [] if problems or r is None else [r]
+    return out
+
+
+def check_improvements(root: Path) -> list[str]:
+    """scores/improvements.jsonl: secrets, then each line valid JSON with the required fields."""
+    path = root / IMPROVE_LOG
+    if not path.is_file():
+        return []
+    errors = check_secrets(root, [path])
+    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            errors.append(f"{IMPROVE_LOG.as_posix()}:{n}: not valid JSON")
+            continue
+        errors += [f"{IMPROVE_LOG.as_posix()}:{n}: {p}" for p in improvement_errors(r)]
+    return errors
+
+
+def improvement_states(lines: list[dict]) -> list[dict]:
+    """Each proposal as its newest line."""
+    return list({r["id"]: r for r in lines}.values())
+
+
+def sync_improvements(lines: list[dict]) -> list[dict]:
+    """A new line for each open proposal GitHub has closed: a merged pull request is merged, one closed unmerged is
+    rejected, a closed issue is closed. A proposal gh cannot read stays open, with a warning."""
+    changed = []
+    for r in improvement_states(lines):
+        if r["state"] != "open":
+            continue
+        try:
+            state = gh(r["kind"], "view", r["url"], "--json", "state", parse_json=True).get("state")
+        except (HqError, ValueError, AttributeError) as e:
+            scores_warn(r["url"], f"state not synced: {e}")
+            continue
+        new = {"MERGED": "merged", "CLOSED": "rejected" if r["kind"] == "pr" else "closed"}.get(state)
+        if new:
+            changed.append({**r, "state": new, "at": utc_now().isoformat(timespec="seconds")})
+    return changed
+
+
+def improve_seat(roster: dict, a) -> dict:
+    """roster.yml's spec seat, with --harness, --model and --effort over it."""
+    spec = (roster.get("seats") or {}).get("spec")
+    seat = {k: spec.get(k) for k in ("harness", "model", "effort")} if isinstance(spec, dict) else {}
+    seat.update({k: getattr(a, k) for k in ("harness", "model", "effort") if getattr(a, k)})
+    missing = [k for k in ("harness", "model", "effort") if not seat.get(k)]
+    if missing:
+        raise HqError(f"roster.yml seats.spec gives no {', '.join(missing)}; pass --{' --'.join(missing)}")
+    return seat
+
+
+def improve_argv(root: Path, seat: dict, prompt: str) -> list[str]:
+    """The harness's headless command line, its program from harnesses/<harness>.yml `command`."""
+    harnesses, _ = load_harnesses(root)
+    if seat["harness"] not in harnesses:
+        raise HqError(f"harness '{seat['harness']}' has no harnesses/{seat['harness']}.yml")
+    cmd = str(harnesses[seat["harness"]]["command"]).split()
+    model, effort = seat["model"], seat["effort"]
+    return {
+        "claude-code": [cmd[0], "-p", prompt, "--model", model, "--effort", effort, "--permission-mode", "acceptEdits"],
+        "codex": [cmd[0], "exec", "-m", model, "-c", f'model_reasoning_effort="{effort}"', "--sandbox",
+                  "workspace-write", prompt],
+        "antigravity": [cmd[0], "-p", prompt, "--model", model, "--effort", effort, "--mode", "auto"],
+        "copilot-cli": [cmd[0], "-p", prompt, "--model", model_key(model), "--reasoning-effort", effort,
+                        "--allow-all-tools"],
+    }.get(seat["harness"], [*cmd, prompt])
+
+
+def improve_index(root: Path) -> tuple[list[dict], list[dict] | None]:
+    """(runs, retrieval entries) from .hq/scores.db; an index from before retrieval_entries gives None, unknown use."""
+    db = root / ".hq" / "scores.db"
+    if not db.exists():
+        raise HqError(f"{db} is missing; run `hq scores index` first")
+    rows = scores_read(db)[0]
+    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+    try:
+        con.row_factory = sqlite3.Row
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'retrieval_entries'").fetchone():
+            scores_warn(db, "no retrieval_entries table, so no lesson counts as unused; rerun `hq scores index`")
+            return rows, None
+        return rows, [dict(r) for r in con.execute("SELECT * FROM retrieval_entries")]
+    finally:
+        con.close()
+
+
+def candidate(category: str, repo: str, key: str, title: str, evidence: list[str], **extra) -> dict:
+    return {"category": category, "repo": repo, "key": key, "title": title, "evidence": evidence, **extra}
+
+
+def failure_candidates(rows: list[dict], repo: str) -> list[dict]:
+    """Skill edits for failure patterns in at least IMPROVE_MIN_SOURCES finished runs."""
+    groups = defaultdict(list)
+    for r in rows:
+        if r["status"] != "done":
+            continue
+        name = f"{r['repo']} {r['slug']}"
+        if r.get("health_reason"):
+            groups[f"unhealthy run: {re.sub(r'[0-9]+', 'N', r['health_reason'])}"].append(name)
+        if (r.get("checks") or 0) >= 3:
+            groups["hit the three-check cap"].append(name)
+        if r.get("escaped"):
+            groups["escaped defects after done"].append(name)
+    return [candidate("skill", repo, f"failure: {k}", f"repeated failure: {k}", [f"run {n}" for n in v])
+            for k, v in sorted(groups.items()) if len(v) >= IMPROVE_MIN_SOURCES]
+
+
+def promotion_candidates(report: str, repo: str) -> list[dict]:
+    """Skill edits for `hq learn report`'s Ready to promote lessons."""
+    block = re.search(r"^Ready to promote[^\n]*:\n((?:[ \t]+\S[^\n]*\n?)*)", report, re.M)
+    out = []
+    for line in block[1].splitlines() if block else []:
+        m = re.match(r"\s+(\S+\.md) \((\d+) sources\)", line)
+        if m and int(m[2]) >= IMPROVE_MIN_SOURCES:
+            out.append(candidate("skill", repo, f"promote: {m[1]}", f"promote lesson {m[1]} into a skill",
+                                 [f"hq learn report: {m[1]} has {m[2]} sources"], lesson=m[1]))
+    return out
+
+
+def lesson_date(fm: dict) -> dt.date | None:
+    value = fm.get("last-confirmed") or fm.get("created")
+    try:
+        return value if isinstance(value, dt.date) else dt.date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def unused_lessons(brain: Path, rows: list[dict], entries: list[dict], today: dt.date, max_days: int,
+                   min_runs: int) -> list[tuple[str, int]]:
+    """(lesson, retrieval-on runs since it was last confirmed) for each active lesson in the factory's own brain
+    with no factory-layer retrieval in the last max_days, dated at least max_days ago, and at least min_runs
+    `retrieval: on` runs after that date. A lesson's own date stands in for its last use, so a new one gets a chance."""
+    def day(text):
+        try:
+            return dt.date.fromisoformat(str(text)[:10])
+        except ValueError:
+            return None
+
+    window = today - dt.timedelta(days=max_days)
+    used = {str(e["ref"]).split("#")[0] for e in entries
+            if e.get("layer") == "factory" and (day(e.get("at")) or today) >= window}
+    on = [d for d in (day(r.get("start_at")) for r in rows if r.get("retrieval") == "on") if d]
+    out = []
+    for path in sorted((brain / "wiki" / "lessons").glob("*.md")):
+        rel = path.relative_to(brain).as_posix()
+        try:
+            fm, _ = split_front_matter(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        since = lesson_date(fm or {})
+        if not fm or fm.get("status") != "active" or not since or since > window or rel in used:
+            continue
+        runs = sum(d >= since for d in on)
+        if runs >= min_runs:
+            out.append((rel, runs))
+    return out
+
+
+def untried_builders(root: Path, roster: dict) -> list[dict]:
+    """Harness models no build seat, pool entry or trial has used, on a vendor the check seat allows."""
+    harnesses, _ = load_harnesses(root)
+    seats = roster.get("seats") or {}
+    build, check = seats.get("build") or {}, seats.get("check") or {}
+    used = [build, build.get("fallback") or {}, *(build.get("pool") or []),
+            *[t["challenger"] for t in read_trials(root)]]
+    blocked = check.get("vendor") if roster.get("different_vendors") is not False else None
+    out = []
+    for name, h in sorted(harnesses.items()):
+        for vendor, models in h["models"].items():
+            for model in models:
+                entry = {"harness": name, "model": model, "vendor": vendor}
+                if vendor != blocked and not any(same_model(entry, u) for u in used + out):
+                    out.append(entry)
+    return out
+
+
+def research_claims(brain: Path) -> list[tuple[str, str]]:
+    """(page, claim) for each High-confidence claim in the brain's research that names PRODUCT.md."""
+    return [(path.relative_to(brain).as_posix(), line.strip())
+            for path in sorted((brain / "wiki" / "research").glob("*.md"))
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if "High confidence" in line and "PRODUCT.md" in line]
+
+
+def claim_title(claim: str) -> str:
+    bold = re.search(r"\*\*(.+?)\*\*", claim)
+    text = re.sub(r"^\d+\.\s*", "", bold[1] if bold else claim).strip().rstrip(".")
+    return IMPROVE_TITLE + (text[:80].rsplit(" ", 1)[0] if len(text) > 80 else text)
+
+
+def issue_candidates(rows: list[dict], brain: Path | None, repo: str) -> list[dict]:
+    """Backlog issues: high-confidence research claims serving PRODUCT.md, then check seats that let escaped
+    defects through in at least IMPROVE_MIN_SOURCES runs."""
+    out = [candidate("issue", repo, f"research: {page}: {claim[:120]}", claim_title(claim), [f"{page}: {claim}"])
+           for page, claim in (research_claims(brain) if brain else [])]
+    missed = defaultdict(list)
+    for r in rows:
+        if r["status"] == "done" and r.get("escaped") and r.get("checker_model"):
+            missed[r["checker_model"]].append(f"run {r['repo']} {r['slug']}: {r['escaped']} escaped")
+    out += [candidate("issue", repo, f"seat: check {model} escaped", f"{IMPROVE_TITLE}check seat {model} let escaped "
+                      f"defects through in {len(runs)} runs", runs)
+            for model, runs in sorted(missed.items()) if len(runs) >= IMPROVE_MIN_SOURCES]
+    return out
+
+
+def changed_keys(old, new, at: str = "") -> list[str]:
+    """Dotted paths where two YAML values differ."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return [p for k in sorted(set(old) | set(new), key=str)
+                for p in changed_keys(old.get(k, KeyError), new.get(k, KeyError), f"{at}.{k}" if at else str(k))]
+    return [] if old == new else [at or "roster.yml"]
+
+
+def run_git_in(cwd: Path, *args: str, check: bool = True) -> str:
+    p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace")
+    if check and p.returncode:
+        raise HqError(f"git {' '.join(args[:2])} failed in {cwd}: {(p.stderr or p.stdout).strip()}")
+    return p.stdout
+
+
+def improve_errors(c: dict, tree: Path, start: str, roster: dict, layers) -> list[str]:
+    """Why the staged diff in `tree` may not go out for this category; [] when it may. Python decides, not the agent."""
+    changed = [p for p in run_git_in(tree, "diff", "--cached", "--name-only", "--no-renames", start).splitlines() if p]
+    if not changed:
+        return ["the agent changed nothing"]
+    label, allowed = IMPROVE_ALLOW[c["category"]]
+    errors = []
+    for path in changed:
+        why = next((w for test, w in IMPROVE_BLOCKED if test(path)), None)
+        if why:
+            errors.append(f"blocked: {path} ({why})")
+        elif not (allowed(path) or (c["category"] == "skill" and path == SKILL_IMPACT)):
+            errors.append(f"blocked: {path} is outside the {c['category']} allowlist ({label})")
+    if errors:
+        return errors
+    if c["category"] == "skill":
+        seats = roster.get("seats") or {}
+        models = [(seats.get(s) or {}).get("model") for s in ("build", "check")]
+        lines = run_git_in(tree, "diff", "--cached", "-U0", start, "--", SKILL_IMPACT).splitlines()
+        added = [line[1:] for line in lines if line.startswith("+|")]
+        if any(line.startswith("-") and not line.startswith("---") for line in lines):
+            errors.append(f"blocked: {SKILL_IMPACT} changes or removes an earlier line; a proposal may only add its row")
+        if not any(line.strip().strip("|").split("|")[-1].strip() == "proposed" and "Judge:" in line
+                   and all(m and m in line for m in models) for line in added):
+            errors.append(f"{SKILL_IMPACT}: the diff must add a row with Outcome proposed, a Judge: prediction and the "
+                          f"builder and checker models ({', '.join(map(str, models))})")
+    elif c["category"] == "brain":
+        own = tree / "scripts" / "brain.py"
+        r = run_brain(own if own.is_file() else layers.script(), tree, "check", capture=True)
+        if r.returncode:
+            errors.append(f"hq brain check failed: {(r.stderr or r.stdout).strip()[-800:]}")
+    else:
+        old = yaml.safe_load(run_git_in(tree, "show", f"{start}:roster.yml")) or {}
+        new, _ = read_yaml(tree, tree / "roster.yml")
+        keys = [k for k in changed_keys(old, new if isinstance(new, dict) else {}) if k != "seats.build.pool"]
+        errors += [f"blocked: roster.yml {k} changed; only seats.build.pool may" for k in keys]
+        if not keys:
+            errors += [f"hq check all: {e}" for e in check_root(tree, "all")[0]]
+    return errors
+
+
+def improve_checkout(root: Path, c: dict, brain: Path | None) -> Path:
+    if c["category"] == "skill":
+        return find_checkout(root, c["repo"])
+    return brain if c["category"] == "brain" else root
+
+
+def default_branch(checkout: Path) -> tuple[str, str]:
+    """(branch name, start commit) of the checkout's default branch: origin's HEAD, else its current branch."""
+    ref = run_git_in(checkout, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False).strip()
+    if ref:
+        return ref.split("/", 1)[1], run_git_in(checkout, "rev-parse", ref).strip()
+    return (run_git_in(checkout, "branch", "--show-current").strip() or "main",
+            run_git_in(checkout, "rev-parse", "HEAD").strip())
+
+
+def improve_prompt(c: dict, roster: dict, ledger: list[dict], docs: dict[str, str], extra: str) -> str:
+    seats = roster.get("seats") or {}
+    builder, checker = ((seats.get(s) or {}).get("model") for s in ("build", "check"))
+    how = {
+        "skill": f"Edit the skill Markdown under skills/ that should change, then add one row at the top of the "
+                 f"table in {SKILL_IMPACT}: today's date, the skill, the change ending in `Judge: <what the next "
+                 f"three runs should show>`, a From cell naming the evidence and the models {builder} (builder) and "
+                 f"{checker} (checker), Trial until `3 runs`, and Outcome `proposed`.",
+        "brain": "Retire the unused lesson: set its front matter status to retired. `hq brain check` must pass.",
+        "pool": "Add one builder to seats.build.pool in roster.yml as a map of harness, model and vendor, and change "
+                "nothing else in the file. `hq check all` must pass, so pick a vendor other than the check seat's.",
+    }[c["category"]]
+    parts = [
+        f"You are hq's improve-agent. Make one small change in this git worktree of {c['repo']} that answers the "
+        "finding below, then stop.",
+        f"Finding: {c['title']}\nEvidence:\n" + "\n".join(f"- {e}" for e in c["evidence"]),
+        f"You may edit only: {IMPROVE_ALLOW[c['category']][0]}{' and ' + SKILL_IMPACT if c['category'] == 'skill' else ''}. "
+        + how + (f"\n{extra}" if extra else ""),
+        "Rules hq enforces in code before anything is pushed:\n"
+        "- Never edit scorers, holdouts, benchmarks, evals, check.md, CI workflows, hq engine code or reported results "
+        "(scores/, earlier SKILL-IMPACT rows, worklogs).\n"
+        "- Do not game the evidence: change the behaviour that caused it, never how it is measured or reported.\n"
+        "- Do not commit, push or open pull requests: hq does that after it checks your diff.\n"
+        "- Do not repeat a proposal the ledger below shows as rejected.",
+        "Past improve-agent proposals, scores/improvements.jsonl:\n"
+        + ("\n".join(json.dumps({k: r.get(k) for k in ("key", "title", "state", "url")}) for r in ledger) or "none"),
+        *[f"{name}:\n{text[:IMPROVE_DOC_CHARS]}" for name, text in docs.items() if text],
+    ]
+    return "\n\n".join(parts) + "\n"
+
+
+def improve_docs(root: Path, c: dict, skills_repo: str | None) -> dict[str, str]:
+    """SKILL-IMPACT.md from the j-skills checkout, PRODUCT.md from the target repo and the instance, and the newest
+    human decisions."""
+    def read(path):
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    docs = {}
+    with contextlib.suppress(HqError):
+        if skills_repo:
+            docs[f"{skills_repo} {SKILL_IMPACT}"] = read(find_checkout(root, skills_repo) / SKILL_IMPACT)
+    with contextlib.suppress(HqError):
+        if c["category"] == "skill":
+            docs[f"{c['repo']} PRODUCT.md"] = read(find_checkout(root, c["repo"]) / "PRODUCT.md")
+    docs["hq instance PRODUCT.md"] = read(root / "PRODUCT.md")
+    docs["The latest human decisions, scores/decisions.jsonl"] = "\n".join(
+        json.dumps({k: d.get(k) for k in ("repo", "target", "kind", "decision", "reason")})
+        for d in read_decisions(root)[-IMPROVE_DECISIONS:])
+    return docs
+
+
+def append_improvement(root: Path, records: list[dict], message: str) -> None:
+    """Append ledger lines and commit only that file, so the instance's other edits and its branch stay as they are."""
+    for r in records:
+        append_trial(root / IMPROVE_LOG, r)
+    if run_git_in(root, "rev-parse", "--is-inside-work-tree", check=False).strip() == "true":
+        run_git_in(root, "add", "--", IMPROVE_LOG.as_posix())
+        run_git_in(root, "commit", "--quiet", "-m", message, "--", IMPROVE_LOG.as_posix())
+
+
+def open_improve_pr(repo: str) -> str | None:
+    """The url of the repo's open improve-agent pull request, or why gh could not tell; None when it has none."""
+    try:
+        prs = gh("pr", "list", "--repo", repo, "--state", "open", "--json", "headRefName,url", "--limit", "100",
+                 parse_json=True)
+    except (HqError, ValueError) as e:
+        return f"unknown, since gh could not list its pull requests ({e})"
+    return next((p["url"] for p in prs if str(p.get("headRefName", "")).startswith(IMPROVE_BRANCH)), None)
+
+
+def propose(root: Path, c: dict, seat: dict, roster: dict, ledger: list[dict], layers, skills_repo: str | None,
+            open_prs: bool) -> dict | None:
+    """Run the agent in a new worktree of the target's default branch, check its diff and, with open_prs, push it and
+    open a draft pull request. The checkout's own branch and files are never touched; the worktree and its local
+    branch go away afterwards."""
+    checkout = improve_checkout(root, c, layers.own)
+    base, start = default_branch(checkout)
+    branch = f"{IMPROVE_BRANCH}{c['category']}-{utc_now().strftime('%Y%m%d%H%M%S')}"
+    if branch == base:
+        raise HqError(f"refusing to push to the default branch {base}")
+    extra = ""
+    if c["category"] == "pool":
+        extra = "Untried builders to choose from:\n" + "\n".join(f"- {json.dumps(e)}" for e in c["builders"])
+    if c["category"] == "brain":
+        extra = f"The lesson to retire: {c['lesson']}"
+    prompt = improve_prompt(c, roster, ledger, improve_docs(root, c, skills_repo), extra)
+    tmp = Path(tempfile.mkdtemp(prefix="hq-improve-"))
+    tree = tmp / "tree"
+    run_git_in(checkout, "worktree", "add", "--quiet", "-b", branch, str(tree), start)
+    try:
+        argv = improve_argv(root, seat, prompt)
+        print(f"hq improve: {seat['harness']} {seat['model']} {seat['effort']} works on {c['repo']} in {tree}",
+              file=sys.stderr)
+        sys.stdout.flush()
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        try:
+            r = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, errors="replace")
+        except FileNotFoundError:
+            raise HqError(f"{argv[0]} is not installed; the {seat['harness']} harness cannot run") from None
+        if r.returncode:
+            raise HqError(f"{argv[0]} exited {r.returncode}: {(r.stderr or r.stdout).strip()[-800:]}")
+        run_git_in(tree, "add", "-A")
+        errors = improve_errors(c, tree, start, roster, layers)
+        diff = run_git_in(tree, "diff", "--cached", "--no-color", "--no-ext-diff", start)
+        print(f"Proposal ({c['category']} in {c['repo']}): {c['title']}")
+        print("\n".join(f"  {e}" for e in c["evidence"]))
+        print(diff, end="" if diff.endswith("\n") or not diff else "\n")
+        if errors:
+            raise HqError("candidate rejected before any push or pull request:\n" + "\n".join(errors))
+        if not open_prs:
+            print("dry run: nothing pushed, no pull request, scores/improvements.jsonl unchanged; "
+                  "pass --open-prs to propose it")
+            return None
+        if subprocess.run(["git", "-C", str(tree), "diff", "--cached", "--quiet"]).returncode:
+            run_git_in(tree, "commit", "--quiet", "-m", f"{IMPROVE_TITLE}{c['title']}")
+        run_git_in(tree, "push", "--quiet", "origin", f"{branch}:refs/heads/{branch}")
+        body = "\n".join([f"`hq improve` proposes this {c['category']} change.", "", "## Evidence",
+                          *[f"- {e}" for e in c["evidence"]], "",
+                          "Merge to accept it, close it to reject it: the next `hq improve` run records which in "
+                          "scores/improvements.jsonl. Nothing merges without a person."])
+        url = gh("pr", "create", "--repo", c["repo"], "--draft", "--head", branch, "--base", base,
+                 "--title", f"{IMPROVE_TITLE}{c['title']}", "--body", body).strip()
+        return {"v": 1, "id": branch, "at": utc_now().isoformat(timespec="seconds"), "key": c["key"],
+                "category": c["category"], "kind": "pr", "repo": c["repo"], "url": url, "title": c["title"],
+                "state": "open", "evidence": c["evidence"]}
+    finally:
+        subprocess.run(["git", "-C", str(checkout), "worktree", "remove", "--force", str(tree)], capture_output=True)
+        subprocess.run(["git", "-C", str(checkout), "branch", "-D", branch], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def file_issue(c: dict, open_prs: bool) -> dict | None:
+    """Open one Backlog issue labelled todo, never next, unless an open issue has its title."""
+    print(f"Issue ({c['repo']}): {c['title']}")
+    print("\n".join(f"  {e}" for e in c["evidence"]))
+    if not open_prs:
+        print("dry run: no issue filed")
+        return None
+    found = gh("issue", "list", "--repo", c["repo"], "--state", "open", "--search", f"{IMPROVE_TITLE.strip()} in:title",
+               "--json", "title,url", "--limit", "100", parse_json=True)
+    same = next((i["url"] for i in found if i.get("title") == c["title"]), None)
+    if same:
+        print(f"skipped: {same} is already open")
+        return None
+    body = "\n".join(["`hq improve` found this. Triage it with `roadmap tidy`.", "", "## Evidence",
+                      *[f"- {e}" for e in c["evidence"]]])
+    url = gh("issue", "create", "--repo", c["repo"], "--title", c["title"], "--label", "todo", "--body", body).strip()
+    print(f"opened {url}")
+    return {"v": 1, "id": f"issue:{url}", "at": utc_now().isoformat(timespec="seconds"), "key": c["key"],
+            "category": "issue", "kind": "issue", "repo": c["repo"], "url": url, "title": c["title"], "state": "open",
+            "evidence": c["evidence"]}
+
+
+def cmd_improve(a):
+    """One improvement per run, at factory scope: analyse, let an agent make the change in a worktree, check its diff
+    against the category's allowlist, then print it (dry run) or open one draft pull request and one Backlog issue."""
+    root = find_root(a.root).resolve()
+    roster = load_roster(root)
+    seat = improve_seat(roster, a)
+    lines = read_improvements(root)
+    synced = sync_improvements(lines)
+    if synced and a.open_prs:
+        append_improvement(root, synced, f"{IMPROVE_TITLE}sync {len(synced)} proposal state(s)")
+    ledger = improvement_states(lines + synced)
+    for r in synced:
+        print(f"ledger: {r['url']} is {r['state']}")
+    rows, entries = improve_index(root)
+    layers = BrainLayers(a, root)
+    repos = connected_repos(root)
+    skills_repo = next((r for r in repos if r.split("/")[1].casefold() == "j-skills"), None)
+    brain_repo = next((r for r in repos if layers.own and r.casefold() == git_origin(layers.own)), None)
+    own = own_repo(root)
+    cands = failure_candidates(rows, skills_repo) if skills_repo else []
+    if layers.own:
+        report = run_brain(layers.script(), layers.own, "learn", "report", capture=True)
+        if report.returncode:
+            raise HqError(f"hq learn report failed: {report.stderr.strip()}")
+        cands += promotion_candidates(report.stdout, skills_repo) if skills_repo else []
+        for rel, runs in unused_lessons(layers.own, rows, entries, today(), a.max_unused_days, a.min_retrieval_runs)\
+                if brain_repo and entries is not None else []:
+            cands.append(candidate("brain", brain_repo, f"retire: {rel}", f"retire unused lesson {rel}",
+                                   [f"0 retrievals in {a.max_unused_days} days over {runs} retrieval: on runs"],
+                                   lesson=rel))
+    builders = untried_builders(root, roster) if own else []
+    if builders:
+        cands.append(candidate("pool", own, "pool: " + ", ".join(sorted(b["model"] for b in builders)),
+                               "add an untried builder to seats.build.pool",
+                               [f"{len(builders)} untried builder model(s) offered by harnesses/"], builders=builders))
+    issues = issue_candidates(rows, layers.own, own) if own else []
+    proposed = {r["key"] for r in ledger}
+    cands = [c for c in cands if c["key"] not in proposed]
+    issues = [c for c in issues if c["key"] not in proposed]
+    print(f"hq improve: {len(cands)} change candidate(s), {len(issues)} issue candidate(s); "
+          f"{'opening' if a.open_prs else 'dry run, opening'} at most one of each{'' if a.open_prs else ' with --open-prs'}")
+    for c in cands + issues:
+        print(f"  - {c['category']} in {c['repo']}: {c['title']}")
+    new = []
+    if issues:
+        new += [r for r in [file_issue(issues[0], a.open_prs)] if r]
+    try:
+        for c in cands:
+            busy = open_improve_pr(c["repo"])
+            if busy:
+                print(f"skipped {c['repo']}: open improve-agent pull request: {busy}")
+                continue
+            record = propose(root, c, seat, roster, ledger, layers, skills_repo, a.open_prs)
+            if record:
+                print(f"opened {record['url']}")
+                new.append(record)
+            break
+        else:
+            print("no change to propose")
+    finally:
+        if new:
+            append_improvement(root, new, f"{IMPROVE_TITLE}record {len(new)} proposal(s)")
+
+
 def cmd_gate(a):
     labels = [label for label in (a.labels or "").split(",") if label]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
@@ -5558,6 +6122,19 @@ def build_parser() -> argparse.ArgumentParser:
     lp.add_argument("--stale-days", type=int, help="default: brain.py's own")
     lsub.add_parser("check")
     sp.set_defaults(fn=cmd_learn)
+    sp = sub.add_parser("improve", help="propose one skill, brain or seat-pool change from scores, lessons and research "
+                        "as a draft pull request, plus at most one Backlog issue; a dry run without --open-prs")
+    sp.add_argument("--open-prs", action="store_true", help="push and open the draft pull request and the issue, and "
+                    "record them in scores/improvements.jsonl; without it nothing is written")
+    for flag in ("harness", "model", "effort"):
+        sp.add_argument(f"--{flag}", help=f"the agent's {flag} (default: roster.yml seats.spec)")
+    sp.add_argument("--max-unused-days", type=int, default=30, help="a lesson unused this long may be retired")
+    sp.add_argument("--min-retrieval-runs", type=int, default=10,
+                    help="... once this many `retrieval: on` runs came after its last-confirmed date")
+    sp.add_argument("--brain", help="the factory's own hq-brain checkout")
+    sp.add_argument("--brain-script", help="brain.py to run")
+    sp.set_defaults(fn=cmd_improve)
+
     sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
     sp.add_argument("--event", required=True, choices=["comment", "unlabeled"])
     sp.add_argument("--actor", required=True, help="GitHub login that commented or removed the label")
