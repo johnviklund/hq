@@ -1,0 +1,61 @@
+# `hq check web` allowlist: config keys and CLI contracts hq web does not show, each with a reason.
+# permanent: hq web never needs it. deferred: hq web should show it; a Backlog issue tracks the work.
+# A deferred entry added or changed on a branch is drift: `hq check web --base <Base>` at jflow done turns it into
+# a Backlog issue. Remove an entry once cli/hq_web/ and its web/src/ pages handle the key; a stale entry fails.
+allow:
+  - schema: hq.yml
+    key: people
+    category: deferred
+    reason: "PR #211 (#207) added the GitHub login to brain person map for `hq brain recall`; Factory Settings does not show or edit it yet."
+  - schema: scores_tables
+    key: Retrieval
+    category: deferred
+    reason: "PR #211 (#207) added the Retrieval table to `hq scores`; Quality does not show it yet."
+  - schema: hq.yml
+    key: schema_version
+    category: permanent
+    reason: A file format version that `hq check all` pins to 1; nobody edits it.
+  - schema: hq.yml
+    key: kind
+    category: permanent
+    reason: A retired key that `hq check all` only rejects.
+  - schema: roster.yml
+    key: schema_version
+    category: permanent
+    reason: A file format version that `hq check all` pins to 1; nobody edits it.
+  - schema: roster.yml
+    key: rules
+    category: permanent
+    reason: The locked jflow rules; hq web must never edit them, and Setup's save keeps them as they are.
+  - schema: lanes
+    key: description
+    category: permanent
+    reason: cli/hq_web/views.py lanes() returns each hq.yml lane whole, so no Python code names its keys.
+  - schema: t3
+    key: environment_id
+    category: permanent
+    reason: An internal link-template key that cli/hq_web/t3.py uses to build thread links; Settings shows the links, not the template parts.
+  - schema: t3
+    key: thread_url_template
+    category: permanent
+    reason: An internal link-template key that cli/hq_web/t3.py uses to build thread links; Settings shows the links, not the template parts.
+  - schema: hq web flags
+    key: --conductor
+    category: permanent
+    reason: Settings lists every override from /api/settings `overrides` by its flag name, so web/src never names it.
+  - schema: hq web flags
+    key: --config
+    category: permanent
+    reason: Settings lists every override from /api/settings `overrides` by its flag name, so web/src never names it.
+  - schema: hq web flags
+    key: --jflow
+    category: permanent
+    reason: Settings lists every override from /api/settings `overrides` by its flag name, so web/src never names it.
+  - schema: hq web flags
+    key: --port
+    category: permanent
+    reason: A start-up flag; Settings shows the bound URL it produced.
+  - schema: hq web flags
+    key: --no-open
+    category: permanent
+    reason: A start-up flag that only decides whether a browser opens.

@@ -31,6 +31,8 @@ from urllib.request import Request, urlopen
 
 import yaml
 
+import web_parity
+
 EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
 UI_FILE_RE = re.compile(r"\.(tsx|jsx|vue|svelte|astro|css|scss|html)$|^public/")
 SUSPICIOUS_RE = re.compile("|".join([
@@ -2722,6 +2724,11 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
         errors += check_skills(root)
     if what in ("benchmarks", "all"):
         errors += check_benchmarks(root)
+    if what == "web" or (what == "all" and web_parity.is_engine(root)):  # only the engine source has hq web's code
+        try:
+            errors += web_parity.parity(root)
+        except web_parity.ParityError as e:
+            errors.append(str(e))
     if what == "all":
         for r in sorted((root / "rubrics").glob("*.md")):
             try:
@@ -2732,6 +2739,8 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
 
 
 def cmd_check(a):
+    if a.base and a.what != "web":
+        raise HqError("--base goes with `hq check web` only")
     if a.what == "pr":
         body = read_text_arg(a.body_file)
         files = Path(a.changed_files).read_text().split() if a.changed_files else []
@@ -2740,12 +2749,22 @@ def cmd_check(a):
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
     else:
-        errors, warnings = check_root(find_root(a.root), a.what)
+        root = find_root(a.root)
+        errors, warnings = check_root(root, a.what)
         for w in warnings:
             print(redact(f"warning: {w}"))
     if errors:
         print(redact("\n".join(errors)))
         raise SystemExit(1)
+    if a.what == "web" and a.base:
+        try:
+            items = web_parity.drift(root, a.base)
+        except web_parity.ParityError as e:
+            print(redact(str(e)))
+            raise SystemExit(1) from None
+        if items:
+            print(redact(web_parity.backlog_issue(a.base, items)))
+            raise SystemExit(2)
     print(f"{a.what} check passed")
 
 
@@ -4432,8 +4451,10 @@ def build_parser() -> argparse.ArgumentParser:
             tp.add_argument("--no-open", action="store_true", help="print the sign-in URL without opening a browser")
     sp.set_defaults(fn=cmd_t3)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "all"])
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, hq web parity (engine source only), or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "web", "all"])
+    sp.add_argument("--base", metavar="REV", help="web: also report config and view contract changes in REV..HEAD that "
+                                                  "hq web pages did not follow; exit 2 with a Backlog issue to paste")
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
