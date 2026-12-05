@@ -76,6 +76,8 @@ export type Benchmarks = Missing & {
   arms?: Arm[]
   gate?: "pass" | "fail"
   gate_errors?: string[]
+  margin?: number
+  alarm_cap?: number
 }
 
 /** A figure as a person reads it: at most two decimals, no trailing zeros; a dash when there is none. */
@@ -320,9 +322,11 @@ function Gate({ data }: { data: Benchmarks }) {
           {pass ? "Passing" : "Failing"}
         </span>
         <span className="text-muted-foreground">
-          Each check seat in use needs a replay over all {data.groups} seed groups with no false alarms that finds as
-          many defects as the incumbent, {data.incumbent?.arm}
-          {bar && ` (${bar.found} of ${bar.defects})`}, or one fewer while cutting check minutes or tokens by 30%.
+          Each check seat in use needs one replay over all {data.groups} seed groups with at most {data.alarm_cap} false
+          alarms on the clean runs that finds at most {data.margin} fewer defects than the incumbent,{" "}
+          {data.incumbent?.arm}
+          {bar && ` (${bar.found} of ${bar.defects})`}, and at least 1 when the incumbent found any. One replay is
+          noisy, so the gate blocks only clear regressions.
         </span>
       </div>
       <Warnings title="Gate failures" items={data.gate_errors ?? []} />
@@ -366,7 +370,7 @@ function Gate({ data }: { data: Benchmarks }) {
                   {a.found}
                   <span className="text-muted-foreground"> / {a.defects}</span>
                 </Num>
-                <Num className={cn(a.alarms > 0 && "font-medium text-red-700 dark:text-red-400")}>{a.alarms}</Num>
+                <Num className={cn(a.alarms > (data.alarm_cap ?? 0) && "font-medium text-red-700 dark:text-red-400")}>{a.alarms}</Num>
                 <Num className="hidden sm:table-cell">{num(a.minutes, 0)}</Num>
                 <Num className="hidden sm:table-cell">{a.tokens === null ? "–" : compact.format(a.tokens)}</Num>
                 <TableCell className="hidden min-w-56 whitespace-normal sm:table-cell">
