@@ -14,14 +14,14 @@ seats:
       fallback: null
   build:
     role: builder
-    harness: claude-code
-    model: claude-opus-5-5
-    vendor: anthropic
-    effort: medium
+    harness: antigravity
+    model: gemini-4-neon
+    vendor: google
+    effort: high
     fallback:
-      harness: antigravity
-      model: gemini-4-neon
-      vendor: google
+      harness: claude-code
+      model: claude-opus-5-5
+      vendor: anthropic
       effort: medium
       fallback: null
   check:
