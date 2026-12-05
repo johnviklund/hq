@@ -3,7 +3,8 @@ name: defect-sweep
 # closed, then `hq decisions sync` adds new /approve, /reject and jflow wait-point answers to scores/decisions.jsonl.
 # Commits scores/sweeps.jsonl, scores/decisions.jsonl and any .jflow/ run.jsonl the sweep appended to.
 # Needs the secret HQ_SWEEP_TOKEN: a token that reads every hq.yml repo and comments on their issues and
-# pull requests. Without it the job skips.
+# pull requests, and pushes to the protected main (a repo admin's token with contents: write): checkout uses it, so
+# the push does not fall back to github.token. Without it the job skips.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -24,6 +25,7 @@ jobs:
         if: env.GH_TOKEN != ''
         with:
           fetch-depth: 0
+          token: ${{ secrets.HQ_SWEEP_TOKEN }}
       - name: Sweep
         if: env.GH_TOKEN != ''
         run: |
@@ -41,4 +43,6 @@ jobs:
           if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "Record the daily defect sweep and decisions"
+          # main may have moved during the sweep.
+          git pull --rebase --quiet
           git push
