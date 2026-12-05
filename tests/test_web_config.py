@@ -15,6 +15,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
+from conftest import copy_roster
 from test_conduct import target_repo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
@@ -63,8 +64,9 @@ def fac(tmp_path, monkeypatch):
     (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "inst", "gate_label": "needs-human",
                                                  "gate_column": "Escalated", "repos": ["org/inst", "org/demo"],
                                                  "default_lane": "jflow", "lanes": LANES}, sort_keys=False))
-    for name in ("roster.yml", "agents", "harnesses", "benchmarks"):
+    for name in ("agents", "harnesses", "benchmarks"):
         (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
+    copy_roster(REPO / "roster.yml", root / "roster.yml")
     (root / ".jflow").mkdir()
     (root / ".jflow" / "config.json").write_text(
         json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst", root), indent=2) + "\n")
