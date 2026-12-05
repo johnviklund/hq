@@ -70,8 +70,9 @@ rebuilt when there are several.
 ### Any harness, any model
 Any harness and any model vendor can fill any role: each vendor's own CLI, one CLI that routes
 several vendors, or resident and webhook agents on their own hosts. A role changes hands only when
-a scored comparison on the factory's own runs shows the newcomer is better for what it costs. No
-model is fixed by rule.
+a scored comparison on the factory's own runs shows the newcomer is better for what it costs. New
+models listed in an instance's pool enter automatic fixed-horizon challenger trials against the
+incumbent, and winners land as reviewed config changes. No model is fixed by rule.
 
 ### Learning that compounds
 What one session learns reaches every later session, in every repository of the factory. Each
@@ -137,7 +138,8 @@ This list holds for now and changes as the factory does.
   independent check, done. Configuration changes what is made and how it is judged, not the steps.
 - A second review on every change, only where the risk calls for it.
 - Automatic fixes or releases after shipping.
-- Cost in dollars per change: on subscriptions, sessions and time are what can be measured.
+- Live provider billing integration: hq records tokens, active time and a per-instance
+  API-equivalent cost index from a dated price table, not real invoices.
 
 ## Open decisions
 
