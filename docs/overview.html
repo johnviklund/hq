@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>46fc498</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f5dac1f</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1431,6 +1431,30 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <p>The overview page,
 <code>docs/overview.html</code>, is a view rebuilt from <code>PRODUCT.md</code> and this file; it leaves the issues out
 so it can be shared on its own.</p>
+<h3 id="keeping-hq-web-in-step-with-the-cli">Keeping hq web in step with the CLI</h3>
+<p><code>hq check web</code> compares hq web with the config keys and CLI contracts the engine validates. It reads
+each schema's keys from the code that validates it, by source: <code>factories.yml</code> and its <code>t3</code> block,
+<code>hq.yml</code> and its <code>lanes</code>, <code>roster.yml</code> and its seats, <code>agents/*.yml</code>, <code>harnesses/*.yml</code>, the
+<code>scores_tables</code> titles and the <code>hq web</code> flags. Each key must appear in <code>cli/hq_web/</code> and in that
+schema's <code>web/src/</code> page, such as <code>config-forms.tsx</code> for <code>hq.yml</code>. The check matches source text only,
+with no TypeScript parsing. A key hq web does not show is listed in <code>cli/web_parity.yml</code> with a
+category and a reason:</p>
+<ul>
+<li><code>permanent</code> means hq web never needs it, such as <code>schema_version</code>, the locked <code>roster.yml</code> <code>rules</code>
+  and the <code>t3</code> link-template keys.</li>
+<li><code>deferred</code> means hq web should show it and does not yet, such as <code>hq.yml</code> <code>people</code> and the
+  <code>Retrieval</code> scores table from #207.</li>
+</ul>
+<p>An unlisted key, a blank reason, or a stale entry fails the check. A stale entry names a key that no
+longer exists, or one that both sides now handle. <code>hq check all</code> runs it only where <code>cli/hq_web/</code> and
+<code>web/src/</code> exist, so a factory made by <code>hq init</code> skips it.</p>
+<p><code>hq check web --base &lt;Base&gt;</code> adds drift for a finished run. It reads <code>&lt;Base&gt;..HEAD</code> and flags a new or
+changed <code>deferred</code> entry, and a changed hunk in a schema's validator or an <code>hq web</code> view function in
+<code>cli/hq_web/views.py</code> whose mapped <code>web/src/</code> page did not change. Drift exits with code 2 and prints
+an <code>After merge, tell an agent:</code> block that files a Backlog issue labelled <code>todo</code>. The issue names what
+changed and which pages need updating. <code>jflow done</code> in this repo runs it, as <code>AGENTS.md</code> says, and puts
+that block in the pull request under <strong>What you need to do</strong>. A clean run exits 0, and a parity error
+or a bad revision exits 1.</p>
 <h3 id="built-for-one-host-ready-for-several">Built for one host, ready for several</h3>
 <p><code>hq web</code> manages one host today, and one host working well comes first. In the long run a person
 switches between hosts in the page, so work for one host keeps to these rules, and adding hosts
