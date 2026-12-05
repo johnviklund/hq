@@ -278,6 +278,9 @@ Start with scorers code computes exactly:
 - sessions, checks, fix rounds and whether the first check was clean;
 - defects found by check, and escaped defects found within seven days of `done`;
 - time from spec to done;
+- active agent time and token counts per step, plus whole-loop API-equivalent cost computed at
+  read time from a dated per-instance price table, charging a builder for the build, fix and check
+  steps it induces;
 - net lines of code, tests and docs, and tests per Proof row;
 - slop: lint and type suppressions, unsafe casts and module mocks a run adds to Python and JS/TS
   code, read from its diff.
@@ -297,9 +300,25 @@ grade.
 
 ### Seats and effort
 
-A seat is a model plus an effort level, and both are benchmarked. All trial data so far is at
-`high`. The first replay compares check at medium and high on the known defects. `xhigh` is not a
-default anywhere.
+A seat is a harness, a model and an effort level, and each is scored as a unit. Lanes set the
+default reasoning effort, and `xhigh` is not a default anywhere.
+
+To validate new or cheaper builder models without manual trial setup, `roster.yml` may hold a
+`pool` of eligible models beside the incumbent. Adding a model queues a fixed-horizon challenger
+trial:
+
+- **One challenger at a time.** A pure hash of the committed trial and the issue id routes one in
+  three eligible `jflow`-lane runs to the challenger, pinned for the whole run, while keeping the
+  checker fixed and using the lane's effort. High-risk `jflow-plus-review` and zero-human-merge
+  work stay on the incumbent.
+- **Fixed horizon with vetoes.** Each trial runs for about 20 challenger runs against roughly 40
+  incumbent runs, stopping early only on a veto: a check-cap hit, a human rejection or a confirmed
+  escaped defect.
+- **Quality first, then whole-loop cost.** Quality must not regress, with differences inside two
+  standard errors treated as ties that keep the incumbent. Whole-loop API-equivalent cost breaks
+  ties, and `hq` opens a `roster.yml` change with the comparison table for a human to accept.
+- **Checkers stay replay-gated.** Live metrics reward a lazy checker with fewer fix rounds and
+  lower cost, so new checker models still pass the replay benchmark before taking live traffic.
 
 ### Replay benchmark
 
