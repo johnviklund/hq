@@ -788,8 +788,10 @@ waits for the access-control decision in `PRODUCT.md`:
     per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
     `roster.yml`, `agents/`, `harnesses/` or `.jflow/config.json`, and the lanes.
   - Quality opens on `PRODUCT.md`'s measures for the last 30 days against the 30 before and all
-    time, then the check-seat gate, seats, repos and a filterable runs table, from `.hq/scores.db`
-    and `benchmarks/`.
+    time, then the check-seat gate, seats, repos, the Retrieval table of `hq scores`, and a
+    filterable runs table, from `.hq/scores.db` and `benchmarks/`. Retrieval splits finished runs by
+    whether `jflow.py recall` returned knowledge, with each state's corrections per change, first
+    check clean share and median fix rounds.
   - Improvement is one page from the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
     Each lesson shows its title, summary, date and whether it was promoted into a skill, and opens to its
     rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
@@ -798,14 +800,16 @@ waits for the access-control decision in `PRODUCT.md`:
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
     was), and `upstream_brains`, each with its resolved checkout or why `hq brain` skips it, the host's
-    brain names offered as suggestions. Each row shows its key and what it does. Workflow files
-    follow, to read.
+    brain names offered as suggestions. People follows: each `people` login with its brain person
+    handle, editable in place, and the brain layers whose `wiki/people/<handle>.md` holds that
+    person's preferences, or a note that none does. Each row shows its key and what it does.
+    Workflow files follow, to read.
 - The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
   Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches, `repos` and `upstream_brains`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos`, `upstream_brains` and `people`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the

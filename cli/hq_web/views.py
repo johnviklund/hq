@@ -46,7 +46,8 @@ def modified(path: Path) -> str:
 # ---------------------------------------------------------------- Quality
 
 def scorecard(h, root: Path) -> dict:
-    """The Seats, Repos, Runs and Judge scores tables `hq scores scorecard` writes, from .hq/scores.db read-only."""
+    """The Seats, Repos, Retrieval, Runs and Judge scores tables `hq scores scorecard` writes, from .hq/scores.db
+    read-only."""
     db = root / ".hq" / "scores.db"
     if not db.is_file():
         return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
@@ -58,7 +59,7 @@ def scorecard(h, root: Path) -> dict:
         judges = h.judge_table(db, None)
     except h.HqError as e:
         return {"error": str(e)}
-    tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Runs")]
+    tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Retrieval", "Runs")]
     if judges[1]:
         tables.append({"title": "Judge scores", "headers": judges[0], "rows": judges[1]})
     total = t["Repos"][1][-1]  # the Total row: name, scored runs, corrections, corrections per change
@@ -335,12 +336,29 @@ def knowledge(h, root: Path) -> dict:
             "host_brains": [b["name"] for b in host["brains"]]}
 
 
+def people(h, cfg: dict, know: dict) -> list[dict]:
+    """hq.yml `people` as {login, handle, pages}: each brain layer, factory then upstream in order, that holds
+    wiki/people/<handle>.md, where `hq brain recall` reads the person's preferences. A handle `hq check all` would
+    reject is looked up nowhere."""
+    mapped = cfg.get("people")
+    brains = [("factory", know["own"]["path"])] + [(f"{h.UPSTREAM_PREFIX}{u['name']}", u["path"])
+                                                   for u in know["upstream"] if not u["skip"]]
+    out = []
+    for login, handle in mapped.items() if isinstance(mapped, dict) else []:
+        ok = isinstance(handle, str) and h.HANDLE_RE.fullmatch(handle)
+        pages = [{"layer": layer, "path": str(Path(brain) / "wiki" / "people" / f"{handle}.md")}
+                 for layer, brain in brains if ok and brain and (Path(brain) / "wiki" / "people" / f"{handle}.md").is_file()]
+        out.append({"login": str(login), "handle": handle if isinstance(handle, str) else str(handle), "pages": pages})
+    return out
+
+
 def settings(h, root: Path) -> dict:
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
+    know = knowledge(h, root)
     return {"repos": [checkout(h, root, repo) for repo in h.connected_repos(root)], "switches": switches,
             "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
-            "knowledge": knowledge(h, root), "workflows": workflows(h, root)}
+            "people": people(h, cfg, know), "knowledge": know, "workflows": workflows(h, root)}
 
 
 # ---------------------------------------------------------------- Overview and Queue
