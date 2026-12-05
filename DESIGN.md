@@ -313,20 +313,36 @@ grade.
 A seat is a harness, a model and an effort level, and each is scored as a unit. Lanes set the
 default reasoning effort, and `xhigh` is not a default anywhere.
 
-To validate new or cheaper builder models without manual trial setup, `roster.yml` may hold a
-`pool` of eligible models beside the incumbent. Adding a model queues a fixed-horizon challenger
-trial:
+To validate new or cheaper builder models without manual trial setup, `roster.yml`
+`seats.build.pool` may list eligible models beside the incumbent, each a `harness`, `model` and
+`vendor` its harness offers. `hq check all` refuses a candidate on the check seat's vendor unless
+`different_vendors` is false, since a new checker must pass the replay gate first. `hq seats sync`
+never writes the pool to `.jflow/config.json`. Adding a model queues a fixed-horizon challenger
+trial in the committed ledger `scores/trials.jsonl`, one JSON line per state, through
+`hq trials sync`, which the daily defect-sweep workflow runs, or a Setup save in hq web:
 
-- **One challenger at a time.** A pure hash of the committed trial and the issue id routes one in
-  three eligible `jflow`-lane runs to the challenger, pinned for the whole run, while keeping the
-  checker fixed and using the lane's effort. High-risk `jflow-plus-review` and zero-human-merge
-  work stay on the incumbent.
-- **Fixed horizon with vetoes.** Each trial runs for about 20 challenger runs against roughly 40
-  incumbent runs, stopping early only on a veto: a check-cap hit, a human rejection or a confirmed
-  escaped defect.
-- **Quality first, then whole-loop cost.** Quality must not regress, with differences inside two
-  standard errors treated as ties that keep the incumbent. Whole-loop API-equivalent cost breaks
-  ties, and `hq` opens a `roster.yml` change with the comparison table for a human to accept.
+- **One challenger at a time.** At most one trial is active per instance. A finished `lost`, `tie`
+  or `vetoed` candidate is not tried again until the candidate, the incumbent, the effort or the
+  jflow skill's hash changes.
+- **Pinned, deterministic routing.** A hash of the trial id, the repo and the issue number routes
+  one in three eligible `jflow`-lane runs to the challenger. `hq conduct` and hq web's run launch
+  pin the arm in the run's `<worktree-git-dir>/jflow/<N>/` and pass conductor a `JFLOW_CONFIG`
+  with that builder at the lane's effort and the check seat unchanged, plus `--lane` and
+  `--selection-policy`. Reruns keep the pin even after the trial closes. `jflow-plus-review`, other
+  lanes and zero-human-merge issues stay on the incumbent; the lane comes from `--lane`, the
+  issue's `- **Run:**` line or `default_lane`. `hq trials route` shows the arm without running.
+- **Fixed horizon with vetoes.** Each trial runs for 20 challenger runs against 40 incumbent runs,
+  counting finished, healthy `jflow`-lane runs with the trial's checker and effort. It stops early
+  on one human rejection of a challenger run, or when challenger check-cap hits or confirmed
+  escaped-defect runs reach two and beat the incumbent's rate by 20 points.
+- **Quality first, then whole-loop cost.** At the horizon `hq trials evaluate` splits runs into
+  Proof-row strata of 7 or fewer and 8 or more, and compares corrections per run, the swept
+  escaped-defect rate and whole-loop cost from `prices.yml` as stratified mean differences with
+  standard errors. A regression beyond two standard errors loses. Fewer corrections beyond two
+  wins. With quality inside two, lower cost beyond two wins only when every run has a price.
+  Anything else is a tie that keeps the incumbent. A win promotes the challenger in a pull request
+  from `trial/<id>` with the comparison table, or a local commit with `--mode commit`, for a human
+  to accept; `hq scores`, `docs/scorecard.md` and hq web Quality show every trial.
 - **Checkers stay replay-gated.** Live metrics reward a lazy checker with fewer fix rounds and
   lower cost, so new checker models still pass the replay benchmark before taking live traffic.
 
@@ -785,11 +801,13 @@ waits for the access-control decision in `PRODUCT.md`:
     on GitHub, Start run on a Ready or In Progress issue with no open run, else Spec in session. A
     menu holds the rest, and a field starts any issue.
   - Setup reads as the factory's pipeline on one page: lanes, each step's seat with its fallbacks,
-    per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
+    the build seat's challenger pool, per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
     `roster.yml`, `agents/`, `harnesses/` or `.jflow/config.json`, and the lanes.
   - Quality opens on `PRODUCT.md`'s measures for the last 30 days against the 30 before and all
-    time, then the check-seat gate, seats, repos, the Retrieval table of `hq scores`, and a
-    filterable runs table, from `.hq/scores.db` and `benchmarks/`. Retrieval splits finished runs by
+    time, then the check-seat gate, the builder challenger trials from `scores/trials.jsonl` with
+    the active one's runs against its horizon and each closed one's numbers and verdict, seats,
+    repos, the Retrieval table of `hq scores`, and a filterable runs table, from `.hq/scores.db`
+    and `benchmarks/`. Retrieval splits finished runs by
     whether `jflow.py recall` returned knowledge, with each state's corrections per change, first
     check clean share and median fix rounds.
   - Improvement is one page from the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
@@ -810,12 +828,13 @@ waits for the access-control decision in `PRODUCT.md`:
   Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
   `hq.yml` switches, `repos`, `upstream_brains` and `people`, and Setup the `lanes` and `default_lane` and the
-  `roster.yml` seats, fallbacks, per-repo seats with their reason, `different_vendors`,
+  `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
   edited keys to the files at `HEAD` in a temporary linked git worktree. There it syncs the
-  factory's own `.jflow/config.json` when `roster.yml` changed and the factory connects itself, and
-  runs full `hq check all`, the benchmark seat gate included. A failing check returns its redacted
+  factory's own `.jflow/config.json` when `roster.yml` changed and the factory connects itself,
+  starts a trial in `scores/trials.jsonl` when the pool has an untried candidate and none is
+  active, and runs full `hq check all`, the benchmark seat gate included. A failing check returns its redacted
   errors and writes nothing. A passing save is a local commit of only those files on the
   checked-out branch, never pushed, refused while they hold uncommitted edits or anything is
   staged; or a new branch pushed from the worktree with a pull request opened by `gh`, which leaves

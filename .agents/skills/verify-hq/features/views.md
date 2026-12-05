@@ -21,9 +21,12 @@ which edit `hq.yml` and `roster.yml`.
   groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base, Upstream brains, People with
   each login's handle and where its `wiki/people/<handle>.md` was found),
   one save bar, then Workflows. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
-  before, and all time), the check-seat gate and its replays, Seats, Repos, Retrieval and a filterable Runs table. The stub
-  factories have no `.hq/scores.db` or `benchmarks/`, so they show the empty states; copy the repo's own into
-  `<scratch>/work/inst` (`cp -p` keeps the index's date) to see it filled.
+  before, and all time), the check-seat gate and its replays, Trials, Seats, Repos, Retrieval and a filterable Runs table.
+  Trials (test id `trial`, one card per trial) reads `scores/trials.jsonl`: an active trial's challenger and incumbent
+  runs against 20 and 40, a closed one's three measures and verdict. Setup's `Challenger pool` under Seats edits
+  `seats.build.pool` (`pool-add`, `pool-entry-<i>`, `pool-model-<i>`); a save with a candidate and no active trial adds
+  `scores/trials.jsonl` to the commit. The stub factories have no `.hq/scores.db`, `benchmarks/` or trials, so they show
+  the empty states; copy the repo's own into `<scratch>/work/inst` (`cp -p` keeps the index's date) to see it filled.
 
 ## How to get to it (user POV)
 - The sidebar's `Home`, `Inbox` (with a count of sessions waiting for an answer) and `Activity`, each factory's

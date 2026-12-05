@@ -4753,7 +4753,8 @@ def run_dir(worktree: Path, number: int) -> Path:
 def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
               zero_human_merge: bool = False) -> dict | None:
     """The run's pinned arm: the one a first launch wrote, else a new one under the active trial, else None. A pin
-    outlives the trial, so a rerun after the trial closes keeps its builder."""
+    outlives the trial, so a rerun after the trial closes keeps its builder; a run conductor started before the trial
+    gets none, so it never changes builder halfway."""
     folder = run_dir(worktree, number)
     pin = folder / TRIAL_PIN
     if pin.is_file():
@@ -4764,7 +4765,7 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
         except ValueError:
             pass
     trial = active_trial(root)
-    if trial is None:
+    if trial is None or (folder / "conductor.jsonl").exists():
         return None
     facts = issue_facts(root, repo, number, lane, zero_human_merge)
     facts["lane_given"] = lane is not None
