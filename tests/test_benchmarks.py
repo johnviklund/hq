@@ -66,28 +66,41 @@ def test_the_incumbent_is_the_2026_11_08_sol_high_result():  # goal 2
     assert score["minutes"] is None and score["tokens"] is None
 
 
-@pytest.mark.parametrize("found, alarms, graded, minutes, baseline_minutes, reason", [
-    (16, 0, 19, 75, 100, "without cutting"),
-    (18, 1, 19, None, None, "1 false alarms"),
-    (18, 0, 18, None, None, "18/19 groups graded"),
-    (17, 0, 19, None, None, None),
-    (16, 0, 19, 65, 100, None),
-    (16, 0, 19, 65, None, "check cost is unknown"),
-    (15, 0, 19, 10, 100, "at most 1 fewer"),
+@pytest.mark.parametrize("folder, reason", [
+    ("2026-11-08", None),
+    ("2026-12-03-sol-high-repeat-1", None),
+    ("2026-12-03-sol-high-repeat-2", None),  # 12/36 and 1 alarm: the incumbent's own second run
+    ("2026-11-27-gpt-6.2-sol-high", "12 false alarms on clean runs; the gate allows at most 2"),
 ])
-def test_gate_verdicts(tmp_path, found, alarms, graded, minutes, baseline_minutes, reason):  # row 4
-    baseline = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", 17, minutes=baseline_minutes)
+def test_stored_replays_under_the_coarse_gate(folder, reason):  # #200 row 1
+    result = run(hq.__file__, "--root", REPO, "benchmark", BENCH / "results" / folder)
+    assert result.returncode == (1 if reason else 0), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == ("pass" if reason is None else f"fail: {reason}")
+
+
+@pytest.mark.parametrize("found, alarms, graded, minutes, baseline_found, reason", [
+    (12, 0, 19, 100, 17, None),  # #200 row 2: 5 fewer passes
+    (11, 0, 19, 40, 17, "the gate allows at most 5 fewer"),  # 6 fewer fails, whatever the cost cut
+    (0, 0, 19, None, 4, "the gate needs at least 1"),
+    (17, 1, 19, None, 17, None),  # #200 row 3: up to 2 clean-run alarms pass
+    (17, 2, 19, None, 17, None),
+    (17, 3, 19, None, 17, "3 false alarms on clean runs; the gate allows at most 2"),
+    (21, 3, 19, None, 17, "3 false alarms on clean runs; the gate allows at most 2"),
+    (18, 0, 18, None, 17, "18/19 groups graded"),
+])
+def test_gate_verdicts(tmp_path, found, alarms, graded, minutes, baseline_found, reason):
+    baseline = write_result(tmp_path / "baseline", "openai:gpt-6.1-sol:high", baseline_found, minutes=100)
     new = write_result(tmp_path / "new", "openai:gpt-9-fake:high", found, alarms, graded, minutes)
     result = run(hq.__file__, "--root", REPO, "benchmark", new, "--baseline", baseline)
     assert result.returncode == (1 if reason else 0), result.stdout + result.stderr
     assert result.stdout.splitlines()[-1] == "pass" if reason is None else reason in result.stdout
+    assert "30 percent" not in result.stdout
 
 
 @pytest.mark.parametrize("new, baseline, reason", [
     (dict(found=17, receipts=18), {}, "18/19 groups graded"),  # check-1 defect 4: a grade without its receipt
     (dict(found=0), dict(graded=0), "sets no bar"),  # defect 5: an incumbent with no grades
     (dict(found=36, hit="false"), {}, "found 0/36"),  # defect 7: the string "false" is not a find
-    (dict(found=16, minutes=28 * 19 / 60), dict(minutes=40 * 19 / 60), None),  # defect 8: exactly 30 percent
     (dict(found=17, bare=True), {}, "0/19 groups graded"),  # check-2 defect 3: a grade without extras
 ])
 def test_check_1_gate_defects(tmp_path, new, baseline, reason):
@@ -107,13 +120,6 @@ def test_a_changed_seed_fails_the_gate(root, cut):  # check-1 defect 6, check-2 
     assert "seed.jsonl changed since the incumbent was measured" in result.stdout
 
 
-def test_a_trade_off_needs_a_30_percent_cut():
-    incumbent = {"graded": 19, "groups": 19, "found": 17, "defects": 36, "alarms": 0, "minutes": 100.0, "tokens": None}
-    near = dict(incumbent, found=16, minutes=71.0)
-    assert "without cutting" in hq.bench_verdict(near, incumbent)
-    assert hq.bench_verdict(dict(near, minutes=70.0), incumbent) is None
-
-
 def test_an_unbenchmarked_check_seat_fails_check_all(root):  # row 1
     set_check_seat(root, {"model": "gpt-9-fake", "vendor": "openai", "effort": "high", "fallback": None})
     result = run(hq.__file__, "--root", root, "check", "all")
@@ -129,11 +135,11 @@ def test_fallback_seats_are_not_gated(root):  # row 5
 
 
 def test_a_failing_result_names_the_gate_reason(root):
-    write_result(root / "benchmarks" / "results" / "2026-12-01-astra", "openai:gpt-6-astra:high", 14)
+    write_result(root / "benchmarks" / "results" / "2026-12-01-astra", "openai:gpt-6-astra:high", 11)
     set_check_seat(root, {"model": "gpt-6-astra", "vendor": "openai", "effort": "high", "fallback": None})
     result = run(hq.__file__, "--root", root, "check", "benchmarks")
     assert result.returncode == 1
-    assert "check seat openai:gpt-6-astra:high fails the benchmark gate: found 14/36" in result.stdout
+    assert "check seat openai:gpt-6-astra:high fails the benchmark gate: found 11/36" in result.stdout
 
 
 def test_the_seed_validator_rejects_a_work_repo_line(tmp_path):  # row 2, the part that needs no clones
