@@ -118,6 +118,11 @@ def test_quality_matches_the_cli_and_b_is_empty(two, capsys):
     page = (two.root / "docs" / "scorecard.md").read_text()
     for t in q["scorecard"]["tables"]:
         assert "\n".join(hq.md_table(t["headers"], t["rows"])) in page
+    titles = [t["title"] for t in q["scorecard"]["tables"]]
+    assert titles[:4] == ["Seats", "Repos", "Retrieval", "Runs"]
+    # #218: the one finished run looked nothing up, so on stays with no runs and nulls the page shows as dashes
+    retrieval = q["scorecard"]["tables"][2]["rows"]
+    assert retrieval == [["on", 0, None, None, None], ["off", 1, 2.0, retrieval[1][3], retrieval[1][4]]]
     assert q["scorecard"]["median_sessions"] == "3"
     bench = q["benchmarks"]
     assert bench["gate"] == "pass" and hq.check_benchmarks(two.root) == []
@@ -421,3 +426,21 @@ def test_global_settings_reads_host_brains_fresh(two, tmp_path, monkeypatch):
     file.write_text("brains: [bad]\n")
     s = c.settings()["brains"]
     assert s["brains"] == [] and "brains must map a brain name" in s["warning"]
+
+
+def test_settings_shows_each_persons_preference_page_by_brain_layer(brains):
+    work = brains / "work"
+    for brain, handle in ((work / "own", "ann"), (brains / "host-brain", "ann"), (brains / "host-brain", "bo")):
+        (brain_at(brain) if not (brain / "raw").is_dir() else brain).joinpath("wiki", "people").mkdir(
+            parents=True, exist_ok=True)
+        (brain / "wiki" / "people" / f"{handle}.md").write_text("# Preferences\n")
+    root = at(work, "f", brain="../own", upstream_brains=["host"],
+              people={"Ann-1": "ann", "bo": "bo", "cy": "cy", "dee": "../ann"})
+    # dee's handle fails `hq check all`, so Settings could not load; people() alone still looks nowhere for it
+    got = {p["login"]: (p["handle"], [(x["layer"], x["path"]) for x in p["pages"]])
+           for p in hq_web.views.people(hq, hq.load_instance(root), hq_web.views.knowledge(hq, root))}
+    assert got == {
+        "Ann-1": ("ann", [("factory", str(work / "own" / "wiki" / "people" / "ann.md")),
+                          ("upstream:host", str(brains / "host-brain" / "wiki" / "people" / "ann.md"))]),
+        "bo": ("bo", [("upstream:host", str(brains / "host-brain" / "wiki" / "people" / "bo.md"))]),
+        "cy": ("cy", []), "dee": ("../ann", [])}

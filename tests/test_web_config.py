@@ -114,7 +114,8 @@ def serve(root, *extra):
     {"hq.yml": {"lanes": {**LANES, "design": {"description": "UI only", "steps": ["design"], "effort": "low"}},
                 "default_lane": "design"}},
     {"roster.yml": {"tools": ["gh", "git"], "secrets": ["PROJECT_TOKEN"]}},
-], ids=["switches-and-repos", "lanes", "tools-and-secret-names"])
+    {"hq.yml": {"people": {"octo-cat": "octo", "Jane2": "jane_d"}}},
+], ids=["switches-and-repos", "lanes", "tools-and-secret-names", "people"])
 def test_a_valid_save_is_one_local_commit_that_passes_check_all(fac, edits):
     before = git(fac, "rev-parse", "HEAD")
     result = config.save(hq, fac, edits, "commit")
@@ -157,8 +158,12 @@ def override(fac, **seat):
     (lambda f: {"hq.yml": {"gate_label": TOKEN}}, "hq.yml:"),
     (lambda f: roster_edit(f, "check", model="gpt-6.2-sol"),
      "roster.yml seats.check: check seat openai:gpt-6.2-sol:high fails the benchmark gate"),
+    (lambda f: {"hq.yml": {"people": {"-bad login": "octo"}}}, "hq.yml: people entry"),
+    (lambda f: {"hq.yml": {"people": {"octo": "Octo"}}}, "hq.yml: people entry 'octo'"),
+    (lambda f: {"hq.yml": {"people": {"octo": TOKEN.lower()}}}, "hq.yml: people entry 'octo'"),
+    (lambda f: {"hq.yml": {"people": {TOKEN: "octo"}}}, "hq.yml: people entry"),
 ], ids=["no-default-lane", "repos-not-a-list", "duplicate-upstream-brain", "override-without-reason", "model-not-offered", "token-secret-name", "token-switch",
-        "failing-check-seat"])
+        "failing-check-seat", "people-bad-login", "people-uppercase-handle", "people-token-handle", "people-token-login"])
 def test_a_failing_check_is_400_and_writes_nothing(fac, edits, error):
     call = serve(fac)
     before = state(fac)
@@ -169,6 +174,16 @@ def test_a_failing_check_is_400_and_writes_nothing(fac, edits, error):
         assert TOKEN not in json.dumps(body)
         assert state(fac) == before and (fac / ".jflow" / "config.json").read_text() == jflow
     assert git(fac, "branch", "--list", "hq-config/*") == "" and not (fac.parent.parent / "gh.jsonl").exists()
+
+
+def test_removing_every_person_drops_people_from_hq_yml(fac):
+    config.save(hq, fac, {"hq.yml": {"people": {"octo": "octo"}}}, "commit")
+    before = yaml.safe_load(git(fac, "show", "HEAD:hq.yml"))
+    config.save(hq, fac, {"hq.yml": {"people": None}}, "commit")
+    after = yaml.safe_load(git(fac, "show", "HEAD:hq.yml"))
+    assert "people" not in after and after == {k: v for k, v in before.items() if k != "people"}
+    assert hq.check_root(fac, "all")[0] == [] and state(fac)[1] == ""
+    assert hq_web.views.settings(hq, fac)["people"] == []
 
 
 def test_a_factory_without_roster_yml_cannot_get_one(fac):

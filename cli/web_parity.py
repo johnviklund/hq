@@ -60,7 +60,7 @@ VIEW_PAGES = {
     "improvement": (VIEWS_DIR + "improvement.tsx",), "lessons": (VIEWS_DIR + "improvement.tsx",),
     "decisions": (VIEWS_DIR + "improvement.tsx",),
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
-    "settings": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
+    "settings": SETUP, "people": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
     "checkout": SETUP, "host_brains": (GLOBAL,),
 }
 
