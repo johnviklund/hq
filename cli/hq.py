@@ -2211,6 +2211,28 @@ def _pr_closing_issues(repo: str, number: int) -> list[int]:
     return [n["number"] for n in nodes if n and (n.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()]
 
 
+def _issue_open_pr_state(repo: str, number: int) -> tuple[bool, bool]:
+    """Return (has_open_pr, all_draft) for open same-repo PRs linked to issue #number."""
+    owner, name = repo.split("/", 1)
+    try:
+        data = gql("""query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
+            issue(number:$n){closedByPullRequestsReferences(first:20,includeClosedPrs:false){
+                nodes{state isDraft repository{nameWithOwner}}}}}}""",
+                   o=owner, r=name, n=number)
+    except HqError:
+        return False, False
+    issue = ((data or {}).get("repository") or {}).get("issue") or {}
+    nodes = (issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    open_prs = [
+        n for n in nodes
+        if n and (n.get("state") or "").upper() == "OPEN"
+        and (n.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()
+    ]
+    if not open_prs:
+        return False, False
+    return True, all(bool(n.get("isDraft")) for n in open_prs)
+
+
 def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_GATE_LABEL,
                gate_column: str = DEFAULT_GATE_COLUMN, skip_labels: set[str] | None = None) -> dict:
     """Add the issue (or standalone PR) to the project and set its fields from labels and PR state.
@@ -2241,16 +2263,25 @@ def sync_board(project: str, repo: str, number: int, gate_label: str = DEFAULT_G
                 if matched:
                     synced[f"#{issue_num}"] = {"skipped": matched}
                     continue
-                fields = board_fields(target_labels, target["state"] == "closed",
-                                      is_pr=pr_open, draft=pr_draft if pr_open else False,
+                target_closed = target["state"] == "closed"
+                if pr_open:
+                    has_open_pr, draft = True, pr_draft
+                elif not target_closed:
+                    has_open_pr, draft = _issue_open_pr_state(repo, issue_num)
+                else:
+                    has_open_pr, draft = False, False
+                fields = board_fields(target_labels, target_closed,
+                                      is_pr=has_open_pr, draft=draft,
                                       gate_label=gate_label, gate_column=gate_column)
                 synced[f"#{issue_num}"] = _apply_board_fields(node, target["node_id"], fields)
             return synced
         fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
                               True, bool(pr.get("draft")), gate_label, gate_column)
         return _apply_board_fields(node, pr["node_id"], fields)
-    fields = board_fields([label["name"] for label in issue["labels"]], issue["state"] == "closed",
-                          False, False, gate_label, gate_column)
+    issue_closed = issue["state"] == "closed"
+    has_open_pr, draft = (False, False) if issue_closed else _issue_open_pr_state(repo, number)
+    fields = board_fields([label["name"] for label in issue["labels"]], issue_closed,
+                          has_open_pr, draft, gate_label, gate_column)
     return _apply_board_fields(node, issue["node_id"], fields)
 
 
