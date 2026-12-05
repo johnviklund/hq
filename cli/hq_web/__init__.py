@@ -116,8 +116,12 @@ def read_lock(path: Path) -> dict | None:
             except (OSError, ValueError):
                 data = {}
             pid, started = data.get("pid"), data.get("started_at")
+            try:
+                mtime_ns = os.fstat(fd).st_mtime_ns
+            except OSError:
+                mtime_ns = 0
             return {"pid": pid if isinstance(pid, int) and pid > 0 else None,
-                    "started_at": started if isinstance(started, str) else None, "path": path}
+                    "started_at": started if isinstance(started, str) else None, "path": path, "mtime_ns": mtime_ns}
         else:
             fcntl.flock(fd, fcntl.LOCK_UN)
             return None
@@ -279,7 +283,7 @@ class Timeline:
                 if self.proc is not None or self.starting:
                     return
                 seen = self.log_count
-            lines, holder = read_fn()
+            lines, holder, log_mtime_ns = read_fn()
             new = lines[seen:] if len(lines) > seen else []
             details, stop_at = None, None
             if not initial and self.details_for is not None:
@@ -293,12 +297,13 @@ class Timeline:
             with self.cond:
                 if self.proc is not None or self.starting or self.log_count != seen:
                     return
-                self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at)
+                self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
+                                log_mtime_ns=log_mtime_ns)
         finally:
             self.sync_lock.release()
 
     def _apply_log(self, new: list[dict], holder: dict | None, *, seen: int = 0, initial: bool = False,
-                   details: dict | None = None, stop_at: int | None = None):
+                   details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0):
         """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
         self.replaying = True
         try:
@@ -326,8 +331,17 @@ class Timeline:
                 else:
                     self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
             self.log_count = seen + len(new)
+            prev_hkey = holder_key(self.ext_holder)
             hkey = holder_key(holder)
-            if not initial and new and new[-1].get("event") == "stop" and holder is not None:
+            exiting = (
+                not initial
+                and bool(new)
+                and new[-1].get("event") == "stop"
+                and holder is not None
+                and (hkey == prev_hkey if prev_hkey is not None
+                     else (holder.get("mtime_ns") or 0) < log_mtime_ns)
+            )
+            if exiting:
                 self.stopped_holder = hkey
             elif hkey is None or hkey != self.stopped_holder or (new and self.run_id is not None):
                 self.stopped_holder = None
@@ -510,35 +524,38 @@ class Console:
                 dirs[int(path.name)].append(path)
         return dirs
 
-    def _read_conductor_log(self, path: Path) -> list[dict]:
-        """Conductor lines from one conductor.jsonl, re-read only when inode, size or mtime changes."""
+    def _read_conductor_log(self, path: Path) -> tuple[list[dict], int]:
+        """Conductor lines and mtime_ns from one conductor.jsonl, re-read only when inode, size or mtime changes."""
         try:
             st = path.stat()
         except OSError:
-            return []
+            return [], 0
         sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
         with self.cache_lock:
             hit = self.log_cache.get(path)
         if hit is not None and hit[0] == sig:
-            return hit[1]
+            return hit[1], st.st_mtime_ns
         lines = [line for line in self.h.read_jsonl(path) if line.get("step") == "conductor"]
         with self.cache_lock:
             self.log_cache[path] = (sig, lines)
-        return lines
+        return lines, st.st_mtime_ns
 
     def read_issue_state(self, root: Path, repo: str, number: int,
-                         dirs: list[Path] | None = None) -> tuple[list[dict], dict | None]:
-        """All conductor.jsonl lines and any live conductor.lock holder for one issue."""
+                         dirs: list[Path] | None = None) -> tuple[list[dict], dict | None, int]:
+        """All conductor.jsonl lines, any live conductor.lock holder, and latest log mtime_ns for one issue."""
         paths = dirs if dirs is not None else self.issue_dirs(root, repo).get(number, [])
         lines: list[dict] = []
         holder: dict | None = None
+        log_mtime_ns = 0
         for d in paths:
             log_path = d / "conductor.jsonl"
             if log_path.is_file():
-                lines += self._read_conductor_log(log_path)
+                more, mtime_ns = self._read_conductor_log(log_path)
+                lines += more
+                log_mtime_ns = max(log_mtime_ns, mtime_ns)
             if holder is None:
                 holder = read_lock(d / "conductor.lock")
-        return lines, holder
+        return lines, holder, log_mtime_ns
 
     def issue_holder(self, root: Path, repo: str, number: int) -> dict | None:
         """The live conductor.lock holder for an issue, checked right now, or None."""
@@ -589,7 +606,7 @@ class Console:
                     with self.lock:
                         existing = self.threads.get(key)
                     if existing is None:
-                        lines, holder = self.read_issue_state(f["root"], repo, number, dirs)
+                        lines, holder, _ = self.read_issue_state(f["root"], repo, number, dirs)
                         if not lines and holder is None:
                             continue
                     t = self.thread(f, repo, number)
@@ -599,7 +616,7 @@ class Console:
             threads = list(self.threads.values())
         for t in threads:
             if t.id not in seen and t.ext_holder is not None:
-                t.sync(lambda: ([], None), initial=initial, wait=wait)
+                t.sync(lambda: ([], None, 0), initial=initial, wait=wait)
         return threads
 
     def start_poller(self):
