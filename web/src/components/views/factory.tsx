@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type RepoCheckout, type Roster, type Seat } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
@@ -31,6 +31,7 @@ type Settings = {
   repos: RepoCheckout[]
   switches: Record<string, unknown>
   upstream_brains: string[]
+  people: Person[]
   knowledge: Knowledge
   workflows: { file: string; name: string | null; triggers: string[]; yaml: string }[]
 }
@@ -172,10 +173,11 @@ function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } &
         nothing is written if the check fails.
       </p>
       <SettingsForm
-        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.knowledge])}:${state.round}`}
+        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.people, data.knowledge])}:${state.round}`}
         switches={data.switches}
         repos={data.repos}
         upstream={data.upstream_brains}
+        people={data.people}
         knowledge={data.knowledge}
         state={state}
       />
