@@ -11,6 +11,7 @@ decision log.
 - `runs-answer-reason` answers anything but yes, with a reason; a blank reason is refused.
 - `runs-cancel` stops a running conductor, process and all.
 - `runs-log` records each answer in `scores/decisions.jsonl`.
+- `runs-external` reloads external `hq conduct` runs live (Running -> Waiting in Inbox -> answered -> Finished) and shows a `SIGKILL`ed external run as Stopped.
 
 ## How to get to it (user POV)
 - A factory's Queue view: `Issue to run in this factory` (Enter or its `Start run`), or an item's `Start run on
@@ -33,6 +34,7 @@ Preconditions: baseline.
   `control click --role button --name Cancel --exact` → status `cancelled`.
 - **Confirm the log.** Read `<scratch>/work/inst/scores/decisions.jsonl`: `approve` for `#7`, `reject` with the
   reason for `#8`, each with `source: hq web`. `<scratch>/logs/signals.log` has `PID n` and `SIGTERM n` for #91.
+- **External runs.** Start `hq conduct demo#10` outside `hq web` → appears under Active sessions as Running, moves to Waiting in Inbox with its question, answers from the page to Finished with an `approve` in `scores/decisions.jsonl`. A `SIGKILL`ed external `hq conduct demo#92` leaves Active sessions and shows as Stopped.
 - All of it: `control ui runs --out DIR`.
 
 ## Gotchas
