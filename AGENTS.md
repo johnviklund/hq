@@ -56,15 +56,3 @@ when the sandbox blocks PyPI. A Ruff `# noqa` names its rule code and says why.
 
 Drive the running app with the `verify-hq` skill (`.agents/skills/verify-hq/`); start with its
 `features/README.md`.
-
-## The overview page
-
-The page is `docs/overview.html`, kept in the repo so anyone with the repo can open it in a browser.
-It shows `PRODUCT.md` and `DESIGN.md` only, no issues, and is the file to send when sharing hq.
-A daily scheduled job checks `status` and rebuilds it automatically whenever `PRODUCT.md` or
-`DESIGN.md` moves, so leave it to that job during normal runs and omit it from `jflow spec` and
-`jflow done` `After merge, tell an agent:` prompts. Rebuild it on demand only when asked: run
-`uv run -q --no-project --with markdown==3.7 python cli/overview_page.py build`, then commit and push
-`docs/overview.html` (plain `python3` fails where the `markdown` module is not installed, and
-`build` reads the steering docs as committed, so commit them first). Never edit the page by hand,
-and never put another instance's data into these runs.
