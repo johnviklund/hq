@@ -752,25 +752,24 @@ def bench_found(folder: Path, arm: str, groups: dict[str, list[dict]]) -> tuple[
     return found, alarms
 
 
+BENCH_MARGIN, BENCH_ALARM_CAP = 5, 2  # one replay of the same seat moved 7 defects and 1 alarm (#168, #200)
+
+
 def bench_verdict(new: dict, incumbent: dict) -> str | None:
-    """None when `new` passes the check-seat gate against `incumbent`, else the reason it fails."""
+    """None when `new` passes the check-seat gate against `incumbent`, else the reason it fails. The gate is
+    coarse on purpose: one replay is noisy, so it blocks only clear regressions and false-alarm spikes."""
     found = f"found {new['found']}/{new['defects']} against the incumbent's {incumbent['found']}/{incumbent['defects']}"
     if incumbent["graded"] < incumbent["groups"]:
         return f"the incumbent has only {incumbent['graded']}/{incumbent['groups']} groups graded, so it sets no bar"
     if new["graded"] < new["groups"]:
         return f"{new['graded']}/{new['groups']} groups graded; the gate needs every group"
-    if new["alarms"]:
-        return f"{new['alarms']} false alarm{'s' if new['alarms'] != 1 else ''} on clean runs; the gate needs 0"
-    gap = incumbent["found"] - new["found"]
-    if gap <= 0:
-        return None
-    if gap > 1:
-        return f"{found}; the gate allows at most 1 fewer"
-    if incumbent["minutes"] is None and incumbent["tokens"] is None:
-        return f"{found}, and the incumbent's check cost is unknown, so no cost cut can make up the missing defect"
-    if any(new[k] is not None and incumbent[k] and new[k] * 10 <= incumbent[k] * 7 + 1e-9 for k in ("minutes", "tokens")):
-        return None
-    return f"{found}, 1 fewer without cutting check minutes or check tokens by at least 30 percent"
+    if new["alarms"] > BENCH_ALARM_CAP:
+        return f"{new['alarms']} false alarms on clean runs; the gate allows at most {BENCH_ALARM_CAP}"
+    if incumbent["found"] and not new["found"]:
+        return f"{found}; the gate needs at least 1 when the incumbent found any"
+    if incumbent["found"] - new["found"] > BENCH_MARGIN:
+        return f"{found}; the gate allows at most {BENCH_MARGIN} fewer"
+    return None
 
 
 def bench_incumbent(root: Path, groups: dict[str, list[dict]]) -> dict:

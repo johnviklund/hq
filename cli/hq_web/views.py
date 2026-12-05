@@ -131,7 +131,8 @@ def benchmarks(h, root: Path) -> dict:
     errors = h.check_benchmarks(root)
     return {"groups": len(groups), "incumbent": {"result": ref.get("result"), "arm": ref.get("arm"),
                                                  "score": incumbent, "stale": stale},
-            "arms": arms, "gate": "fail" if errors else "pass", "gate_errors": errors}
+            "arms": arms, "gate": "fail" if errors else "pass", "gate_errors": errors,
+            "margin": h.BENCH_MARGIN, "alarm_cap": h.BENCH_ALARM_CAP}
 
 
 def quality(h, root: Path) -> dict:

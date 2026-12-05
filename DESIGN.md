@@ -334,22 +334,24 @@ trial:
 
 Each finished run is a small benchmark: a base commit, a spec, and defects with the commit each was
 found at. A seat change, a new model, or a change to `check.md` replays check at those commits and
-counts what it finds. A change must not lose defects. Another instance's runs are never part of it.
+counts what it finds. A change must not clearly lose defects. Another instance's runs are never part of it.
 
 The seed, the runner and every kept result live in the instance's `benchmarks/`, and
 `benchmarks/README.md` holds the rule in full. `hq check all`, which CI runs on every push, gates
 the primary check seat in `.jflow/config.json`. The seat needs a
-complete replay result for its vendor, model and effort with 0 false alarms on the clean runs. It
-must find at least as many seed defects as the incumbent in `benchmarks/incumbent.json`, or 1 fewer
-while cutting check minutes or check tokens by at least 30 percent. That trade-off needs the
-incumbent's cost, so it is off while the cost is unknown. Fallback seats are not gated, and an
+complete replay result for its vendor, model and effort with at most 2 false alarms across the 3
+clean runs. It must find at most 5 fewer seed defects than the incumbent in
+`benchmarks/incumbent.json`, and at least 1 when the incumbent found any. The gate is coarse because
+one replay is noisy: two fresh runs of the incumbent seat found 19 and 12 of 36 defects. One run per
+candidate is enough, and cost does not change the verdict. Fallback seats are not gated, and an
 instance without `benchmarks/` has no gate. An edit to `check.md` lives in j-skills, outside hq's
-CI, so it follows a manual rule: before it merges, the full replay runs on the current check seat
-with the edited file and must pass the same gate.
+CI, so it follows a manual rule: before an edit that changes checker behavior merges, such as its
+checking steps, verdict rules, defect criteria or what a checker reads, the full replay runs on the
+current check seat with the edited file and must pass the same gate.
 
 Benchmarks spend the same subscription limits as real work, so:
 
-- **On demand only.** A replay runs before a seat change, a new model or a `check.md` change, never
+- **On demand only.** A replay runs before a seat change, a new model or a `check.md` behavior change, never
   on a schedule.
 - **Cost is a column.** Each arm records tokens and minutes beside defects found, and a seat is
   judged on what it finds for what it costs. The first replay, 0.6, ran 76 checks and 76 judge

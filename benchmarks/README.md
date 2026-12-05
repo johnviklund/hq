@@ -25,10 +25,15 @@ vendor, model and effort. A seat that names no vendor needs only its model and e
 A result passes when all of these hold:
 
 1. All 19 groups have a receipt and a complete grade, with both `found` and `extras`.
-2. The 3 clean runs have 0 false alarms.
-3. It finds at least as many of the 36 defects as the incumbent, or exactly 1 fewer while cutting
-   check minutes or check tokens by at least 30 percent. The 1-defect trade-off needs the
-   incumbent's cost, so it is off while that cost is unknown.
+2. The 3 clean runs have at most 2 false alarms between them.
+3. It finds at most 5 fewer of the 36 defects than the incumbent, and at least 1 when the
+   incumbent found any.
+
+The gate is coarse on purpose, because one replay is noisy. Two fresh runs of the incumbent seat
+found 19 and 12 defects, and one of them raised 1 false alarm (see *Run-to-run noise* below). So the
+gate blocks only clear regressions and false-alarm spikes, on one full replay per candidate, which
+takes about 150 check minutes. There is no cost trade-off: `hq benchmark` still prints check minutes
+and tokens, but they do not change the verdict.
 
 Fallback seats are not gated. An instance without `benchmarks/`, such as a work instance, has no
 gate and holds no benchmark data. `hq benchmark results/<folder>` prints one result's verdict
@@ -42,10 +47,12 @@ at its result, so later candidates meet the new bar and the cost is known.
 
 ## Changing `check.md` in j-skills
 
-An edit to jflow's `check.md` changes every checker, and j-skills has no CI for it. So the rule is
-manual: before such an edit merges, run the full replay on the current check seat with the edited
-file, `--check-md path/to/edited/check.md`, commit the result here, and run `hq benchmark` on it.
-Merge the edit only when it passes.
+An edit to jflow's `check.md` can change every checker, and j-skills has no CI for it. So the rule is
+manual, and it covers only edits that change how a checker behaves: its checking steps, its verdict
+rules, what counts as a defect, or what a checker reads. Before such an edit merges, run the full
+replay on the current check seat with the edited file, `--check-md path/to/edited/check.md`, commit
+the result here, and run `hq benchmark` on it. Merge the edit only when it passes. An edit that
+changes only wording, layout or links needs no replay.
 
 ## Running the replay
 
@@ -146,11 +153,12 @@ repeats, 6 are static defects and 3 are live. Across the three checker runs, 23 
 were found at least once and 10 were found every time. Repeat-2's false alarm is on the
 `v13-cleanup` clean run.
 
-**Recommendation: open a follow-up issue to change the gate.** On this sample, one run of the same
+**Recommendation, taken in #200: change the gate.** On this sample, one run of the same
 seat found between 12 and 19 defects, and two of its runs differ on 8 or 9 defects. A 1-defect margin
 is far inside that noise. Repeat-2 also fails the gate the incumbent sets, on its false alarm alone.
 `hq check all` still passes, because the gate passes a seat when any of its results passes. The
 follow-up should decide how many runs a candidate and the incumbent need, and whether the gate
-compares means or per-defect agreement. This issue leaves the gate as it is.
+compares means or per-defect agreement. Issue #200 chose one run per candidate with a coarse gate:
+at most 5 fewer defects and at most 2 clean-run false alarms. All three runs of the incumbent pass it.
 
 A full replay took about 150 check minutes per run here, not the 50 minutes estimated above.
