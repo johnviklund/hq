@@ -264,9 +264,9 @@ class Timeline:
                 "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
                 "updated_at": self.updated_at}
 
-    def launch(self, args: list[str], log, done, answer: str | None):
+    def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
-        exit code)` runs once it exits."""
+        exit code)` runs once it exits. `env` adds to the server's environment, as a trial's JFLOW_CONFIG does."""
         with self.cond:
             if self.proc is not None:
                 raise Busy(f"{self.id} is already running")
@@ -275,7 +275,8 @@ class Timeline:
             if answer is not None:
                 self.message("user", answer)
             self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                         stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                         env={**os.environ, **env} if env else None)
         threading.Thread(target=self.pump, args=(self.proc, log, seen, done), daemon=True).start()
 
     def pump(self, proc: subprocess.Popen, log, seen: int, done):
@@ -738,12 +739,15 @@ class Console:
                 args += [f"--{flag}", getattr(self.a, flag)]
         if answer is not None:
             args += ["--answer", answer.strip()]
+        # The run's trial arm, pinned in its worktree's git dir on the first launch and kept on every rerun.
+        extra, env = h.trial_launch(h.pin_trial(root, repo, number, worktree))
+        args += extra
 
         def done(new, code):
             if answer is not None:
                 h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
         clog = h.conductor_log(worktree, number)
-        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip())
+        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env)
 
     def stop_all(self):
         with self.lock:
