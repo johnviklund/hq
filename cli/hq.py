@@ -4869,12 +4869,14 @@ def trial_veto(arms: dict) -> str | None:
 def stratified(arms: dict, value) -> dict | None:
     """The challenger-minus-incumbent mean difference across Proof-row strata, each stratum with runs on both arms
     weighted by its share of those runs, and its standard error; None when no stratum has both. `unmatched` counts
-    the runs in a stratum only one arm has, which the difference cannot see, so they keep it from deciding a win."""
-    parts, unmatched = [], 0
+    the runs in a stratum only one arm has, which the difference cannot see, and `thin` the compared strata where an
+    arm has one run, whose variance and so standard error cannot be estimated. Either keeps it from deciding a win."""
+    parts, unmatched, thin = [], 0, 0
     for _, fits in TRIAL_STRATA:
         c, i = ([v for r in arms[arm] if fits(r.get("rows")) for v in [value(r)] if v is not None]
                 for arm in ("challenger", "incumbent"))
         if c and i:
+            thin += min(len(c), len(i)) < 2
             var = sum((variance(x) if len(x) > 1 else 0.0) / len(x) for x in (c, i))
             parts.append((len(c) + len(i), mean(c), mean(i), var))
         else:
@@ -4886,7 +4888,7 @@ def stratified(arms: dict, value) -> dict | None:
     c_mean, i_mean = (sum(wi * p[k] for wi, p in zip(w, parts)) for k in (1, 2))
     se = math.sqrt(sum(wi * wi * p[3] for wi, p in zip(w, parts)))
     return {"challenger": round(c_mean, 4), "incumbent": round(i_mean, 4), "diff": round(c_mean - i_mean, 4),
-            "se": round(se, 4), "unmatched": unmatched}
+            "se": round(se, 4), "unmatched": unmatched, "thin": thin}
 
 
 def worse(m: dict | None) -> bool:
@@ -4899,8 +4901,9 @@ def better(m: dict | None) -> bool:
 
 def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices: dict) -> dict:
     """The pre-registered rule: {status, verdict, veto_reason, summary}. Status stays active below the horizon unless
-    a veto fires, and at it until `hq sweep` has swept runs on both arms to compare escaped defects. A win needs
-    both quality measures over every run: a stratum only one arm has, or no corrections, keeps the incumbent."""
+    a veto fires, and past it until `hq sweep` has swept a horizon's worth of runs on each arm, so escaped defects
+    compare as many runs as the rest. A win needs both quality measures over every run with an estimable standard
+    error: a stratum only one arm has, one with a single run on an arm, or no corrections keeps the incumbent."""
     arms = trial_arms(trial, priced(rows, prices), decisions)
     counts = {a: len(v) for a, v in arms.items()}
     summary = {"runs": counts, "strata": {name: {a: sum(1 for r in arms[a] if fits(r.get("rows"))) for a in arms}
@@ -4918,20 +4921,25 @@ def evaluate_trial(trial: dict, rows: list[dict], decisions: list[dict], prices:
     metrics = {"corrections": stratified(arms, lambda r: r.get("corrections")),
                "escaped": stratified(arms, lambda r: float(r["escaped_run"]) if r.get("sweep") == "swept" else None),
                "cost": stratified(arms, lambda r: r.get("cost")) if cost_known else None}
-    summary.update(metrics=metrics, cost_known=cost_known)
+    swept = {a: sum(r.get("sweep") == "swept" for r in arms[a]) for a in arms}
+    summary.update(metrics=metrics, cost_known=cost_known, swept=swept)
     corrections, escaped, cost = metrics["corrections"], metrics["escaped"], metrics["cost"]
-    blind = [label for key, label in TRIAL_METRICS[:2] for m in [metrics[key]] if m is None or m["unmatched"]]
-    if worse(corrections) or worse(escaped):
-        status, why = "lost", "quality regressed beyond 2 standard errors"
-    elif escaped is None:
-        return {"status": "active", "verdict": "at the horizon, waiting for `hq sweep` to sweep runs on both arms "
-                "before escaped defects can be compared", "veto_reason": None, "summary": summary}
+    blind = [label for key, label in TRIAL_METRICS[:2] for m in [metrics[key]] if m is None or m["unmatched"] or m["thin"]]
+    if worse(corrections):
+        status, why = "lost", "corrections regressed beyond 2 standard errors"
+    elif any(swept[a] < trial["horizon"][a] for a in TRIAL_HORIZON):
+        return {"status": "active", "verdict": f"at the horizon, waiting for `hq sweep`: {swept['challenger']} of "
+                f"{trial['horizon']['challenger']} challenger and {swept['incumbent']} of {trial['horizon']['incumbent']} "
+                "incumbent runs swept", "veto_reason": None, "summary": summary}
+    elif worse(escaped):
+        status, why = "lost", "escaped defects regressed beyond 2 standard errors"
     elif blind:
-        status, why = "tie", (f"{' and '.join(blind).lower()} cannot cover every run, as a Proof-row stratum has runs "
-                              "on one arm only or no run has the measure")
+        status, why = "tie", (f"{' and '.join(blind).lower()} cannot cover every run with an estimable standard error: "
+                              "a Proof-row stratum has runs on one arm only or a single run on an arm, or no run has "
+                              "the measure")
     elif better(corrections):
         status, why = "won", "fewer corrections beyond 2 standard errors with no escaped-defect regression"
-    elif cost_known and better(cost) and not cost["unmatched"]:
+    elif cost_known and better(cost) and not cost["unmatched"] and not cost["thin"]:
         status, why = "won", "quality held within 2 standard errors and whole-loop cost fell beyond 2 standard errors"
     elif not cost_known:
         status, why = "tie", "quality held, but a trial run has no known price, so cost cannot break the tie"
@@ -5057,11 +5065,18 @@ def close_trial(root: Path, trial: dict, result: dict, mode: str) -> str:
     if subprocess.run(["git", "-C", str(root), "ls-remote", "--exit-code", "--heads", remote, branch],
                       capture_output=True).returncode == 0:
         # Pushed by an earlier sync: its pull request may exist, or may have failed after the push.
-        found = trial_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1")
+        found = trial_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json", "url,state", "--limit", "1")
         try:
             prs = json.loads(found or "[]")
         except ValueError:
             raise HqError(f"gh pr list printed no JSON list for {branch}") from None
+        if prs and prs[0].get("state") == "CLOSED":  # the human turned the promotion down
+            why = f"the human closed {prs[0].get('url')} without merging"
+            append_trial(root / TRIALS_LOG, {**closing, "status": "vetoed", "veto_reason": why,
+                                             "verdict": f"vetoed: {why}; the incumbent stays"})
+            return f"{why}, so the trial is vetoed in {TRIALS_LOG.as_posix()} and the incumbent stays"
+        if prs and prs[0].get("state") == "MERGED":
+            return f"{prs[0].get('url')} is merged; pull it to get the promotion and the closing line"
         if prs:
             return f"{branch} has pull request {prs[0].get('url')}; it waits for your approval"
     else:
@@ -5153,7 +5168,7 @@ def cmd_trials(a):
         if trial is None:
             print("no active trial to evaluate")
         return
-    if trial is None or result["status"] not in ("active", "won"):
+    if active_trial(root) is None:  # none ran, or this one closed here
         queued = queue_trial(root, a.skill_hash)
         if queued:
             print(f"{queued['trial_id']}: started {queued['challenger']['model']} against "
