@@ -323,10 +323,12 @@ def test_vetoes_stop_early_only_on_clear_signals(rows, decisions, status):  # ro
      "active"),  # check-2 defect 1: one swept run per arm and stratum is not a horizon's worth
     (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 9 if i == 0 else 5}, EQUAL_CHEAPER[1], True,
      "tie"),  # check-2 defect 1: a single challenger run in the 8+ stratum has no estimable variance
+    (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 9, "corrections": 3} if i == 0 else {**EQUAL_CHEAPER[0](i), "rows": 5},
+     EQUAL_CHEAPER[1], True, "tie"),  # check-3 defect 1: nor can it decide a loss
     (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 5} if i > 1 else {"cost": 1.0, "corrections": 2, "rows": 9},
      lambda i: {**EQUAL_CHEAPER[1](i), "rows": 5}, True, "tie"),  # check-1 defect 2: 8+ rows on one arm only
 ], ids=["worse-but-cheaper", "clear-cost-win", "small-gap", "unknown-cost", "unswept", "partly-swept", "one-run-stratum",
-                                                                            "one-arm-stratum"])
+                                                                            "one-run-regression", "one-arm-stratum"])
 def test_stratified_rule_needs_two_standard_errors(challenger, incumbent, priced, status):  # row 6
     rows = arms(challenger, incumbent)
     if not priced:
@@ -367,8 +369,11 @@ def test_a_win_opens_a_pull_request_and_reports_show_trials(fac, tmp_path):  # r
     runs = [s.get("run", "") for s in steps]
     order = [next(i for i, r in enumerate(runs) if cmd in r) for cmd in ("hq.py sweep", "decisions sync", "trials sync")]
     assert order == sorted(order) and "scores/trials.jsonl" in runs[-1]
+    git(bare, "branch", "-D", f"trial/{tid}")  # check-3 defect 2: GitHub deletes the branch as the PR closes
     closed = hq_run(fac, "trials", "evaluate", STUB_PR_STATE="CLOSED")  # check-2 defect 2: the human said no
     assert closed.returncode == 0 and "without merging" in closed.stdout, closed.stdout + closed.stderr
+    assert git(bare, "branch", "--list", f"trial/{tid}") == ""  # nothing pushed again
+    assert sum(c[:2] == ["pr", "create"] for c in map(json.loads, (tmp_path / "gh.jsonl").read_text().splitlines())) == 1
     assert hq.active_trial(fac) is None and lines(fac)[-1]["status"] == "vetoed"
     assert yaml.safe_load((fac / "roster.yml").read_text())["seats"]["build"]["model"] == "claude-opus-5-5"
     report = hq_run(fac, "scores")
