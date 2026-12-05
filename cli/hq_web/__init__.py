@@ -323,13 +323,13 @@ class Timeline:
                 elif kind == "stop":
                     self.finish(int(line.get("exit") or 0), str(line.get("reason") or ""),
                                 details if i == stop_at else None)
-                    if holder is not None:
-                        self.stopped_holder = holder_key(holder)
                 else:
                     self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
             self.log_count = seen + len(new)
             hkey = holder_key(holder)
-            if hkey is None or hkey != self.stopped_holder:
+            if not initial and new and new[-1].get("event") == "stop" and holder is not None:
+                self.stopped_holder = hkey
+            elif hkey is None or hkey != self.stopped_holder or (new and self.run_id is not None):
                 self.stopped_holder = None
             live = holder if (holder is not None and hkey != self.stopped_holder) else None
             if live is not None:

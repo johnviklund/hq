@@ -559,3 +559,28 @@ def test_sigkilled_external_conductor_becomes_stopped_with_updated_copy(web, tmp
         if ext.poll() is None:
             ext.kill()
             ext.wait(5)
+
+
+def test_restart_during_resumed_external_run_stays_running(web, tmp_path):
+    """Starting hq web while a resumed external run holds conductor.lock after an earlier stop keeps it running."""
+    first = start_external(web, tmp_path, "org/demo#58")
+    assert first.wait(10) == 2
+    resumed = start_external(web, tmp_path, "org/demo#58", "--answer", "yes", env={"STUB_SLOW": "1"})
+    lock = None
+    try:
+        lock = wait_until(lambda: find_state_file(web.checkout, 58, "conductor.lock"))
+        wait_until(lambda: web.signals.is_file() and "PID " in web.signals.read_text())
+        assert lock_held(lock)
+        web.start()
+        state = web.state("org/demo#58")
+        assert state["status"] == "running" and state["active"]
+        time.sleep(0.8)  # stays running across background polls too
+        state = web.state("org/demo#58")
+        assert state["status"] == "running" and state["active"]
+    finally:
+        if lock and lock.is_file():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(json.loads(lock.read_text())["pid"], signal.SIGKILL)
+        if resumed.poll() is None:
+            resumed.kill()
+            resumed.wait(5)
