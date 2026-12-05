@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-05 — The check-seat replay gate is coarse: at most 5 fewer defects, at most 2 clean-run false alarms
+- **By:** John, in the spec for #200
+- **What:** a check seat passes on one full replay when all 19 groups are graded, the 3 clean runs raise at most 2 false alarms between them, and it finds at most 5 fewer of the 36 seed defects than the incumbent, and at least 1 when the incumbent found any. The 30-percent cost trade-off is gone; `hq benchmark` still prints check minutes and tokens. `benchmarks/incumbent.json` stays on `results/2026-11-08`. The manual replay for a j-skills `check.md` edit now applies only to edits that change checker behavior: checking steps, verdict rules, defect criteria or what a checker reads.
+- **Why:** #168 ran the unchanged incumbent twice more. It found 19 and 12 of 36 defects, flipped 9 of 36 defects between runs, and raised 1 false alarm, while the judge flipped none. The old gate failed the incumbent's own second run. Averaging several runs costs about 150 check minutes each, too much on subscriptions. `gpt-6.2-sol:high`, with 12 false alarms, still fails.
+- **See:** Updates [2026-11-27 — A check seat changes only after a replay benchmark passes](#2026-11-27--a-check-seat-changes-only-after-a-replay-benchmark-passes).
+
 ## 2026-12-05 — `hq check web` keeps hq web in step with the CLI
 - **By:** John, in the spec for #208
 - **What:** `hq check web` reads each config schema's keys and two CLI contracts from the code that
