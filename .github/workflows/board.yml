@@ -17,8 +17,9 @@ name: board
 on:
   issues:
     types: [opened, reopened, closed, labeled, unlabeled, assigned, unassigned]
-  # _target so the token can read PRs from forks. No PR code is checked out.
-  pull_request_target:
+  # pull_request instead of pull_request_target so public repos run with default GitHub Actions policy.
+  # Fork PRs have no PROJECT_TOKEN and skip cleanly; checkout pins the default branch so no PR code runs.
+  pull_request:
     types: [opened, reopened, closed, labeled, unlabeled, ready_for_review, converted_to_draft]
 permissions:
   contents: read
@@ -32,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: cli
       # Business repos don't contain the CLI; fetch it from the hq engine repo.
       - name: Fetch the hq CLI

@@ -255,7 +255,11 @@ def test_review_parse_needs_no_instance(tmp_path):
 
 
 def test_gate_workflow_passes_this_repos_gate():
-    assert "--gate-label needs-human --gate-column Escalated" in (REPO / ".github/workflows/needs-human.yml").read_text()
+    text = (REPO / ".github/workflows/needs-human.yml").read_text()
+    assert "--gate-label needs-human --gate-column Escalated" in text
+    workflow = yaml.safe_load(text)
+    assert "pull_request" in workflow[True] and "pull_request_target" not in workflow[True]
+    assert workflow["jobs"]["gate"]["steps"][0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
 
 
 def test_board_workflows_are_one_generic_file(tmp_path):
@@ -266,6 +270,8 @@ def test_board_workflows_are_one_generic_file(tmp_path):
     assert not re.search(r"John|johnviklund", text)
     workflow = yaml.safe_load(text)
     assert {"assigned", "unassigned"} <= set(workflow[True]["issues"]["types"])
+    assert "pull_request" in workflow[True] and "pull_request_target" not in workflow[True]
+    assert workflow["jobs"]["sync"]["steps"][0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     assert workflow["jobs"]["sync"]["if"] == "vars.HQ_BOARD != ''"  # skips before fetching the CLI
     script = workflow["jobs"]["sync"]["steps"][-1]["run"]
     skip = subprocess.run(["bash", "-e", "-c", script], env={"BOARD": "", "GH_TOKEN": "t", "PATH": os.environ["PATH"]},
