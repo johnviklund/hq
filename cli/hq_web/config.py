@@ -19,7 +19,7 @@ from pathlib import Path
 # The keys each file's edits may set; null removes an optional key. Anything else in a file is kept as it is.
 EDITABLE = {
     "hq.yml": ("name", "gate_label", "gate_column", "jev", "hosted_agents", "env_paths", "brain", "upstream_brains",
-               "repos", "lanes", "default_lane"),
+               "people", "repos", "lanes", "default_lane"),
     "roster.yml": ("seats", "repos", "different_vendors", "other_vendor", "tools", "secrets"),
 }
 OWN_CONFIG = ".jflow/config.json"

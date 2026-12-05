@@ -1,5 +1,5 @@
 // One factory's Quality view: PRODUCT.md's "How we know it works" numbers and which way they move, the check-seat
-// benchmark gate, then the evidence behind them: seats, repos and every scored run. Read-only, from .hq/scores.db and
+// benchmark gate, then the evidence behind them: seats, repos, retrieval and every scored run. Read-only, from .hq/scores.db and
 // benchmarks/ through /api/factories/<id>/quality.
 import * as React from "react"
 
@@ -151,6 +151,7 @@ export function QualityView({ scorecard, benchmarks }: { scorecard: Scorecard; b
         <>
           <Seats table={scorecard.tables.find((t) => t.title === "Seats")} />
           <Repos table={scorecard.tables.find((t) => t.title === "Repos")} onPick={pick} />
+          <Retrieval table={scorecard.tables.find((t) => t.title === "Retrieval")} />
           <div ref={runsRef} className="scroll-mt-4">
             <Runs runs={runs} repo={repo} setRepo={setRepo} />
           </div>
@@ -539,6 +540,45 @@ function Repos({ table, onPick }: { table?: Table; onPick: (label: string) => vo
               </TableRow>
             </TableFooter>
           )}
+        </Table>
+      </Frame>
+    </Section>
+  )
+}
+
+/** `hq scores`' Retrieval table: finished runs split by whether `jflow.py recall` returned knowledge. */
+function Retrieval({ table }: { table?: Table }) {
+  if (!table) return null
+  const rows = table.rows as [string, number, number | null, number | null, number | null][]
+  return (
+    <Section title="Retrieval">
+      <p className="-mt-1 text-sm text-muted-foreground">
+        Finished runs split by <code className="font-mono text-xs">jflow.py recall</code>: on when a lookup returned
+        knowledge, empty when lookups found none, error when every lookup failed, off when none ran. A dash means no
+        run had the number; a state with fewer than {FEW} runs is greyed: too few to compare.
+      </p>
+      <Frame>
+        <Table aria-label="Retrieval">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Retrieval</TableHead>
+              <NumHead>Finished runs</NumHead>
+              <NumHead>Corrections per change</NumHead>
+              <NumHead title="Share of runs whose first check found nothing">First check clean</NumHead>
+              <NumHead>Median fix rounds</NumHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r[0]} className={cn(r[1] < FEW && "text-muted-foreground")}>
+                <TableCell className="font-medium">{r[0]}</TableCell>
+                <Num>{r[1]}</Num>
+                <Num>{num(r[2])}</Num>
+                <Num>{pct(r[3])}</Num>
+                <Num>{num(r[4], 1)}</Num>
+              </TableRow>
+            ))}
+          </TableBody>
         </Table>
       </Frame>
     </Section>

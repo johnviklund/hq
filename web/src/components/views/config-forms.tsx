@@ -201,6 +201,8 @@ export type Knowledge = {
   upstream_error: string | null
   host_brains: string[]
 }
+/** One hq.yml `people` pair, and each brain layer that holds wiki/people/<handle>.md for it. */
+export type Person = { login: string; handle: string; pages: { layer: string; path: string }[] }
 
 /** One setting: its plain name, the key it writes, what it does, then its control or value; `stack` puts a long
  * value under its help instead of beside it. */
@@ -280,10 +282,11 @@ function Toggle({ id, value, initial, onChange, describedBy, testid }: {
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
+export function SettingsForm({ switches, repos, upstream, people, knowledge, state }: {
   switches: Record<string, unknown>
   repos: RepoCheckout[]
   upstream: string[]
+  people: Person[]
   knowledge: Knowledge
   state: SaveState
 }) {
@@ -296,17 +299,21 @@ export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
       } as Record<string, string | undefined>,
       repos: repos.map((r) => r.repo),
       upstream,
+      people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, upstream],
+    [switches, repos, upstream, people],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
   const [addingBrain, setAddingBrain] = React.useState("")
+  const [addingLogin, setAddingLogin] = React.useState("")
+  const [addingHandle, setAddingHandle] = React.useState("")
   const ids = React.useId()
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
   const setUpstream = (u: string[]) => setForm((f) => ({ ...f, upstream: u }))
+  const setPeople = (p: [string, string][]) => setForm((f) => ({ ...f, people: p }))
   const edits = (): Edits => ({
     "hq.yml": {
       ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
@@ -314,6 +321,7 @@ export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
       brain: v.brain?.trim() ? v.brain.trim() : null,
       repos: form.repos,
       upstream_brains: form.upstream.length ? form.upstream : null,
+      people: form.people.length ? Object.fromEntries(form.people) : null,
     },
   })
   const changed = JSON.stringify(form) !== JSON.stringify(initial)
@@ -343,6 +351,17 @@ export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
     const name = entry.trim()
     if (name && !form.upstream.includes(name)) setUpstream([...form.upstream, name])
     setAddingBrain("")
+  }
+  const saved = new Map(people.map((p) => [p.login, p]))
+  const logins = form.people.map(([l]) => l)
+  const removedPeople = initial.people.filter(([l]) => !logins.includes(l)).map(([l]) => l)
+  const addPerson = () => {
+    const login = addingLogin.trim()
+    const handle = addingHandle.trim()
+    if (!login || !handle || logins.includes(login)) return
+    setPeople([...form.people, [login, handle]])
+    setAddingLogin("")
+    setAddingHandle("")
   }
   const suggested = knowledge.host_brains.filter((b) => !form.upstream.includes(b))
   const own = knowledge.own
@@ -618,6 +637,112 @@ export function SettingsForm({ switches, repos, upstream, knowledge, state }: {
               ))}
             </div>
           )}
+        </li>
+      </Group>
+
+      <Group
+        title="People"
+        help={
+          <>
+            Maps a GitHub login to a person handle, so <code className="font-mono text-xs">hq brain recall</code> reads
+            that person's preferences from <code className="font-mono text-xs">wiki/people/&lt;handle&gt;.md</code> in
+            the factory brain and the upstream brains.
+          </>
+        }
+      >
+        {form.people.map(([login, handle], i) => {
+          const was = saved.get(login)
+          const id = `${ids}-person-${i}`
+          return (
+            <li key={login} className="flex items-start gap-3 px-4 py-3" data-testid="person">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm">{login}</span>
+                  <code className="font-mono text-[11px] text-muted-foreground">people</code>
+                  {(!was || was.handle !== handle) && <Unsaved />}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor={id} className="shrink-0 text-xs text-muted-foreground">
+                    Handle
+                  </Label>
+                  <Input
+                    id={id}
+                    className="h-8 min-w-0 flex-1 font-mono text-sm sm:max-w-xs"
+                    value={handle}
+                    aria-label={`Person handle for ${login}`}
+                    data-testid="person-handle"
+                    onChange={(e) => setPeople(form.people.map((p, j) => (j === i ? [login, e.target.value] : p)))}
+                  />
+                </div>
+                {!was || was.handle !== handle ? (
+                  <p className="text-xs text-muted-foreground">hq looks for its preference page once this is saved.</p>
+                ) : was.pages.length ? (
+                  was.pages.map((p) => (
+                    <p key={p.layer} className="min-w-0 text-xs text-muted-foreground" data-testid="person-page">
+                      Preferences in <span className="font-medium text-foreground">{p.layer}</span>:{" "}
+                      <span className="break-all font-mono" title={p.path}>
+                        {p.path}
+                      </span>
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="person-missing">
+                    No <code className="font-mono">wiki/people/{handle}.md</code> in the factory brain or any upstream
+                    brain, so recall finds no preferences.
+                  </p>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-my-1 size-8 shrink-0 text-muted-foreground"
+                aria-label={`Remove ${login}`}
+                onClick={() => setPeople(form.people.filter(([l]) => l !== login))}
+              >
+                <Trash2Icon />
+              </Button>
+            </li>
+          )
+        })}
+        {!form.people.length && <li className="px-4 py-3 text-sm text-muted-foreground">No people mapped.</li>}
+        {!!removedPeople.length && (
+          <li className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="people-removed">
+            Unsaved: removes {removedPeople.join(", ")}.
+          </li>
+        )}
+        <li className="px-4 py-3">
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              addPerson()
+            }}
+          >
+            <Input
+              aria-label="GitHub login to add"
+              placeholder="GitHub login"
+              className="h-8 min-w-0 flex-1 text-sm sm:max-w-48"
+              value={addingLogin}
+              onChange={(e) => setAddingLogin(e.target.value)}
+              data-testid="person-login-input"
+            />
+            <Input
+              aria-label="Person handle to add"
+              placeholder="handle"
+              className="h-8 min-w-0 flex-1 font-mono text-sm sm:max-w-48"
+              value={addingHandle}
+              onChange={(e) => setAddingHandle(e.target.value)}
+              data-testid="person-handle-input"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!addingLogin.trim() || !addingHandle.trim() || logins.includes(addingLogin.trim())}
+            >
+              <PlusIcon /> Add person
+            </Button>
+          </form>
         </li>
       </Group>
 

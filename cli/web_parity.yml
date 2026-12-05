@@ -4,14 +4,6 @@
 # a Backlog issue. Remove an entry once cli/hq_web/ and its web/src/ pages handle the key; a stale entry fails.
 allow:
   - schema: hq.yml
-    key: people
-    category: deferred
-    reason: "PR #211 (#207) added the GitHub login to brain person map for `hq brain recall`; Factory Settings does not show or edit it yet."
-  - schema: scores_tables
-    key: Retrieval
-    category: deferred
-    reason: "PR #211 (#207) added the Retrieval table to `hq scores`; Quality does not show it yet."
-  - schema: hq.yml
     key: schema_version
     category: permanent
     reason: A file format version that `hq check all` pins to 1; nobody edits it.
