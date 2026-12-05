@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f5dac1f</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7084ff9</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -604,14 +604,19 @@ machine that can be rebuilt at any time.</p>
   and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
   or the run's <code>#N</code> or slug anywhere in its message. A commit is dated by when it reached the default
   branch, so a fix merged in from an older branch counts. The run's own commits, its merge commit,
-  its <code>jflow &lt;step&gt; &lt;slug&gt;</code> commits and <code>check-N</code> fixes do not count. Each counted commit is written
-  once, by SHA, in the run's
-  own home: an <code>"step": "escaped"</code> line in a file-mode run's <code>run.jsonl</code>, or a <code>jflow:record</code>
+  its <code>jflow &lt;step&gt; &lt;slug&gt;</code> commits and <code>check-N</code> fixes do not count, and neither do follow-ups that
+  are not defects: a commit whose subject starts with <code>retro</code>, or one that refreshes or rebuilds the
+  scorecard, overview or roadmap page with no fix word. The generated pages <code>docs/scorecard.md</code>,
+  <code>docs/overview.html</code> and <code>docs/roadmap.html</code> never count as a shared file. For a GitHub-mode run it
+  reads the default branch's head first and lists commits from that SHA, so a push in between cannot
+  hide the window; when the head should be in that list and is not, the run warns, stays unswept and
+  the command exits 1. Each counted commit is written once, by SHA, in the run's own home: an <code>"step": "escaped"</code> line in a file-mode run's <code>run.jsonl</code>, or a <code>jflow:record</code>
   comment on a GitHub-mode run's pull request, else its issue. A clean run gets no comment. Each
   swept run gets a line in <code>scores/sweeps.jsonl</code>, tracked in hq, so a rerun skips it. <code>--dry-run</code>
   writes and posts nothing. <code>.github/workflows/defect-sweep.yml</code> runs it daily over <code>hq.yml</code> <code>repos</code>
   with the <code>HQ_SWEEP_TOKEN</code> secret, skips when the secret is missing, and commits the state file and
-  any <code>run.jsonl</code> it appended to. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
+  any <code>run.jsonl</code> it appended to. It checks out with <code>HQ_SWEEP_TOKEN</code>, so the push reaches the
+  protected <code>main</code>, and runs <code>git pull --rebase</code> before <code>git push</code> in case <code>main</code> moved meanwhile. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
   Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.</li>
 <li><strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
   learn how a person decides. One JSON line per decision holds <code>v</code>, <code>id</code>, <code>at</code>, <code>repo</code>, <code>target</code>,

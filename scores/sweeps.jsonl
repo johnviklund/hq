@@ -13,3 +13,52 @@
 {"v": 1, "repo": "johnviklund/j-skills", "slug": "spec-why", "done_at": "2026-11-12T07:52:26+00:00", "swept_at": "2026-11-28T23:23:17+00:00", "escaped": []}
 {"v": 1, "repo": "johnviklund/j-skills", "slug": "wait-points", "done_at": "2026-11-09T19:50:49+00:00", "swept_at": "2026-11-28T23:23:17+00:00", "escaped": []}
 {"v": 1, "repo": "johnviklund/j-skills-evals", "slug": "replay-seed", "done_at": "2026-11-08T11:49:49+00:00", "swept_at": "2026-11-28T23:23:17+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/hq", "slug": "engine-split", "done_at": "2026-11-23T12:08:51+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad", "7140f4d0facbf5cd5d68165893244e9f74aa234c", "aed992444dc0e2ebc1be4bbb48287bb3687897dc", "236aa5dbab6bc7de75e40a3820541ea53d2eb6a5", "c2bc3500bccdc0b83422a9cbe6e4d5fc33d71e01", "c42771c6f79e8c322c4cda229737b5b3f2c18086"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "hq-py39", "done_at": "2026-11-23T14:05:28+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["7bc39b70aaf142c6a41cc009baa8b8759664da17", "7140f4d0facbf5cd5d68165893244e9f74aa234c", "aed992444dc0e2ebc1be4bbb48287bb3687897dc", "c2bc3500bccdc0b83422a9cbe6e4d5fc33d71e01", "c42771c6f79e8c322c4cda229737b5b3f2c18086"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "kanban-queue", "done_at": "2026-11-25T08:54:58+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad", "7140f4d0facbf5cd5d68165893244e9f74aa234c", "aed992444dc0e2ebc1be4bbb48287bb3687897dc", "236aa5dbab6bc7de75e40a3820541ea53d2eb6a5", "c2bc3500bccdc0b83422a9cbe6e4d5fc33d71e01"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#93", "done_at": "2026-11-27T08:01:07+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#101", "done_at": "2026-11-27T17:38:32+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#104", "done_at": "2026-11-27T17:28:35+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#108", "done_at": "2026-11-26T20:43:49+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad", "7bc39b70aaf142c6a41cc009baa8b8759664da17"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#109", "done_at": "2026-11-27T12:49:19+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#111", "done_at": "2026-11-26T22:30:35+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#115", "done_at": "2026-11-27T10:03:44+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#117", "done_at": "2026-11-27T23:14:15+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["650a8d488411472594fd70e85f1bf553a34bd870", "0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#118", "done_at": "2026-11-27T23:49:38+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["650a8d488411472594fd70e85f1bf553a34bd870", "0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#119", "done_at": "2026-11-28T00:48:37+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["650a8d488411472594fd70e85f1bf553a34bd870", "0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad", "cd2314df217f49b92f663b19bfdf485c7d2e0dd6"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#120", "done_at": "2026-11-27T20:50:23+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/hq", "slug": "#126", "done_at": "2026-11-28T01:25:04+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["650a8d488411472594fd70e85f1bf553a34bd870", "0dfcfd7c466a7e9ef1cefeb11f13b9d53c474bad"]}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "conductor-github-mode", "done_at": "2026-11-25T16:11:33+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "copilot-work-probe", "done_at": "2026-11-23T23:05:17+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "headless-done-wait-point", "done_at": "2026-11-24T18:47:07+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "#1", "done_at": "2026-11-25T22:57:56+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "#5", "done_at": "2026-11-26T22:28:02+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "#7", "done_at": "2026-11-27T15:22:48+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/conductor", "slug": "#9", "done_at": "2026-11-27T08:20:51+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#3", "done_at": "2026-11-26T16:42:39+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#4", "done_at": "2026-11-26T22:25:08+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#5", "done_at": "2026-11-26T18:53:13+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#6", "done_at": "2026-11-28T00:03:06+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#8", "done_at": "2026-11-27T17:35:36+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#10", "done_at": "2026-11-26T19:31:53+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#21", "done_at": "2026-11-26T22:50:01+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#23", "done_at": "2026-11-27T08:23:09+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#28", "done_at": "2026-11-28T00:59:51+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/hq-brain", "slug": "#32", "done_at": "2026-11-27T21:04:10+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["354cbd86d1c0f55cf69f3a831a96bd539ffb9678"]}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "delete-workflow", "done_at": "2026-11-25T07:16:25+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "headless-done-wait-point", "done_at": "2026-11-24T18:07:06+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["5d516ca5374249174ca39c993b9b0359521a2b38"]}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "jflow-issue-pr-mode", "done_at": "2026-11-23T20:44:54+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["5d516ca5374249174ca39c993b9b0359521a2b38"]}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "jflow-next-properties", "done_at": "2026-11-22T21:21:01+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#3", "done_at": "2026-11-25T20:31:10+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#4", "done_at": "2026-11-27T17:26:30+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#6", "done_at": "2026-11-26T17:31:19+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#7", "done_at": "2026-11-26T12:01:53+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#10", "done_at": "2026-11-26T19:01:19+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#11", "done_at": "2026-11-26T22:18:08+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#13", "done_at": "2026-11-26T22:57:54+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#14", "done_at": "2026-11-26T20:39:00+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#20", "done_at": "2026-11-27T10:08:08+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#23", "done_at": "2026-11-28T00:07:50+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["768cda1fa36429846aa73976e966f87554a2fa8d"]}
+{"v": 1, "repo": "johnviklund/j-skills", "slug": "#24", "done_at": "2026-11-27T23:10:01+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["768cda1fa36429846aa73976e966f87554a2fa8d"]}
+{"v": 1, "repo": "johnviklund/j-skills-evals", "slug": "#1", "done_at": "2026-11-26T08:49:31+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": ["fbde8bcd171c0bcb54baeee4a455010ff55ce401"]}
+{"v": 1, "repo": "johnviklund/j-skills-evals", "slug": "#2", "done_at": "2026-11-27T21:31:41+00:00", "swept_at": "2026-12-05T01:57:57+00:00", "escaped": []}
