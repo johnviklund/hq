@@ -11,6 +11,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
+from conftest import copy_roster
 
 REPO = Path(__file__).resolve().parent.parent
 JFLOW = Path.home() / ".claude" / "skills" / "jflow" / "scripts" / "jflow.py"
@@ -41,7 +42,7 @@ def root(tmp_path):
     assert hq_run(REPO, "init", inst).returncode == 0
     for directory in ("agents", "harnesses"):
         shutil.copytree(REPO / directory, inst / directory)
-    shutil.copy(REPO / "roster.yml", inst / "roster.yml")
+    copy_roster(REPO / "roster.yml", inst / "roster.yml")
     hq_yml = yaml.safe_load((inst / "hq.yml").read_text())
     (inst / "hq.yml").write_text(yaml.safe_dump({**hq_yml, "repos": ["one/a", "one/b"]}))
     mapping = {}
@@ -145,7 +146,8 @@ def test_check_all_fails_when_own_config_drifts(tmp_path):  # goal 6
     subprocess.run(["git", "init", "-q", str(inst)], check=True)
     subprocess.run(["git", "-C", str(inst), "remote", "add", "origin", "https://github.com/johnviklund/hq.git"], check=True)
     assert hq_run(inst, "seats", "sync", "--check", "--repo", "johnviklund/hq").returncode == 0
-    edit_roster(inst, lambda r: r["seats"]["build"].update(effort="high"))
+    effort = yaml.safe_load((inst / "roster.yml").read_text())["seats"]["build"]["effort"]
+    edit_roster(inst, lambda r: r["seats"]["build"].update(effort="medium" if effort == "high" else "high"))
     result = hq_run(inst, "check", "seats")
     assert result.returncode == 1 and ".jflow/config.json does not match roster.yml" in result.stdout
 
