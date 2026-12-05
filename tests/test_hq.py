@@ -860,6 +860,93 @@ def test_sync_board_skips_ignored_labels(monkeypatch):
     assert hq.sync_board("o/1", "o/r", 107, skip_labels={"stage:idea"}) == {"skipped": ["stage:idea"]}
 
 
+def test_sync_board_issue_event_preserves_linked_open_pr_status(monkeypatch):
+    project_node = {
+        "id": "PROJ_1",
+        "fields": {"nodes": [{
+            "id": "FIELD_STATUS", "name": "Status",
+            "options": [
+                {"id": "OPT_READY", "name": "Ready"},
+                {"id": "OPT_INPROG", "name": "In Progress"},
+                {"id": "OPT_REVIEW", "name": "Review"},
+                {"id": "OPT_ESCALATED", "name": "Escalated"},
+                {"id": "OPT_DONE", "name": "Done"},
+            ],
+        }]},
+    }
+    cases = [
+        # (issue_labels, linked_prs, expected_status, expected_option)
+        (["ready-for-agent"], [{"state": "OPEN", "isDraft": False, "repository": {"nameWithOwner": "o/r"}}], "Review", "OPT_REVIEW"),
+        (["ready-for-agent"], [{"state": "OPEN", "isDraft": True, "repository": {"nameWithOwner": "o/r"}}], "In Progress", "OPT_INPROG"),
+        (["ready-for-agent"], [
+            {"state": "OPEN", "isDraft": True, "repository": {"nameWithOwner": "o/r"}},
+            {"state": "OPEN", "isDraft": False, "repository": {"nameWithOwner": "o/r"}},
+        ], "Review", "OPT_REVIEW"),
+        (["ready-for-agent", "needs-human"], [{"state": "OPEN", "isDraft": False, "repository": {"nameWithOwner": "o/r"}}], "Escalated", "OPT_ESCALATED"),
+        (["ready-for-agent"], [{"state": "OPEN", "isDraft": False, "repository": {"nameWithOwner": "other/repo"}}], "Ready", "OPT_READY"),
+        (["ready-for-agent"], [], "Ready", "OPT_READY"),
+    ]
+    for labels, linked_prs, expected_status, expected_option in cases:
+        updated = []
+
+        def fake_gh(*args, parse_json=False, _labels=labels):
+            if args[:2] == ("api", "repos/o/r/issues/4"):
+                return {"number": 4, "state": "open", "labels": [{"name": n} for n in _labels], "node_id": "ISSUE_4"}
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        def fake_gql(query, _linked=linked_prs, _updated=updated, **variables):
+            if "projectV2(number:$n)" in query:
+                return {"repositoryOwner": {"projectV2": project_node}}
+            if "closedByPullRequestsReferences" in query:
+                return {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": _linked}}}}
+            if "addProjectV2ItemById" in query:
+                return {"addProjectV2ItemById": {"item": {"id": "ITEM_4"}}}
+            if "updateProjectV2ItemFieldValue" in query:
+                _updated.append(variables["o"])
+                return {"updateProjectV2ItemFieldValue": {"clientMutationId": None}}
+            raise AssertionError(f"unexpected gql call: {query}")
+
+        monkeypatch.setattr(hq, "gh", fake_gh)
+        monkeypatch.setattr(hq, "gql", fake_gql)
+        res = hq.sync_board("o/1", "o/r", 4)
+        assert res["Status"] == expected_status
+        assert updated == [expected_option]
+
+
+def test_sync_board_closed_issue_skips_linked_pr_lookup(monkeypatch):
+    project_node = {
+        "id": "PROJ_1",
+        "fields": {"nodes": [{
+            "id": "FIELD_STATUS", "name": "Status",
+            "options": [{"id": "OPT_DONE", "name": "Done"}],
+        }]},
+    }
+    updated = []
+
+    def fake_gh(*args, parse_json=False):
+        if args[:2] == ("api", "repos/o/r/issues/4"):
+            return {"number": 4, "state": "closed", "labels": [{"name": "ready-for-agent"}], "node_id": "ISSUE_4"}
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    def fake_gql(query, **variables):
+        if "projectV2(number:$n)" in query:
+            return {"repositoryOwner": {"projectV2": project_node}}
+        if "closedByPullRequestsReferences" in query:
+            raise AssertionError("closed issue should not query linked PRs")
+        if "addProjectV2ItemById" in query:
+            return {"addProjectV2ItemById": {"item": {"id": "ITEM_4"}}}
+        if "updateProjectV2ItemFieldValue" in query:
+            updated.append(variables["o"])
+            return {"updateProjectV2ItemFieldValue": {"clientMutationId": None}}
+        raise AssertionError(f"unexpected gql call: {query}")
+
+    monkeypatch.setattr(hq, "gh", fake_gh)
+    monkeypatch.setattr(hq, "gql", fake_gql)
+    res = hq.sync_board("o/1", "o/r", 4)
+    assert res["Status"] == "Done"
+    assert updated == ["OPT_DONE"]
+
+
 def test_board_keeps_stage_agent_and_gate_overrides():
     f = hq.board_fields(["stage:mvp", "agent:codex", "custom-gate"], False, gate_label="custom-gate",
                         gate_column="Custom Gate")

@@ -18,6 +18,15 @@ import {
   SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { useTheme, type Theme } from "@/lib/theme"
 import { VIEW_LABELS, VIEWS, type ChatSummary, type Factory, type ThreadSummary, type ViewName } from "@/lib/api"
 import {
   ActivityIcon,
@@ -31,8 +40,11 @@ import {
   InboxIcon,
   LoaderIcon,
   MessageSquareIcon,
+  MonitorIcon,
+  MoonIcon,
   SettingsIcon,
   SquarePenIcon,
+  SunIcon,
 } from "lucide-react"
 
 /** The selection of a factory's view, as App keeps it: `f:<factory>:<view>`. */
@@ -172,6 +184,7 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, ...pro
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <ThemeItem />
           <SidebarMenuItem>
             <SidebarMenuButton tooltip="Settings" isActive={selected === "settings"} onClick={() => onOpen("settings")} data-testid="nav-settings">
               <SettingsIcon />
@@ -182,6 +195,43 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, ...pro
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
+  )
+}
+
+const THEMES: { value: Theme; label: string; icon: typeof SunIcon }[] = [
+  { value: "light", label: "Light", icon: SunIcon },
+  { value: "dark", label: "Dark", icon: MoonIcon },
+  { value: "system", label: "System", icon: MonitorIcon },
+]
+
+/** Light, dark or the OS setting, picked from the sidebar footer; the choice stays in this browser. */
+function ThemeItem() {
+  const [theme, setTheme] = useTheme()
+  const current = THEMES.find((t) => t.value === theme) ?? THEMES[2]
+  const Icon = current.icon
+  return (
+    <SidebarMenuItem>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <SidebarMenuButton tooltip={`Theme: ${current.label}`} data-testid="theme">
+            <Icon />
+            <span>Theme</span>
+            <span className="ml-auto text-xs text-muted-foreground">{current.label}</span>
+          </SidebarMenuButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="right" align="end" className="w-40">
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Theme</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
+            {THEMES.map(({ value, label, icon: ItemIcon }) => (
+              <DropdownMenuRadioItem key={value} value={value} data-testid={`theme-${value}`}>
+                <ItemIcon className="text-muted-foreground" />
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SidebarMenuItem>
   )
 }
 
