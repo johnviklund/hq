@@ -24,12 +24,22 @@ LANES = {"jflow": {"description": "code", "steps": ["spec", "build", "check", "d
 GEMINI = {"harness": "antigravity", "model": "gemini-4-neon", "vendor": "google"}
 SONNET = {"harness": "claude-code", "model": "claude-sonnet-5-5", "vendor": "anthropic"}
 START = "2027-01-04T00:00:00+00:00"  # after the trials a test starts now
-# gh: `issue view N` prints $STUB_ISSUES[N] as JSON, `pr create` prints a URL; every call goes to $STUB_GH_LOG.
+# gh: `issue view N` prints $STUB_ISSUES[N] as JSON; `pr create` prints a URL, or fails with $STUB_GH_FAIL, and
+# `pr list` lists the pull requests created so far. Every call goes to $STUB_GH_LOG.
 GH = """import json, os, sys
-with open(os.environ["STUB_GH_LOG"], "a") as out:
+log = os.environ["STUB_GH_LOG"]
+made = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
+with open(log, "a") as out:
     out.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["issue", "view"]:
     print(json.dumps(json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"body": "", "labels": []})))
+elif sys.argv[1:3] == ["pr", "list"]:
+    print(json.dumps([{"url": "https://github.com/org/inst/pull/9"} for c in made if c[:2] == ["pr", "create"]
+                      and c[3] == sys.argv[4] and not c[-1].startswith("FAIL")]))
+elif os.environ.get("STUB_GH_FAIL"):
+    with open(log, "a") as out:  # marks the logged create as failed
+        out.write(json.dumps(sys.argv[1:] + ["FAIL"]) + "\\n")
+    sys.exit(print(os.environ["STUB_GH_FAIL"], file=sys.stderr) or 1)
 else:
     print("https://github.com/org/inst/pull/9")
 """
@@ -255,6 +265,17 @@ def test_conduct_and_web_pin_the_arm_and_keep_risky_work_on_the_incumbent(fac, m
     for n, want in ((risky, "jflow-plus-review"), (unmerged, "jflow")):
         lane, policy, model, _, check = seat(conduct(n))
         assert (lane, policy, model, check) == (want, "incumbent", "claude-opus-5-5", "gpt-6.1-sol")
+    routed = json.loads(hq_run(fac, "trials", "route", f"org/demo#{unmerged}", "--lane", "jflow", "--json").stdout)
+    assert routed[0]["arm"] == "incumbent"  # check-1 defect 4: --lane still reads the label
+    # check-1 defect 3: roster.yml's seats change mid-trial, and new pins keep the seats the trial compares.
+    seats = yaml.safe_load((fac / "roster.yml").read_text())["seats"]
+    seats["build"].update(model="claude-sonnet-5-5")
+    seats["check"].update(model="gpt-6.2-sol")
+    (fac / "roster.yml").write_text(yaml.safe_dump({**yaml.safe_load((fac / "roster.yml").read_text()), "seats": seats}))
+    home = next(n for n in range(1, 500) if n not in (plain, risky, unmerged, webbed)
+                and hq.trial_bucket("t20261205-again", "org/demo", n) == "incumbent")
+    config = conduct(home)["config"]["seats"]
+    assert (config["build"]["model"], config["check"]["model"]) == ("claude-opus-5-5", "gpt-6.1-sol")
     a = argparse.Namespace(root=str(fac), conductor=str(tmp / "conductor.py"), config=None, jflow=None,
                            chat_permissions=None)
     console = hq_web.Console(hq, a, chat.discover(hq, fac.resolve(), [], []))
@@ -294,7 +315,11 @@ def test_vetoes_stop_early_only_on_clear_signals(rows, decisions, status):  # ro
     (*EQUAL_CHEAPER, True, "won"),
     (lambda i: {"cost": 0.9 + 2 * (i % 2)}, lambda i: {"cost": 1.0 + 2 * (i % 2)}, True, "tie"),
     (*EQUAL_CHEAPER, False, "tie"),
-], ids=["worse-but-cheaper", "clear-cost-win", "small-gap", "unknown-cost"])
+    (lambda i: {**EQUAL_CHEAPER[0](i), "sweep": "open"}, lambda i: {**EQUAL_CHEAPER[1](i), "sweep": "open"}, True,
+     "active"),  # check-1 defect 1: no swept run, so no escaped-defect evidence yet
+    (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 5} if i > 1 else {"cost": 1.0, "corrections": 2, "rows": 9},
+     lambda i: {**EQUAL_CHEAPER[1](i), "rows": 5}, True, "tie"),  # check-1 defect 2: 8+ rows on one arm only
+], ids=["worse-but-cheaper", "clear-cost-win", "small-gap", "unknown-cost", "unswept", "one-arm-stratum"])
 def test_stratified_rule_needs_two_standard_errors(challenger, incumbent, priced, status):  # row 6
     rows = arms(challenger, incumbent)
     if not priced:
@@ -302,8 +327,8 @@ def test_stratified_rule_needs_two_standard_errors(challenger, incumbent, priced
     result = hq.evaluate_trial(trial(), rows, [], hq.load_prices(REPO))
     assert result["status"] == status, result
     assert set(result["summary"]["strata"]) == {"<= 7 rows", ">= 8 rows"}
-    if status == "tie" and priced:
-        cost = result["summary"]["metrics"]["cost"]
+    cost = (result["summary"].get("metrics") or {}).get("cost")
+    if status == "tie" and priced and not cost["unmatched"]:
         assert -2 < cost["diff"] / cost["se"] < 0
 
 
@@ -315,18 +340,22 @@ def test_a_win_opens_a_pull_request_and_reports_show_trials(fac, tmp_path):  # r
     seed(fac, arms(*EQUAL_CHEAPER))
     head = git(fac, "rev-parse", "HEAD")
     tid = hq.active_trial(fac)["trial_id"]
+    failed = hq_run(fac, "trials", "evaluate", STUB_GH_FAIL="HTTP 502")  # check-1 defect 5: pushed, no pull request
+    assert failed.returncode == 1 and "next `hq trials sync` retries" in failed.stderr
+    (tmp_path / "gh.jsonl").unlink()
     done = hq_run(fac, "trials", "evaluate")
     assert done.returncode == 0 and f"from trial/{tid}" in done.stdout, done.stdout + done.stderr
     assert git(fac, "rev-parse", "HEAD") == head and git(fac, "status", "--porcelain") == ""
     assert git(fac, "branch", "--show-current") == "main" and hq.active_trial(fac)["trial_id"] == tid
-    [create] = [json.loads(line) for line in (tmp_path / "gh.jsonl").read_text().splitlines()]
+    [listed, create] = [json.loads(line) for line in (tmp_path / "gh.jsonl").read_text().splitlines()]
+    assert listed[:2] == ["pr", "list"]
     assert create[:4] == ["pr", "create", "--head", f"trial/{tid}"] and "| Measure |" in create[create.index("--body") + 1]
     bare = tmp_path / "origin.git"
     pushed = yaml.safe_load(git(bare, "show", f"trial/{tid}:roster.yml"))
     assert pushed["seats"]["build"]["model"] == "gemini-4-neon"
     assert json.loads(git(bare, "show", f"trial/{tid}:scores/trials.jsonl").splitlines()[-1])["status"] == "won"
     again = hq_run(fac, "trials", "evaluate")
-    assert "already pushed" in again.stdout  # the next daily sync waits for the human
+    assert "has pull request https://github.com/org/inst/pull/9" in again.stdout  # the next sync waits for the human
     steps = yaml.safe_load((REPO / ".github" / "workflows" / "defect-sweep.yml").read_text())["jobs"]["sweep"]["steps"]
     runs = [s.get("run", "") for s in steps]
     order = [next(i for i, r in enumerate(runs) if cmd in r) for cmd in ("hq.py sweep", "decisions sync", "trials sync")]

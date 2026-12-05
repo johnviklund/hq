@@ -338,9 +338,11 @@ trial in the committed ledger `scores/trials.jsonl`, one JSON line per state, th
 - **Quality first, then whole-loop cost.** At the horizon `hq trials evaluate` splits runs into
   Proof-row strata of 7 or fewer and 8 or more, and compares corrections per run, the swept
   escaped-defect rate and whole-loop cost from `prices.yml` as stratified mean differences with
-  standard errors. A regression beyond two standard errors loses. Fewer corrections beyond two
-  wins. With quality inside two, lower cost beyond two wins only when every run has a price.
-  Anything else is a tie that keeps the incumbent. A win promotes the challenger in a pull request
+  standard errors. A regression beyond two standard errors loses. The trial waits until `hq sweep`
+  has swept runs on both arms. Fewer corrections beyond two wins. With quality inside two, lower
+  cost beyond two wins only when every run has a price. A stratum only one arm has, and anything
+  else, is a tie that keeps the incumbent. Pinned runs get the seats the trial recorded, even if
+  `roster.yml` changes during the trial. A win promotes the challenger in a pull request
   from `trial/<id>` with the comparison table, or a local commit with `--mode commit`, for a human
   to accept; `hq scores`, `docs/scorecard.md` and hq web Quality show every trial.
 - **Checkers stay replay-gated.** Live metrics reward a lazy checker with fewer fix rounds and
