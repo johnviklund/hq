@@ -136,8 +136,24 @@ def benchmarks(h, root: Path) -> dict:
             "margin": h.BENCH_MARGIN, "alarm_cap": h.BENCH_ALARM_CAP}
 
 
+def trials(h, root: Path) -> dict:
+    """scores/trials.jsonl read-only, newest trial first: an active trial's runs so far against its horizon, and each
+    closed trial's comparison numbers and verdict. Run counts come from .hq/scores.db when it is there."""
+    lines = h.read_trials(root)
+    if not lines:
+        return {"missing": "No builder challenger trials yet. Add a model to the build seat's challenger pool in "
+                           "Setup, or to roster.yml seats.build.pool, to start one."}
+    db, runs = root / ".hq" / "scores.db", []
+    try:
+        runs = h.scores_read(db)[0] if db.is_file() else []
+    except h.HqError as e:
+        return {"error": str(e)}
+    headers, rows = h.trials_table(h.trial_states(lines), runs, h.load_prices(root))
+    return {"headers": headers, "rows": rows, "indexed": db.is_file()}
+
+
 def quality(h, root: Path) -> dict:
-    return {"scorecard": scorecard(h, root), "benchmarks": benchmarks(h, root)}
+    return {"scorecard": scorecard(h, root), "benchmarks": benchmarks(h, root), "trials": trials(h, root)}
 
 
 # ---------------------------------------------------------------- Setup

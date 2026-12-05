@@ -70,6 +70,8 @@ type Arm = {
   verdict: "pass" | "fail" | null
   reason: string | null
 }
+/** `hq trials status`' Trials table: each row a trial, newest first, its cells named by the headers. */
+export type Trials = Missing & { headers?: string[]; rows?: unknown[][]; indexed?: boolean }
 export type Benchmarks = Missing & {
   groups?: number
   incumbent?: { result: string; arm: string; stale: string | null }
@@ -121,7 +123,7 @@ const NumHead = ({ className, ...props }: React.ComponentProps<typeof TableHead>
 )
 const Frame = ({ children }: { children: React.ReactNode }) => <div className="rounded-lg border">{children}</div>
 
-export function QualityView({ scorecard, benchmarks }: { scorecard: Scorecard; benchmarks: Benchmarks }) {
+export function QualityView({ scorecard, benchmarks, trials }: { scorecard: Scorecard; benchmarks: Benchmarks; trials?: Trials }) {
   const [repo, setRepo] = React.useState("all")
   const runsRef = React.useRef<HTMLDivElement>(null)
   const runs = scorecard.runs ?? []
@@ -147,6 +149,7 @@ export function QualityView({ scorecard, benchmarks }: { scorecard: Scorecard; b
         </Section>
       )}
       <Gate data={benchmarks} />
+      {trials && <TrialsSection data={trials} />}
       {scorecard.tables && (
         <>
           <Seats table={scorecard.tables.find((t) => t.title === "Seats")} />
@@ -165,6 +168,92 @@ export function QualityView({ scorecard, benchmarks }: { scorecard: Scorecard; b
         </>
       )}
     </div>
+  )
+}
+
+const TRIAL_MEASURES = ["Corrections per run", "Escaped-defect rate", "Whole-loop cost (USD)"]
+
+/** Builder challenger trials from scores/trials.jsonl: the active one's runs against its horizon, then each closed
+ * trial's comparison numbers and verdict. Read-only; roster.yml seats.build.pool and `hq trials sync` drive them. */
+function TrialsSection({ data }: { data: Trials }) {
+  if (data.error || data.missing || !data.headers || !data.rows?.length)
+    return (
+      <Section title="Trials">
+        {data.error ? <Warnings title="Could not read the trials" items={[data.error]} /> : <Empty>{withCode(data.missing ?? "No trials yet.")}</Empty>}
+      </Section>
+    )
+  const headers = data.headers
+  const trials = data.rows.map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i]])) as Record<string, unknown>)
+  return (
+    <Section title="Trials">
+      <p className="-mt-1 text-sm text-muted-foreground">
+        A challenger from the build seat's pool takes one in three eligible jflow runs until it has 20 runs against the
+        incumbent's 40. It wins only when quality holds within 2 standard errors and it is clearly better.
+        {!data.indexed && (
+          <>
+            {" "}Run counts need .hq/scores.db: run <code className="font-mono text-xs">hq scores index</code>.
+          </>
+        )}
+      </p>
+      <ul aria-label="Trials" className="space-y-3">
+        {trials.map((t) => (
+          <TrialCard key={String(t["Trial"])} t={t} />
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
+function TrialCard({ t }: { t: Record<string, unknown> }) {
+  const status = String(t["Status"])
+  const active = status === "active"
+  const tone =
+    status === "won"
+      ? "border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-400"
+      : status === "lost" || status === "vetoed"
+        ? "border-red-300 text-red-700 dark:border-red-800 dark:text-red-400"
+        : ""
+  const progress = (label: string) => {
+    const [done, of] = String(t[label] ?? "0 of 0").split(" of ").map(Number)
+    const share = of ? Math.min(done / of, 1) : 0
+    return (
+      <div key={label} className="space-y-1">
+        <div className="flex justify-between text-xs text-muted-foreground">
+          <span>{label}</span>
+          <span className="tabular-nums">{String(t[label])}</span>
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={label} aria-valuenow={done} aria-valuemin={0} aria-valuemax={of}>
+          <div className="h-full rounded-full bg-primary" style={{ width: `${share * 100}%` }} />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <li className="space-y-3 rounded-lg border p-4" data-testid="trial">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 text-sm font-medium break-words">
+          {String(t["Challenger"])} <span className="text-muted-foreground">against</span> {String(t["Incumbent"])}
+        </span>
+        <span className="text-xs text-muted-foreground">{String(t["Effort"])} effort</span>
+        <Badge variant="outline" className={cn("ml-auto capitalize", tone)}>
+          {status}
+        </Badge>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">{["Challenger runs", "Incumbent runs"].map(progress)}</div>
+      {!active && (
+        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[12rem_1fr]">
+          {TRIAL_MEASURES.map((m) => (
+            <React.Fragment key={m}>
+              <dt className="text-muted-foreground">{m}</dt>
+              <dd className="tabular-nums">{t[m] ? `${String(t[m])}, challenger vs incumbent` : "unknown"}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+      )}
+      <p className="text-sm text-muted-foreground">
+        <span className="font-mono text-xs">{String(t["Trial"])}</span> · {active ? "Running: no verdict before the horizon unless a veto fires." : String(t["Verdict"] ?? "")}
+      </p>
+    </li>
   )
 }
 

@@ -10,7 +10,7 @@ import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
-import { QualityView, type Benchmarks, type Scorecard } from "./quality"
+import { QualityView, type Benchmarks, type Scorecard, type Trials } from "./quality"
 import { Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
 
 type Missing = { missing?: string; error?: string }
@@ -223,7 +223,7 @@ function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } &
 }
 
 function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "queue" | "overview"> }) {
-  const state = useJSON<ViewData<{ agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks } & Improvement & Settings>>(
+  const state = useJSON<ViewData<{ agents: Agents; lanes: Lanes } & { scorecard: Scorecard; benchmarks: Benchmarks; trials?: Trials } & Improvement & Settings>>(
     `/api/factories/${factory.id}/${view}`,
   )
   const saving = { factory, onSaved: () => void state.reload() }
@@ -233,7 +233,7 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
         view === "setup" ? (
           <SetupView data={data} {...saving} />
         ) : view === "quality" ? (
-          <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} />
+          <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} trials={data.trials} />
         ) : view === "improvement" ? (
           <ImprovementView data={data} />
         ) : (

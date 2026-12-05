@@ -2,7 +2,8 @@
 
 A save takes the edited keys, applies them to the files as committed at HEAD, and writes the result into a temporary
 linked git worktree. There it syncs the factory's own .jflow/config.json when roster.yml or hq.yml changed and the
-factory connects itself, then runs full `hq check all`, benchmark seat gate included. A failing check removes the worktree
+factory connects itself, starts a builder challenger trial in scores/trials.jsonl when roster.yml's seats.build.pool
+has an untried candidate and no trial is active, then runs full `hq check all`, benchmark seat gate included. A failing check removes the worktree
 and leaves the factory's files and git as they were. A passing save lands as a local commit on the checked-out branch,
 never pushed, or as a pull request from a new branch pushed from that worktree. Git is the only store.
 """
@@ -23,6 +24,7 @@ EDITABLE = {
     "roster.yml": ("seats", "repos", "different_vendors", "other_vendor", "tools", "secrets"),
 }
 OWN_CONFIG = ".jflow/config.json"
+TRIALS = "scores/trials.jsonl"  # a save that leaves seats.build pool candidates queues the next trial here
 MODES = ("commit", "pr")
 SYNCED = ("roster.yml", "hq.yml")  # seats come from roster.yml, the knowledge provider from hq.yml
 SYNC_REMINDER = ("roster.yml or hq.yml changed: run `hq seats sync` to write the other connected repos' .jflow/config.json; "
@@ -109,8 +111,9 @@ def refuse_dirty(h, root: Path, names: list[str]):
 
 
 def prepare(h, tree: Path, texts: dict[str, str]) -> list[str]:
-    """Write the edited files into the worktree, and the factory's own .jflow/config.json when roster.yml or hq.yml
-    changed and the factory connects itself. Returns the files that changed."""
+    """Write the edited files into the worktree, the factory's own .jflow/config.json when roster.yml or hq.yml
+    changed and the factory connects itself, and a new trial when roster.yml changed and its pool has an untried
+    candidate. Returns the files that changed."""
     for name, text in texts.items():
         (tree / name).write_text(text, encoding="utf-8")
     changed = list(texts)
@@ -123,13 +126,16 @@ def prepare(h, tree: Path, texts: dict[str, str]) -> list[str]:
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(json.dumps(want, indent=2) + "\n", encoding="utf-8")
                 changed.append(OWN_CONFIG)
+    if "roster.yml" in texts and not h.check_roster(tree)[0] and not h.check_trials(tree) and h.queue_trial(tree):
+        changed.append(TRIALS)
     return changed
 
 
 def message(changed: list[str]) -> str:
-    names = [n for n in changed if n != OWN_CONFIG]
+    names = [n for n in changed if n not in (OWN_CONFIG, TRIALS)]
     return f"hq web: edit {' and '.join(names)}" + (f"\n\nSync {OWN_CONFIG} from roster.yml and hq.yml." if OWN_CONFIG in changed
-                                                    else "")
+                                                    else "") + (f"\n\nStart a builder challenger trial in {TRIALS}."
+                                                                if TRIALS in changed else "")
 
 
 def save(h, root: Path, edits: dict, mode: str) -> dict:
@@ -143,7 +149,8 @@ def save(h, root: Path, edits: dict, mode: str) -> dict:
     try:
         texts = proposed(h, root, edits)
         if mode == "commit":
-            refuse_dirty(h, root, [*texts, *([OWN_CONFIG] if any(name in texts for name in SYNCED) else [])])
+            refuse_dirty(h, root, [*texts, *([OWN_CONFIG] if any(name in texts for name in SYNCED) else []),
+                                   *([TRIALS] if "roster.yml" in texts else [])])
         return land(h, root, texts, mode)
     finally:
         lock.release()
