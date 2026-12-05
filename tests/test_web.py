@@ -47,6 +47,9 @@ os.ftruncate(lock_fd, 0)
 os.pwrite(lock_fd, (json.dumps(payload) + "\n").encode("utf-8"), 0)
 os.fsync(lock_fd)
 fcntl.flock(lock_fd, fcntl.LOCK_EX)
+prelog = os.environ.get("STUB_PRELOG_GATE")
+while prelog and os.path.exists(prelog):
+    time.sleep(0.05)
 clog = os.path.join(state_dir, "conductor.jsonl")
 def log(event, **f):
     with open(clog, "a") as out:
@@ -584,3 +587,50 @@ def test_restart_during_resumed_external_run_stays_running(web, tmp_path):
         if resumed.poll() is None:
             resumed.kill()
             resumed.wait(5)
+
+
+def test_resume_between_polls_during_preflight_shows_running(web, tmp_path):
+    """When an external run stops and a new run takes conductor.lock before writing its first log line, it shows running."""
+    web.start()
+    first_gate = tmp_path / "first-59.gate"
+    resume_gate = tmp_path / "resume-59.gate"
+    first_gate.write_text("hold")
+    resume_gate.write_text("hold")
+    first = start_external(web, tmp_path, "org/demo#59", env={"STUB_GATE": str(first_gate)})
+    resumed = None
+    lock = None
+    try:
+        wait_until(lambda: any(t["id"] == "org/demo#59" and t["status"] == "running" and t["active"]
+                               for t in web.call("GET", "/api/state")[1]["threads"]))
+        os.kill(web.proc.pid, signal.SIGSTOP)
+        first_gate.unlink()
+        assert first.wait(10) == 2
+        lock = wait_until(lambda: find_state_file(web.checkout, 59, "conductor.lock"))
+        old_pid = json.loads(lock.read_text())["pid"]
+        resumed = start_external(web, tmp_path, "org/demo#59", "--answer", "yes",
+                                 env={"STUB_PRELOG_GATE": str(resume_gate)})
+        wait_until(lambda: lock_held(lock) and json.loads(lock.read_text())["pid"] != old_pid)
+        os.kill(web.proc.pid, signal.SIGCONT)
+
+        state = wait_until(lambda: next(
+            (t for t in web.call("GET", "/api/state")[1]["threads"]
+             if t["id"] == "org/demo#59" and t["status"] == "running" and t["active"]), None))
+        assert state["status"] == "running" and state["active"]
+        resume_gate.unlink()
+        assert resumed.wait(10) == 0
+        done = wait_until(lambda: next(
+            (t for t in web.call("GET", "/api/state")[1]["threads"]
+             if t["id"] == "org/demo#59" and t["status"] == "finished" and not t["active"]), None))
+        assert done["status"] == "finished" and not done["active"]
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(web.proc.pid, signal.SIGCONT)
+        first_gate.unlink(missing_ok=True)
+        resume_gate.unlink(missing_ok=True)
+        if lock and lock.is_file():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(json.loads(lock.read_text())["pid"], signal.SIGKILL)
+        for proc in (first, resumed):
+            if proc and proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
