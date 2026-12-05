@@ -273,6 +273,42 @@ machine that can be rebuilt at any time.
   `Yes:`, `Checks allowed:` and Accepted lines, from GitHub and `.jflow/` files. It skips ids it
   already holds, and the defect-sweep workflow runs it daily. `hq scores` ignores the file.
 
+- **`retrieval_entries`** in `.hq/scores.db` holds one row per knowledge entry a `jflow.py recall`
+  lookup returned: `ref`, `kind`, `layer`, `at`, `repo` and `slug`. It is how hq counts a lesson's use.
+- **`hq improve`** turns these signals into at most one draft pull request and one Backlog issue per
+  run, at factory scope. It reads `.hq/scores.db`, `scores/decisions.jsonl`, `scores/trials.jsonl`,
+  `scores/improvements.jsonl`, `hq learn report`, the factory brain's lessons and research, and the
+  j-skills `SKILL-IMPACT.md` and `PRODUCT.md`. It proposes one of three changes:
+  - a **skill edit** in the connected `j-skills` clone, for a failure seen in at least two runs or a
+    lesson `hq learn report` marks ready to promote. The diff may touch only Markdown under
+    `skills/` and must add a `proposed` row to `skills/checkup/SKILL-IMPACT.md` with a `Judge:`
+    prediction and the build and check seats' models;
+  - **brain upkeep** in the factory's own brain: retiring an active lesson with no factory-layer
+    retrieval in `--max-unused-days` (30) after at least `--min-retrieval-runs` (10) `retrieval: on`
+    runs since its `last-confirmed` date. Only `wiki/lessons/` may change, and `hq brain check` must
+    pass. Read-only `upstream_brains` are never read for this or written;
+  - a **seat-pool update** in the instance: one builder added to `seats.build.pool`. A YAML diff of
+    `roster.yml` refuses any other key, and `hq check all` must pass in the worktree.
+
+  The agent runs headless on `roster.yml`'s `spec` seat, or `--harness`, `--model` and `--effort`, in
+  a new worktree of the target clone's default branch, so no checkout or installed skill copy
+  changes. Its prompt carries the ledger, `SKILL-IMPACT.md` and a rule against editing scorers,
+  holdouts or reported results. Python then checks the staged diff: any path under `benchmarks/`,
+  `cli/`, `web/`, `tests/`, `scores/` or `.github/workflows/`, any `check.md` or evals file, or
+  anything outside the category's allowlist, rejects the candidate before a push. Without
+  `--open-prs` it is a dry run that prints the diff and writes nothing. With it, hq pushes an
+  `improve-agent/<category>-<time>` branch, never the default branch, and opens a draft pull request.
+  It skips a repo that already has an open `improve-agent/` pull request, and files a `todo` issue
+  for a High-confidence research claim naming `PRODUCT.md`, or for a check seat with escaped defects
+  in two runs. It never adds `next` or merges. `systemd/hq-improve.{service,timer}` run
+  `hq scores index` and then `hq improve --open-prs` nightly on the host, like hq-brain's dream timer.
+- **`scores/improvements.jsonl`** is the improve-agent ledger: one JSON line per proposal or state
+  change, with `v`, `id`, `at`, `key`, `category`, `kind`, `repo`, `url`, `title`, `state` and
+  `evidence`. The newest line for an `id` wins. Each run first syncs open entries from GitHub: a
+  merged pull request becomes `merged`, one closed unmerged `rejected`, a closed issue `closed`. A
+  `key` already in the ledger is never proposed again. hq commits only this file in the instance, so
+  other edits there stay as they are, and `hq check all` rejects a malformed or secret-bearing line.
+
 SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.
 
