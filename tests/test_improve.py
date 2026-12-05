@@ -31,7 +31,9 @@ with open(os.environ["STUB_GH_LOG"], "a") as out:
     out.write(json.dumps(a) + "\\n")
 env = lambda k, d: json.loads(os.environ.get(k) or d)
 repo = a[a.index("--repo") + 1] if "--repo" in a else ""
-if a[1:2] == ["list"]:
+if a[1:2] == ["list"] and os.environ.get("STUB_GH_FAIL_LIST"):
+    sys.exit(print("HTTP 502", file=sys.stderr) or 1)
+elif a[1:2] == ["list"]:
     print(json.dumps(env("STUB_OPEN_PRS", "{}").get(repo, []) if a[0] == "pr" else env("STUB_ISSUES", "[]")))
 elif a[1:2] == ["view"]:
     print(json.dumps({"state": env("STUB_STATES", "{}").get(a[2], "OPEN")}))
@@ -78,7 +80,7 @@ def fac(tmp_path, monkeypatch):
                        "STUB_AGENT_LOG": tmp_path / "agent.jsonl", "XDG_CACHE_HOME": tmp_path / "cache",
                        "XDG_CONFIG_HOME": tmp_path / "config", "XDG_STATE_HOME": tmp_path / "state"}.items():
         monkeypatch.setenv(key, str(value))
-    for key in ("HQ_ROOT", "HQ_BRAIN", "HQ_BRAIN_SCRIPT", "STUB_EDIT", "STUB_OPEN_PRS", "STUB_ISSUES", "STUB_STATES"):
+    for key in ("HQ_ROOT", "HQ_BRAIN", "HQ_BRAIN_SCRIPT", "STUB_EDIT", "STUB_GH_FAIL_LIST", "STUB_OPEN_PRS", "STUB_ISSUES", "STUB_STATES"):
         monkeypatch.delenv(key, raising=False)
     bins = tmp_path / "bin"
     bins.mkdir()
@@ -272,6 +274,8 @@ def test_failures_need_two_runs_and_one_backlog_issue_is_never_filed_twice(fac, 
     ({".github/workflows/checks.yml": "on: push\n"}, ".github/workflows/checks.yml"),
     ({"skills/jflow/evals/case.md": "x\n"}, "skills/jflow/evals/case.md"),
     ({"cli/hq.py": "print()\n"}, "cli/hq.py"),
+    ({"skills/checkup/SKILL-IMPACT.md": IMPACT.replace("| rejected |", "| kept |").replace("|---|\n", "|---|\n" + ROW, 1)},
+     "changes or removes an earlier line"),  # check-1 defect 2: past results stay as they are
     ("check-seat", "seats.check"),
 ])
 def test_forbidden_diffs_are_refused_before_any_push(fac, tmp_path, edit, blocked):  # row 4
@@ -353,3 +357,23 @@ def test_a_pool_addition_passes_check_all_and_a_check_vendor_one_is_refused(fac,
     pushed = yaml.safe_load(git(tmp_path / "inst.git", "show", f"{branch}:roster.yml"))
     assert pushed["seats"]["build"]["pool"] == [SONNET]
     assert [c[:2] for c in writes(tmp_path)] == [["pr", "create"]] and ledger(fac)[-1]["category"] == "pool"
+
+
+def test_an_index_without_retrieval_entries_retires_nothing(fac, tmp_path):  # check-1 defect 1
+    import sqlite3
+    seed(fac, [run_row(n) for n in range(10)])
+    con = sqlite3.connect(fac / ".hq" / "scores.db")
+    con.execute("DROP TABLE retrieval_entries")
+    con.commit()
+    con.close()
+    r = improve(fac, STUB_EDIT={"roster.yml": with_pool(fac, SONNET)})
+    assert r.returncode == 0 and "no retrieval_entries table" in r.stderr, r.stdout + r.stderr
+    assert "retire" not in r.stdout and "pool in org/inst" in r.stdout
+
+
+def test_an_unreadable_pull_request_list_skips_the_repo(fac, tmp_path):  # check-1 defect 3
+    seed(fac, CAP)
+    r = improve(fac, "--open-prs", STUB_EDIT=SKILL_EDIT, STUB_GH_FAIL_LIST="1")
+    assert r.returncode == 0 and "skipped org/j-skills: open improve-agent pull request: unknown" in r.stdout, \
+        r.stdout + r.stderr
+    assert writes(tmp_path) == [] and "no change to propose" in r.stdout and ledger(fac) == []
