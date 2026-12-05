@@ -25,7 +25,7 @@ GEMINI = {"harness": "antigravity", "model": "gemini-4-neon", "vendor": "google"
 SONNET = {"harness": "claude-code", "model": "claude-sonnet-5-5", "vendor": "anthropic"}
 START = "2027-01-04T00:00:00+00:00"  # after the trials a test starts now
 # gh: `issue view N` prints $STUB_ISSUES[N] as JSON; `pr create` prints a URL, or fails with $STUB_GH_FAIL, and
-# `pr list` lists the pull requests created so far. Every call goes to $STUB_GH_LOG.
+# `pr list` lists the pull requests created so far, in $STUB_PR_STATE (default OPEN). Every call goes to $STUB_GH_LOG.
 GH = """import json, os, sys
 log = os.environ["STUB_GH_LOG"]
 made = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
@@ -34,7 +34,8 @@ with open(log, "a") as out:
 if sys.argv[1:3] == ["issue", "view"]:
     print(json.dumps(json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"body": "", "labels": []})))
 elif sys.argv[1:3] == ["pr", "list"]:
-    print(json.dumps([{"url": "https://github.com/org/inst/pull/9"} for c in made if c[:2] == ["pr", "create"]
+    state = os.environ.get("STUB_PR_STATE", "OPEN")
+    print(json.dumps([{"url": "https://github.com/org/inst/pull/9", "state": state} for c in made if c[:2] == ["pr", "create"]
                       and c[3] == sys.argv[4] and not c[-1].startswith("FAIL")]))
 elif os.environ.get("STUB_GH_FAIL"):
     with open(log, "a") as out:  # marks the logged create as failed
@@ -317,9 +318,15 @@ def test_vetoes_stop_early_only_on_clear_signals(rows, decisions, status):  # ro
     (*EQUAL_CHEAPER, False, "tie"),
     (lambda i: {**EQUAL_CHEAPER[0](i), "sweep": "open"}, lambda i: {**EQUAL_CHEAPER[1](i), "sweep": "open"}, True,
      "active"),  # check-1 defect 1: no swept run, so no escaped-defect evidence yet
+    (lambda i: {**EQUAL_CHEAPER[0](i), "sweep": "swept" if i < 2 else "open"},
+     lambda i: {**EQUAL_CHEAPER[1](i), "sweep": "swept" if i < 102 else "open"}, True,
+     "active"),  # check-2 defect 1: one swept run per arm and stratum is not a horizon's worth
+    (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 9 if i == 0 else 5}, EQUAL_CHEAPER[1], True,
+     "tie"),  # check-2 defect 1: a single challenger run in the 8+ stratum has no estimable variance
     (lambda i: {**EQUAL_CHEAPER[0](i), "rows": 5} if i > 1 else {"cost": 1.0, "corrections": 2, "rows": 9},
      lambda i: {**EQUAL_CHEAPER[1](i), "rows": 5}, True, "tie"),  # check-1 defect 2: 8+ rows on one arm only
-], ids=["worse-but-cheaper", "clear-cost-win", "small-gap", "unknown-cost", "unswept", "one-arm-stratum"])
+], ids=["worse-but-cheaper", "clear-cost-win", "small-gap", "unknown-cost", "unswept", "partly-swept", "one-run-stratum",
+                                                                            "one-arm-stratum"])
 def test_stratified_rule_needs_two_standard_errors(challenger, incumbent, priced, status):  # row 6
     rows = arms(challenger, incumbent)
     if not priced:
@@ -328,7 +335,7 @@ def test_stratified_rule_needs_two_standard_errors(challenger, incumbent, priced
     assert result["status"] == status, result
     assert set(result["summary"]["strata"]) == {"<= 7 rows", ">= 8 rows"}
     cost = (result["summary"].get("metrics") or {}).get("cost")
-    if status == "tie" and priced and not cost["unmatched"]:
+    if status == "tie" and priced and not cost["unmatched"] and not cost["thin"]:
         assert -2 < cost["diff"] / cost["se"] < 0
 
 
@@ -360,9 +367,12 @@ def test_a_win_opens_a_pull_request_and_reports_show_trials(fac, tmp_path):  # r
     runs = [s.get("run", "") for s in steps]
     order = [next(i for i, r in enumerate(runs) if cmd in r) for cmd in ("hq.py sweep", "decisions sync", "trials sync")]
     assert order == sorted(order) and "scores/trials.jsonl" in runs[-1]
-    close(fac, hq.active_trial(fac), "tie")
+    closed = hq_run(fac, "trials", "evaluate", STUB_PR_STATE="CLOSED")  # check-2 defect 2: the human said no
+    assert closed.returncode == 0 and "without merging" in closed.stdout, closed.stdout + closed.stderr
+    assert hq.active_trial(fac) is None and lines(fac)[-1]["status"] == "vetoed"
+    assert yaml.safe_load((fac / "roster.yml").read_text())["seats"]["build"]["model"] == "claude-opus-5-5"
     report = hq_run(fac, "scores")
-    assert report.returncode == 0 and "\nTrials\n| Trial | Status |" in report.stdout and "| tie |" in report.stdout
+    assert report.returncode == 0 and "\nTrials\n| Trial | Status |" in report.stdout and "| vetoed |" in report.stdout
     assert hq_run(fac, "scores", "scorecard").returncode == 0
     assert "## Trials" in (fac / "docs" / "scorecard.md").read_text()
 

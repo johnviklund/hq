@@ -339,9 +339,10 @@ trial in the committed ledger `scores/trials.jsonl`, one JSON line per state, th
   Proof-row strata of 7 or fewer and 8 or more, and compares corrections per run, the swept
   escaped-defect rate and whole-loop cost from `prices.yml` as stratified mean differences with
   standard errors. A regression beyond two standard errors loses. The trial waits until `hq sweep`
-  has swept runs on both arms. Fewer corrections beyond two wins. With quality inside two, lower
-  cost beyond two wins only when every run has a price. A stratum only one arm has, and anything
-  else, is a tie that keeps the incumbent. Pinned runs get the seats the trial recorded, even if
+  has swept 20 challenger and 40 incumbent runs. Fewer corrections beyond two wins. With quality
+  inside two, lower cost beyond two wins only when every run has a price. A stratum only one arm
+  has, a stratum with a single run on an arm, and anything else is a tie that keeps the incumbent.
+  A promotion pull request closed without merging vetoes the trial, and the next sync moves on. Pinned runs get the seats the trial recorded, even if
   `roster.yml` changes during the trial. A win promotes the challenger in a pull request
   from `trial/<id>` with the comparison table, or a local commit with `--mode commit`, for a human
   to accept; `hq scores`, `docs/scorecard.md` and hq web Quality show every trial.
