@@ -3957,6 +3957,12 @@ FIX_WORD_RE = re.compile(r"(?<![\w-])(?:fix(?:e[sd])?|bug(?:fix)?s?|revert(?:s|e
                          re.I)
 # In-run check fixes and jflow step commits belong to the run that made them.
 CHECK_FIX_RE = re.compile(r"(?:^jflow (?:spec|build|check|fix|live|accept|done)\b|\bcheck-\d+\b)", re.I)
+# Generated pages every rebuild rewrites: they never count as a file the run and a later commit share.
+SWEEP_GENERATED = {"docs/scorecard.md", "docs/overview.html", "docs/roadmap.html"}
+# Follow-up commits that are not defects: an automated refresh or rebuild of a generated page, and a retro.
+REFRESH_RE = re.compile(r"(?<![\w-])(?:refresh|rebuil[dt])\w*(?![\w-]).*?(?<![\w-])(?:scorecard|overview|roadmap)",
+                        re.I)
+RETRO_RE = re.compile(r"^retro\s", re.I)
 SWEEP_ERRORS = (HqError, OSError, UnicodeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError)
 
 
@@ -4013,7 +4019,9 @@ def sweep_matches(run: dict, commits) -> list[dict]:
         if c["sha"] in run["own"] or not done_at < c["at"] <= done_at + dt.timedelta(days=SWEEP_DAYS):
             continue
         subject = message.split("\n", 1)[0]
-        if own_jflow.search(subject) or CHECK_FIX_RE.search(subject):
+        if own_jflow.search(subject) or CHECK_FIX_RE.search(subject) or RETRO_RE.match(subject):
+            continue
+        if REFRESH_RE.search(subject) and not FIX_WORD_RE.search(subject):
             continue
         if (FIX_WORD_RE.search(subject) or ref.search(message)) and c["files"]() & run["files"]:
             out.append(c)
@@ -4021,8 +4029,8 @@ def sweep_matches(run: dict, commits) -> list[dict]:
 
 
 def run_files(names) -> set:
-    """The files a run changed, without its own .jflow/ run folder."""
-    return {n for n in names if n and not n.startswith(".jflow/")}
+    """The files a run changed, without its own .jflow/ run folder and the generated pages."""
+    return {n for n in names if n and not n.startswith(".jflow/") and n not in SWEEP_GENERATED}
 
 
 def local_git(repo: Path, *args: str) -> str:
@@ -4058,7 +4066,8 @@ def local_commits(repo: Path, since: dt.datetime, until: dt.datetime):
 def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime):
     """Commits that reached the repo's default branch in the window, as in local_commits: the branch's
     first-parent history from its head, each merge expanded into the commits it brought in, all dated by
-    their arrival. Files are fetched one commit at a time."""
+    their arrival. Files are fetched one commit at a time. The head is read first and the list starts from its
+    SHA, so a push between the two calls cannot hide the window; a head the list should hold but lacks raises."""
     def files(sha):
         detail = gh("api", f"repos/{nwo}/commits/{sha}", parse_json=True)
         return {n for f in detail.get("files") or [] for n in (f.get("filename"), f.get("previous_filename")) if n}
@@ -4068,9 +4077,12 @@ def github_commits(nwo: str, branch: str, since: dt.datetime, until: dt.datetime
                     files=lambda sha=c["sha"]: files(sha))
 
     # Every commit dated since the window opened; the first-parent walk stops at the first one before it.
-    listed = {c["sha"]: c for c in gh_paged(f"repos/{nwo}/commits", f"sha={branch}", f"since={since.isoformat()}",
+    head = gh("api", f"repos/{nwo}/branches/{quote(branch, safe='')}", parse_json=True)["commit"]
+    sha = head["sha"]
+    listed = {c["sha"]: c for c in gh_paged(f"repos/{nwo}/commits", f"sha={sha}", f"since={since.isoformat()}",
                                             "per_page=100")}
-    sha = gh("api", f"repos/{nwo}/branches/{quote(branch, safe='')}", parse_json=True)["commit"]["sha"]
+    if sha not in listed and (listed or parse_time(head["commit"]["committer"]["date"]) >= since):
+        raise HqError(f"the {branch} head {sha[:7]} is missing from its commit list")
     while sha in listed:
         c = listed[sha]
         at, parents = parse_time(c["commit"]["committer"]["date"]), c.get("parents") or []
