@@ -18,7 +18,7 @@ DECISIONS_SHOWN = 500
 HEALTH_DAYS = 30  # Quality compares the last this-many days of runs with the same span before them
 RUN_FIELDS = ("repo", "slug", "status", "start_at", "healthy", "health_reason", "builder_model", "builder_effort",
               "checker_model", "checker_effort", "sessions", "checks", "fix_rounds", "defects", "first_check_clean",
-              "hours_spec_to_end", "corrections", "escaped", "sweep")
+              "hours_spec_to_end", "corrections", "escaped", "sweep", "active_minutes", "cost")
 
 
 def gate(h, root: Path) -> tuple[str, str]:
@@ -52,7 +52,9 @@ def scorecard(h, root: Path) -> dict:
         return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
     try:
         rows, repo_rows, skipped = h.scores_read(db)
-        t = h.scores_tables(rows, repo_rows, None)
+        prices = h.load_prices(root)  # read now, so an edited prices.yml shows without `hq scores index`
+        t = h.scores_tables(rows, repo_rows, None, prices)
+        rows = h.priced(rows, prices)
         judges = h.judge_table(db, None)
     except h.HqError as e:
         return {"error": str(e)}
@@ -88,6 +90,8 @@ def health_numbers(rows: list[dict]) -> dict:
     return {"runs": len(rows), "done": len(done),
             "corrections_per_change": round(sum(corrections) / len(corrections), 2) if corrections else None,
             "sessions": mid("sessions"), "fix_rounds": mid("fix_rounds"), "hours": mid("hours_spec_to_end"),
+            # whole-loop medians over finished runs whose every post-spec step has usage and a price; None is unknown
+            "active_minutes": mid("active_minutes"), "cost": mid("cost"),
             "escaped": sum(escaped) if escaped else None,
             # inside their seven days (open) or past them with no sweep yet (due): more escaped defects may come
             "unswept": sum(1 for r in rows if r.get("sweep") in ("open", "due"))}
