@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -280,6 +283,87 @@ def runs(s: Scenario):
             {"org/demo#7": "finished", "org/demo#8": "waiting", "org/demo#91": "cancelled"}, statuses)
     s.check("the decision log holds the seed, the approve and the reject", len(s.decisions()) == before + 2,
             len(s.decisions()))
+
+    procs: list[subprocess.Popen] = []
+
+    def conduct(target: str, **extra_env: str) -> subprocess.Popen:
+        proc = subprocess.Popen(
+            [*hv.server_python(), str(hv.HQ), "conduct", target,
+             "--conductor", str(hv.SCRIPTS / "stubs" / "conductor.py")],
+            cwd=s.scratch / "work" / "inst", env={**hv.child_env(s.scratch, None), **extra_env},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        procs.append(proc)
+        return proc
+
+    gate = s.scratch / "tmp" / "ext-10.gate"
+    try:
+        s.go("inbox")
+        gate.write_text("hold")
+        ext = conduct("demo#10", VERIFY_HQ_STUB_GATE=str(gate))
+        active_sessions = page.get_by_test_id("active-sessions")
+        s.attempt("external hq conduct run shows as Running under Active sessions without restart",
+                  lambda: (expect(active_sessions).to_contain_text("org/demo#10"),
+                           s.wait_until(lambda: s.thread("org/demo#10").get("status") == "running"
+                                        and s.thread("org/demo#10").get("active"))))
+        s.capture("external-running")
+        gate.unlink(missing_ok=True)
+        s.check("external hq conduct stops at exit 2", ext.wait(15) == 2, ext.returncode)
+
+        inbox_row = page.get_by_test_id("waiting-session").filter(has_text="org/demo#10")
+        s.attempt("external run moves to Waiting in Inbox with its question and stop card",
+                  lambda: (expect(inbox_row).to_be_visible(),
+                           expect(inbox_row).to_contain_text("Approve the approach"),
+                           inbox_row.click(),
+                           expect(s.card("approach")).to_contain_text("issue #10"),
+                           expect(s.card("approach")).to_contain_text("The health endpoint answers 200")))
+        s.capture("external-waiting-inbox")
+
+        s.attempt("answering the external run from the page finishes it",
+                  lambda: (s.card("approach").get_by_role("button", name="Approve: Yes").click(),
+                           s.status("finished"),
+                           expect(s.card("results")).to_contain_text("check-1")))
+        ext_approve = s.wait_until(lambda: [d for d in s.decisions() if d.get("target") == "#10"])
+        s.check("scores/decisions.jsonl records the external run's approve",
+                [(d["decision"], d["source"]) for d in ext_approve] == [("approve", "hq web")], ext_approve)
+        s.check("external run is finished and inactive",
+                s.wait_until(lambda: s.thread("org/demo#10").get("status") == "finished"
+                             and not s.thread("org/demo#10").get("active")))
+        s.capture("external-finished")
+
+        killed = conduct("demo#92")
+        s.attempt("slow external run appears under Active sessions while holding conductor.lock",
+                  lambda: (expect(active_sessions).to_contain_text("org/demo#92"),
+                           s.wait_until(lambda: s.thread("org/demo#92").get("status") == "running"
+                                        and s.thread("org/demo#92").get("active"))))
+        s.capture("external-killed-running")
+        lock = s.wait_until(lambda: next((s.scratch / "work" / "demo" / ".git")
+                                         .glob("worktrees/*/jflow/92/conductor.lock"), None))
+        ext_pid = json.loads(lock.read_text())["pid"]
+        os.kill(ext_pid, signal.SIGKILL)
+        killed.wait(15)
+        s.attempt("SIGKILLed external run leaves Active sessions and reports stale/inactive",
+                  lambda: (expect(active_sessions).not_to_contain_text("org/demo#92"),
+                           s.wait_until(lambda: s.thread("org/demo#92").get("status") == "stale"
+                                        and not s.thread("org/demo#92").get("active"))))
+        s.go("new")
+        recent_row = page.get_by_test_id("recent-sessions").locator("li", has_text="org/demo#92")
+        s.attempt("SIGKILLed external run shows as Stopped on Home",
+                  lambda: (expect(recent_row).to_contain_text("Stopped"),
+                           expect(recent_row).not_to_contain_text("Stale"),
+                           expect(recent_row).not_to_contain_text("Running")))
+        s.capture("external-killed-stopped")
+        s.go("org/demo/92")
+        s.attempt("SIGKILLed external run thread shows stopped with updated copy",
+                  lambda: (s.status("stopped"),
+                           expect(page.locator("main")).not_to_contain_text("may still run in a terminal")))
+        s.capture("external-killed-thread")
+    finally:
+        gate.unlink(missing_ok=True)
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
 
 
 def cards(s: Scenario):

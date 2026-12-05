@@ -42,7 +42,7 @@ const DOING: Record<string, string> = {
   finished: "Finished",
   cancelled: "Cancelled",
   failed: "Failed",
-  stale: "No stop recorded: it may still run in a terminal",
+  stale: "Stopped without recording a stop",
 }
 
 const when = (iso: string | null | undefined) => {

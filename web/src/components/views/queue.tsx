@@ -64,7 +64,7 @@ const SESSION_LINE: Record<string, string> = {
   finished: "Finished in hq web",
   cancelled: "Cancelled in hq web",
   failed: "Failed in hq web",
-  stale: "In hq web, with no stop recorded",
+  stale: "Stopped, with no stop recorded",
 }
 
 const ref = (i: FeedItem) => (i.kind === "issue" ? `${i.repo}#${i.number}` : `${i.repo} PR #${i.number}`)

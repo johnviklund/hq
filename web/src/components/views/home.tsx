@@ -56,7 +56,9 @@ export function Home({
     >
       <Start state={state} backend={backend} permissions={permissions} onPermissionsChange={onPermissionsChange} onCreated={onCreated} />
       <NeedsYou state={state} inbox={inbox} onOpen={onOpen} />
-      {(inbox.data || inbox.error) && <Recent state={state} skip={new Set(inbox.data?.runs.map((t) => t.id))} onOpen={onOpen} />}
+      {(inbox.data || inbox.error) && (
+        <Recent state={state} skip={new Set(state.threads.filter((t) => t.status === "waiting").map((t) => t.id))} onOpen={onOpen} />
+      )}
     </Page>
   )
 }
@@ -188,7 +190,8 @@ function NeedsYou({
   onOpen: (id: string) => void
 }) {
   const data = inbox.data
-  const count = data ? data.runs.length + data.items.length : undefined
+  const waiting = state.threads.filter((t) => t.status === "waiting")
+  const count = data ? waiting.length + data.items.length : undefined
   const many = state.factories.length > 1
   return (
     <section aria-labelledby="needs-title" className="space-y-3 pt-6">
@@ -230,7 +233,7 @@ function NeedsYou({
         <>
           <Warnings title="Some of GitHub could not be read" items={data.errors} />
           <div role="list" aria-label="Needs you" data-testid="needs-you" className="divide-y overflow-hidden rounded-lg border">
-            {data.runs.map((t) => (
+            {waiting.map((t) => (
               <Item key={t.id} role="listitem" className="rounded-none" data-testid="waiting-session">
                 <ItemMedia variant="icon" className="text-amber-600 dark:text-amber-500">
                   <StatusIcon status={t.status} />

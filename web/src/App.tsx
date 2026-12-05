@@ -81,7 +81,7 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
         </Breadcrumb>
         <span data-testid="status" className="flex items-center gap-1 text-sm text-muted-foreground [&_svg]:size-4">
           <StatusIcon status={timeline.status as ThreadSummary["status"]} />
-          {timeline.status}
+          {timeline.status === "stale" ? "stopped" : timeline.status}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {backend?.backend === "t3" && (
