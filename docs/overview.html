@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7084ff9</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>a8ce655</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -595,6 +595,11 @@ machine that can be rebuilt at any time.</p>
 <li><strong>Judge scores</strong> cost money and vary between runs, so they are stored as JSON lines in hq under
   <code>scores/</code>, with the scorer's version and the judge model.</li>
 <li><strong><code>hq scores index</code></strong> builds <code>.hq/scores.db</code>. A later web UI reads that file.</li>
+<li><strong>Cost is priced when read.</strong> The index keeps each step's tokens and active seconds in
+  <code>step_usage</code>; <code>prices.yml</code> at the instance root holds dated USD prices per million tokens, so a
+  price change needs no re-index. A run's active minutes and cost cover every step after the spec
+  and read <code>unknown</code> when any of them lacks usage or a price, never a partial figure or $0. A
+  checker's medians are per check, since the builder's cost already carries the checks it caused.</li>
 <li><strong><code>hq scores scorecard</code></strong> writes <code>docs/scorecard.md</code> from <code>.hq/scores.db</code> alone, with no GitHub
   call: the same Seats, Repos, Retrieval and Runs tables as <code>hq scores</code>, then judge scores, one row for each
   scorer, scorer version and judge model. <code>--check</code> exits 1 when the page is missing or out of
