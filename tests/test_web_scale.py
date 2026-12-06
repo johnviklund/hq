@@ -190,8 +190,9 @@ def test_500_finished_runs_external_resume_and_open_chat_in_state_and_inbox(chat
 
 
 def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa: F811 - the fixture, by name
-    """Proof row 4: /api/activity pages every session across two factories newest first with accurate
-    search, factory, status filters and bucket counts, redacts token-shaped text and returns 403 on foreign Host."""
+    """Proof row 6 (#251): /api/activity pages 65 unified items across two factories (mixing multi-session issues,
+    standalone historical runs, and unlinked closed chats) newest first with accurate search, factory, and stage
+    filters, redacts token-shaped text and returns 403 on foreign Host and 400 on invalid params."""
     secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
     two_checkout = chats.two.parent / "two"
 
@@ -199,20 +200,25 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa
         if n == 1:
             return 2  # waiting with secret in stop reason
         if n in (2, 3):
-            return 1  # failed
-        return 0  # finished
+            return 1  # failed -> stopped
+        return 0  # finished -> review (fallback when GitHub has no closed/merged state)
 
     def reason_for(n: int) -> str:
         if n == 1:
             return f"The human decides: check secret {secret} on alpha-needle"
         return f"Done run {n}"
 
-    _seed_finished_runs(chats.checkout, 35, base_time=datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc),
+    # 33 issues in inst + 30 issues in two + 2 unlinked closed chats in two = 65 unified items.
+    _seed_finished_runs(chats.checkout, 33, base_time=datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc),
                         status_for=status_for, reason_for=reason_for)
     _seed_finished_runs(two_checkout, 30, base_time=datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc))
     chats.start("--factory", str(chats.two))
 
-    # Add 2 closed chats in factory two so we cover waiting, finished, failed and closed across both factories (67 total).
+    # Attach a linked spec chat to org/demo#5 so #5 collapses 2 sessions into 1 unified row (total stays 65).
+    linked = chats.call("POST", "/api/chats", {"factory": "inst", "issue": "org/demo#5"})[1]
+    chats.chat_events(linked["id"], finished(1))
+
+    # Add 2 unlinked closed chats in factory two so unlinked closed chats stay visible alongside unified issues.
     closed_ids = []
     for idx in range(2):
         c = chats.call("POST", "/api/chats", {"factory": "two", "text": f"closed beta-needle {idx}"})[1]
@@ -223,14 +229,11 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa
     # Walk every page of /api/activity and check ordering, completeness and no duplicates/gaps.
     seen_items = []
     offset = 0
-    total = None
     while True:
         code, page = chats.call("GET", f"/api/activity?limit=20&offset={offset}")
         assert code == 200
         assert secret not in json.dumps(page)
-        if total is None:
-            total = page["total"]
-        assert page["total"] == 67 and page["filtered_total"] == 67
+        assert page["total"] == 65 and page["filtered_total"] == 65
         seen_items.extend(page["items"])
         if not page["has_more"]:
             assert page["next_offset"] is None
@@ -238,10 +241,15 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa
         assert page["next_offset"] == offset + len(page["items"])
         offset = page["next_offset"]
 
-    assert len(seen_items) == 67
-    assert len({item["id"] for item in seen_items}) == 67
+    assert len(seen_items) == 65
+    assert len({item["id"] for item in seen_items}) == 65
     times = [hq_web._parse_ts(item.get("updated_at")) for item in seen_items]
     assert times == sorted(times, reverse=True)
+    # Multi-session org/demo#5 appears once with both sessions and stage Spec (newer idle chat).
+    item_five = next(i for i in seen_items if i["id"] == "org/demo#5")
+    assert item_five["kind"] == "issue" and len(item_five["sessions"]) == 2
+    assert item_five["primary_session"]["id"] == linked["id"] and item_five["stage"] == "spec"
+    assert set(closed_ids) <= {i["id"] for i in seen_items if i["kind"] == "chat"}
 
     # Redaction check on #1 and secret search oracle check.
     code, found_one = chats.call("GET", "/api/activity?q=alpha-needle")
@@ -251,32 +259,40 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa
     assert secret not in json.dumps(found_one)
     assert chats.call("GET", f"/api/activity?q={urllib.parse.quote(secret)}")[1]["filtered_total"] == 0
 
-    # Factory filter + bucket counts reflect factory and search (not status).
-    code, inst_stopped = chats.call("GET", "/api/activity?factory=inst&status=stopped")
+    # Factory filter + stage filter + stage counts reflect factory and search (not stage).
+    code, inst_stopped = chats.call("GET", "/api/activity?factory=inst&stage=stopped")
     assert code == 200 and inst_stopped["filtered_total"] == 2
     assert {i["id"] for i in inst_stopped["items"]} == {"org/demo#2", "org/demo#3"}
-    assert inst_stopped["counts"] == {"all": 35, "waiting": 1, "running": 0, "open": 0, "done": 32, "stopped": 2}
+    assert inst_stopped["counts"] == {
+        "all": 33, "spec": 1, "building": 0, "checking": 0, "waiting": 1,
+        "review": 29, "merged": 0, "closed": 0, "stopped": 2,
+    }
 
-    code, two_done = chats.call("GET", "/api/activity?factory=two&status=done")
-    assert code == 200 and two_done["filtered_total"] == 32  # 30 finished runs + 2 closed chats
-    assert set(closed_ids) <= {i["id"] for i in two_done["items"]}
-    assert two_done["counts"] == {"all": 32, "waiting": 0, "running": 0, "open": 0, "done": 32, "stopped": 0}
+    code, two_closed = chats.call("GET", "/api/activity?factory=two&stage=closed")
+    assert code == 200 and two_closed["filtered_total"] == 2
+    assert set(closed_ids) == {i["id"] for i in two_closed["items"]}
+    assert two_closed["counts"] == {
+        "all": 32, "spec": 0, "building": 0, "checking": 0, "waiting": 0,
+        "review": 30, "merged": 0, "closed": 2, "stopped": 0,
+    }
 
     code, search_two = chats.call("GET", "/api/activity?factory=two&q=beta-needle")
     assert code == 200 and search_two["filtered_total"] == 2
-    assert search_two["counts"] == {"all": 2, "waiting": 0, "running": 0, "open": 0, "done": 2, "stopped": 0}
+    assert search_two["counts"]["all"] == 2 and search_two["counts"]["closed"] == 2
 
     # Issue ref search matches exact #1 (not #10..#19) and multi-match search stays strictly newest-first.
     code, exact_one = chats.call("GET", f"/api/activity?q={urllib.parse.quote('org/demo#1')}")
     assert code == 200 and [i["id"] for i in exact_one["items"]] == ["org/demo#1"]
     code, multi = chats.call("GET", "/api/activity?q=org/demo&limit=200")
-    assert code == 200 and len(multi["items"]) == 35
+    assert code == 200 and len(multi["items"]) == 33
     multi_times = [hq_web._parse_ts(i.get("updated_at")) for i in multi["items"]]
     assert multi_times == sorted(multi_times, reverse=True)
 
     # Foreign Host rejected with HTTP 403, invalid query params rejected with 400.
     assert chats.call("GET", "/api/activity", headers={"Host": "evil.example"})[0] == 403
     assert chats.call("GET", "/api/activity?offset=-1")[0] == 400
+    assert chats.call("GET", "/api/activity?limit=0")[0] == 400
+    assert chats.call("GET", "/api/activity?stage=bogus")[0] == 400
     assert chats.call("GET", "/api/activity?status=bogus")[0] == 400
 
 
@@ -384,10 +400,12 @@ def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeyp
         oldest = hq_t3.chat_id("history-000")
         assert all(c["id"] != oldest for c in chats.call("GET", "/api/state")[1]["chats"])
         found_issue = chats.call("GET", f"/api/activity?q={urllib.parse.quote('org/two#42')}")[1]
-        assert [i["id"] for i in found_issue["items"]] == [oldest]
+        assert [i["id"] for i in found_issue["items"]] == ["org/two#42"]
+        assert found_issue["items"][0]["kind"] == "issue"
         assert found_issue["items"][0]["issue"] == "org/two#42"
+        assert found_issue["items"][0]["primary_session"]["id"] == oldest
         found = chats.call("GET", "/api/activity?q=T3%20historical%200")[1]
-        assert any(i["id"] == oldest for i in found["items"])
+        assert any(i["id"] == "org/two#42" and i["primary_session"]["id"] == oldest for i in found["items"])
         code, meta = chats.call("GET", f"/api/chats/{oldest}")
         assert code == 200 and meta["title"] == "T3 historical 0" and meta["status"] == "closed"
         assert meta["issue"] == "org/two#42"

@@ -314,7 +314,9 @@ class Stub:
             settled=bool(body.get("settled", False)), settled_at=body.get("settledAt"),
             pending=int(body.get("pendingRequestCount") or 0), issues=body.get("issues"),
             pull_request=body.get("pullRequest"), items=body.get("items"), turns=int(body.get("turns") or 0),
-            run=body.get("activeRunId"), runtime_mode=str(body.get("runtimeMode") or "full-access"),
+            run=body.get("activeRunId"), script=body.get("script"),
+            runtime_mode=str(body.get("runtimeMode") or "full-access"),
+            created_at=body.get("createdAt"), updated_at=body.get("updatedAt"),
         )
         return {"projectId": pid, "threadId": tid}
 

@@ -824,9 +824,12 @@ waits for the access-control decision in `PRODUCT.md`:
   binding its factory until conductor runs, so two requests in two factories start one process and
   the second gets HTTP 409.
 - The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
-  Home, Inbox and Activity, which span every factory; a short list of active sessions, meaning runs
-  going or waiting and open live chats, with a button for a new one; one folder per factory; and
-  Settings at its foot. The page opens on Home: the session composer, then Needs you (sessions
+  Home, Inbox and Activity, which span every factory; a short list of Active sessions, collapsing
+  active runs and open linked chats for the same `owner/repo#N` into one row that shows the issue
+  title when known, keeps unlinked chats separate, and keeps Close when an idle chat is the issue's
+  sole active session, with a button for a new one; one folder per factory; and Settings at its
+  foot. When an issue has both a conductor run and a live session, each session's header offers a
+  link to open the other. The page opens on Home: the session composer, then Needs you (sessions
   waiting for an answer and the `hq queue` items for the logged-in GitHub user) and recent sessions.
 - Inbox is a triage split view over every factory: waiting sessions to answer (both waiting
   conductor runs and waiting live chats blocked on an ACP permission card or T3 Code approval),
@@ -837,11 +840,23 @@ waits for the access-control decision in `PRODUCT.md`:
   `/api/state` and `Mine` GitHub items from `/api/inbox`: the sidebar's Inbox badge and
   `document.title` (`(N) hq web`, or `hq web` at 0) always show the `Mine` count, and switching
   Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
-  stays listed. Activity reads paged `GET /api/activity` over every session across all factories,
-  newest movement first and grouped by day, with server-side search, factory and status bucket
-  filters, and bucket counts. Opening an older run or closed chat outside `/api/state`'s 20-item
-  recent cap loads its metadata from `GET /api/threads/<owner>/<repo>/<N>` or `GET /api/chats/<id>`
-  alongside SSE history replay. Settings
+  stays listed. Activity reads paged `GET /api/activity` across all factories, collapsing every
+  conductor run and linked live or T3 session for the same `owner/repo#N` into one row while
+  keeping unlinked chats separate, ordered newest movement first and grouped by day, with
+  server-side search, factory and unified stage filters (`Spec`, `Building`, `Checking`, `Waiting on
+  you`, `In review`, `Merged`, `Closed` and `Stopped`), stage counts and a Refresh button.
+  `/api/activity` loads GitHub issue titles and pull request states in server memory, sharing the
+  60-second `open_items` cache for open issues and batching closed or historical issues until
+  Refresh or expiry, falling back to `owner/repo#N` with a warning when GitHub fails, while
+  `/api/state` makes zero GitHub calls. Clicking an issue row in Activity, its primary session
+  button in Queue, or its Active sessions row opens a `waiting` session first, then a `running`
+  session with the conductor run over chat when both run, else whichever session moved last. Each
+  issue row in Activity and Queue links to its other sessions, its GitHub pull request when one
+  exists, and its `jflow/<N>` worktree while present on disk (opening in T3 Code via
+  `POST /api/threads/<owner>/<repo>/<N>/t3` when configured and offering copy-path in every mode).
+  Opening an older run or closed chat outside `/api/state`'s 20-item recent cap loads its metadata
+  and linked sessions from `GET /api/threads/<owner>/<repo>/<N>` or `GET /api/chats/<id>` alongside
+  SSE history replay. Settings
   uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
   `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
   under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
@@ -857,10 +872,12 @@ waits for the access-control decision in `PRODUCT.md`:
     `/api/inbox`), its live sessions (omitting waiting live chats), then one line each for
     Queue, Health and Setup, each leading into its view.
   - Queue is the factory's ranked `hq feed` grouped by board column, the board read right to left
-    so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
-    and its checkout's run, and one action for its state: Answer or Open session, Decide or Review
-    on GitHub, Start run on a Ready or In Progress issue with no open run, else Spec in session. A
-    menu holds the rest, and a field starts any issue.
+    so what needs a person comes first, with a Backlog toggle. Linked pull requests stay folded into
+    their issue, and each issue row shows its unified stage, its checkout's run, every linked
+    session, its pull request and worktree links when present, and one primary action for its state:
+    Answer or Open session, Decide or Review on GitHub, Start run on a Ready or In Progress issue
+    with no open run, else Spec in session. Its More menu lists every linked session, worktree
+    actions, pull requests and GitHub links, and a field starts any issue.
   - Setup reads as the factory's pipeline on one page: lanes, each step's seat with its fallbacks,
     the build seat's challenger pool, per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
     `roster.yml`, `agents/`, `harnesses/` or `.jflow/config.json`, and the lanes.
