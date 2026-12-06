@@ -29,7 +29,7 @@ Ready is exit 0 and JSON with `"ok": true`, the instance `id`, its `url` (hq web
 `cdp` (Chromium's DevTools port). `up` seeds a scratch folder `<short tmp>/hqv-XXXXXX` with factory `inst`
 (org/demo) and factory `two` (org/two), and runs Chromium with `TMPDIR` inside it, short enough for Chromium's
 sockets however long your own `$TMPDIR` is. Instances run side by side: each has its own ports and scratch
-folder. Teardown is `$S/control down`.
+folder. Custom Playwright scripts run outside `control` also need `TMPDIR=/tmp` when `$TMPDIR` is long. Teardown is `$S/control down`.
 
 ## Doctor
 
@@ -82,7 +82,7 @@ groups `up` started, by recorded PID, never by name, then removes the scratch fo
 |---|---|---|
 | `scripts/control` | `$S/control --help` | the CLI: `up`, `doctor`, `status`, `down`, `open`, `click`, `fill`, `wait`, `shot`, `snapshot`, `ui` |
 | `scripts/hqverify.py` | imported by `control` | seed, start, doctor, stop, mask; standard library only |
-| `scripts/browser.py` | run by `control` under `uv run --with playwright` | the drive verbs and the `ui` scenarios |
+| `scripts/browser.py` | run by `control` under `uv run --isolated --no-project --with playwright` | the drive verbs and the `ui` scenarios |
 | `scripts/stubs/conductor.py` | passed to `hq web --conductor` | a conductor whose issue number picks its stop |
 | `scripts/stubs/gh.py` | `gh` on the instance's PATH | serves `gh api` reads from `<scratch>/gh-seed.json` |
 | `scripts/stubs/t3.py` | started by `up --t3` or `up --t3-oauth` | the repo's `tests/t3_stub.py` as a process |
