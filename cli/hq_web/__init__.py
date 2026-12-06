@@ -10,7 +10,8 @@ The local factories are the active --root, the folders in ~/.config/hq/factories
 thread belongs to the first factory that connects its repo, unless a request names the factory.
 
 HTTP endpoints, all JSON but the page and the streams:
-  GET  /api/state                            the factories, the active one's repos, every factory's threads and chats
+  GET  /api/state                            in-memory snapshot with ETag/304: factories, repos, active/waiting/open sessions + 20 newest past
+  GET  /api/activity?q&factory&status&offset&limit   paged sessions across all factories newest first, with bucket counts
   GET  /api/issues                           `hq feed` items of the active factory's repos, and per-repo errors
   GET  /api/inbox?everyone=1&refresh=1       waiting runs and every factory's `hq queue` items, and per-repo errors
   GET  /api/settings                         the factories and their sources, skipped entries, bind URL and flags
@@ -19,6 +20,7 @@ HTTP endpoints, all JSON but the page and the streams:
   POST /api/factories/<id>/config {edits: {"hq.yml"|"roster.yml": {key: value}}, mode: commit|pr}   edit its config
        after `hq check all` passes on it, as a local commit or a pull request (config.py)
   POST /api/threads {target, factory?}       start conductor for owner/repo#N, repo#N or an issue URL
+  GET  /api/threads/<owner>/<repo>/<N>       one issue thread's summary metadata (including runs outside /api/state's cap)
   GET  /api/threads/<owner>/<repo>/<N>/events     the thread's AG-UI events as SSE: history, then live
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
@@ -27,6 +29,7 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/t3/callback?code&state&iss       where T3 Code's authorization server sends the browser back; an HTML page
   POST /api/t3/logout                        revoke and forget the stored T3 Code sign-in
   POST /api/chats {factory?, text?, issue?, permissions?}  start a live chat, with its first message or an issue to spec
+  GET  /api/chats/<id>                       one chat's summary metadata (including closed chats outside /api/state's cap)
   GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
   POST /api/chats/<id>/messages {text}       send the next message
   POST /api/chats/<id>/cancel                ACP session/cancel, then stop the chat's ACP server
@@ -43,6 +46,7 @@ import collections
 import concurrent.futures
 import contextlib
 import fcntl
+import hashlib
 import html
 import json
 import mimetypes
@@ -76,9 +80,34 @@ POLL = 0.5  # seconds between background polls of connected repos' conductor log
 KEEP_ALIVE = 15  # seconds between keep-alive comments on an idle SSE stream
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 DEAD_RUN = "conductor's log has no stop line for this run, and no conductor process is running."
+RECENT_CAP = 20  # max finished/stopped threads and max closed/stopped chats included in /api/state
+ACTIVITY_LIMIT = 50
+ACTIVITY_MAX_LIMIT = 200
+ACTIVITY_BUCKETS = {
+    "waiting": frozenset({"waiting"}),
+    "running": frozenset({"running", "new"}),
+    "open": frozenset({"idle"}),
+    "done": frozenset({"finished", "closed"}),
+    "stopped": frozenset({"cancelled", "failed", "stale"}),
+}
+ACTIVITY_STATUSES = frozenset().union(*ACTIVITY_BUCKETS.values())
+ISSUE_QUERY_RE = re.compile(r"^(?:[\w.-]+/[\w.-]+)?#\d+$")
+ACTIVITY_DOING = {
+    "new": "Starting",
+    "running": "Running",
+    "waiting": "Waiting for your answer",
+    "idle": "Open: your turn",
+    "closed": "Closed: a new message opens it again",
+    "finished": "Finished",
+    "cancelled": "Cancelled",
+    "failed": "Failed",
+    "stale": "Stopped without recording a stop",
+}
+THREAD_ITEM_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)$")
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
+CHAT_ITEM_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|close|permission|permissions|start)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
@@ -100,6 +129,46 @@ def parse_allowed_hosts(raw: list[str], h) -> set[str]:
 def iso_utc(ts: float) -> str:
     """A cache timestamp as a UTC ISO 8601 string with microsecond precision."""
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="microseconds")
+
+
+def _parse_ts(raw: str | None) -> float:
+    """Parse a UTC/ISO 8601 timestamp to epoch seconds for descending sort; missing/invalid sorts oldest."""
+    if not raw or not isinstance(raw, str):
+        return -1.0
+    try:
+        dt = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return -1.0
+
+
+def _stat_sig(path: Path | str) -> tuple | None:
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def etag_matches(header: str | None, etag: str) -> bool:
+    """True when an HTTP If-None-Match header matches etag (supporting weak prefixes, comma lists and *)."""
+    if not header:
+        return False
+    for raw in header.split(","):
+        token = raw.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == etag:
+            return True
+    return False
+
+
+class BadRequest(Exception):
+    """Invalid query parameters: 400."""
 
 
 class _Stamped:
@@ -165,6 +234,7 @@ class Timeline:
         self.ext_holder: dict | None = None  # live external conductor.lock holder when not started by hq web
         self.stopped_holder: tuple | None = None  # lock holder that already wrote its stop line before exiting
         self.log_count = 0  # conductor lines from conductor.jsonl already reflected in `events`
+        self._file_seen: dict[tuple[str, int, int], int] = {}  # conductor lines applied per (dir, dev, ino)
         self.run_id, self.steps, self.tools = None, [], []
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
@@ -175,8 +245,16 @@ class Timeline:
         self.started_at: str | None = None
         self.updated_at: str | None = None
         self.replaying = False
+        self.viewers = 0  # pages streaming the thread's events now
+        self.on_change = None  # optional callback notified when summary-visible state changes
+        self._last_probe_sigs: tuple | None = None  # last (dir, jsonl_sig, lock_sig) applied cleanly with no live lock
         if lines or holder is not None:
             self._apply_log([line for line in (lines or []) if line.get("step") == "conductor"], holder, initial=True)
+
+    def _changed(self):
+        cb = self.on_change
+        if cb is not None:
+            cb()
 
     # ---------------------------------------------------------------- the AG-UI event sequence
 
@@ -187,6 +265,8 @@ class Timeline:
                 self.updated_at = chat.now()
                 self.started_at = self.started_at or self.updated_at
             self.cond.notify_all()
+            if not self.replaying:
+                self._changed()
 
     def message(self, role: str, text: str):
         mid = f"msg-{uuid.uuid4().hex[:12]}"
@@ -267,6 +347,8 @@ class Timeline:
                      "message": reason}]}
             self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id, outcome=outcome, result=result))
         self.run_id = None
+        if not self.replaying:
+            self._changed()
 
     def conductor_event(self, line: dict):
         """One `--events json` line from a live conductor as AG-UI events."""
@@ -288,7 +370,12 @@ class Timeline:
         else:  # tool_update, permission, cancel and anything newer: the page shows what it knows
             self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
 
-    def sync(self, read_fn, *, initial: bool = False, wait: bool = True):
+    def viewer(self, delta: int):
+        """A page starts (1) or stops (-1) streaming this thread."""
+        with self.cond:
+            self.viewers = max(0, self.viewers + delta)
+
+    def sync(self, read_fn, *, initial: bool = False, wait: bool = True, probe_sigs: tuple | None = None):
         """Bring the timeline up to date from conductor.jsonl and conductor.lock without repeating events."""
         if not self.sync_lock.acquire(blocking=wait):
             return
@@ -297,10 +384,20 @@ class Timeline:
                 if self.proc is not None or self.starting:
                     return
                 seen = self.log_count
-            lines, holder, log_mtime_ns = read_fn()
-            new = lines[seen:] if len(lines) > seen else []
+                seen_files = dict(self._file_seen)
+                watched = self.viewers > 0
+            chunks, holder, log_mtime_ns = read_fn()
+            new: list[dict] = []
+            next_seen = dict(seen_files)
+            for fkey, file_lines in chunks:
+                prev = seen_files.get(fkey, 0)
+                if len(file_lines) > prev:
+                    new.extend(file_lines[prev:])
+                next_seen[fkey] = max(prev, len(file_lines))
             details, stop_at = None, None
-            if not initial and self.details_for is not None:
+            # Only enrich eagerly when a page is actively streaming this thread (AG-UI forbids events after RUN_FINISHED);
+            # unwatched threads enrich lazily in Handler.stream() when opened, avoiding git/gh subprocesses during polling.
+            if not initial and watched and self.details_for is not None:
                 for idx, line in enumerate(new, start=seen):
                     if line.get("event") == "stop":
                         found = cards.card(int(line.get("exit") or 0), str(line.get("reason") or ""))
@@ -311,14 +408,18 @@ class Timeline:
             with self.cond:
                 if self.proc is not None or self.starting or self.log_count != seen:
                     return
+                self._file_seen = next_seen
                 self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
-                                log_mtime_ns=log_mtime_ns)
+                                log_mtime_ns=log_mtime_ns, probe_sigs=probe_sigs)
         finally:
             self.sync_lock.release()
 
     def _apply_log(self, new: list[dict], holder: dict | None, *, seen: int = 0, initial: bool = False,
-                   details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0):
+                   details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0,
+                   probe_sigs: tuple | None = None):
         """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
+        before = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
+                  self.started_at, self.updated_at, self.run_id, self.log_count)
         self.replaying = True
         try:
             for i, line in enumerate(new, start=seen):
@@ -375,8 +476,16 @@ class Timeline:
                         self.started_at = self.started_at or now
                         self.updated_at = now
                     self.finish(-1, DEAD_RUN, status="stale")
+            if probe_sigs is not None and self.ext_holder is None and self.run_id is None:
+                self._last_probe_sigs = probe_sigs
+            elif self.ext_holder is not None or self.run_id is not None:
+                self._last_probe_sigs = None
         finally:
             self.replaying = False
+        after = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
+                 self.started_at, self.updated_at, self.run_id, self.log_count)
+        if after != before:
+            self._changed()
 
     # ---------------------------------------------------------------- the process
 
@@ -393,7 +502,8 @@ class Timeline:
                     "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
                     "updated_at": self.updated_at}
 
-    def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None):
+    def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None,
+               log_path: Path | None = None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
         exit code)` runs once it exits. `env` adds to the server's environment, as a trial's JFLOW_CONFIG does."""
         with self.cond:
@@ -406,9 +516,11 @@ class Timeline:
             self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, start_new_session=True,
                                          env={**os.environ, **env} if env else None)
-        threading.Thread(target=self.pump, args=(self.proc, log, seen, done), daemon=True).start()
+            self._last_probe_sigs = None
+            self._changed()
+        threading.Thread(target=self.pump, args=(self.proc, log, seen, done, log_path), daemon=True).start()
 
-    def pump(self, proc: subprocess.Popen, log, seen: int, done):
+    def pump(self, proc: subprocess.Popen, log, seen: int, done, log_path: Path | None = None):
         tail = collections.deque(maxlen=40)
         drain = threading.Thread(target=lambda: tail.extend(proc.stderr), daemon=True)
         drain.start()
@@ -423,7 +535,8 @@ class Timeline:
         code = proc.wait()
         drain.join(5)
         kill_group(proc)
-        new = log()[seen:]
+        all_lines = log()
+        new = all_lines[seen:]
         stop = next((line for line in reversed(new) if line.get("event") == "stop"), None)
         reason = str(stop.get("reason") or "") if stop else "".join(tail).strip()
         try:
@@ -432,11 +545,19 @@ class Timeline:
             reason += f"\nhq web could not log the answer: {e}"
         # The Proof rows are read before the card goes out: once RUN_FINISHED is sent, AG-UI allows no more events.
         details = self.details_for() if self.details_for and code in (0, 2) else None
+        fkey = None
+        if log_path is not None:
+            sig = _stat_sig(log_path)
+            if sig is not None:
+                fkey = (str(log_path.parent), sig[0], sig[1])
         with self.cond:
             self.proc = None
             self.ext_holder = None
             self.stopped_holder = None
+            self._last_probe_sigs = None
             self.log_count += sum(1 for line in new if line.get("step") == "conductor")
+            if fkey is not None:
+                self._file_seen[fkey] = sum(1 for line in all_lines if line.get("step") == "conductor")
             self.finish(code, reason, details)
 
     def cancel(self):
@@ -484,6 +605,43 @@ class Console:
         self.chats: dict[str, chat.Chat] = {}
         self.lock = threading.Lock()
         self.stopping = threading.Event()
+        self._state_lock = threading.Lock()
+        self._state_ver = 0
+        self._snapshot_key = None
+        self._snapshot_etag = ""
+        self._snapshot_bytes = b""
+        self._snapshot_data: dict | None = None
+        self._factory_cache: dict[Path, tuple[tuple, dict]] = {}
+        self._issue_dir_cache: dict[Path, tuple[tuple, dict[int, list[tuple[Path, str, str, str]]], list[str]]] = {}
+
+    def bump_state(self):
+        with self._state_lock:
+            self._state_ver += 1
+
+    def _factory_meta(self, f: dict) -> tuple[tuple, dict]:
+        """Cached per-factory repos, spec seat and name, refreshed whenever hq.yml, roster.yml or config.json changes."""
+        root = f["root"]
+        sig = (_stat_sig(root / "hq.yml"), _stat_sig(root / "roster.yml"),
+               _stat_sig(root / ".jflow" / "config.json"), f["name"])
+        with self._state_lock:
+            hit = self._factory_cache.get(root)
+        if hit is not None and hit[0] == sig:
+            return hit
+        try:
+            connected = self.h.connected_repos(root)
+        except self.h.HqError:
+            connected = []
+        name = f["name"]
+        with contextlib.suppress(self.h.HqError):
+            name = str((self.h.load_instance(root) or {}).get("name") or name)
+            f["name"] = name
+        meta = {"id": f["id"], "name": name, "root": str(root), "active": f["active"],
+                "source": f.get("source"), "repos": connected, "seat": chat.seat_info(self.h, root)}
+        sig = (_stat_sig(root / "hq.yml"), _stat_sig(root / "roster.yml"),
+               _stat_sig(root / ".jflow" / "config.json"), name)
+        with self._state_lock:
+            self._factory_cache[root] = (sig, meta)
+        return sig, meta
 
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.root)
@@ -534,49 +692,113 @@ class Console:
             self.common_dirs[key] = common
         return common
 
-    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
-        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
+    def _issue_dir_entries(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
+        """Cached per-issue (Path, dir_str, jsonl_str, lock_str) entries; rescans only when jflow/ or worktrees/
+        changes on disk, plus any worktree that did not yet have a jflow/<N> folder."""
         common = self.common_dir(root, repo)
         if common is None:
             return {}
-        dirs: dict[int, list[Path]] = collections.defaultdict(list)
-        for path in sorted([*common.glob("jflow/*"), *common.glob("worktrees/*/jflow/*")]):
-            if path.is_dir() and path.name.isdigit():
-                dirs[int(path.name)].append(path)
-        return dirs
+        jflow_base = os.path.join(common, "jflow")
+        wt_base = os.path.join(common, "worktrees")
+        dir_sig = (_stat_sig(jflow_base), _stat_sig(wt_base))
+        with self.cache_lock:
+            hit = self._issue_dir_cache.get(common)
+        if hit is not None and hit[0] == dir_sig:
+            cached_dirs, pending_wts = hit[1], hit[2]
+            if not pending_wts:
+                return cached_dirs
+            found_new = False
+            for wt_jflow in pending_wts:
+                if os.path.isdir(wt_jflow):
+                    found_new = True
+                    break
+            if not found_new:
+                return cached_dirs
 
-    def _read_conductor_log(self, path: Path) -> tuple[list[dict], int]:
-        """Conductor lines and mtime_ns from one conductor.jsonl, re-read only when inode, size or mtime changes."""
+        dirs: dict[int, list[tuple[Path, str, str, str]]] = collections.defaultdict(list)
+        pending_wts: list[str] = []
+
+        def scan_jflow(base: str) -> bool:
+            added = False
+            try:
+                with os.scandir(base) as it:
+                    for entry in it:
+                        if entry.name.isdigit() and entry.is_dir():
+                            d_str = entry.path
+                            dirs[int(entry.name)].append((
+                                Path(d_str), d_str,
+                                os.path.join(d_str, "conductor.jsonl"),
+                                os.path.join(d_str, "conductor.lock"),
+                            ))
+                            added = True
+            except OSError:
+                pass
+            return added
+
+        scan_jflow(jflow_base)
+        try:
+            with os.scandir(wt_base) as it:
+                for wt in it:
+                    if wt.is_dir():
+                        wt_jflow = os.path.join(wt.path, "jflow")
+                        if not scan_jflow(wt_jflow):
+                            pending_wts.append(wt_jflow)
+        except OSError:
+            pass
+        for items in dirs.values():
+            if len(items) > 1:
+                items.sort(key=lambda x: x[1])
+        frozen = dict(dirs)
+        with self.cache_lock:
+            self._issue_dir_cache[common] = (dir_sig, frozen, pending_wts)
+        return frozen
+
+    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
+        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
+        return {num: [x[0] for x in items] for num, items in self._issue_dir_entries(root, repo).items()}
+
+    @staticmethod
+    def _probe_entries(entries: list[tuple[Path, str, str, str]]) -> tuple:
+        """Fast stat-only signature of each dir's conductor.jsonl and conductor.lock (zero open/flock syscalls)."""
+        return tuple((d_str, _stat_sig(jsonl_str), _stat_sig(lock_str)) for _, d_str, jsonl_str, lock_str in entries)
+
+    def _read_conductor_log(self, path: Path) -> tuple[list[dict], int, tuple[str, int, int] | None]:
+        """Conductor lines, mtime_ns and (dir, dev, ino) from one conductor.jsonl, cached by stat sig."""
         try:
             st = path.stat()
         except OSError:
-            return [], 0
+            return [], 0, None
         sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        fkey = (str(path.parent), st.st_dev, st.st_ino)
         with self.cache_lock:
             hit = self.log_cache.get(path)
         if hit is not None and hit[0] == sig:
-            return hit[1], st.st_mtime_ns
+            return hit[1], st.st_mtime_ns, fkey
         lines = [line for line in self.h.read_jsonl(path) if line.get("step") == "conductor"]
         with self.cache_lock:
             self.log_cache[path] = (sig, lines)
-        return lines, st.st_mtime_ns
+        return lines, st.st_mtime_ns, fkey
 
     def read_issue_state(self, root: Path, repo: str, number: int,
-                         dirs: list[Path] | None = None) -> tuple[list[dict], dict | None, int]:
-        """All conductor.jsonl lines, any live conductor.lock holder, and latest log mtime_ns for one issue."""
+                         dirs: list[Path] | None = None) -> tuple[list[tuple[tuple[str, int, int], list[dict]]], dict | None, int]:
+        """Chronological (file_key, lines) chunks, any live conductor.lock holder, and latest log mtime_ns for one issue."""
         paths = dirs if dirs is not None else self.issue_dirs(root, repo).get(number, [])
-        lines: list[dict] = []
+        chunks: list[tuple[float, int, str, tuple[str, int, int], list[dict]]] = []
         holder: dict | None = None
         log_mtime_ns = 0
         for d in paths:
             log_path = d / "conductor.jsonl"
             if log_path.is_file():
-                more, mtime_ns = self._read_conductor_log(log_path)
-                lines += more
-                log_mtime_ns = max(log_mtime_ns, mtime_ns)
+                more, mtime_ns, fkey = self._read_conductor_log(log_path)
+                if fkey is not None:
+                    first_ts = _parse_ts(more[0].get("at")) if more else -1.0
+                    chunks.append((first_ts, mtime_ns, str(d), fkey, more))
+                    log_mtime_ns = max(log_mtime_ns, mtime_ns)
             if holder is None:
                 holder = read_lock(d / "conductor.lock")
-        return lines, holder, log_mtime_ns
+        if len(chunks) > 1:
+            chunks.sort(key=lambda c: (c[0], c[1], c[2]))
+        return [(fkey, more) for _, _, _, fkey, more in chunks], holder, log_mtime_ns
 
     def issue_holder(self, root: Path, repo: str, number: int) -> dict | None:
         """The live conductor.lock holder for an issue, checked right now, or None."""
@@ -593,6 +815,7 @@ class Console:
                 root = factory["root"]
                 t = Timeline(repo, number, lines)
                 t.factory = factory
+                t.on_change = self.bump_state
                 t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
                 self.threads[key] = t
             return self.threads[key]
@@ -613,26 +836,50 @@ class Console:
         """Every factory's conductor runs from its repos' logs and locks, synced live. An issue logged in two
         factories' checkouts shows under the first factory, as `locate` picks it."""
         seen: set[str] = set()
+        with self.lock:
+            known_threads = dict(self.threads)
         for f in self.factories:
-            try:
-                repos = self.h.connected_repos(f["root"])
-            except self.h.HqError:
-                continue
+            f_root = f["root"]
+            repos = self._factory_meta(f)[1]["repos"]
             for repo in repos:
-                for number, dirs in self.issue_dirs(f["root"], repo).items():
+                for number, entries in self._issue_dir_entries(f_root, repo).items():
                     key = f"{repo}#{number}"
                     if key in seen:
                         continue
                     seen.add(key)
-                    with self.lock:
-                        existing = self.threads.get(key)
-                    if existing is None:
-                        lines, holder, _ = self.read_issue_state(f["root"], repo, number, dirs)
-                        if not lines and holder is None:
-                            continue
+                    existing = known_threads.get(key)
+                    if existing is not None:
+                        if existing.factory["root"] == f_root:
+                            probe_sigs = self._probe_entries(entries)
+                            # Fast lock-free check for already-idle threads whose jsonl and lock stats did not move.
+                            if (
+                                existing.proc is None
+                                and not existing.starting
+                                and existing.ext_holder is None
+                                and existing.run_id is None
+                                and existing._last_probe_sigs == probe_sigs
+                            ):
+                                continue
+                            dirs = [x[0] for x in entries]
+                            existing.sync(
+                                lambda r=f_root, rp=repo, n=number, ds=dirs: self.read_issue_state(r, rp, n, ds),
+                                initial=initial, wait=wait, probe_sigs=probe_sigs,
+                            )
+                        else:
+                            existing.sync(
+                                lambda r=existing.factory["root"], rp=repo, n=number: self.read_issue_state(r, rp, n),
+                                initial=initial, wait=wait,
+                            )
+                        continue
+                    dirs = [x[0] for x in entries]
+                    probe_sigs = self._probe_entries(entries)
+                    chunks, holder, log_mtime_ns = self.read_issue_state(f_root, repo, number, dirs)
+                    if not any(more for _, more in chunks) and holder is None:
+                        continue
                     t = self.thread(f, repo, number)
-                    t.sync(lambda r=t.factory["root"], rp=repo, n=number: self.read_issue_state(r, rp, n),
-                           initial=initial, wait=wait)
+                    known_threads[key] = t
+                    t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns: (ch, hd, mt),
+                           initial=initial, wait=wait, probe_sigs=probe_sigs)
         with self.lock:
             threads = list(self.threads.values())
         for t in threads:
@@ -650,21 +897,144 @@ class Console:
         if self.t3:
             self.t3.start_poller(self)
 
-    def state(self) -> dict:
-        threads = self.load_threads()
-        with self.lock:
-            chats = list(self.chats.values())
+    def state_snapshot(self) -> tuple[str, bytes, dict]:
+        """Bounded in-memory /api/state snapshot: ETag, serialized JSON bytes and dict.
+        Includes all active, waiting and open sessions, plus at most RECENT_CAP newest finished/stopped threads
+        and RECENT_CAP newest closed/stopped chats."""
+        factory_sigs = []
         factories = []
+        active_repos: list[str] = []
         for f in self.factories:
-            try:
-                connected = self.h.connected_repos(f["root"])
-            except self.h.HqError:
-                connected = []
-            factories.append({"id": f["id"], "name": f["name"], "root": str(f["root"]), "active": f["active"],
-                              "source": f.get("source"), "repos": connected, "seat": chat.seat_info(self.h, f["root"])})
-        return {"factories": factories, "repos": self.repos(), "threads": [t.summary() for t in threads],
-                "chats": [c.summary() for c in chats], "default_permissions": self.default_permissions,
-                "chat_backend": self.backend()}
+            sig, meta = self._factory_meta(f)
+            factory_sigs.append(sig)
+            factories.append(meta)
+            if f["active"]:
+                active_repos = meta["repos"]
+        backend = self.backend()
+        perms = self.default_permissions
+        with self._state_lock:
+            ver = self._state_ver
+            key = (ver, tuple(factory_sigs), perms, json.dumps(backend, sort_keys=True))
+            if self._snapshot_key == key and self._snapshot_data is not None:
+                return self._snapshot_etag, self._snapshot_bytes, self._snapshot_data
+        with self.lock:
+            all_threads = [t for t in self.threads.values() if t.has_run()]
+            all_chats = list(self.chats.values())
+        live_threads, past_threads = [], []
+        for t in all_threads:
+            s = t.summary()
+            if s["active"] or s["status"] in ("new", "running", "waiting"):
+                live_threads.append(s)
+            else:
+                past_threads.append(s)
+        past_threads.sort(key=lambda s: (_parse_ts(s["updated_at"]), s["id"]), reverse=True)
+        open_chats, past_chats = [], []
+        for c in all_chats:
+            s = c.summary()
+            if s["active"] or s["status"] in ("new", "running", "waiting", "idle"):
+                open_chats.append(s)
+            else:
+                past_chats.append(s)
+        past_chats.sort(key=lambda s: (_parse_ts(s["updated_at"]), s["id"]), reverse=True)
+        data = self.h.redact_data({
+            "factories": factories,
+            "repos": active_repos,
+            "threads": live_threads + past_threads[:RECENT_CAP],
+            "chats": open_chats + past_chats[:RECENT_CAP],
+            "default_permissions": perms,
+            "chat_backend": backend,
+        })
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        etag = f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
+        with self._state_lock:
+            if self._state_ver == ver:
+                self._snapshot_key = key
+                self._snapshot_etag = etag
+                self._snapshot_bytes = raw
+                self._snapshot_data = data
+        return etag, raw, data
+
+    def state(self) -> dict:
+        return self.state_snapshot()[2]
+
+    def activity(self, *, q: str = "", factory: str = "", status: str = "",
+                 offset: int = 0, limit: int = ACTIVITY_LIMIT) -> dict:
+        """Paged sessions across all factories, ordered newest movement first, with server-side search,
+        factory/status filters, bucket counts matching factory and search, and redaction."""
+        if offset < 0:
+            raise BadRequest("offset must be 0 or greater")
+        if limit < 1:
+            raise BadRequest("limit must be 1 or greater")
+        limit = min(limit, ACTIVITY_MAX_LIMIT)
+        status_norm = status.strip().lower()
+        if status_norm and status_norm != "all" and status_norm not in ACTIVITY_BUCKETS and status_norm not in ACTIVITY_STATUSES:
+            raise BadRequest(f"unknown status filter {status!r}")
+        factory_norm = factory.strip()
+        words = q.strip().lower()
+        with self.lock:
+            all_threads = [t for t in self.threads.values() if t.has_run()]
+            all_chats = list(self.chats.values())
+            chat_ids = set(self.chats.keys())
+        items: list[dict] = []
+        for t in all_threads:
+            s = self.h.redact_data(t.summary())
+            items.append({"kind": "thread", "title": s["id"], **s})
+        for c in all_chats:
+            s = self.h.redact_data(c.summary())
+            items.append({"kind": "chat", **s})
+        if self.t3 is not None:
+            items.extend(
+                {"kind": "chat", **self.h.redact_data(archived)}
+                for archived in self.t3.archived_summaries()
+                if archived["id"] not in chat_ids
+            )
+        items.sort(key=lambda item: (_parse_ts(item.get("updated_at")), item["id"]), reverse=True)
+        total = len(items)
+        issue_pat = (
+            re.compile(rf"(?<![\w/]){re.escape(words)}(?!\d)")
+            if words and ISSUE_QUERY_RE.match(words)
+            else None
+        )
+        near = []
+        for item in items:
+            if factory_norm and factory_norm != "all" and item.get("factory") != factory_norm:
+                continue
+            if words:
+                haystack = " ".join((
+                    str(item.get("id") or ""),
+                    str(item.get("title") or ""),
+                    str(item.get("question") or ""),
+                    str(item.get("issue") or ""),
+                    ACTIVITY_DOING.get(str(item.get("status") or ""), str(item.get("status") or "")),
+                )).lower()
+                if issue_pat is not None:
+                    if not issue_pat.search(haystack):
+                        continue
+                elif words not in haystack:
+                    continue
+            near.append(item)
+        counts = {"all": len(near)}
+        for bucket_id, statuses in ACTIVITY_BUCKETS.items():
+            counts[bucket_id] = sum(1 for item in near if item["status"] in statuses)
+        if not status_norm or status_norm == "all":
+            matched = near
+        elif status_norm in ACTIVITY_BUCKETS:
+            allowed = ACTIVITY_BUCKETS[status_norm]
+            matched = [item for item in near if item["status"] in allowed]
+        else:
+            matched = [item for item in near if item["status"] == status_norm]
+        page = matched[offset:offset + limit]
+        has_more = offset + len(page) < len(matched)
+        return {
+            "items": page,
+            "total": total,
+            "filtered_total": len(matched),
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": offset + len(page) if has_more else None,
+            "counts": counts,
+        }
 
     def backend(self) -> dict:
         return self.t3.summary() if self.t3 else {"backend": "acp"}
@@ -676,7 +1046,11 @@ class Console:
             self.cache.clear()
             self.built_from.clear()
             self.common_dirs.clear()
+            self._issue_dir_cache.clear()
             self.cache_gen += 1
+        with self._state_lock:
+            self._factory_cache.clear()
+            self._state_ver += 1
 
     def cached_entry(self, key, refresh: bool, read, read_refresh=None, *, stale_ver: int | None = None):
         """(cached_at, value) for read(), kept FEED_TTL seconds: expired and cold reads wait for fresh data,
@@ -841,6 +1215,7 @@ class Console:
     def set_default_permissions(self, mode: str) -> dict:
         """Settings' Default chat permissions: saved to factories.yml, then the default for every new chat."""
         self.default_permissions = chat.save_default_permissions(self.h, mode)
+        self.bump_state()
         return self.settings()
 
     def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
@@ -881,6 +1256,7 @@ class Console:
         if self.t3:
             self.t3.projects_refreshed = 0.0
         f["name"] = str(self.h.load_instance(f["root"]).get("name") or f["name"])  # the id stays, so links hold
+        self.bump_state()
         return self.h.redact_data(result)
 
     # ---------------------------------------------------------------- live chats
@@ -910,11 +1286,13 @@ class Console:
             pid = self.t3.projects.get(str(factory["root"].resolve()))
             self.t3.register_project(factory, repos, factory["root"], pid)
             c = t3.T3Chat(self.t3, *args, thread_id=tid, project_id=pid, loaded=True)
+            c.on_change = self.bump_state
             if bound:
                 c.issue_source = "linked"
             with self.lock:
                 old = self.chats.get(c.id)
                 self.chats[c.id] = c
+            self.bump_state()
             if isinstance(old, t3.T3Chat) and old is not c:
                 with old.cond:
                     old.stopped = True
@@ -923,8 +1301,10 @@ class Console:
             c.send(text.strip())
             return c
         c = chat.Chat(*args)
+        c.on_change = self.bump_state
         with self.lock:
             self.chats[c.id] = c
+        self.bump_state()
         c.send(text.strip())
         return c
 
@@ -951,7 +1331,9 @@ class Console:
         return {"authorize_url": self.bridge().login(self.url + "api/t3/callback")}
 
     def t3_logout(self) -> dict:
-        return dict(self.bridge().logout(), chat_backend=self.backend())
+        out = dict(self.bridge().logout(), chat_backend=self.backend())
+        self.bump_state()
+        return out
 
     def open_in_t3(self, target: str, fid: str | None) -> dict:
         """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, with no turn; reused
@@ -1024,6 +1406,7 @@ class Console:
                     raise Busy(f"{t.id} runs in the {t.factory['name']} factory, not {factory['name']}")
                 t.factory = factory
                 t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
+                self.bump_state()
             if busy:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             if answer is not None and t.status != "waiting":
@@ -1078,7 +1461,8 @@ class Console:
             if answer is not None:
                 h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
         clog = h.conductor_log(worktree, number)
-        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env)
+        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
+                 log_path=clog)
 
     def stop_all(self):
         self.stopping.set()
@@ -1101,12 +1485,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # the terminal shows the URL and errors, not each request
         pass
 
-    def reply(self, code: int, body, kind: str = "application/json"):
-        data = json.dumps(body).encode() if kind == "application/json" else body
+    def reply(self, code: int, body, kind: str = "application/json", *, etag: str | None = None):
+        data = body if isinstance(body, (bytes, bytearray)) else (
+            json.dumps(body).encode() if kind == "application/json" else body)
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if etag is not None:
+            self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(data)
 
@@ -1126,10 +1513,30 @@ class Handler(BaseHTTPRequestHandler):
         c = self.server.console
         try:
             if path == "/api/state":
-                return self.reply(200, c.state())
+                etag, raw, _ = c.state_snapshot()
+                if etag_matches(self.headers.get("If-None-Match"), etag):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                return self.reply(200, raw, "application/json", etag=etag)
+            query = parse_qs(urlsplit(self.path).query)
+            if path == "/api/activity":
+                try:
+                    offset = int((query.get("offset") or ["0"])[0])
+                    limit = int((query.get("limit") or [str(ACTIVITY_LIMIT)])[0])
+                except ValueError:
+                    raise BadRequest("offset and limit must be integers") from None
+                return self.reply(200, c.activity(
+                    q=(query.get("q") or [""])[0],
+                    factory=(query.get("factory") or [""])[0],
+                    status=(query.get("status") or [""])[0],
+                    offset=offset,
+                    limit=limit,
+                ))
             if path == "/api/issues":
                 return self.reply(200, c.issues())
-            query = parse_qs(urlsplit(self.path).query)
             refresh = query.get("refresh") == ["1"]
             if path == "/api/inbox":
                 return self.reply(200, c.inbox(query.get("everyone") == ["1"], refresh))
@@ -1140,12 +1547,20 @@ class Handler(BaseHTTPRequestHandler):
             m = VIEW_PATH.match(path)
             if m:
                 return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))
+            m = THREAD_ITEM_PATH.match(path)
+            if m:
+                return self.reply(200, c.h.redact_data(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")).summary()))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
                 return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")))
+            m = CHAT_ITEM_PATH.match(path)
+            if m:
+                return self.reply(200, c.h.redact_data(c.chat(m[1]).summary()))
             m = CHAT_PATH.match(path)
             if m and m[2] == "events":
                 return self.stream(c.chat(m[1]))
+        except BadRequest as e:
+            return self.reply(400, {"error": c.h.redact(str(e))})
         except (c.h.HqError, NotFound) as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
         except t3.T3Error as e:
@@ -1230,6 +1645,7 @@ class Handler(BaseHTTPRequestHandler):
         """The browser's return from T3 Code's sign-in: a short page to close, never a token."""
         try:
             c.bridge().callback(query)
+            c.bump_state()
             code, text = 200, "hq web is signed in to T3 Code. Close this tab and go back to Settings."
         except (c.h.HqError, t3.T3Error) as e:
             code, text = 400, f"hq web did not sign in: {c.h.redact(str(e))}"
@@ -1245,6 +1661,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if isinstance(t, Timeline):
             t.enrich()
+            t.viewer(1)
         else:
             if isinstance(t, t3.T3Chat):
                 t.hydrate()
@@ -1267,8 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         finally:
-            if isinstance(t, chat.Chat):
-                t.viewer(-1)
+            t.viewer(-1)
 
     def gone(self) -> bool:
         """The page closed its end: the socket reads as ended. A page sends nothing on an SSE stream."""

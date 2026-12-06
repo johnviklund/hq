@@ -79,6 +79,30 @@ export type State = {
   chat_backend?: ChatBackend
 }
 
+export type ActivityItem =
+  | ({ kind: "thread"; title: string } & ThreadSummary)
+  | ({ kind: "chat" } & ChatSummary)
+
+export type ActivityCounts = {
+  all: number
+  waiting: number
+  running: number
+  open: number
+  done: number
+  stopped: number
+}
+
+export type ActivityPage = {
+  items: ActivityItem[]
+  total: number
+  filtered_total: number
+  offset: number
+  limit: number
+  has_more: boolean
+  next_offset: number | null
+  counts: ActivityCounts
+}
+
 /** The short word for a session's state, the same on every page that lists sessions. */
 export const STATUS_WORD: Record<string, string> = {
   new: "Starting",

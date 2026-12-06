@@ -15,7 +15,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { ApiError, closeChat, getJSON, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { notifyWaitingSession } from "@/lib/notifications"
 import { useJSON } from "@/components/views/page"
 import { CircleDotIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon, SquareIcon } from "lucide-react"
@@ -41,6 +41,7 @@ const toHash = (id: string) =>
 
 function Thread({
   id,
+  summary,
   factory,
   backend,
   existingChat,
@@ -50,6 +51,7 @@ function Thread({
   onOpen,
 }: {
   id: string
+  summary?: ThreadSummary
   factory?: string | null
   backend?: ChatBackend
   existingChat?: ChatSummary
@@ -59,10 +61,24 @@ function Thread({
   onOpen: (id: string) => void
 }) {
   const timeline = useTimeline(threadPath(id))
+  const [fetched, setFetched] = React.useState<ThreadSummary | null>(null)
   // The sidebar polls every 2 s; a status change here refreshes it at once.
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, onStatus])
+  // Finished runs outside /api/state's recent cap fetch their summary directly for accurate factory metadata.
+  React.useEffect(() => {
+    if (summary || timeline.notFound) return
+    const abort = new AbortController()
+    fetch(threadPath(id), { cache: "no-store", signal: abort.signal })
+      .then((res) => (res.ok ? (res.json() as Promise<ThreadSummary>) : null))
+      .then((data) => {
+        if (!abort.signal.aborted && data) setFetched(data)
+      })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [id, summary, timeline.notFound])
+  const effectiveFactory = summary?.factory ?? fetched?.factory ?? factory
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<"start" | "spec" | null>(null)
   const [repo, number] = id.split("#")
@@ -92,7 +108,7 @@ function Thread({
     const tab = backend?.open_mode === "desktop" ? null : window.open("about:blank", "_blank")
     if (tab) tab.opener = null
     try {
-      const found = await post<{ url: string }>(`${threadPath(id)}/t3`, factory ? { factory } : {})
+      const found = await post<{ url: string }>(`${threadPath(id)}/t3`, effectiveFactory ? { factory: effectiveFactory } : {})
       openT3(found.url, tab)
     } catch (e) {
       tab?.close()
@@ -151,10 +167,10 @@ function Thread({
             </EmptyHeader>
             <EmptyContent className="max-w-lg">
               <div className="flex flex-wrap justify-center gap-2">
-                <Button size="sm" disabled={busy !== null} onClick={() => act("start", () => onStart(id, factory ?? undefined))}>
+                <Button size="sm" disabled={busy !== null} onClick={() => act("start", () => onStart(id, effectiveFactory ?? undefined))}>
                   <PlayIcon /> {busy === "start" ? "Starting…" : "Start run"}
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("spec", () => onSpec(id, factory ?? undefined))}>
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("spec", () => onSpec(id, effectiveFactory ?? undefined))}>
                   <MessageSquareIcon /> {busy === "spec" ? "Opening…" : "Spec in session"}
                 </Button>
                 {existingChat && (
@@ -202,9 +218,21 @@ export default function App() {
     setSelected(id)
   }, [])
   const prevWaiting = React.useRef<Set<string> | null>(null)
+  const stateEtag = React.useRef<string | null>(null)
+  const loadSeq = React.useRef(0)
   const load = React.useCallback(() => {
-    getJSON<State>("/api/state")
-      .then((next) => {
+    const seq = ++loadSeq.current
+    const headers: Record<string, string> = {}
+    if (stateEtag.current) headers["If-None-Match"] = stateEtag.current
+    fetch("/api/state", { cache: "no-store", headers })
+      .then(async (res) => {
+        if (seq !== loadSeq.current) return
+        if (res.status === 304) return
+        if (!res.ok) return
+        const etag = res.headers.get("ETag")
+        if (etag) stateEtag.current = etag
+        const next = (await res.json()) as State
+        if (seq !== loadSeq.current) return
         const waiting = [
           ...waitingThreads(next).map((t) => ({ id: t.id, title: `${t.id} needs you`, body: stopHeadline(t.question) })),
           ...waitingChats(next).map((c) => ({ id: c.id, title: `${c.title} needs you`, body: c.question || "Waiting for your answer" })),
@@ -293,8 +321,9 @@ export default function App() {
         return openDiff || (b.updated_at ?? "").localeCompare(a.updated_at ?? "")
       })
     : []
+  const selectedThread = selectedIssue ? state.threads.find((t) => t.id === selectedIssue) : undefined
   const issueFactory = selectedIssue
-    ? (state.threads.find((t) => t.id === selectedIssue)?.factory ??
+    ? (selectedThread?.factory ??
         state.factories.find((f) => f.repos.includes(selectedIssue.split("#")[0]))?.id)
     : undefined
 
@@ -328,6 +357,7 @@ export default function App() {
               id={selected}
               summary={chat}
               factory={state.factories.find((f) => f.id === chat?.factory)}
+              factories={state.factories}
               backend={state.chat_backend}
               onStatus={load}
               onOpen={select}
@@ -348,6 +378,7 @@ export default function App() {
             <Thread
               key={selected}
               id={selected}
+              summary={selectedThread}
               factory={issueFactory}
               backend={state.chat_backend}
               existingChat={issueChats[0]}
