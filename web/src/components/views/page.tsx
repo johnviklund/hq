@@ -66,32 +66,105 @@ export function Page({
 }
 
 /** GET a JSON endpoint; `reload(true)` asks the server to read GitHub again rather than use its cache. */
-export function useJSON<T>(path: string) {
+export function useJSON<T>(path: string, { reloadOnFocus = false }: { reloadOnFocus?: boolean } = {}) {
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   // Only the newest request may set the state: a slow answer for a query the page has left, such as Everyone after
   // a switch back to Mine, is dropped.
   const latest = React.useRef(0)
+  const inFlight = React.useRef(false)
   const reload = React.useCallback(
     (refresh = false) => {
       const id = ++latest.current
       const mine = () => id === latest.current
+      inFlight.current = true
       setLoading(true)
       setError(null)
       const url = refresh ? `${path}${path.includes("?") ? "&" : "?"}refresh=1` : path
       return getJSON<T>(url)
         .then((d) => mine() && setData(d))
         .catch((e: Error) => mine() && setError(e.message))
-        .finally(() => mine() && setLoading(false))
+        .finally(() => {
+          if (mine()) {
+            inFlight.current = false
+            setLoading(false)
+          }
+        })
     },
     [path],
   )
   React.useEffect(() => {
     setData(null)
-    reload()
+    void reload()
+    return () => {
+      latest.current += 1
+      inFlight.current = false
+    }
   }, [reload])
+  React.useEffect(() => {
+    if (!reloadOnFocus) return
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && !inFlight.current) void reload(false)
+    }
+    const onFocus = () => {
+      if (!inFlight.current) void reload(false)
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    window.addEventListener("focus", onFocus)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible)
+      window.removeEventListener("focus", onFocus)
+    }
+  }, [reload, reloadOnFocus])
   return { data, error, loading, reload }
+}
+
+/** Relative age while within the hour ("Read just now", "Read 3 min ago"), then local clock time. */
+function formatReadAt(at: string, now: number): string | null {
+  const ms = Date.parse(at)
+  if (Number.isNaN(ms)) return null
+  const sec = Math.max(0, Math.floor((now - ms) / 1000))
+  if (sec < 60) return "Read just now"
+  if (sec < 3600) return `Read ${Math.floor(sec / 60)} min ago`
+  const d = new Date(ms)
+  const clock = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+  if (d.toDateString() === new Date(now).toDateString()) return `Read at ${clock}`
+  const day = d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+  return `Read ${day} ${clock}`
+}
+
+/** When a GitHub-backed list was last read; updates locally as time passes without fetching. */
+export function ReadAt({ at }: { at?: string | null }) {
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    if (!at) return
+    const tick = () => setNow(Date.now())
+    tick()
+    const timer = setInterval(tick, 15_000)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+  }, [at])
+  if (!at) return null
+  const label = formatReadAt(at, now)
+  if (!label) return null
+  const full = new Date(at).toLocaleTimeString()
+  return (
+    <time
+      dateTime={at}
+      title={`GitHub read at ${full}`}
+      data-testid="read-at"
+      className="whitespace-nowrap text-xs text-muted-foreground tabular-nums"
+    >
+      {label}
+    </time>
+  )
 }
 
 export function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
