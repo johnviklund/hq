@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { getJSON, openT3, post, threadPath, VIEWS, type ChatBackend, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { closeChat, getJSON, openT3, post, threadPath, VIEWS, type ChatBackend, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { ExternalLinkIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
@@ -157,6 +157,17 @@ export default function App() {
     },
     [select],
   )
+  // A close the server refuses opens the session, which says why.
+  const [closeError, setCloseError] = React.useState<{ id: string; message: string } | null>(null)
+  const close = React.useCallback(
+    (id: string) => {
+      closeChat(id).then(load, (e: Error) => {
+        setCloseError({ id, message: e.message })
+        select(id)
+      })
+    },
+    [load, select],
+  )
   const specChat = React.useCallback(
     async (target: string, factory?: string) =>
       opened(await post<ChatSummary>("/api/chats", { issue: target, factory, permissions: effectivePermissions })),
@@ -178,6 +189,7 @@ export default function App() {
           factories={state.factories}
           selected={selected}
           onOpen={select}
+          onClose={close}
         />
         <SidebarInset className="h-svh overflow-hidden">
           {!selected || selected === "new" ? (
@@ -198,6 +210,7 @@ export default function App() {
               backend={state.chat_backend}
               onStatus={load}
               onPermissionsChange={setPermissions}
+              closeError={closeError?.id === selected ? closeError.message : null}
             />
           ) : selected === "activity" ? (
             <Activity state={state} onOpen={select} />

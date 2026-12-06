@@ -9,7 +9,11 @@ approval" or "needs answer" plays that pause in any mode, and one that says "fai
 echoes the token, then fails the run. "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
 echoes the token; "never" accepts a message but starts no run; "failed" fails the thread before a run starts.
 `say()`, or a POST to /stub/say with {"threadId", "text"}, sends a message as if typed in T3 Code itself; with
-`done=True` its turn plays to the end before any read. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
+`done=True` its turn plays to the end before any read. `settle()`, or a POST to /stub/settle with {"threadId"},
+settles a thread as T3 Code's own Settle does; t3_thread_list lists every thread, newest first, with its status,
+latestRunId, settled and settledAt, and t3_thread_organize settles or unsettles one. `list_page` caps one list page, with nextCursor. `fail_organize` fails
+t3_thread_organize with HTTP 502; a POST to /stub/set with {"mode"} or {"fail_organize"} changes either while the stub
+runs. A new message unsettles its thread. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
 tools/call as (name, arguments), and `refused` counts 401 answers.
 
 With `oauth=True` the stub is also its own OAuth 2.1 authorization server, as T3 Code is: RFC 9728 and RFC 8414
@@ -46,6 +50,9 @@ class Stub:
         self.projects_page = None
         self.text_cap = None
         self.launch_delay = 0.0
+        self.fail_organize = False
+        self.settles = 0
+        self.list_page = None  # caps the threads one t3_thread_list returns, as T3 Code's limit of 100 does
         self.calls: list[tuple[str, dict]] = []
         self.refused = 0  # requests answered 401
         self.sessions: set[str] = set()
@@ -65,6 +72,14 @@ class Stub:
                 if urlsplit(self.path).path == "/stub/say":
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                     stub.say(str(body.get("text") or ""), str(body.get("threadId") or "t-1"))
+                    return stub.send(self, 200, b"{}", "application/json")
+                if urlsplit(self.path).path in ("/stub/settle", "/stub/set"):
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    if urlsplit(self.path).path == "/stub/settle":
+                        stub.settle(str(body.get("threadId") or "t-1"))
+                    else:
+                        stub.mode = str(body.get("mode") or stub.mode)
+                        stub.fail_organize = bool(body.get("fail_organize", stub.fail_organize))
                     return stub.send(self, 200, b"{}", "application/json")
                 if urlsplit(self.path).path.startswith("/auth/"):
                     return stub.oauth_post(self)
@@ -114,6 +129,8 @@ class Stub:
             name, args = body["params"]["name"], body["params"].get("arguments") or {}
             with self.lock:
                 self.calls.append((name, args))
+            if name == "t3_thread_organize" and self.fail_organize:
+                return self.send(r, 502, b"upstream T3 server is down", "text/plain")
             if name == "t3_thread_launch" and self.mode == "502":
                 return self.send(r, 502, b"upstream T3 server is down", "text/plain")
             result = {"structuredContent": getattr(self, name)(args), "content": [{"type": "text", "text": "ok"}]}
@@ -246,7 +263,8 @@ class Stub:
             raise ValueError("t3_thread_launch accepts workspaceStrategy and no draft key")
         time.sleep(self.launch_delay)
         tid = f"t-{len(self.threads) + 1}"
-        self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0, "pending": 0}
+        self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0, "pending": 0,
+                             "settled": False, "settledAt": None}
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
 
     def link_issue(self, args):
@@ -255,7 +273,7 @@ class Stub:
     def t3_thread_send(self, args):
         t = self.threads[args["threadId"]]
         t["turns"] += 1
-        t["run"], t["status"] = f"run-{t['turns']}", "running"
+        t["run"], t["status"], t["settled"], t["settledAt"] = f"run-{t['turns']}", "running", False, None
         n = t["turns"]
         if self.mode in ("never", "failed"):  # the message is taken, but no run starts
             t["run"], t["status"], t["script"] = None, "failed" if self.mode == "failed" else "idle", []
@@ -286,6 +304,29 @@ class Stub:
         else:
             t["script"] = reply
         return {"threadId": args["threadId"], "runId": t["run"]}
+
+    def t3_thread_list(self, args):
+        """Every thread, newest first, as T3 Code lists them: no items, and no pendingRequestCount."""
+        threads = [{"threadId": tid, "title": tid, "status": t["status"],
+                    "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
+                    "settled": t["settled"], "settledAt": t["settledAt"]} for tid, t in reversed(self.threads.items())]
+        start = int(args.get("cursor") or 0)
+        end = start + min(int(args.get("limit") or 100), self.list_page or 100)
+        return {"projectId": None, "currentThreadId": None, "nextCursor": end if end < len(threads) else None,
+                "total": len(threads), "threads": threads[start:end]}
+
+    def t3_thread_organize(self, args):
+        if args.get("action") == "settle":
+            self.settle(args["threadId"])
+        elif args.get("action") == "unsettle":
+            self.threads[args["threadId"]].update(settled=False, settledAt=None)
+        return {"sequence": len(self.calls)}
+
+    def settle(self, thread: str = "t-1"):
+        """Settle a thread, as T3 Code's Settle does; each settle has its own settledAt."""
+        with self.lock:
+            self.settles += 1
+            self.threads[thread].update(settled=True, settledAt=f"2026-12-06T00:00:{self.settles:02d}Z")
 
     def t3_thread_configure(self, args):
         return {"threadId": args["threadId"], "runtimeMode": args["runtimeMode"]}
@@ -343,6 +384,7 @@ class Stub:
                 items = [dict(target, text=chunk, textTruncated=trunc,
                               nextTextOffset=(offset + len(chunk)) if trunc else None)]
             return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
+                               "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
                                "pendingRequestCount": t["pending"],
                                "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
                     "items": items, "nextPosition": len(t["items"]) - 1, "hasMore": False}
@@ -357,6 +399,7 @@ class Stub:
             else:
                 shaped.append(dict(i, textTruncated=False, nextTextOffset=None))
         return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
+                           "latestRunId": f"run-{t['turns']}" if t["turns"] else None, "settled": t["settled"],
                            "pendingRequestCount": t["pending"], "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
                 "items": shaped, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
                 "hasMore": more}
