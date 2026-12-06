@@ -108,7 +108,14 @@ export type FeedItem = Issue & {
   run?: { stage: string | null; at: string | null; seat: string | null; check: Record<string, number> | null; reason: string | null } | null
 }
 
-export type Inbox = { person: string | null; everyone: boolean; runs: ThreadSummary[]; items: FeedItem[]; errors: string[] }
+export type Inbox = {
+  person: string | null
+  everyone: boolean
+  runs: ThreadSummary[]
+  items: FeedItem[]
+  errors: string[]
+  read_at?: string
+}
 
 /** A factory's read-only views, in sidebar order. */
 export const VIEWS = ["overview", "queue", "setup", "quality", "improvement", "settings"] as const

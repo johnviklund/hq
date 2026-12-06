@@ -34,7 +34,7 @@ type Open = (id: string) => void
 
 export function OverviewView({ factory, state, onOpen }: { factory: Factory; state: State; onOpen: Open }) {
   const overview = useJSON<ViewData<Overview>>(`/api/factories/${factory.id}/overview`)
-  const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue`)
+  const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue`, { reloadOnFocus: true })
   const setup = useJSON<ViewData<Setup>>(`/api/factories/${factory.id}/setup`)
   const view = (name: string) => () => onOpen(`f:${factory.id}:${name}`)
   return (
@@ -182,7 +182,7 @@ const mine = (factory: Factory, f: string | null | undefined) => f === factory.i
 /** What waits on you in this factory, by the Inbox's own rule: its sessions waiting for your answer, then the items
  * assigned to you or waiting on your review. The Inbox's data, narrowed to this factory. */
 function NeedsYou({ factory, state, onOpen }: { factory: Factory; state: State; onOpen: Open }) {
-  const inbox = useJSON<InboxData>("/api/inbox")
+  const inbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
   const runs = inbox.data?.runs.filter((t) => mine(factory, t.factory)) ?? []
   const items = inbox.data?.items.filter((i) => mine(factory, i.factory)) ?? []
   const count = runs.length + items.length

@@ -26,7 +26,7 @@ import {
   type State,
 } from "@/lib/api"
 import { ArrowRightIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, FactoryIcon, GitPullRequestIcon } from "lucide-react"
-import { Page, RefreshButton, useJSON, Warnings } from "./page"
+import { Page, ReadAt, RefreshButton, useJSON, Warnings } from "./page"
 
 const RECENT = 6
 
@@ -45,14 +45,19 @@ export function Home({
   onCreated: (session: ChatSummary) => void
   onOpen: (id: string) => void
 }) {
-  const inbox = useJSON<InboxData>("/api/inbox")
+  const inbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
   return (
     <Page
       trail={["Home"]}
       // The session page's composer insets (p-3 md:p-4), so opening a session keeps the column where it was.
       width="max-w-3xl"
       pad="px-3 py-4 md:px-4 md:py-6"
-      actions={<RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />}
+      actions={
+        <>
+          <ReadAt at={inbox.data?.read_at} />
+          <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
+        </>
+      }
     >
       <Start state={state} backend={backend} permissions={permissions} onPermissionsChange={onPermissionsChange} onCreated={onCreated} />
       <NeedsYou state={state} inbox={inbox} onOpen={onOpen} />
