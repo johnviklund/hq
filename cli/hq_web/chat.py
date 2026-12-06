@@ -308,7 +308,11 @@ def event(kind: str, **fields) -> dict:
 
 
 class Busy(Exception):
-    """The request does not fit the chat's state: 409."""
+    """The request does not fit the chat's or thread's state: 409."""
+
+    def __init__(self, message: str, *, extra: dict | None = None):
+        super().__init__(message)
+        self.extra = extra or {}
 
 
 def issue_refs(text: str, repos: list[str]) -> list[tuple[str, int]]:

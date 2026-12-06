@@ -380,6 +380,11 @@ class Timeline:
 
     # ---------------------------------------------------------------- the process
 
+    def has_run(self) -> bool:
+        """True once the issue has a conductor run in memory, on disk or live in conductor.lock."""
+        with self.cond:
+            return bool(self.events) or self.proc is not None or self.ext_holder is not None or self.status != "new"
+
     def summary(self) -> dict:
         with self.cond:
             return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
@@ -393,7 +398,7 @@ class Timeline:
         exit code)` runs once it exits. `env` adds to the server's environment, as a trial's JFLOW_CONFIG does."""
         with self.cond:
             if self.proc is not None:
-                raise Busy(f"{self.id} is already running")
+                raise Busy(f"{self.id} is already running", extra={"id": self.id})
             seen = len(log())
             self.start_run(f"run-{uuid.uuid4().hex[:12]}")
             if answer is not None:
@@ -504,8 +509,9 @@ class Console:
             except self.h.HqError as e:
                 error = error or e
                 continue
-            known = self.threads.get(f"{repo}#{number}")
-            return (known.factory if known and known.factory else f), repo, number
+            with self.lock:
+                known = self.threads.get(f"{repo}#{number}")
+            return (known.factory if known and known.factory and known.has_run() else f), repo, number
         raise error
 
     def common_dir(self, root: Path, repo: str) -> Path | None:
@@ -632,7 +638,7 @@ class Console:
         for t in threads:
             if t.id not in seen and t.ext_holder is not None:
                 t.sync(lambda: ([], None, 0), initial=initial, wait=wait)
-        return threads
+        return [t for t in threads if t.has_run()]
 
     def start_poller(self):
         """Poll connected repos' conductor logs and locks, and T3 Code projects when configured."""
@@ -948,17 +954,19 @@ class Console:
         return dict(self.bridge().logout(), chat_backend=self.backend())
 
     def open_in_t3(self, target: str, fid: str | None) -> dict:
-        """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, seeded with the run's
-        context and no turn; the same thread on every later call while this server runs."""
+        """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, with no turn; reused
+        before and after an hq web restart via t3_thread_list."""
         if self.t3 is None:
             raise self.h.HqError("T3 Code is not configured: set --t3-url, $HQ_T3_URL or t3.url in factories.yml")
         factory, repo, number = self.locate(target, fid)
-        t = self.thread(factory, repo, number)
-        root = t.factory["root"]
+        key = f"{repo}#{number}"
+        with self.lock:
+            existing = self.threads.get(key)
+        root = (existing.factory if existing and existing.factory and existing.has_run() else factory)["root"]
         worktree = self.worktree(root, repo, number)
         worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
         folder = self.h.find_checkout(root, repo)
-        return self.t3.open_issue(t.id, folder, chat.spec_seat(self.h, root, repo), worktree,
+        return self.t3.open_issue(key, folder, chat.spec_seat(self.h, root, repo), worktree,
                                   f"https://github.com/{repo}/issues/{number}")
 
     def issues(self) -> dict:
@@ -1017,13 +1025,13 @@ class Console:
                 t.factory = factory
                 t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
             if busy:
-                raise Busy(f"{t.id} is already running")
+                raise Busy(f"{t.id} is already running", extra={"id": t.id})
             if answer is not None and t.status != "waiting":
                 raise Busy(f"{t.id} is not stopped for an answer")
             t.starting = True
         try:
             if self.issue_holder(t.factory["root"], repo, number) is not None:
-                raise Busy(f"{t.id} is already running")
+                raise Busy(f"{t.id} is already running", extra={"id": t.id})
             self.launch(t, t.factory["root"], repo, number, answer, reason)
         finally:
             with t.cond:
@@ -1140,6 +1148,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.stream(c.chat(m[1]))
         except (c.h.HqError, NotFound) as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
+        except t3.T3Error as e:
+            return self.reply(502, {"error": c.h.redact(str(e))})
         if path.startswith("/api/"):
             return self.reply(404, {"error": f"no such endpoint {path}"})
         self.static(path)
@@ -1206,7 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",
                                     "errors": errors})
         except (Busy, config.Conflict) as e:
-            return self.reply(409, {"error": c.h.redact(str(e))})
+            extra = getattr(e, "extra", None) or {}
+            return self.reply(409, {"error": c.h.redact(str(e)), **extra})
         except NotFound as e:
             return self.reply(404, {"error": str(e)})
         except c.h.HqError as e:

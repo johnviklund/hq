@@ -142,6 +142,17 @@ export async function getJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
+export class ApiError extends Error {
+  status: number
+  data: Record<string, unknown>
+
+  constructor(message: string, status: number, data: Record<string, unknown>) {
+    super(message)
+    this.status = status
+    this.data = data
+  }
+}
+
 export async function post<T = ThreadSummary>(path: string, body: object): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
@@ -149,7 +160,7 @@ export async function post<T = ThreadSummary>(path: string, body: object): Promi
     body: JSON.stringify(body),
   })
   const data = await res.json()
-  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
+  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`, res.status, data)
   return data as T
 }
 
