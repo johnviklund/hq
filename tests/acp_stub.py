@@ -63,7 +63,9 @@ for raw in sys.stdin:
     msg = json.loads(raw)
     method, rid = msg.get("method"), msg.get("id")
     if method:
-        log(method=method, params=msg.get("params"))
+        extra = {"argv": sys.argv[1:], "env": dict(os.environ)} \
+            if method == "initialize" and os.environ.get("STUB_ACP_LOG_ENV") else {}
+        log(method=method, params=msg.get("params"), **extra)
     if method is None and rid in waiting:
         replies[rid] = msg.get("result")
         waiting.pop(rid).set()

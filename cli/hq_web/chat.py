@@ -42,6 +42,9 @@ ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "
 ACP_BY_VENDOR = {"anthropic": ["claude-agent-acp"], "openai": ["codex-acp"], "google": ["agy", "acp", "--stdio"]}
 HARNESS_BY_BIN = {"claude-agent-acp": "claude-code", "codex-acp": "codex", "agy": "antigravity",
                   "copilot": "copilot-cli"}
+# Inherited SSH/Antigravity vars that divert `agy acp` from the user's keyring login (#249), matching conductor#30.
+AGY_STRIP_ENV = ("SSH_CONNECTION", "GEMINI_HOME", "ANTIGRAVITY_APP_DATA_DIR",
+                 "AGY_ACP_FORCE_FILE_STORAGE", "SECURE_KEY_CONTAINER_BACKEND")
 READY_LABEL = "ready-for-agent"
 ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b"
                        r"|(?<![\w/#])#(\d+)\b")
@@ -203,15 +206,20 @@ def seat_info(h, root: Path, repo: str | None = None) -> dict | None:
     return {k: seat[k] for k in ("harness", "model", "vendor", "effort")}
 
 
-def launch(seat: dict) -> tuple[list[str], dict | None, dict]:
-    """The ACP server's command line, its session/new _meta and the environment it adds, as conductor sets them."""
+def launch(seat: dict) -> tuple[list[str], dict | None, dict[str, str]]:
+    """The ACP server's command line, its session/new _meta and its child environment, as conductor sets them."""
     model, effort = seat["model"], seat["effort"]
+    env = dict(os.environ)
     if seat["command"][0] == "claude-agent-acp":
-        return seat["command"], {"claudeCode": {"options": {"model": model, **({"effort": effort} if effort else {})}}}, {}
+        return seat["command"], {"claudeCode": {"options": {"model": model, **({"effort": effort} if effort else {})}}}, env
     if seat["command"][0] == "codex-acp":
-        return seat["command"], None, {"CODEX_CONFIG": json.dumps({"model": model, **(
-            {"model_reasoning_effort": effort} if effort else {})})}
-    return seat["command"], None, {}
+        env["CODEX_CONFIG"] = json.dumps({"model": model, **(
+            {"model_reasoning_effort": effort} if effort else {})})
+        return seat["command"], None, env
+    if seat["command"][0] == "agy":
+        for name in AGY_STRIP_ENV:
+            env.pop(name, None)
+    return seat["command"], None, env
 
 
 # ---------------------------------------------------------------- the ACP client
@@ -441,10 +449,10 @@ class Chat:
             self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs
 
     def connect(self) -> Acp:
-        args, meta, extra = launch(self.seat)
+        args, meta, env = launch(self.seat)
         root = self.factory["root"]
         try:
-            client = Acp(args, root, dict(os.environ, **extra), self.handle)
+            client = Acp(args, root, env, self.handle)
         except OSError as e:
             raise AcpError(f"cannot start {args[0]}: {e.strerror or e}") from e
         with self.cond:
