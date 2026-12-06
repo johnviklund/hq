@@ -86,7 +86,7 @@ export const STATUS_WORD: Record<string, string> = {
   finished: "Finished",
   cancelled: "Cancelled",
   failed: "Failed",
-  stale: "Stale",
+  stale: "Stopped",
 }
 
 export function formatSeat(seat?: SeatInfo | null): string {

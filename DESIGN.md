@@ -793,9 +793,12 @@ waits for the access-control decision in `PRODUCT.md`:
   `jflow/<N>` worktree, as `hq conduct` does, and streams its steps and tool calls as AG-UI events
   over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with `--answer` and is
   logged to `scores/decisions.jsonl`; any answer but yes needs a reason.
-- The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
-  `conductor.jsonl`, so a reload or a restart loses no timeline. Stopping the server stops its
-  runs.
+- The server keeps runs it started in memory and polls each connected repo's `conductor.jsonl` and
+  `conductor.lock` every 0.5 s so runs started outside `hq web` update live in Active sessions,
+  Inbox and open SSE streams without a restart. While another process holds `conductor.lock`, Start
+  run and Answer return HTTP 409 and Cancel sends `SIGTERM` to the lock's `pid` alone. A run whose
+  conductor dies without writing a `stop` line closes with `RUN_ERROR` and status `stale`, labelled
+  Stopped in the UI, and stopping the server stops only runs it started.
 - Each conductor stop is an A2UI v1.0 card, sent as an AG-UI `ACTIVITY_SNAPSHOT` with
   `activityType` `a2ui-surface`. The 4 wait points, the 4 human blockers and the missing spec each
   get a card, and a finished run gets a read-only check-results card. Cards use only the Basic

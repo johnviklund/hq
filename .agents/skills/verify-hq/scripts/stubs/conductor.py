@@ -8,6 +8,8 @@ The issue number picks the script:
   90-99  slow: hangs in its build step until SIGTERM, writing its PID to $VERIFY_HQ_SIGNALS
   other  the approach wait point; `yes` runs check and finishes, any other answer stops as Not approved
 """
+import datetime as dt
+import fcntl
 import json
 import os
 import signal
@@ -21,7 +23,31 @@ answer = argv[argv.index("--answer") + 1] if "--answer" in argv else None
 pause = float(os.environ.get("VERIFY_HQ_STUB_PAUSE", "0.4"))
 git_dir = subprocess.run(["git", "-C", repo, "rev-parse", "--absolute-git-dir"], capture_output=True,
                          text=True).stdout.strip()
-os.makedirs(os.path.join(git_dir, "jflow", str(number)), exist_ok=True)
+def take_lock(path, slug, repo_dir):
+    """Hold an exclusive flock on path per conductor#25; exit 1 if another conductor holds it."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    turn = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        try:
+            fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another conductor is running on {slug}; it holds {path}", file=sys.stderr)
+            sys.exit(1)
+        payload = {"v": 1, "pid": os.getpid(), "slug": slug, "repo": repo_dir,
+                   "started_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, (json.dumps(payload) + "\n").encode("utf-8"), 0)
+        os.fsync(fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd, turn
+    except BaseException:
+        os.close(fd)
+        os.close(turn)
+        raise
+
+
+LOCK = take_lock(os.path.join(git_dir, "jflow", str(number), "conductor.lock"), argv[0], repo)
 clog = os.path.join(git_dir, "jflow", str(number), "conductor.jsonl")
 run_dir = os.path.join(repo, ".jflow", "demo")
 SPEC = """# demo
@@ -51,8 +77,8 @@ ANSWER = "To answer, rerun with --answer TEXT; conductor then sends it to the bu
 
 def log(event, **f):
     with open(clog, "a") as out:
-        out.write(json.dumps({"v": 1, "step": "conductor", "event": event, "at": "2026-12-02T00:00:00+00:00", **f})
-                  + "\n")
+        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        out.write(json.dumps({"v": 1, "step": "conductor", "event": event, "at": at, **f}) + "\n")
 
 
 def emit(event, step, **f):
@@ -83,6 +109,9 @@ def step(name, tool):
     emit("step_start", name, cli="claude", model="stub-model", effort="low")
     time.sleep(pause)
     emit("tool_start", name, tool_id="t1", title=tool, kind="read")
+    gate = os.environ.get("VERIFY_HQ_STUB_GATE")
+    while gate and os.path.exists(gate):
+        time.sleep(0.1)
     if 90 <= number < 100:
         with open(os.environ["VERIFY_HQ_SIGNALS"], "a") as out:
             out.write(f"PID {os.getpid()}\n")
