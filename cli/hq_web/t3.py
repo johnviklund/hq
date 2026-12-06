@@ -6,13 +6,14 @@ on Cancel with t3_thread_interrupt, and streams the turn by polling t3_thread_re
 thread, so a turn started in T3 Code itself streams into the chat too (#192). One t3_thread_list call every LIST_POLL
 seconds covers every chat's thread, watched or not: a thread with a new or running turn gets read, and one settled in
 T3 Code closes its chat (#231). Close settles the thread with t3_thread_organize. An issue run gets an Open in T3
-Code action that launches one thread on its jflow/N worktree, or the repo root, and reuses it for the server's life.
+Code action that launches one thread on its jflow/N worktree, or the repo root, and reuses it across restarts by
+looking up its title in the repo checkout's T3 project via t3_thread_list.
 Without a URL nothing here runs and chats stay direct ACP (chat.py).
 
 The bearer token comes from the environment variable `token_env` names, $HQ_T3_TOKEN by default, when it is set;
 else from the OAuth sign-in `hq t3 login` or Settings stored outside git (t3_auth.py). hq web serves while signed out.
 An inline token stops hq web before it serves, and every error drops the characters of every token it has used.
-Thread mappings live in memory.
+No local mapping file is kept in hq or .git.
 """
 from __future__ import annotations
 
@@ -435,7 +436,7 @@ class Bridge:
         self.logins: dict[str, t3_auth.Login] = {}  # Settings sign-ins waiting for the browser, by state
         self.env: str | None = cfg["environment_id"]
         self.projects: dict[str, str] = {}
-        self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId, for this server's life
+        self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId cache; falls back to t3_thread_list
         self.lock = threading.Lock()
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
         self.opening_threads = threading.Lock()  # dedup concurrent on-demand thread opens
@@ -803,27 +804,59 @@ class Bridge:
             self.env = str(env)
         return self.env
 
-    def project(self, folder: Path) -> str:
-        """The T3 project whose workspace root is folder, registered when T3 Code has none."""
+    def _find_project(self, folder: Path) -> str | None:
+        """The existing T3 project id whose workspace root is folder, or None."""
         key = str(folder.resolve())
         with self.lock:
             if key in self.projects:
                 return self.projects[key]
-        pid = None
         for p in self._list_projects():
             root = _first(p, "workspaceRoot", "cwd", "path")
-            if root and str(Path(str(root)).resolve()) == key:
-                pid = _first(p, "projectId", "id")
-                break
+            pid = _first(p, "projectId", "id")
+            if root and pid and str(Path(str(root)).resolve()) == key:
+                with self.lock:
+                    self.projects[key] = str(pid)
+                return str(pid)
+        return None
+
+    def project(self, folder: Path) -> str:
+        """The T3 project whose workspace root is folder, registered when T3 Code has none."""
+        pid = self._find_project(folder)
         if not pid:
+            key = str(folder.resolve())
             made = self.call("t3_project_create", {"environmentId": self.environment(), "workspaceRoot": key,
                                                    "title": folder.name})
             pid = _first(made, "projectId", "id") or _first(made.get("project") or {}, "projectId", "id")
-        if not pid:
-            raise T3Error(f"T3 Code gave no project id for {key}")
-        with self.lock:
-            self.projects[key] = str(pid)
+            if not pid:
+                raise T3Error(f"T3 Code gave no project id for {key}")
+            with self.lock:
+                self.projects[key] = str(pid)
         return str(pid)
+
+    def _find_issue_thread(self, folder: Path, title: str) -> str | None:
+        """Newest non-subagent thread with exact title in folder's T3 project, open or settled."""
+        pid = self._find_project(folder)
+        if not pid:
+            return None
+        cursor, seen = None, set()
+        for _ in range(50):
+            args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
+            if cursor is not None:
+                args["cursor"] = cursor
+            found = self.call("t3_thread_list", args)
+            for item in found.get("threads") or []:
+                if not isinstance(item, dict) or not item.get("threadId") or item.get("parentThreadId"):
+                    continue
+                if item.get("projectId") and str(item["projectId"]) != pid:
+                    continue
+                if str(item.get("title") or "").strip() == title:
+                    return str(item["threadId"])
+            nxt = found.get("nextCursor")
+            if nxt is None or nxt == "" or nxt in seen:
+                break
+            seen.add(nxt)
+            cursor = nxt
+        return None
 
     def link(self, thread_id: str) -> str:
         env = self.env or ""
@@ -850,17 +883,22 @@ class Bridge:
         return str(tid)
 
     def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "") -> dict:
-        """The issue run's T3 thread and its link: launched on the first call, the same thread after."""
+        """The issue run's T3 thread and its link: launched once, then reused before and after restarts."""
         with self.opening:
             tid = self.issue_threads.get(key)
             reused = tid is not None
             if not tid:
                 number = key.rsplit("#", 1)[1]
-                tid = self.issue_threads[key] = self.launch(folder, f"jflow/{number} {key}", seat, RUNTIME["ask"],
-                                                            worktree)
-                if issue_url:
-                    with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
-                        self.call("link_issue", {"threadId": tid, "url": issue_url})
+                title = f"jflow/{number} {key}"
+                tid = self._find_issue_thread(folder, title)
+                if tid:
+                    reused = True
+                    self.issue_threads[key] = tid
+                else:
+                    tid = self.issue_threads[key] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
+                    if issue_url:
+                        with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
+                            self.call("link_issue", {"threadId": tid, "url": issue_url})
         return {"threadId": tid, "url": self.link(tid), "reused": reused,
                 "workspace": str(worktree) if worktree else "root"}
 

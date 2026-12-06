@@ -1,7 +1,7 @@
 // Sessions with a local factory's conductor: the composer every session shares, and an open session.
 import * as React from "react"
 
-import { Chat, useTimeline } from "@/components/chat"
+import { Chat, SessionNotFound, useTimeline } from "@/components/chat"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
@@ -157,6 +157,7 @@ export function LiveChat({
   factory,
   backend,
   onStatus,
+  onOpen,
   onPermissionsChange,
   closeError,
 }: {
@@ -165,6 +166,7 @@ export function LiveChat({
   factory?: Factory
   backend?: ChatBackend
   onStatus: () => void
+  onOpen: (id: string) => void
   onPermissionsChange: (mode: PermissionMode) => void
   /** Why a Close from the sidebar failed. */
   closeError?: string | null
@@ -172,7 +174,7 @@ export function LiveChat({
   const timeline = useTimeline(chatPath(id))
   React.useEffect(() => {
     onStatus()
-  }, [timeline.status, onStatus])
+  }, [timeline.status, timeline.connected, onStatus])
   const [error, setError] = React.useState<string | null>(closeError ?? null)
   React.useEffect(() => {
     if (closeError) setError(closeError)
@@ -227,58 +229,66 @@ export function LiveChat({
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <SessionStatus status={closed && !timeline.running ? "closed" : timeline.status} running={timeline.running} />
-        <div className="flex shrink-0 items-center gap-2">
-          {summary?.t3?.url && (
-            <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
-              <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
-            </Button>
-          )}
-          {timeline.running && (
-            <Button variant="outline" size="sm" onClick={cancel}>
-              <SquareIcon /> Cancel
-            </Button>
-          )}
-          {summary?.status === "idle" && !timeline.running && (
-            <Button variant="outline" size="sm" data-testid="close-chat" aria-label="Close session" title="Close session: it leaves Active sessions, and a new message opens it again" onClick={close}>
-              <XIcon /> <span className="hidden sm:inline">Close</span>
-            </Button>
-          )}
-        </div>
-      </Header>
-      <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "This session is gone: sessions live until hq web stops."}>
-        <SessionComposer
-          className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
-          disabled={timeline.running || !summary}
-          placeholder={timeline.running ? "The conductor is answering" : closed ? "A new message opens this session again" : "Your next message"}
-          onSend={async (text) => {
-            await post(`${chatPath(id)}/messages`, { text })
-          }}
-          toolbar={
-            summary && (
-              <>
-                <PermissionSelect
-                  value={perm}
-                  onChange={changePermissions}
-                  compact
-                  className="min-w-0 border-0 bg-transparent shadow-none hover:bg-muted dark:bg-transparent"
-                />
-                {t3 && (
-                  <span data-testid="chat-backend" title={formatBackend(backend)} className="shrink-0 px-1 text-xs text-muted-foreground">
-                    T3 Code
-                  </span>
-                )}
-              </>
-            )
-          }
-          hint={seatText && <span data-testid="chat-seat" title={seatText}>{seatText}</span>}
-        />
-        {error && (
-          <p role="alert" className="mx-auto max-w-3xl px-3 pb-3 text-sm text-destructive md:px-4">
-            {error}
-          </p>
+        {!timeline.notFound && (
+          <>
+            <SessionStatus status={closed && !timeline.running ? "closed" : timeline.status} running={timeline.running} />
+            <div className="flex shrink-0 items-center gap-2">
+              {summary?.t3?.url && (
+                <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
+                  <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
+                </Button>
+              )}
+              {timeline.running && (
+                <Button variant="outline" size="sm" onClick={cancel}>
+                  <SquareIcon /> Cancel
+                </Button>
+              )}
+              {summary?.status === "idle" && !timeline.running && (
+                <Button variant="outline" size="sm" data-testid="close-chat" aria-label="Close session" title="Close session: it leaves Active sessions, and a new message opens it again" onClick={close}>
+                  <XIcon /> <span className="hidden sm:inline">Close</span>
+                </Button>
+              )}
+            </div>
+          </>
         )}
-      </Chat>
+      </Header>
+      {timeline.notFound ? (
+        <SessionNotFound kind="chat" backend={backend} onOpen={onOpen} />
+      ) : (
+        <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "Loading the session…"}>
+          <SessionComposer
+            className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
+            disabled={timeline.running || !summary}
+            placeholder={timeline.running ? "The conductor is answering" : closed ? "A new message opens this session again" : "Your next message"}
+            onSend={async (text) => {
+              await post(`${chatPath(id)}/messages`, { text })
+            }}
+            toolbar={
+              summary && (
+                <>
+                  <PermissionSelect
+                    value={perm}
+                    onChange={changePermissions}
+                    compact
+                    className="min-w-0 border-0 bg-transparent shadow-none hover:bg-muted dark:bg-transparent"
+                  />
+                  {t3 && (
+                    <span data-testid="chat-backend" title={formatBackend(backend)} className="shrink-0 px-1 text-xs text-muted-foreground">
+                      T3 Code
+                    </span>
+                  )}
+                </>
+              )
+            }
+            hint={seatText && <span data-testid="chat-seat" title={seatText}>{seatText}</span>}
+          />
+          {error && (
+            <p role="alert" className="mx-auto max-w-3xl px-3 pb-3 text-sm text-destructive md:px-4">
+              {error}
+            </p>
+          )}
+        </Chat>
+      )}
     </>
   )
 }

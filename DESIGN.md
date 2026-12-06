@@ -1013,9 +1013,11 @@ waits for the access-control decision in `PRODUCT.md`:
   started, so T3-started turns keep running and rediscover after restart.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
-  with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
+  with the issue and run as a draft and no turn. On later clicks and after an `hq web` restart, it
+  reuses the newest non-subagent thread titled `jflow/<N> <owner/repo>#<N>`, open or settled, in the
+  repo checkout's T3 project via `t3_thread_list`, with no local mapping file. A link
   opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
-  `t3-thread://v2/` in the desktop app. Thread mappings live in server memory only. Settings shows the
+  `t3-thread://v2/` in the desktop app. Settings shows the
   backend, the endpoint host and the open mode, and a chat's composer bar names the backend with
   both in its tooltip, and Settings shows whether the
   server holds a token and where it comes from.
