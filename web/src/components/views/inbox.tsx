@@ -26,7 +26,7 @@ import {
   MessageSquareIcon,
   PlayIcon,
 } from "lucide-react"
-import { PageHeader, RefreshButton, useJSON, Warnings } from "./page"
+import { PageHeader, ReadAt, RefreshButton, useJSON, Warnings } from "./page"
 
 export type InboxActions = {
   onOpen: (id: string) => void
@@ -59,17 +59,19 @@ function rows(state: State, data: InboxData | null): Row[] {
 
 export function Inbox({ state, actions }: { state: State; actions: InboxActions }) {
   const [everyone, setEveryone] = React.useState(false)
-  const inbox = useJSON<InboxData>(`/api/inbox${everyone ? "?everyone=1" : ""}`)
+  const inbox = useJSON<InboxData>(`/api/inbox${everyone ? "?everyone=1" : ""}`, { reloadOnFocus: true })
   const isMobile = useIsMobile()
   const list = React.useMemo(() => rows(state, inbox.data), [state, inbox.data])
   const [picked, setPicked] = React.useState<string | null>(null)
-  // A pick stays open after it leaves the list (an answered session runs on), until another is picked.
+  // A picked session stays open after it leaves the list (an answered session runs on), until another is picked.
+  // GitHub items drop out as soon as a refresh removes them so closed issues never keep stale actions.
   const [held, setHeld] = React.useState<Row | null>(null)
-  const current = list.find((r) => r.key === picked) ?? (held?.key === picked ? held : null)
+  const current = list.find((r) => r.key === picked) ?? (held?.kind === "session" && held.key === picked ? held : null)
   const pick = React.useCallback(
     (key: string | null) => {
       setPicked(key)
-      setHeld(list.find((r) => r.key === key) ?? null)
+      const found = list.find((r) => r.key === key)
+      setHeld(found?.kind === "session" ? found : null)
     },
     [list],
   )
@@ -118,10 +120,16 @@ export function Inbox({ state, actions }: { state: State; actions: InboxActions 
                 <TabsTrigger value="everyone">Everyone</TabsTrigger>
               </TabsList>
             </Tabs>
+            {!isMobile && <ReadAt at={inbox.data?.read_at} />}
             <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
           </>
         }
       />
+      {isMobile && inbox.data?.read_at && (
+        <div className="flex shrink-0 items-center justify-end border-b px-4 py-1.5">
+          <ReadAt at={inbox.data.read_at} />
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         {showList && (
           <nav aria-label="Inbox" className="flex w-full min-w-0 flex-col border-r md:w-72 md:shrink-0 lg:w-88">

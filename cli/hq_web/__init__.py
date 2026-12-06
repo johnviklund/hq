@@ -56,6 +56,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -93,6 +94,18 @@ def parse_allowed_hosts(raw: list[str], h) -> set[str]:
             raise h.HqError(f"invalid --allow-host {item!r}: port must be between 1 and 65535")
         hosts.add(host)
     return hosts
+
+
+def iso_utc(ts: float) -> str:
+    """A cache timestamp as a UTC ISO 8601 string with microsecond precision."""
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="microseconds")
+
+
+class _Stamped:
+    """A cached read result carrying its underlying GitHub fetch timestamp and repo open_items versions."""
+
+    def __init__(self, at: float, value, deps: dict[str, int] | None = None):
+        self.at, self.value, self.deps = at, value, deps
 
 
 def event(kind: str, **fields) -> dict:
@@ -452,12 +465,13 @@ class Console:
         self.skipped: list[dict] = []  # factories.yml entries discover() skipped, with why
         self.url, self.allowed_hosts = "", set()
         self.cache_lock = threading.Lock()
-        self.cache: dict = {}  # GitHub reads by key, as (time, value), kept FEED_TTL seconds with SWR
+        self.cache: dict = {}  # GitHub reads by key, as (time, value), kept FEED_TTL seconds
+        self.open_ver: dict[str, int] = {}
+        self.built_from: dict[object, dict[str, int]] = {}
         self.cache_gen = 0
         self.common_dirs: dict[tuple[Path, str], Path] = {}
         self.log_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.inflight: dict[object, threading.Event] = {}
-        self.refreshing: set[object] = set()
         self.active = next(f for f in factories if f["active"])
         self.root = self.active["root"]
         self.threads: dict[str, Timeline] = {}
@@ -651,26 +665,26 @@ class Console:
     def clear_cache(self):
         with self.cache_lock:
             self.cache.clear()
+            self.built_from.clear()
             self.common_dirs.clear()
             self.cache_gen += 1
 
-    def cached(self, key, refresh: bool, read, read_refresh=None, *, swr: bool = True):
-        """read()'s value, kept FEED_TTL seconds: stale hits serve immediately while refreshing in the background,
-        concurrent cold misses share one fetch, and refresh=True waits for fresh data."""
+    def cached_entry(self, key, refresh: bool, read, read_refresh=None, *, stale_ver: int | None = None):
+        """(cached_at, value) for read(), kept FEED_TTL seconds: expired and cold reads wait for fresh data,
+        concurrent non-refresh callers share one fetch, and refresh=True forces a fresh read."""
         fetch = read_refresh or read
         while True:
             ev = None
+            stale_deps = None
             with self.cache_lock:
                 hit = self.cache.get(key)
                 gen = self.cache_gen
+                repo_ver = self.open_ver.get(key[1]) if isinstance(key, tuple) and key[0] == "open_items" else None
+                same_stale = stale_ver is not None and repo_ver == stale_ver
+                if not refresh and hit is not None and not same_stale and time.time() - hit[0] <= FEED_TTL:
+                    return hit
                 if not refresh and hit is not None:
-                    if time.time() - hit[0] <= FEED_TTL:
-                        return hit[1]
-                    if swr:
-                        if key not in self.refreshing and key not in self.inflight:
-                            self.refreshing.add(key)
-                            threading.Thread(target=self._bg_refresh, args=(key, gen, fetch), daemon=True).start()
-                        return hit[1]
+                    stale_deps = self.built_from.get(key)
                 if not refresh:
                     wait = self.inflight.get(key)
                     if wait is None:
@@ -681,37 +695,44 @@ class Console:
                 wait.wait()
                 continue
             try:
-                value = fetch() if refresh else read()
+                result = fetch() if refresh else (read(stale_deps) if stale_deps is not None else read())
             except BaseException:
                 if ev is not None:
                     with self.cache_lock:
                         self.inflight.pop(key, None)
                     ev.set()
                 raise
+            if isinstance(result, _Stamped):
+                stored_at, value, deps = result.at, result.value, result.deps
+            else:
+                stored_at, value, deps = time.time(), result, None
             with self.cache_lock:
                 if self.cache_gen == gen:
-                    self.cache[key] = (time.time(), value)
+                    self.cache[key] = (stored_at, value)
+                    if isinstance(key, tuple) and key[0] == "open_items":
+                        self.open_ver[key[1]] = self.open_ver.get(key[1], 0) + 1
+                    if deps is not None:
+                        self.built_from[key] = deps
                 if ev is not None:
                     self.inflight.pop(key, None)
             if ev is not None:
                 ev.set()
-            return value
+            return stored_at, value
 
-    def _bg_refresh(self, key, gen: int, read):
-        try:
-            value = read()
-        except Exception:  # noqa: BLE001 - a failed background refresh keeps serving the last good value
-            return
-        else:
-            with self.cache_lock:
-                if self.cache_gen == gen:
-                    self.cache[key] = (time.time(), value)
-        finally:
-            with self.cache_lock:
-                self.refreshing.discard(key)
+    def cached(self, key, refresh: bool, read, read_refresh=None):
+        return self.cached_entry(key, refresh, read, read_refresh)[1]
 
-    def open_items(self, repo: str, refresh: bool = False):
-        return self.cached(("open_items", repo), refresh, lambda: self.h.open_items(repo), swr=False)
+    def open_items(self, repo: str, refresh: bool = False, times: list[float] | None = None,
+                   deps: dict[str, int] | None = None, stale_deps: dict[str, int] | None = None):
+        stale_ver = stale_deps.get(repo) if stale_deps else None
+        ts, value = self.cached_entry(("open_items", repo), refresh, lambda: self.h.open_items(repo),
+                                      stale_ver=stale_ver)
+        if times is not None:
+            times.append(ts)
+        if deps is not None:
+            with self.cache_lock:
+                deps[repo] = self.open_ver.get(repo, 0)
+        return value
 
     def is_writer(self, repo: str, login: str, lost, refresh: bool = False) -> bool | None:
         key = ("writer", repo, login)
@@ -730,24 +751,38 @@ class Console:
     def login(self) -> str:
         return self.h.gh("api", "user", parse_json=True)["login"]
 
-    def factory_queue(self, f: dict, force: bool = False) -> tuple[list[dict], list[str]]:
+    def factory_queue(self, f: dict, force: bool = False, times: list[float] | None = None,
+                      deps: dict[str, int] | None = None,
+                      stale_deps: dict[str, int] | None = None) -> tuple[list[dict], list[str]]:
         """A factory's `hq queue` items for everyone, each with its factory, and per-repo errors."""
         label, column = views.gate(self.h, f["root"])
         repos = self.h.connected_repos(f["root"])
         if len(repos) <= 1:
-            found = [self.repo_queue(f, repo, label, column, force=force) for repo in repos]
+            found = [self.repo_queue(f, repo, label, column, force=force, times=times, deps=deps,
+                                     stale_deps=stale_deps) for repo in repos]
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
-                found = list(pool.map(lambda r: self.repo_queue(f, r, label, column, force=force), repos))
+                found = list(pool.map(lambda r: self.repo_queue(f, r, label, column, force=force, times=times,
+                                                                deps=deps, stale_deps=stale_deps), repos))
         return self.h.ranked([i for items, _ in found for i in items], repos, [column, "Review"]), \
             [e for _, e in found if e]
 
-    def repo_queue(self, f: dict, repo: str, label: str, column: str, force: bool = False) -> tuple[list[dict], str | None]:
+    def repo_queue(self, f: dict, repo: str, label: str, column: str, force: bool = False,
+                   times: list[float] | None = None, deps: dict[str, int] | None = None,
+                   stale_deps: dict[str, int] | None = None) -> tuple[list[dict], str | None]:
         try:
-            items = self.h.queue_items(repo, label, column, open_fn=lambda r: self.open_items(r, refresh=force))
+            items = self.h.queue_items(repo, label, column,
+                                       open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
+                                                                         stale_deps=stale_deps))
             return [dict(i, factory=f["id"]) for i in items], None
         except Exception as e:  # noqa: BLE001 - one repo's GitHub failure leaves the others listed
             return [], self.h.redact(f"{f['name']}: {repo}: {getattr(e, 'stderr', '') or e}".strip())
+
+    def _stamped_factory_queue(self, f: dict, force: bool, stale_deps: dict[str, int] | None = None) -> _Stamped:
+        times: list[float] = []
+        deps: dict[str, int] = {}
+        value = self.factory_queue(f, force=force, times=times, deps=deps, stale_deps=stale_deps)
+        return _Stamped(min(times) if times else time.time(), value, deps)
 
     def inbox(self, everyone: bool, refresh: bool) -> dict:
         """What waits on the human: every factory's waiting conductor runs, and each factory's `hq queue` items for
@@ -756,15 +791,16 @@ class Console:
         workers = min(8, len(self.factories) + (2 if not everyone else 1))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             threads_f = pool.submit(self.load_threads)
-            queue_fs = [pool.submit(self.cached, ("queue", f["id"]), refresh,
-                                    lambda f=f: self.factory_queue(f, force=False),
-                                    lambda f=f: self.factory_queue(f, force=True))
+            queue_fs = [pool.submit(self.cached_entry, ("queue", f["id"]), refresh,
+                                    lambda sd=None, f=f: self._stamped_factory_queue(f, force=False, stale_deps=sd),
+                                    lambda f=f: self._stamped_factory_queue(f, force=True))
                         for f in self.factories]
             login_f = pool.submit(self.cached, "login", refresh, self.login) if not everyone else None
             waiting = [t.summary() for t in threads_f.result() if t.status == "waiting"]
-            items, errors, person = [], [], None
+            items, errors, person, times = [], [], None, []
             for qf in queue_fs:
-                more, why = qf.result()
+                ts, (more, why) = qf.result()
+                times.append(ts)
                 items += more
                 errors += why
             if login_f is not None:
@@ -775,8 +811,9 @@ class Console:
                     items = []
                 else:
                     items = [i for i in items if h.waits_on(i, person.casefold())]
+        read_at = iso_utc(min(times)) if times else iso_utc(time.time())
         return h.redact_data({"person": person, "everyone": everyone, "runs": waiting, "items": items,
-                              "errors": errors})
+                              "errors": errors, "read_at": read_at})
 
     def settings(self) -> dict:
         a = self.a
@@ -805,14 +842,18 @@ class Console:
             runs = [t.summary() for t in self.load_threads() if t.factory is f]
             data = views.overview(h, root, runs)
         elif name == "queue":
-            full = self.cached(
-                ("feed", fid), refresh,
-                lambda: views.queue(h, root, True, open_fn=lambda r: self.open_items(r, refresh=False),
-                                    writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=False)),
-                lambda: views.queue(h, root, True, open_fn=lambda r: self.open_items(r, refresh=True),
-                                    writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=True)),
-            )
-            data = views.filter_queue(h, root, full, backlog)
+            def read_queue(force: bool, stale_deps: dict[str, int] | None = None) -> _Stamped:
+                times: list[float] = []
+                deps: dict[str, int] = {}
+                full = views.queue(h, root, True,
+                                   open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
+                                                                     stale_deps=stale_deps),
+                                   writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force))
+                return _Stamped(min(times) if times else time.time(), full, deps)
+
+            ts, full = self.cached_entry(("feed", fid), refresh,
+                                         lambda sd=None: read_queue(False, sd), lambda: read_queue(True))
+            data = {**views.filter_queue(h, root, full, backlog), "read_at": iso_utc(ts)}
         else:
             data = getattr(views, name)(h, root)
         return h.redact_data({"factory": {"id": f["id"], "name": f["name"], "root": str(root)}, **data})
@@ -885,24 +926,36 @@ class Console:
                                   f"https://github.com/{repo}/issues/{number}")
 
     def issues(self) -> dict:
-        def read(force: bool) -> dict:
+        def read(force: bool, stale_deps: dict[str, int] | None = None) -> _Stamped:
+            times: list[float] = []
+            deps: dict[str, int] = {}
             gate_label, gate_column = self.h.gate_settings(self.a)
             repos = self.repos()
             if len(repos) <= 1:
-                found = [self.repo_issues(repo, gate_label, gate_column, force=force) for repo in repos]
+                found = [self.repo_issues(repo, gate_label, gate_column, force=force, times=times, deps=deps,
+                                          stale_deps=stale_deps) for repo in repos]
             else:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
-                    found = list(pool.map(lambda r: self.repo_issues(r, gate_label, gate_column, force=force), repos))
-            return self.h.redact_data({"items": [i for items, _ in found for i in items],
-                                       "errors": [e for _, e in found if e]})
+                    found = list(pool.map(lambda r: self.repo_issues(r, gate_label, gate_column, force=force,
+                                                                     times=times, deps=deps, stale_deps=stale_deps),
+                                          repos))
+            return _Stamped(min(times) if times else time.time(),
+                            self.h.redact_data({"items": [i for items, _ in found for i in items],
+                                                "errors": [e for _, e in found if e]}), deps)
 
-        return self.cached(("issues", self.active["id"]), False, lambda: read(False), lambda: read(True))
+        ts, data = self.cached_entry(("issues", self.active["id"]), False,
+                                     lambda sd=None: read(False, sd), lambda: read(True))
+        return {**data, "read_at": iso_utc(ts)}
 
-    def repo_issues(self, repo: str, gate_label: str, gate_column: str, force: bool = False) -> tuple[list[dict], str | None]:
+    def repo_issues(self, repo: str, gate_label: str, gate_column: str, force: bool = False,
+                    times: list[float] | None = None, deps: dict[str, int] | None = None,
+                    stale_deps: dict[str, int] | None = None) -> tuple[list[dict], str | None]:
         """A repo's open issues from `hq feed`, or why they could not be read."""
         try:
             items = self.h.feed_repo(self.root, repo, gate_label, gate_column,
-                                     open_fn=lambda r: self.open_items(r, refresh=force), with_runs=False)[0]
+                                     open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
+                                                                       stale_deps=stale_deps),
+                                     with_runs=False)[0]
         except Exception as e:  # noqa: BLE001 - one repo's GitHub or checkout failure leaves the others listed
             return [], self.h.redact(f"{repo}: {getattr(e, 'stderr', '') or e}".strip())
         return [{k: i.get(k) for k in ("repo", "kind", "number", "title", "url", "column")}
