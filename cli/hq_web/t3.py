@@ -262,6 +262,8 @@ class Bridge:
         self.tracked: dict[str, T3Chat] = {}  # every chat's thread, by threadId, for the list poller
         self.lister: threading.Thread | None = None
         self.halt = threading.Event()
+        self.cursor: int | None = None  # the list page the next cycle asks for: None is the first
+        self.swept: set[str] = set()  # tracked threads found since the sweep went back to the first page
 
     def summary(self) -> dict:
         """What the page shows: never a token, nor the variable's value."""
@@ -323,21 +325,31 @@ class Bridge:
 
     def list_threads(self):
         """Every LIST_POLL seconds, one t3_thread_list call across projects, and each tracked thread's entry to its
-        chat. A failed call, a 401 or T3 Code being down included, shows nothing: the next cycle asks again."""
+        chat. While a tracked thread is missing from the pages read so far, the next cycle asks for the next page, so
+        a thread older than T3 Code's newest LIST_LIMIT is still listed, a few cycles later. A failed call, a 401 or
+        T3 Code being down included, shows nothing: the next cycle asks again."""
         while not self.halt.wait(LIST_POLL):
             with self.lock:
                 chats = dict(self.tracked)
             if not chats:
                 continue
+            args = {"environmentId": self.environment(), "allProjects": True, "limit": LIST_LIMIT}
+            if self.cursor is not None:
+                args["cursor"] = self.cursor
             try:
-                found = self.call("t3_thread_list", {"environmentId": self.environment(), "allProjects": True,
-                                                     "limit": LIST_LIMIT})
+                found = self.call("t3_thread_list", args)
             except T3Error:
                 continue
             for item in found.get("threads") or []:
                 c = chats.get(str(item.get("threadId"))) if isinstance(item, dict) else None
                 if c:
+                    self.swept.add(c.thread_id)
                     c.listed(item)
+            nxt = found.get("nextCursor")
+            if set(chats) - self.swept and isinstance(nxt, int) and nxt != self.cursor:
+                self.cursor = nxt
+            else:
+                self.cursor, self.swept = None, set()
 
     def environment(self) -> str:
         if not self.env:
@@ -570,6 +582,7 @@ class T3Chat(chat.Chat):
         """Open a run for a turn started in T3 Code itself, as send() does for one started here. Under cond."""
         self.run_id = self.synced = f"run_{uuid.uuid4().hex[:12]}"
         self.status, self.cancelling, self.text, self.paused = "running", False, "", False
+        self.closed = False  # a turn in T3 Code opens a closed chat again, watched or not
         self.pending.clear()
         self.push(chat.event("RUN_STARTED", threadId=self.id, runId=self.run_id))
 
@@ -644,6 +657,7 @@ class T3Chat(chat.Chat):
                 return
             if item.get("settled") and item.get("settledAt") != self.settled_seen:
                 self.settled_seen = item.get("settledAt")
+                self.last_run = run or self.last_run  # the settle covers every run so far, seen or not
                 if not self.closed:
                     self.closed, self.updated_at = True, chat.now()
                     self.cond.notify_all()

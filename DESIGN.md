@@ -969,7 +969,8 @@ waits for the access-control decision in `PRODUCT.md`:
 - A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
   thread every 2 seconds while a page watches the chat, and at once when a page connects. Watched or
   not, one `t3_thread_list` call across projects every 3 seconds covers every chat's thread; an idle
-  thread gets no `t3_thread_read`. A thread whose entry shows a turn under way, or a run the server
+  thread gets no `t3_thread_read`. While a chat's thread is missing from the pages read so far, the
+  next call asks for the next page. A thread whose entry shows a turn under way, or a run the server
   has not seen, gets read, so a turn or a pause reaches the sidebar within seconds with no page open.
   A thread newly settled in T3 Code closes its chat, and a later turn there opens it again. A failed
   list call shows nothing and the next one tries again. A turn started in T3 Code itself, a new message, a run or a pause, becomes
