@@ -159,7 +159,7 @@ def test_a_t3_pause_shows_one_notice_and_streams_on_once_answered(bridge, mode, 
     while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while T3 Code waits
         assert time.time() < deadline
         time.sleep(0.1)
-    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "running"
+    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
     stub.answer()
     evs = bridge.chat_events(c["id"], finished(1))
     [notice] = notices(evs)
@@ -591,7 +591,7 @@ def test_a_pause_in_a_t3_code_turn_shows_one_notice_and_keeps_polling_unwatched(
     while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while paused and unwatched
         assert time.time() < deadline
         time.sleep(0.1)
-    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "running"
+    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
     stub.answer()
     evs = bridge.chat_events(cid, finished(2))
     [notice] = notices(evs)
@@ -603,19 +603,139 @@ def test_a_pause_in_a_t3_code_turn_shows_one_notice_and_keeps_polling_unwatched(
     assert starts(second) == ["org/demo#7"]
 
 
-def test_an_idle_unwatched_chat_reads_nothing_and_catches_up_when_watched(bridge):
-    """Row 4."""
-    from test_web_chat import in_runs
+def status_of(bridge, cid):
+    return next(c["status"] for c in bridge.call("GET", "/api/state")[1]["chats"] if c["id"] == cid)
+
+
+def becomes(bridge, cid, want, timeout=10):
+    """Wait, with no page watching, until /api/state shows the chat in status want."""
+    deadline = time.time() + timeout
+    while status_of(bridge, cid) != want:
+        assert time.time() < deadline, (cid, status_of(bridge, cid), want)
+        time.sleep(0.2)
+
+
+def unwatched_pair(bridge, stub):
+    """Two idle T3 chats, t-1 and t-2, with their pages gone."""
+    first = idle_chat(bridge, stub)
+    second = bridge.call("POST", "/api/chats", {"text": "and you?"})[1]["id"]
+    bridge.chat_events(second, finished(1))
+    time.sleep(1)  # the pages have gone
+    return first, second
+
+
+def test_unwatched_t3_chats_list_each_cycle_and_follow_t3_code(bridge):
+    """Rows 1, 2, 3 and 6: one t3_thread_list per cycle and no read while idle; a turn, a pause, a settle and a new
+    turn in T3 Code all reach /api/state within 10 s with no page open."""
+    stub = bridge.stub()
+    first, second = unwatched_pair(bridge, stub)
+    lists, reads = stub.names().count("t3_thread_list"), len(stub.args("t3_thread_read"))
+    time.sleep(7)
+    assert stub.names().count("t3_thread_list") >= lists + 2 and len(stub.args("t3_thread_read")) == reads
+    assert all(a["allProjects"] for a in stub.args("t3_thread_list"))
+    stub.mode = "slow"
+    stub.say("slow, please", "t-2")
+    becomes(bridge, second, "running")
+    stub.mode = "reply"
+    stub.say("needs approval", "t-1")  # status running with pendingRequestCount 1, as live T3 Code pauses
+    becomes(bridge, first, "waiting")
+    stub.answer()
+    becomes(bridge, first, "idle")
+    stub.settle("t-1")
+    becomes(bridge, first, "closed")
+    assert status_of(bridge, second) == "running"
+    stub.say("back again", "t-1")
+    becomes(bridge, first, "idle")
+    evs = bridge.chat_events(first, finished(3))
+    assert bubbles(evs)[-2:] == [("user", "back again"), ("assistant", "Turn 3: Next is org/demo#7.")]
+
+
+def test_a_turn_settled_before_the_next_list_stays_closed(bridge):
+    """check-1 defect 1: the settle covers the run it ended, so its unseen run id does not open the chat again."""
     stub = bridge.stub()
     cid = idle_chat(bridge, stub)
     time.sleep(1)  # the page has gone
-    reads = len(stub.args("t3_thread_read"))
-    stub.say("hello from T3", done=True)
-    time.sleep(5)
-    assert len(stub.args("t3_thread_read")) == reads
-    evs = bridge.chat_events(cid, finished(2), timeout=5)
-    assert bubbles(evs)[2:] == [("user", "hello from T3"), ("assistant", "Turn 2: Next is org/demo#7.")]
-    assert in_runs(evs)
+    stub.say("quick one", done=True)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed")
+    time.sleep(2 * t3.LIST_POLL + 1)
+    assert status_of(bridge, cid) == "closed"
+    page = Watch(bridge, cid)  # check-2 defect 1: reading that settled turn's history leaves it closed
+    evs = page.until(finished(2))
+    time.sleep(t3.LIST_POLL + 1)
+    page.close()
+    assert bubbles(evs)[-2:] == [("user", "quick one"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert status_of(bridge, cid) == "closed"
+
+
+def test_a_t3_code_turn_on_a_watched_closed_chat_opens_it(bridge):
+    """check-1 defect 2: the watcher, not the list, sees the turn first while a page shows the closed chat."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed")
+    page = Watch(bridge, cid)
+    stub.mode = "slow"
+    stub.say("slow, please")
+    page.until(lambda evs: types(evs).count("RUN_STARTED") == 2)
+    becomes(bridge, cid, "running")
+    page.close()
+
+
+def test_a_thread_past_the_first_list_page_is_still_followed(bridge):
+    """check-1 defect 3: newer threads push a tracked one onto page two; the next cycle reads that page."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    time.sleep(1)  # the page has gone
+    stub.list_page = 2
+    for n in range(2, 6):  # four newer threads, launched in T3 Code itself
+        stub.threads[f"t-{n}"] = dict(stub.threads["t-1"], items=[], turns=0, settled=False, settledAt=None)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed", timeout=15)
+    assert any(a.get("cursor") for a in stub.args("t3_thread_list"))
+
+
+def test_close_settles_the_t3_thread_or_fails_and_a_message_reopens_it(bridge):
+    """Rows 4, 6 and 7."""
+    stub = bridge.stub()
+    first, second = unwatched_pair(bridge, stub)
+    path = f"/api/chats/{first}/close"
+    assert bridge.call("POST", path, {}, headers={"Origin": "https://evil.example"})[0] == 403
+    req = urllib.request.Request(bridge.url + path, data=b"x=1", method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=10)
+    assert e.value.code == 415
+    stub.fail_organize = True
+    code, body = bridge.call("POST", path, {})
+    assert code == 502 and "HTTP 502" in body["error"] and status_of(bridge, first) == "idle"
+    stub.fail_organize = False
+    assert bridge.call("POST", path, {})[0] == 202 and status_of(bridge, first) == "closed"
+    assert stub.args("t3_thread_organize")[-1] == {"environmentId": ENV, "threadId": "t-1", "action": "settle"}
+    time.sleep(t3.LIST_POLL + 1)  # the settle T3 Code now lists keeps it closed
+    assert status_of(bridge, first) == "closed"
+    assert bridge.call("POST", f"/api/chats/{first}/messages", {"text": "once more"})[0] == 202
+    evs = bridge.chat_events(first, finished(2))
+    assert said(evs).endswith("once moreTurn 2: Next is org/demo#7.")
+    time.sleep(t3.LIST_POLL + 1)  # the old settle does not close it again
+    assert status_of(bridge, first) == "idle"
+    stub.mode = "slow"
+    assert bridge.call("POST", f"/api/chats/{second}/messages", {"text": "slow, please"})[0] == 202
+    becomes(bridge, second, "running")
+    assert bridge.call("POST", f"/api/chats/{second}/close", {})[0] == 409
+    assert status_of(bridge, second) == "running" and not stub.args("t3_thread_interrupt")
+    stub.mode = "401"  # list polls refused, echoing the token
+    refused = stub.refused
+    deadline = time.time() + 10
+    while stub.refused < refused + 2:
+        assert time.time() < deadline
+        time.sleep(0.1)
+    stub.mode = "reply"
+    stub.settle("t-1")
+    becomes(bridge, first, "closed")
+    state = json.dumps(bridge.call("GET", "/api/state")[1])
+    evs = bridge.chat_events(first, finished(2))
+    assert "RUN_ERROR" not in types(evs) and TOKEN not in state + json.dumps(evs)
 
 
 def test_a_running_t3_code_turn_makes_the_chat_busy_and_cancel_interrupts_it(bridge):

@@ -30,6 +30,7 @@ HTTP endpoints, all JSON but the page and the streams:
   GET  /api/chats/<id>/events                the chat's AG-UI events as SSE: history, then live
   POST /api/chats/<id>/messages {text}       send the next message
   POST /api/chats/<id>/cancel                ACP session/cancel, then stop the chat's ACP server
+  POST /api/chats/<id>/close                 close an idle chat: stop its ACP server, or settle its T3 Code thread
   POST /api/chats/<id>/permission {card, option}   answer a permission card
   POST /api/chats/<id>/start {card}          Start run: settle the card, send `conductor <issue URL>` as the next turn
   POST /api/chats/<id>/permissions {mode}    set the chat's permission mode: ask, auto-read or auto
@@ -78,7 +79,7 @@ DEAD_RUN = "conductor's log has no stop line for this run, and no conductor proc
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
-CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|permission|permissions|start)$")
+CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|close|permission|permissions|start)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
 
@@ -1043,6 +1044,8 @@ class Console:
             chats = list(self.chats.values())
         for proc in procs:
             proc.send_signal(signal.SIGTERM)
+        if self.t3:
+            self.t3.stop()
         for c in chats:
             c.stop()
         for proc in procs:
@@ -1147,6 +1150,8 @@ class Handler(BaseHTTPRequestHandler):
                     live.send(str(body["text"]).strip())
                 elif chat_m[2] == "cancel":
                     live.cancel()
+                elif chat_m[2] == "close":
+                    live.close()
                 elif chat_m[2] == "start":
                     live.start_run(str(body.get("card") or ""))
                 elif chat_m[2] == "permissions":

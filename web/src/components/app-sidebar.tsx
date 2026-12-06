@@ -10,6 +10,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -45,6 +46,7 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SunIcon,
+  XIcon,
 } from "lucide-react"
 
 /** The selection of a factory's view, as App keeps it: `f:<factory>:<view>`. */
@@ -60,6 +62,8 @@ export function StatusIcon({ status }: { status: ThreadSummary["status"] | ChatS
       return <CircleAlertIcon className="text-amber-600" />
     case "finished":
       return <CircleCheckIcon className="text-emerald-600" />
+    case "closed":
+      return <CircleCheckIcon className="text-muted-foreground" />
     case "cancelled":
     case "failed":
     case "stale":
@@ -75,6 +79,8 @@ type Props = React.ComponentProps<typeof Sidebar> & {
   factories: Factory[]
   selected: string | null
   onOpen: (id: string) => void
+  /** Close an open session that is not answering. */
+  onClose: (id: string) => void
 }
 
 const NAV = [
@@ -86,23 +92,25 @@ const NAV = [
 // Waiting for your answer first, then running, then open sessions with a conductor.
 const RANK: Record<string, number> = { waiting: 0, running: 1, new: 1 }
 
-export function AppSidebar({ threads, chats, factories, selected, onOpen, ...props }: Props) {
+export function AppSidebar({ threads, chats, factories, selected, onOpen, onClose, ...props }: Props) {
   // Home is the new session: open it and put the cursor in its composer.
   const newSession = () => {
     onOpen("new")
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Your message']")?.focus())
   }
   const name = (id: string | null) => factories.find((f) => f.id === id)?.name ?? id ?? ""
-  // Active sessions: sessions on an issue going or waiting for an answer, and open sessions with a conductor.
+  // Active sessions: sessions on an issue going or waiting for an answer, and open sessions with a conductor. A closed
+  // session leaves the list; Activity keeps it.
   const active = [
     ...threads
       .filter((t) => t.active || t.status === "waiting")
-      .map((t) => ({ id: t.id, title: t.id, status: t.status, factory: t.factory })),
+      .map((t) => ({ id: t.id, title: t.id, status: t.status, factory: t.factory, chat: false })),
     ...chats
-      .filter((c) => c.status !== "cancelled" && c.status !== "failed")
-      .map((c) => ({ id: c.id, title: c.title, status: c.status, factory: c.factory as string | null })),
+      .filter((c) => c.status !== "cancelled" && c.status !== "failed" && c.status !== "closed")
+      .map((c) => ({ id: c.id, title: c.title, status: c.status, factory: c.factory as string | null, chat: true })),
   ].sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2))
-  const waiting = active.filter((x) => x.status === "waiting").length
+  // The Inbox badge counts what Inbox lists: conductor runs waiting for an answer, never a waiting T3 Code session.
+  const waiting = threads.filter((t) => t.status === "waiting").length
   const many = factories.length > 1
 
   return (
@@ -169,6 +177,11 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, ...pro
                   <span className="min-w-0 flex-1 truncate">{x.title}</span>
                   {many && <span className="shrink-0 text-xs text-muted-foreground">{name(x.factory)}</span>}
                 </SidebarMenuButton>
+                {x.chat && x.status === "idle" && (
+                  <SidebarMenuAction showOnHover title="Close session" aria-label={`Close ${x.title}`} data-testid="close-session" onClick={() => onClose(x.id)}>
+                    <XIcon />
+                  </SidebarMenuAction>
+                )}
               </SidebarMenuItem>
             ))}
           </SidebarMenu>
