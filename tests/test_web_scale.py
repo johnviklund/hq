@@ -364,6 +364,7 @@ def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeyp
             stub.seed_thread(
                 pid, f"history-{i:03d}", title=f"T3 historical {i}", status="idle",
                 settled=True, settled_at=ts, created_at=ts, updated_at=ts, turns=1,
+                issues=[{"repo": "org/two", "number": 42}] if i == 0 else [],
                 items=[
                     {"type": "user_message", "status": "completed", "itemId": f"u-{i}", "text": f"Ask {i}"},
                     {"type": "assistant_message", "status": "completed", "itemId": f"a-{i}", "text": f"Ans {i}"},
@@ -379,13 +380,18 @@ def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeyp
         assert times == sorted(times, reverse=True)
         assert stub.names().count("t3_thread_read") == 0
 
-        # Oldest page-2 thread is searchable in Activity, absent from /api/state, and opens on demand.
+        # Oldest page-2 thread preserves its linked issue in Activity before opening, stays absent from /api/state,
+        # and opens on demand with full history.
         oldest = hq_t3.chat_id("history-000")
         assert all(c["id"] != oldest for c in chats.call("GET", "/api/state")[1]["chats"])
+        found_issue = chats.call("GET", f"/api/activity?q={urllib.parse.quote('org/two#42')}")[1]
+        assert [i["id"] for i in found_issue["items"]] == [oldest]
+        assert found_issue["items"][0]["issue"] == "org/two#42"
         found = chats.call("GET", "/api/activity?q=T3%20historical%200")[1]
         assert any(i["id"] == oldest for i in found["items"])
         code, meta = chats.call("GET", f"/api/chats/{oldest}")
         assert code == 200 and meta["title"] == "T3 historical 0" and meta["status"] == "closed"
+        assert meta["issue"] == "org/two#42"
         evs = chats.chat_events(oldest, finished(1))
         assert "Ans 0" in "".join(e.get("delta", "") for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
     finally:

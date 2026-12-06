@@ -715,7 +715,7 @@ class Bridge:
         meta = console._factory_meta(factory)[1]
         factory_repos = meta["repos"]
         title = self.mcp.redact(str(item.get("title") or "").strip()) or tid
-        issue = pr_branch_issue(item, factory_repos, project_repos) or title_issue(title, factory_repos, project_repos)
+        issue, _ = self.resolve_issue(tid, item, factory_repos, project_repos)
         fallback_seat = meta.get("seat") or {"harness": "", "model": "", "vendor": "", "effort": ""}
         seat = _seat_from_thread(item, fallback_seat)
         perms = RUNTIME_INV.get(str(item.get("runtimeMode") or ""), console.default_permissions)
