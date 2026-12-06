@@ -63,13 +63,15 @@ export function Inbox({ state, actions }: { state: State; actions: InboxActions 
   const isMobile = useIsMobile()
   const list = React.useMemo(() => rows(state, inbox.data), [state, inbox.data])
   const [picked, setPicked] = React.useState<string | null>(null)
-  // A pick stays open after it leaves the list (an answered session runs on), until another is picked.
+  // A picked session stays open after it leaves the list (an answered session runs on), until another is picked.
+  // GitHub items drop out as soon as a refresh removes them so closed issues never keep stale actions.
   const [held, setHeld] = React.useState<Row | null>(null)
-  const current = list.find((r) => r.key === picked) ?? (held?.key === picked ? held : null)
+  const current = list.find((r) => r.key === picked) ?? (held?.kind === "session" && held.key === picked ? held : null)
   const pick = React.useCallback(
     (key: string | null) => {
       setPicked(key)
-      setHeld(list.find((r) => r.key === key) ?? null)
+      const found = list.find((r) => r.key === key)
+      setHeld(found?.kind === "session" ? found : null)
     },
     [list],
   )

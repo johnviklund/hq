@@ -386,6 +386,59 @@ def test_concurrent_expired_cache_reads_share_one_github_fetch(two, monkeypatch)
     assert calls == ["org/demo"]
 
 
+def test_expired_queue_and_inbox_share_open_items_sequentially_and_concurrently(two, monkeypatch):
+    gh_world(monkeypatch, fail="org/none")
+    c = console(two, two.two)
+    c.view("inst", "queue", False, False)
+    c.inbox(True, False)
+    # Natural expiry of all cache entries: refreshing Inbox first warms shared open_items for Queue.
+    with c.cache_lock:
+        for k, (ts, v) in list(c.cache.items()):
+            c.cache[k] = (ts - 61, v)
+    c.inbox(True, False)
+    calls: list[str] = []
+    orig_open = hq.open_items
+
+    def counted_open(repo):
+        calls.append(repo)
+        return orig_open(repo)
+
+    monkeypatch.setattr(hq, "open_items", counted_open)
+    c.view("inst", "queue", False, False)
+    assert calls == []
+
+    # Concurrent Queue and Inbox after natural expiry coalesce on shared open_items.
+    with c.cache_lock:
+        for k, (ts, v) in list(c.cache.items()):
+            c.cache[k] = (ts - 61, v)
+    calls_lock = threading.Lock()
+    concurrent_calls: list[str] = []
+
+    def slow_open(repo):
+        with calls_lock:
+            concurrent_calls.append(repo)
+        time.sleep(0.15)
+        return orig_open(repo)
+
+    monkeypatch.setattr(hq, "open_items", slow_open)
+    barrier = threading.Barrier(2)
+
+    def run_queue():
+        barrier.wait()
+        c.view("inst", "queue", False, False)
+
+    def run_inbox():
+        barrier.wait()
+        c.inbox(True, False)
+
+    t1, t2 = threading.Thread(target=run_queue), threading.Thread(target=run_inbox)
+    t1.start()
+    t2.start()
+    t1.join(10)
+    t2.join(10)
+    assert concurrent_calls.count("org/demo") == 1
+
+
 def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     (tmp_path / "config" / "hq").mkdir(parents=True)
