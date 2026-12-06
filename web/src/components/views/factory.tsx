@@ -4,14 +4,14 @@
 
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { VIEW_LABELS, type Factory, type State, type ViewData, type ViewName } from "@/lib/api"
+import { VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
 import { QualityView, type Benchmarks, type Scorecard, type Trials } from "./quality"
-import { Empty, Loaded, Page, Section, useJSON, Warnings } from "./page"
+import { Empty, Loaded, Page, Section, useJSON, Warnings, type JSONState } from "./page"
 
 type Missing = { missing?: string; error?: string }
 
@@ -248,17 +248,19 @@ export function FactoryView({
   factory,
   view,
   state,
+  inbox,
   actions,
 }: {
   factory: Factory
   view: ViewName
   state: State
+  inbox: JSONState<InboxData>
   actions: QueueActions
 }) {
   return (
     <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "settings" || view === "improvement" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
-        <OverviewView key={factory.id} factory={factory} state={state} onOpen={actions.onOpen} />
+        <OverviewView key={factory.id} factory={factory} state={state} inbox={inbox} onOpen={actions.onOpen} />
       ) : view === "queue" ? (
         <QueueView factory={factory} state={state} actions={actions} />
       ) : (

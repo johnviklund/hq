@@ -159,14 +159,20 @@ def test_a_t3_pause_shows_one_notice_and_streams_on_once_answered(bridge, mode, 
     while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while T3 Code waits
         assert time.time() < deadline
         time.sleep(0.1)
-    assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
+    waiting_chat = bridge.call("GET", "/api/state")[1]["chats"][0]
+    assert waiting_chat["status"] == "waiting" and asked in (waiting_chat["question"] or "")
+    inbox_chats = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert [x["id"] for x in inbox_chats] == [c["id"]]
     stub.answer()
     evs = bridge.chat_events(c["id"], finished(1))
     [notice] = notices(evs)
+    assert any(e["type"] == "CUSTOM" and e["name"] == "t3.resumed" for e in evs)
     assert notice["value"]["url"].endswith(f"/threads/{ENV}/t-1") and "Open in T3 Code" in notice["value"]["text"]
     assert asked in notice["value"]["text"]
     assert [e["toolCallName"] for e in evs if e["type"] == "TOOL_CALL_START"] == ["git status"]
     assert said(evs).endswith("Turn 1: Next is org/demo#7.") and evs[-1]["result"]["status"] == "idle"
+    settled_chat = bridge.call("GET", "/api/state")[1]["chats"][0]
+    assert settled_chat["status"] == "idle" and settled_chat["question"] is None
 
 
 def test_cancel_while_t3_waits_interrupts_the_thread(bridge):
@@ -174,7 +180,8 @@ def test_cancel_while_t3_waits_interrupts_the_thread(bridge):
     bridge.start("--t3-url", stub.url)
     c = bridge.call("POST", "/api/chats", {"text": "hello", "permissions": "ask"})[1]
     bridge.chat_events(c["id"], lambda evs: notices(evs))
-    assert bridge.call("POST", f"/api/chats/{c['id']}/cancel", {})[0] == 202
+    code, cancelled = bridge.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    assert code == 202 and cancelled["status"] != "waiting" and cancelled["question"] is None
     evs = bridge.chat_events(c["id"], finished(1))
     assert evs[-1]["result"]["status"] == "cancelled" and len(notices(evs)) == 1
     assert [a["threadId"] for a in stub.args("t3_thread_interrupt")][:1] == ["t-1"]

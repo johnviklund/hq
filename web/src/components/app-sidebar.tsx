@@ -77,6 +77,7 @@ type Props = React.ComponentProps<typeof Sidebar> & {
   threads: ThreadSummary[]
   chats: ChatSummary[]
   factories: Factory[]
+  inboxCount: number
   selected: string | null
   onOpen: (id: string) => void
   /** Close an open session that is not answering. */
@@ -92,7 +93,7 @@ const NAV = [
 // Waiting for your answer first, then running, then open sessions with a conductor.
 const RANK: Record<string, number> = { waiting: 0, running: 1, new: 1 }
 
-export function AppSidebar({ threads, chats, factories, selected, onOpen, onClose, ...props }: Props) {
+export function AppSidebar({ threads, chats, factories, inboxCount, selected, onOpen, onClose, ...props }: Props) {
   // Home is the new session: open it and put the cursor in its composer.
   const newSession = () => {
     onOpen("new")
@@ -109,8 +110,6 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, onClos
       .filter((c) => c.status !== "cancelled" && c.status !== "failed" && c.status !== "closed")
       .map((c) => ({ id: c.id, title: c.title, status: c.status, factory: c.factory as string | null, chat: true })),
   ].sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2))
-  // The Inbox badge counts what Inbox lists: conductor runs waiting for an answer, never a waiting T3 Code session.
-  const waiting = threads.filter((t) => t.status === "waiting").length
   const many = factories.length > 1
 
   return (
@@ -141,16 +140,16 @@ export function AppSidebar({ threads, chats, factories, selected, onOpen, onClos
                   <Icon />
                   <span>{label}</span>
                 </SidebarMenuButton>
-                {id === "inbox" && waiting > 0 && (
+                {id === "inbox" && inboxCount > 0 && (
                   <SidebarMenuBadge
                     data-testid="inbox-count"
-                    aria-label={`${waiting} waiting for your answer`}
+                    aria-label={`${inboxCount} waiting on you`}
                     className="bg-amber-500/15 text-amber-700 peer-hover/menu-button:text-amber-700 peer-data-active/menu-button:text-amber-700 dark:text-amber-400 dark:peer-hover/menu-button:text-amber-400"
                   >
-                    {waiting}
+                    {inboxCount}
                   </SidebarMenuBadge>
                 )}
-                {id === "inbox" && waiting > 0 && (
+                {id === "inbox" && inboxCount > 0 && (
                   <span aria-hidden className="pointer-events-none absolute top-1.5 left-5.5 hidden size-2 rounded-full bg-amber-500 ring-2 ring-sidebar group-data-[collapsible=icon]:block" />
                 )}
               </SidebarMenuItem>

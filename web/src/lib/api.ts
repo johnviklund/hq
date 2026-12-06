@@ -57,8 +57,9 @@ export type ChatSummary = {
   id: string
   factory: string
   title: string
-  /** waiting: T3 Code waits on the human; closed: closed in hq web or settled in T3 Code, until its next turn. */
+  /** waiting: blocked on a permission card or T3 Code approval; closed: closed in hq web or settled in T3 Code. */
   status: "new" | "running" | "waiting" | "idle" | "closed" | "cancelled" | "failed"
+  question?: string | null
   issue: string | null
   active: boolean
   seat?: SeatInfo | null
@@ -114,6 +115,7 @@ export type Inbox = {
   person: string | null
   everyone: boolean
   runs: ThreadSummary[]
+  chats?: ChatSummary[]
   items: FeedItem[]
   errors: string[]
   read_at?: string
@@ -170,3 +172,9 @@ export function stopHeadline(question: string | null): string {
   const line = (ask ?? question ?? "").trim().split("\n")[0].replace(/^⏸️\s*/u, "").trim()
   return line || "The conductor waits for your answer"
 }
+
+/** Sessions waiting for the human right now, and the Mine Inbox count shared by the sidebar and document title. */
+export const waitingThreads = (state: State) => state.threads.filter((t) => t.status === "waiting")
+export const waitingChats = (state: State) => state.chats.filter((c) => c.status === "waiting")
+export const mineInboxCount = (state: State, mine: Inbox | null) =>
+  waitingThreads(state).length + waitingChats(state).length + (mine?.items.length ?? 0)

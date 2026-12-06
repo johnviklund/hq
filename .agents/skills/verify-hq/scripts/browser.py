@@ -662,11 +662,11 @@ def t3(s: Scenario):
     s.go("new")
     s.attempt("Home now starts with Ask each time, with no restart", lambda: expect(
         page.get_by_role("combobox", name="Permissions")).to_contain_text("Ask each time"))
-    s.attempt("a T3 approval pause shows one Open in T3 Code notice while the chat runs",
+    s.attempt("a T3 approval pause shows one Open in T3 Code notice while the chat waits",
               lambda: (s.send_message("needs approval"),
                        expect(page.locator('[data-kind="notice"]')).to_contain_text("Run mcp_t3-code_read_issue"),
                        expect(page.locator('[data-kind="notice"]')).to_contain_text("Open in T3 Code"),
-                       s.status("running")))
+                       s.status("waiting")))
     cid = s.chat_id()
     launch = [a for n, a in s.jsonl("logs/t3.jsonl") if n == "t3_thread_launch"][-1]
     s.check("the ask chat launched its T3 thread as approval-required",
