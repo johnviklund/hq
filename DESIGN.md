@@ -794,11 +794,16 @@ waits for the access-control decision in `PRODUCT.md`:
   over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with `--answer` and is
   logged to `scores/decisions.jsonl`; any answer but yes needs a reason.
 - The server keeps runs it started in memory and polls each connected repo's `conductor.jsonl` and
-  `conductor.lock` every 0.5 s so runs started outside `hq web` update live in Active sessions,
-  Inbox and open SSE streams without a restart. While another process holds `conductor.lock`, Start
-  run and Answer return HTTP 409 and Cancel sends `SIGTERM` to the lock's `pid` alone. A run whose
-  conductor dies without writing a `stop` line closes with `RUN_ERROR` and status `stale`, labelled
-  Stopped in the UI, and stopping the server stops only runs it started.
+  `conductor.lock` every 0.5 s using cached worktree directory scans and stat signatures so idle
+  finished runs incur no `open` or `flock` syscalls, while runs started or resumed outside `hq web`
+  update live in Active sessions, Inbox and open SSE streams without a restart. `GET /api/state`
+  serves from a bounded in-memory snapshot with HTTP `ETag` and `If-None-Match` (`304 Not Modified`,
+  0 body bytes while idle), returning every active, waiting and open session plus at most the 20
+  newest finished or stopped threads and 20 newest closed or stopped chats. While another process
+  holds `conductor.lock`, Start run and Answer return HTTP 409 and Cancel sends `SIGTERM` to the
+  lock's `pid` alone. A run whose conductor dies without writing a `stop` line closes with
+  `RUN_ERROR` and status `stale`, labelled Stopped in the UI, and stopping the server stops only
+  runs it started.
 - Each conductor stop is an A2UI v1.0 card, sent as an AG-UI `ACTIVITY_SNAPSHOT` with
   `activityType` `a2ui-surface`. The 4 wait points, the 4 human blockers and the missing spec each
   get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
@@ -832,8 +837,11 @@ waits for the access-control decision in `PRODUCT.md`:
   `/api/state` and `Mine` GitHub items from `/api/inbox`: the sidebar's Inbox badge and
   `document.title` (`(N) hq web`, or `hq web` at 0) always show the `Mine` count, and switching
   Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
-  stays listed. Activity is a timeline of every session, newest movement first and grouped by day,
-  from the server's start and last-moved times, with search, factory and status filters. Settings
+  stays listed. Activity reads paged `GET /api/activity` over every session across all factories,
+  newest movement first and grouped by day, with server-side search, factory and status bucket
+  filters, and bucket counts. Opening an older run or closed chat outside `/api/state`'s 20-item
+  recent cap loads its metadata from `GET /api/threads/<owner>/<repo>/<N>` or `GET /api/chats/<id>`
+  alongside SSE history replay. Settings
   uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
   `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
   under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
@@ -995,7 +1003,9 @@ waits for the access-control decision in `PRODUCT.md`:
   every 2 seconds while a page watches it, and on connect unless just hydrated. Watched or not,
   `t3_thread_list` per matched project every 3 seconds walks all pages of that project to cover
   every tracked, unsettled and newly active factory thread while still omitting older settled
-  threads past page 1 until opened. Idle discovered threads stay read-free, with zero
+  threads past page 1 from `/api/state` until opened; read-free summaries of those settled threads
+  stay indexed in memory with their linked issues so `/api/activity` lists, searches and opens
+  every historical session on demand. Idle discovered threads stay read-free, with zero
   `t3_thread_read` calls and at most one `list_thread_issues` call while unchanged. A thread whose
   entry shows a turn under way, a pending
   approval or a run the server has not seen gets read, so a running or paused thread reaches Active
