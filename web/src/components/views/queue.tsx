@@ -36,10 +36,10 @@ import {
   PlayIcon,
   TerminalIcon,
 } from "lucide-react"
-import { Loaded, RefreshButton, useJSON, Warnings } from "./page"
+import { Loaded, ReadAt, RefreshButton, useJSON, Warnings } from "./page"
 
 type LocalRun = { repo: string; slug: string; run: FeedItem["run"] }
-type Queue = { columns: string[]; items: FeedItem[]; local_runs: LocalRun[]; errors: string[] }
+type Queue = { columns: string[]; items: FeedItem[]; local_runs: LocalRun[]; errors: string[]; read_at?: string }
 
 export type QueueActions = {
   onOpen: (id: string) => void
@@ -92,7 +92,9 @@ function runLine(run: NonNullable<FeedItem["run"]>) {
 
 export function QueueView({ factory, state, actions }: { factory: Factory; state: State; actions: QueueActions }) {
   const [backlog, setBacklog] = React.useState(false)
-  const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue${backlog ? "?backlog=1" : ""}`)
+  const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue${backlog ? "?backlog=1" : ""}`, {
+    reloadOnFocus: true,
+  })
   const [target, setTarget] = React.useState("")
   const [busy, setBusy] = React.useState<string | null>(null)
   // The last failed action, keyed like `busy`: the toolbar's under the toolbar, a row's in its row.
@@ -121,6 +123,7 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
           </TabsList>
         </Tabs>
         <RefreshButton loading={queue.loading} onClick={() => queue.reload(true)} />
+        <ReadAt at={queue.data?.read_at} />
         {count !== undefined && (
           <span className="text-xs text-muted-foreground tabular-nums" data-testid="queue-count">
             {count} {count === 1 ? "item" : "items"}

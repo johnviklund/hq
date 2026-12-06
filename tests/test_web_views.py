@@ -6,6 +6,9 @@ import shutil
 import sys
 import threading
 import time
+import urllib.request
+from datetime import datetime
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import hq
@@ -259,7 +262,23 @@ def test_queue_is_the_ranked_feed_with_per_repo_errors(two, monkeypatch):
     assert broken["items"] == [] and broken["errors"][0].startswith("org/demo:") and TOKEN not in broken["errors"][0]
 
 
-def test_inbox_shares_open_items_cache_with_queue_and_uses_swr(two, monkeypatch):
+def _http_console(c: hq_web.Console):
+    """Serve `c` over HTTP on a free localhost port in-process so tests can hit the real routes with monkeypatched hq."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), hq_web.Handler)
+    server.daemon_threads = True
+    server.console = c
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def get(path: str) -> dict:
+        with urllib.request.urlopen(base + path, timeout=5) as r:
+            return json.loads(r.read())
+
+    return server, get
+
+
+def test_inbox_shares_open_items_cache_with_queue(two, monkeypatch):
     calls = []
     gh_world(monkeypatch, fail="org/none", calls=calls)
     c = console(two, two.two)
@@ -271,27 +290,100 @@ def test_inbox_shares_open_items_cache_with_queue_and_uses_swr(two, monkeypatch)
     # Queue reused open_items cached by inbox (and skipped 0-comment issues), making zero extra GitHub calls.
     assert len(calls) == after_inbox
 
-    # Expire the cache: a non-refresh read returns the stale value immediately and refreshes in the background.
-    refreshed = threading.Event()
-    orig_open = hq.open_items
 
-    def updated_open(repo):
-        if repo == "org/demo":
-            refreshed.set()
-            return ([{"number": 9, "title": "Fresh", "labels": [{"name": "needs-human"}], "assignees": [],
-                      "user": {"login": "x"}, "html_url": "u9", "comments": 0}], [])
-        return orig_open(repo)
+def test_expired_cache_waits_for_fresh_github_read(two, monkeypatch):
+    gh_world(monkeypatch, fail="org/none")
+    c = console(two, two.two)
+    server, get = _http_console(c)
+    try:
+        for path in ("/api/factories/inst/queue", "/api/inbox?everyone=1", "/api/issues"):
+            assert 1 in [i["number"] for i in get(path)["items"]]
 
-    monkeypatch.setattr(hq, "open_items", updated_open)
+        orig_open = hq.open_items
+
+        def updated_open(repo):
+            if repo == "org/demo":
+                return ([{"number": 9, "title": "Fresh", "labels": [{"name": "needs-human"}], "assignees": [],
+                          "user": {"login": "x"}, "html_url": "u9", "comments": 0}], [])
+            return orig_open(repo)
+
+        monkeypatch.setattr(hq, "open_items", updated_open)
+        with c.cache_lock:
+            for key in (("feed", "inst"), ("queue", "inst"), ("issues", "inst")):
+                c.cache[key] = (0.0, c.cache[key][1])
+
+        for path in ("/api/factories/inst/queue", "/api/inbox?everyone=1", "/api/issues"):
+            nums = [i["number"] for i in get(path)["items"]]
+            assert 9 in nums and 1 not in nums, path
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_queue_and_inbox_report_read_at_timestamps(two, monkeypatch):
+    gh_world(monkeypatch, fail="org/none")
+    c = console(two, two.two)
+    server, get = _http_console(c)
+    try:
+        q1 = get("/api/factories/inst/queue")["read_at"]
+        i1 = get("/api/inbox?everyone=1")["read_at"]
+        assert datetime.fromisoformat(q1) and datetime.fromisoformat(i1)
+        # Warm hits within FEED_TTL keep the exact read timestamp.
+        assert get("/api/factories/inst/queue")["read_at"] == q1
+        assert get("/api/inbox?everyone=1")["read_at"] == i1
+        # refresh=1 forces a fresh read with a newer timestamp.
+        q2 = get("/api/factories/inst/queue?refresh=1")["read_at"]
+        i2 = get("/api/inbox?everyone=1&refresh=1")["read_at"]
+        assert datetime.fromisoformat(q2) > datetime.fromisoformat(q1)
+        assert datetime.fromisoformat(i2) > datetime.fromisoformat(i1)
+        # Multi-factory /api/inbox reports the oldest cached factory read.
+        now = time.time()
+        older, newer = now - 40.0, now - 10.0
+        with c.cache_lock:
+            c.cache[("queue", "inst")] = (older, c.cache[("queue", "inst")][1])
+            c.cache[("queue", "two")] = (newer, c.cache[("queue", "two")][1])
+        assert get("/api/inbox?everyone=1")["read_at"] == hq_web.iso_utc(older)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_concurrent_expired_cache_reads_share_one_github_fetch(two, monkeypatch):
+    gh_world(monkeypatch, fail="org/none")
+    c = console(two, two.two)
+    c.view("inst", "queue", False, False)
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    def slow_open(repo):
+        with calls_lock:
+            calls.append(repo)
+        time.sleep(0.15)
+        return ([{"number": 12, "title": "Coalesced", "labels": [{"name": "needs-human"}], "assignees": [],
+                  "user": {"login": "x"}, "html_url": "u12", "comments": 0}], [])
+
+    monkeypatch.setattr(hq, "open_items", slow_open)
     with c.cache_lock:
         c.cache[("feed", "inst")] = (0.0, c.cache[("feed", "inst")][1])
-    stale = c.view("inst", "queue", False, False)
-    assert [i["number"] for i in stale["items"]] == [1, 2, 5]
-    assert refreshed.wait(5)
-    deadline = time.time() + 5
-    while [i["number"] for i in c.view("inst", "queue", False, False)["items"]] != [9]:
-        assert time.time() < deadline
-        time.sleep(0.02)
+
+    barrier = threading.Barrier(3)
+    results: list[list[int]] = []
+    res_lock = threading.Lock()
+
+    def worker():
+        barrier.wait()
+        q = c.view("inst", "queue", False, False)
+        with res_lock:
+            results.append([i["number"] for i in q["items"]])
+
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+
+    assert results == [[12], [12], [12]]
+    assert calls == ["org/demo"]
 
 
 def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeypatch):
