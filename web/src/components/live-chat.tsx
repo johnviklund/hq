@@ -155,6 +155,7 @@ export function LiveChat({
   id,
   summary,
   factory,
+  factories,
   backend,
   onStatus,
   onOpen,
@@ -164,6 +165,7 @@ export function LiveChat({
   id: string
   summary?: ChatSummary
   factory?: Factory
+  factories?: Factory[]
   backend?: ChatBackend
   onStatus: () => void
   onOpen: (id: string) => void
@@ -172,22 +174,38 @@ export function LiveChat({
   closeError?: string | null
 }) {
   const timeline = useTimeline(chatPath(id))
+  const [fetched, setFetched] = React.useState<ChatSummary | null>(null)
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, timeline.connected, onStatus])
+  // Closed sessions outside /api/state's recent cap load their header metadata directly from GET /api/chats/<id>.
+  React.useEffect(() => {
+    if (summary || timeline.notFound) return
+    const abort = new AbortController()
+    fetch(chatPath(id), { cache: "no-store", signal: abort.signal })
+      .then((res) => (res.ok ? (res.json() as Promise<ChatSummary>) : null))
+      .then((data) => {
+        if (!abort.signal.aborted && data) setFetched(data)
+      })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [id, summary, timeline.status, timeline.connected, timeline.notFound])
+  const effective = summary ?? fetched ?? undefined
+  const effectiveFactory = factory ?? factories?.find((f) => f.id === effective?.factory)
   const [error, setError] = React.useState<string | null>(closeError ?? null)
   React.useEffect(() => {
     if (closeError) setError(closeError)
   }, [closeError])
-  const [perm, setPerm] = React.useState<PermissionMode>(summary?.permissions ?? "auto")
+  const [perm, setPerm] = React.useState<PermissionMode>(effective?.permissions ?? "auto")
   React.useEffect(() => {
-    if (summary?.permissions) setPerm(summary.permissions)
-  }, [summary?.permissions])
-  const seatText = formatSeat(summary?.seat ?? factory?.seat)
+    if (effective?.permissions) setPerm(effective.permissions)
+  }, [effective?.permissions])
+  const seatText = formatSeat(effective?.seat ?? effectiveFactory?.seat)
   const cancel = async () => {
     setError(null)
     try {
-      await post(`${chatPath(id)}/cancel`, {})
+      const updated = await post<ChatSummary>(`${chatPath(id)}/cancel`, {})
+      setFetched(updated)
       onStatus()
     } catch (e) {
       setError((e as Error).message)
@@ -196,35 +214,37 @@ export function LiveChat({
   const close = async () => {
     setError(null)
     try {
-      await closeChat(id)
+      const updated = await closeChat(id)
+      setFetched(updated)
       onStatus()
     } catch (e) {
       setError((e as Error).message)
     }
   }
-  const closed = summary?.status === "closed"
+  const closed = effective?.status === "closed"
   const changePermissions = async (mode: PermissionMode) => {
     setError(null)
     setPerm(mode)
     onPermissionsChange(mode)
     try {
-      await post(`${chatPath(id)}/permissions`, { mode })
+      const updated = await post<ChatSummary>(`${chatPath(id)}/permissions`, { mode })
+      setFetched(updated)
       onStatus()
     } catch (e) {
       setError((e as Error).message)
     }
   }
-  const t3 = summary?.backend === "t3"
+  const t3 = effective?.backend === "t3"
   return (
     <>
       <Header>
         <Breadcrumb className="min-w-0 flex-1">
           <BreadcrumbList className="flex-nowrap">
-            <BreadcrumbItem className="hidden shrink-0 md:inline-flex">{factory?.name ?? summary?.factory ?? "Session"}</BreadcrumbItem>
+            <BreadcrumbItem className="hidden shrink-0 md:inline-flex">{effectiveFactory?.name ?? effective?.factory ?? "Session"}</BreadcrumbItem>
             <BreadcrumbSeparator className="hidden md:block" />
             <BreadcrumbItem className="min-w-0">
-              <BreadcrumbPage className="truncate" title={summary?.title}>
-                {summary?.title ?? "Session"}
+              <BreadcrumbPage className="truncate" title={effective?.title}>
+                {effective?.title ?? "Session"}
               </BreadcrumbPage>
             </BreadcrumbItem>
           </BreadcrumbList>
@@ -233,8 +253,8 @@ export function LiveChat({
           <>
             <SessionStatus status={closed && !timeline.running ? "closed" : timeline.status} running={timeline.running} />
             <div className="flex shrink-0 items-center gap-2">
-              {summary?.t3?.url && (
-                <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
+              {effective?.t3?.url && (
+                <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={effective.t3.url} onClick={() => openT3(effective.t3!.url!)}>
                   <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
                 </Button>
               )}
@@ -243,7 +263,7 @@ export function LiveChat({
                   <SquareIcon /> Cancel
                 </Button>
               )}
-              {summary?.status === "idle" && !timeline.running && (
+              {effective?.status === "idle" && !timeline.running && (
                 <Button variant="outline" size="sm" data-testid="close-chat" aria-label="Close session" title="Close session: it leaves Active sessions, and a new message opens it again" onClick={close}>
                   <XIcon /> <span className="hidden sm:inline">Close</span>
                 </Button>
@@ -255,16 +275,18 @@ export function LiveChat({
       {timeline.notFound ? (
         <SessionNotFound kind="chat" backend={backend} onOpen={onOpen} />
       ) : (
-        <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "Loading the session…"}>
+        <Chat scope={{ chat: id }} timeline={timeline} empty={effective ? "Starting the conductor…" : "Loading the session…"}>
           <SessionComposer
             className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
-            disabled={timeline.running || !summary}
+            disabled={timeline.running || !effective}
             placeholder={timeline.running ? "The conductor is answering" : closed ? "A new message opens this session again" : "Your next message"}
             onSend={async (text) => {
-              await post(`${chatPath(id)}/messages`, { text })
+              const updated = await post<ChatSummary>(`${chatPath(id)}/messages`, { text })
+              setFetched(updated)
+              onStatus()
             }}
             toolbar={
-              summary && (
+              effective && (
                 <>
                   <PermissionSelect
                     value={perm}

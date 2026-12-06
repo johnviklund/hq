@@ -382,6 +382,12 @@ class Chat:
         self.viewers = 0  # pages streaming the chat's events now
         self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
+        self.on_change = None  # optional callback notified when summary-visible state changes
+
+    def _changed(self):
+        cb = self.on_change
+        if cb is not None:
+            cb()
 
     def waiting_for(self) -> str | None:
         """What this chat waits on the human for, or None when it is not waiting."""
@@ -417,6 +423,8 @@ class Chat:
             if self.live:  # a session/load replay repeats the past; it is not new activity
                 self.updated_at = now()
             self.cond.notify_all()
+            if self.live:
+                self._changed()
 
     def show(self, c: dict):
         self.push(event("ACTIVITY_SNAPSHOT", messageId=c["id"], activityType="a2ui-surface", replace=True,
@@ -436,6 +444,7 @@ class Chat:
                       event("TEXT_MESSAGE_START", messageId=mid, role="user"),
                       event("TEXT_MESSAGE_CONTENT", messageId=mid, delta=text),
                       event("TEXT_MESSAGE_END", messageId=mid))
+            self._changed()
         threading.Thread(target=self.turn, args=(text,), daemon=True).start()
 
     def start_run(self, card_id: str):
@@ -555,6 +564,7 @@ class Chat:
                 self.push(event("RUN_FINISHED", threadId=self.id, runId=self.run_id,
                                 outcome={"type": "cancelled" if cancelled else "success"}, result=result))
             self.run_id = None
+            self._changed()
 
     # ---------------------------------------------------------------- the agent's side of the session
 
@@ -633,6 +643,7 @@ class Chat:
                  "picked": None, "wait": threading.Event()}
             self.cards[c["id"]] = c
             self.show(c)
+            self._changed()
         c["wait"].wait()
         return {"outcome": {"outcome": "selected", "optionId": c["picked"]}} if c["picked"] else \
             {"outcome": {"outcome": "cancelled"}}
@@ -648,6 +659,7 @@ class Chat:
                         c["picked"], c["state"] = pick["id"], "answered"
                         self.show(c)
                         c["wait"].set()
+            self._changed()
 
     def pick(self, card_id: str, option: str):
         """The human's choice on a waiting permission card."""
@@ -660,14 +672,19 @@ class Chat:
             c["picked"], c["state"] = option, "answered"
             self.show(c)
             c["wait"].set()
+            self._changed()
 
     def settle_permissions(self, state: str):
         with self.cond:
+            changed = False
             for c in self.cards.values():
                 if c["kind"] == "permission" and c["state"] == "waiting":
                     c["state"] = state
                     self.show(c)
                     c["wait"].set()
+                    changed = True
+            if changed:
+                self._changed()
 
     # ---------------------------------------------------------------- stopping
 
@@ -704,6 +721,7 @@ class Chat:
             self.closed, self.updated_at = True, now()
             client, self.client = self.client, None
             self.cond.notify_all()
+            self._changed()
         if client:
             client.close()
 
