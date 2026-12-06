@@ -30,7 +30,7 @@ const BUCKETS = [
   { id: "waiting", label: "Waiting for you", has: ["waiting"] },
   { id: "running", label: "Running", has: ["running", "new"] },
   { id: "open", label: "Open", has: ["idle"] },
-  { id: "done", label: "Finished", has: ["finished"] },
+  { id: "done", label: "Finished", has: ["finished", "closed"] },
   { id: "stopped", label: "Stopped", has: ["cancelled", "failed", "stale"] },
 ] as const
 
@@ -39,6 +39,7 @@ const DOING: Record<string, string> = {
   running: "Running",
   waiting: "Waiting for your answer",
   idle: "Open: your turn",
+  closed: "Closed: a new message opens it again",
   finished: "Finished",
   cancelled: "Cancelled",
   failed: "Failed",

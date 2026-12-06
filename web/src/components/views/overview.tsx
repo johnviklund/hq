@@ -267,7 +267,7 @@ function Sessions({ factory, state, onOpen }: { factory: Factory; state: State; 
       .filter((t) => mine(factory, t.factory) && t.status !== "waiting" && (t.active || t.status === "running"))
       .map((t) => ({ id: t.id, title: t.id, status: t.status as string, at: t.updated_at ?? "" })),
     ...state.chats
-      .filter((c) => mine(factory, c.factory) && c.status !== "failed" && c.status !== "cancelled")
+      .filter((c) => mine(factory, c.factory) && !["failed", "cancelled", "closed"].includes(c.status))
       .map((c) => ({ id: c.id, title: c.title, status: c.status as string, at: c.updated_at ?? "" })),
   ].sort((a, b) => b.at.localeCompare(a.at))
   return (

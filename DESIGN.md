@@ -901,8 +901,15 @@ waits for the access-control decision in `PRODUCT.md`:
 - A session reads as one column. The human's turns are tinted blocks, and the agent's replies run
   the full width with no avatar. Each turn's tool calls fold into one line that counts them and
   names any that failed. A turn with a failure opens by itself, and a cancelled call is not counted
-  as a failure. The header holds the title, a status dot, Open in T3 Code and Cancel. The composer
-  bar holds the session's permissions, the backend and the seat.
+  as a failure. The header holds the title, a status dot, Open in T3 Code, Cancel, and Close
+  between turns. The composer bar holds the session's permissions, the backend and the seat.
+- Close, in an idle session's header or on its Active sessions row, closes the session. A direct
+  ACP session's server process stops at once; a T3 session's thread is settled in T3 Code with
+  `t3_thread_organize` `action: "settle"`, and when T3 Code refuses or cannot be reached the
+  session stays open and the error shows. A session answering a turn gets 409 and the turn goes on.
+  A closed session leaves Active sessions and the factory Overview's Sessions and stays in Activity
+  as Closed, with its history. A new message opens it again, on a new ACP server or the same
+  thread.
 - A new chat's permission mode is `ask`, `auto-read` or `auto`, shown as Ask each time, Auto-allow
   reads and Auto-allow all; the composer can pick another for one chat. The default is `auto` unless
   `chat_permissions` in `factories.yml` names another, and `--chat-permissions` overrides both when
@@ -960,12 +967,18 @@ waits for the access-control decision in `PRODUCT.md`:
   whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails first, ends
   with an error that links to the thread instead of polling forever.
 - A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
-  thread: every 2 seconds while a page watches the chat, not at all while none does, and at once
-  when a page connects. A turn started in T3 Code itself, a new message, a run or a pause, becomes
+  thread every 2 seconds while a page watches the chat, and at once when a page connects. Watched or
+  not, one `t3_thread_list` call across projects every 3 seconds covers every chat's thread; an idle
+  thread gets no `t3_thread_read`. A thread whose entry shows a turn under way, or a run the server
+  has not seen, gets read, so a turn or a pause reaches the sidebar within seconds with no page open.
+  A thread newly settled in T3 Code closes its chat, and a later turn there opens it again. A failed
+  list call shows nothing and the next one tries again. A turn started in T3 Code itself, a new message, a run or a pause, becomes
   its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
   message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
   turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
-  again. While such a turn runs the chat is `running`: a message and Start run get 409, and Cancel
+  again. While such a turn runs the chat is `running`, or `waiting` while T3 Code waits on the
+  human; a waiting chat sits first in Active sessions, and the Inbox badge still counts only the
+  conductor runs Inbox lists. A message and Start run get 409, and Cancel
   interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
   `RUN_ERROR`. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
   synced, never an issue run's thread.

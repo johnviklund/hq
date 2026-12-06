@@ -57,7 +57,8 @@ export type ChatSummary = {
   id: string
   factory: string
   title: string
-  status: "new" | "running" | "idle" | "cancelled" | "failed"
+  /** waiting: T3 Code waits on the human; closed: closed in hq web or settled in T3 Code, until its next turn. */
+  status: "new" | "running" | "waiting" | "idle" | "closed" | "cancelled" | "failed"
   issue: string | null
   active: boolean
   seat?: SeatInfo | null
@@ -83,6 +84,7 @@ export const STATUS_WORD: Record<string, string> = {
   running: "Running",
   waiting: "Waiting",
   idle: "Open",
+  closed: "Closed",
   finished: "Finished",
   cancelled: "Cancelled",
   failed: "Failed",
@@ -148,6 +150,9 @@ export async function post<T = ThreadSummary>(path: string, body: object): Promi
   if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
   return data as T
 }
+
+/** Close a live chat between turns; the next message opens it again. */
+export const closeChat = (id: string) => post<ChatSummary>(`/api/chats/${id}/close`, {})
 
 /** A live chat's server path. */
 export const chatPath = (id: string) => `/api/chats/${id}`
