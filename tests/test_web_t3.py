@@ -1119,3 +1119,35 @@ def test_deep_tracked_idle_thread_pauses_within_ten_seconds(bridge):
     assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
     inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
     assert any(c["id"] == cid for c in inbox)
+
+
+def test_open_in_t3_reuses_issue_thread_across_restarts_without_local_file(bridge):
+    """Proof row 5: Open in T3 Code reuses jflow/N owner/repo#N across restarts, settled and paginated, with no file."""
+    stub = bridge.stub()
+    stub.list_page = 1
+    repo_pid = stub.seed_project(str(Path(bridge.checkout).resolve()), "demo", "p-demo")
+    spec_tid = stub.seed_thread(repo_pid, "t-spec", title="Spec org/demo#42", status="idle")
+    sub_tid = stub.seed_thread(repo_pid, "t-sub", title="jflow/42 org/demo#42", parent_thread_id="t-spec",
+                               status="idle")
+
+    def snapshot_files() -> set[str]:
+        out: set[str] = set()
+        for base in (Path(bridge.root), Path(bridge.checkout) / ".git"):
+            out |= {str(p.relative_to(base.parent)) for p in base.rglob("*") if p.is_file()}
+        return out
+
+    before = snapshot_files()
+    bridge.start("--t3-url", stub.url)
+    code1, first = bridge.call("POST", "/api/threads/org/demo/42/t3", {})
+    assert code1 == 200 and not first["reused"]
+    assert first["threadId"] not in (spec_tid, sub_tid)
+    assert bridge.call("GET", "/api/state")[1]["threads"] == []
+    assert snapshot_files() == before
+
+    stub.settle(first["threadId"])
+    bridge.stop()
+    bridge.start("--t3-url", stub.url)
+    code2, second = bridge.call("POST", "/api/threads/org/demo/42/t3", {})
+    assert code2 == 200 and second["threadId"] == first["threadId"] and second["reused"] is True
+    assert stub.names().count("t3_thread_launch") == 1
+    assert snapshot_files() == before

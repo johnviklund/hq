@@ -634,3 +634,55 @@ def test_resume_between_polls_during_preflight_shows_running(web, tmp_path):
             if proc and proc.poll() is None:
                 proc.kill()
                 proc.wait(5)
+
+
+def test_unstarted_thread_events_stay_out_of_state_until_started(web):
+    """Proof row 2: viewing an unstarted issue's SSE stream adds no phantom 'new' thread to /api/state or overview."""
+    web.start()
+    opened = threading.Event()
+    evs: list[dict] = []
+
+    def read_sse():
+        req = urllib.request.Request(f"{web.url}/api/threads/org/demo/30/events")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            assert r.headers["Content-Type"] == "text/event-stream"
+            opened.set()
+            for raw in r:
+                if raw.startswith(b"data: "):
+                    evs.append(json.loads(raw[6:]))
+                    if evs[-1]["type"] == "RUN_FINISHED":
+                        return
+
+    reader = threading.Thread(target=read_sse, daemon=True)
+    reader.start()
+    assert opened.wait(5)
+    assert web.call("GET", "/api/state")[1]["threads"] == []
+    assert web.call("GET", "/api/factories/inst/overview")[1]["runs"] == {"running": 0, "waiting": 0}
+    assert web.call("GET", "/api/threads/unknown/repo/99/events")[0] == 404
+
+    code, body = web.call("POST", "/api/threads", {"target": "org/demo#30"})
+    assert code == 202 and body["id"] == "org/demo#30"
+    reader.join(10)
+    assert not reader.is_alive() and evs[0]["type"] == "RUN_STARTED" and evs[-1]["type"] == "RUN_FINISHED"
+    assert web.state("org/demo#30")["status"] == "waiting"
+
+
+def test_already_running_409_returns_canonical_id_and_wrong_factory_does_not(web, tmp_path, monkeypatch):
+    """Proof row 6: 409 for an already-running short repo#N or URL returns canonical id; wrong-factory 409 does not."""
+    monkeypatch.setenv("STUB_SLOW", "1")
+    two = tmp_path / "work" / "two"
+    two.mkdir(parents=True)
+    (two / "hq.yml").write_text("schema_version: 1\nname: two\ngate_label: needs-human\ngate_column: Escalated\n"
+                                "repos:\n  - org/demo\n")
+    (two / ".hq").mkdir(exist_ok=True)
+    (two / ".hq" / "repos.yml").write_text(f"org/demo: {web.checkout}\n")
+    web.start("--factory", str(two))
+    assert web.call("POST", "/api/threads", {"target": "org/demo#91"})[0] == 202
+    web.events("org/demo#91", lambda evs: "TOOL_CALL_START" in types(evs))
+
+    for target in ("demo#91", "https://github.com/org/demo/issues/91"):
+        code, body = web.call("POST", "/api/threads", {"target": target, "factory": "inst"})
+        assert code == 409 and body.get("id") == "org/demo#91" and "already running" in body["error"], body
+
+    code, body = web.call("POST", "/api/threads", {"target": "org/demo#91", "factory": "two"})
+    assert code == 409 and "id" not in body and "already running" not in body["error"], body

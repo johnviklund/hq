@@ -5,10 +5,11 @@ import * as React from "react"
 import { A2uiCard } from "@/components/a2ui-card"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Markdown } from "@/components/markdown"
 import { Textarea } from "@/components/ui/textarea"
-import { isYes, openT3, post, threadPath } from "@/lib/api"
+import { isYes, openT3, post, threadPath, type ChatBackend } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, CircleXIcon, ExternalLinkIcon, LoaderIcon, WrenchIcon } from "lucide-react"
@@ -17,11 +18,63 @@ import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIco
 export function useTimeline(path: string): Timeline {
   const [timeline, setTimeline] = React.useState<Timeline>(empty)
   React.useEffect(() => {
+    setTimeline(empty)
     const abort = new AbortController()
-    follow(path, abort.signal, () => setTimeline(empty), (e) => setTimeline((t) => apply(t, e)))
+    follow(
+      path,
+      abort.signal,
+      () => setTimeline({ ...empty, connected: true }),
+      (e) => setTimeline((t) => apply(t, e)),
+      () => setTimeline({ ...empty, notFound: true }),
+    )
     return () => abort.abort()
   }, [path])
   return timeline
+}
+
+/** Shown when `/events` returns HTTP 404: stops retrying, hides the composer and links back to Home and Activity. */
+export function SessionNotFound({
+  kind,
+  id,
+  backend,
+  onOpen,
+}: {
+  kind: "chat" | "thread"
+  id?: string
+  backend?: ChatBackend
+  onOpen: (id: string) => void
+}) {
+  const description =
+    kind === "thread"
+      ? `No connected factory has ${id ?? "this issue"}. Check the link or open a factory from Home.`
+      : backend?.backend === "t3"
+        ? "This session was not found in T3 Code, or it does not belong to a factory on this server."
+        : backend?.backend === "acp"
+          ? "This session was not found. Direct ACP sessions live only while hq web runs."
+          : "This session was not found."
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center p-4 md:p-6">
+      <Empty className="max-w-md flex-none border p-8" data-testid="not-found">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <CircleAlertIcon />
+          </EmptyMedia>
+          <EmptyTitle>Session not found</EmptyTitle>
+          <EmptyDescription>{description}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className="max-w-md">
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button size="sm" onClick={() => onOpen("new")}>
+              Home
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => onOpen("activity")}>
+              Activity
+            </Button>
+          </div>
+        </EmptyContent>
+      </Empty>
+    </div>
+  )
 }
 
 /** Where a timeline's cards belong: an issue's thread or a live chat. */
