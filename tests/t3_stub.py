@@ -21,6 +21,8 @@ metadata, RFC 7591 registration, an authorize endpoint that consents at once and
 a token endpoint that checks PKCE S256, redirect_uri and resource, and RFC 7009 revocation, logged in `revoked`.
 /mcp then takes only the access tokens it issued and has not expired; `expire()` expires them all. With
 `refresh=False` it issues no refresh tokens."""
+from __future__ import annotations
+
 import base64
 import hashlib
 import json
@@ -28,10 +30,15 @@ import secrets
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 ENV = "env-1"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 class Stub:
@@ -73,6 +80,10 @@ class Stub:
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                     stub.say(str(body.get("text") or ""), str(body.get("threadId") or "t-1"))
                     return stub.send(self, 200, b"{}", "application/json")
+                if urlsplit(self.path).path == "/stub/seed":
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    out = stub.seed_from_request(body)
+                    return stub.send(self, 200, json.dumps(out).encode(), "application/json")
                 if urlsplit(self.path).path in ("/stub/settle", "/stub/set"):
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                     if urlsplit(self.path).path == "/stub/settle":
@@ -133,7 +144,12 @@ class Stub:
                 return self.send(r, 502, b"upstream T3 server is down", "text/plain")
             if name == "t3_thread_launch" and self.mode == "502":
                 return self.send(r, 502, b"upstream T3 server is down", "text/plain")
-            result = {"structuredContent": getattr(self, name)(args), "content": [{"type": "text", "text": "ok"}]}
+            try:
+                out = getattr(self, name)(args)
+            except KeyError as e:
+                result = {"isError": True, "content": [{"type": "text", "text": f"not found: {e}"}]}
+            else:
+                result = {"structuredContent": out, "content": [{"type": "text", "text": "ok"}]}
         message = {"jsonrpc": "2.0", "id": body["id"], "result": result}
         if self.sse:
             data = f"event: message\ndata: {json.dumps({'jsonrpc': '2.0', 'method': 'notifications/progress'})}\n\n" \
@@ -258,22 +274,97 @@ class Stub:
         self.projects.append(p)
         return {"project": p}
 
+    def seed_project(self, workspace_root: str, title: str = "proj", project_id: str | None = None) -> str:
+        with self.lock:
+            for p in self.projects:
+                if p.get("workspaceRoot") == workspace_root:
+                    return p["projectId"]
+            pid = project_id or f"p-{len(self.projects)}"
+            self.projects.append({"projectId": pid, "workspaceRoot": workspace_root, "title": title})
+            return pid
+
+    def seed_thread(self, project_id: str, thread_id: str | None = None, *, title: str | None = None,
+                    parent_thread_id: str | None = None, status: str = "idle", settled: bool = False,
+                    settled_at: str | None = None, pending: int = 0, issues: list | None = None,
+                    pull_request: dict | None = None, items: list[dict] | None = None, turns: int = 0,
+                    run: str | None = None, script: list | None = None, runtime_mode: str = "full-access",
+                    model_selection: dict | None = None, created_at: str | None = None,
+                    updated_at: str | None = None) -> str:
+        with self.lock:
+            tid = thread_id or f"t-{len(self.threads) + 1}"
+            ts = _now_iso()
+            stored_items = [dict(i, position=idx) for idx, i in enumerate(items or [])]
+            self.threads[tid] = {
+                "projectId": project_id, "parentThreadId": parent_thread_id, "title": title or tid,
+                "items": stored_items, "status": status, "run": run, "script": list(script or []),
+                "turns": turns, "pending": pending, "settled": settled,
+                "settledAt": settled_at or (ts if settled else None),
+                "issues": list(issues or []), "pullRequest": pull_request, "runtimeMode": runtime_mode,
+                "modelSelection": model_selection, "createdAt": created_at or ts, "updatedAt": updated_at or ts,
+            }
+            return tid
+
+    def seed_from_request(self, body: dict) -> dict:
+        pid = body.get("projectId")
+        if not pid and body.get("workspaceRoot"):
+            pid = self.seed_project(str(body["workspaceRoot"]), str(body.get("projectTitle") or "proj"))
+        tid = self.seed_thread(
+            str(pid or "p-other"), body.get("threadId"), title=body.get("title"),
+            parent_thread_id=body.get("parentThreadId"), status=str(body.get("status") or "idle"),
+            settled=bool(body.get("settled", False)), settled_at=body.get("settledAt"),
+            pending=int(body.get("pendingRequestCount") or 0), issues=body.get("issues"),
+            pull_request=body.get("pullRequest"), items=body.get("items"), turns=int(body.get("turns") or 0),
+            run=body.get("activeRunId"), runtime_mode=str(body.get("runtimeMode") or "full-access"),
+        )
+        return {"projectId": pid, "threadId": tid}
+
+    def finish_turn(self, thread: str = "t-1", text: str | None = None):
+        """Complete a slow running turn in the stub on the next read."""
+        with self.lock:
+            t = self.threads[thread]
+            n = max(t["turns"], 1)
+            msg = text or f"Turn {n}: {self.reply}"
+            t["script"] = [[
+                {"type": "command_execution", "status": "completed", "itemId": f"c{n}", "title": "sleep 600"},
+                {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": msg},
+                "done",
+            ]]
+
     def t3_thread_launch(self, args):
         if "workspacePreparation" in args or "draft" in args:
             raise ValueError("t3_thread_launch accepts workspaceStrategy and no draft key")
         time.sleep(self.launch_delay)
-        tid = f"t-{len(self.threads) + 1}"
-        self.threads[tid] = {"items": [], "status": "idle", "run": None, "script": [], "turns": 0, "pending": 0,
-                             "settled": False, "settledAt": None}
+        with self.lock:
+            tid = f"t-{len(self.threads) + 1}"
+            ts = _now_iso()
+            self.threads[tid] = {
+                "projectId": args.get("projectId"), "parentThreadId": args.get("parentThreadId"),
+                "title": args.get("title") or tid, "items": [], "status": "idle", "run": None, "script": [],
+                "turns": 0, "pending": 0, "settled": False, "settledAt": None, "issues": [], "pullRequest": None,
+                "runtimeMode": args.get("runtimeMode") or "full-access", "modelSelection": args.get("modelSelection"),
+                "createdAt": ts, "updatedAt": ts,
+            }
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
 
     def link_issue(self, args):
-        return {"threadId": args.get("threadId"), "url": args.get("url")}
+        tid, url = args.get("threadId"), args.get("url")
+        with self.lock:
+            if tid in self.threads and url:
+                issues = self.threads[tid].setdefault("issues", [])
+                if not any((i.get("url") if isinstance(i, dict) else i) == url for i in issues):
+                    issues.append({"url": url})
+        return {"threadId": tid, "url": url}
+
+    def list_thread_issues(self, args):
+        tid = args["threadId"]
+        t = self.threads[tid]
+        return {"threadId": tid, "issues": list(t.get("issues") or [])}
 
     def t3_thread_send(self, args):
         t = self.threads[args["threadId"]]
         t["turns"] += 1
         t["run"], t["status"], t["settled"], t["settledAt"] = f"run-{t['turns']}", "running", False, None
+        t["updatedAt"] = _now_iso()
         n = t["turns"]
         if self.mode in ("never", "failed"):  # the message is taken, but no run starts
             t["run"], t["status"], t["script"] = None, "failed" if self.mode == "failed" else "idle", []
@@ -305,14 +396,29 @@ class Stub:
             t["script"] = reply
         return {"threadId": args["threadId"], "runId": t["run"]}
 
+    def _thread_meta(self, tid: str, t: dict) -> dict:
+        out = {
+            "threadId": tid, "projectId": t.get("projectId"), "parentThreadId": t.get("parentThreadId"),
+            "title": t.get("title") or tid, "status": t["status"], "activeRunId": t["run"],
+            "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
+            "settled": t["settled"], "settledAt": t["settledAt"],
+            "pendingRequestCount": t["pending"], "runtimeMode": t.get("runtimeMode"),
+            "modelSelection": t.get("modelSelection"),
+            "createdAt": t.get("createdAt"), "updatedAt": t.get("updatedAt"),
+            "link": f"[x](t3-thread://v2/{ENV}/{tid})",
+        }
+        if t.get("pullRequest"):
+            out["pullRequest"] = t["pullRequest"]
+        return out
+
     def t3_thread_list(self, args):
-        """Every thread, newest first, as T3 Code lists them: no items, and no pendingRequestCount."""
-        threads = [{"threadId": tid, "title": tid, "status": t["status"],
-                    "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
-                    "settled": t["settled"], "settledAt": t["settledAt"]} for tid, t in reversed(self.threads.items())]
+        """Every thread, newest first, filtered by projectId unless allProjects is set."""
+        pid = None if args.get("allProjects") else args.get("projectId")
+        threads = [self._thread_meta(tid, t) for tid, t in reversed(self.threads.items())
+                   if pid is None or t.get("projectId") == pid]
         start = int(args.get("cursor") or 0)
         end = start + min(int(args.get("limit") or 100), self.list_page or 100)
-        return {"projectId": None, "currentThreadId": None, "nextCursor": end if end < len(threads) else None,
+        return {"projectId": pid, "currentThreadId": None, "nextCursor": end if end < len(threads) else None,
                 "total": len(threads), "threads": threads[start:end]}
 
     def t3_thread_organize(self, args):
@@ -383,10 +489,7 @@ class Stub:
                 trunc = offset + len(chunk) < len(full)
                 items = [dict(target, text=chunk, textTruncated=trunc,
                               nextTextOffset=(offset + len(chunk)) if trunc else None)]
-            return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
-                               "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
-                               "pendingRequestCount": t["pending"],
-                               "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
+            return {"thread": self._thread_meta(args["threadId"], t),
                     "items": items, "nextPosition": len(t["items"]) - 1, "hasMore": False}
         items = [i for i in t["items"] if i["position"] > after]
         more = self.page is not None and len(items) > self.page
@@ -398,8 +501,6 @@ class Stub:
                 shaped.append(dict(i, text=full[:cap], textTruncated=True, nextTextOffset=cap))
             else:
                 shaped.append(dict(i, textTruncated=False, nextTextOffset=None))
-        return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
-                           "latestRunId": f"run-{t['turns']}" if t["turns"] else None, "settled": t["settled"],
-                           "pendingRequestCount": t["pending"], "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
+        return {"thread": self._thread_meta(args["threadId"], t),
                 "items": shaped, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
                 "hasMore": more}

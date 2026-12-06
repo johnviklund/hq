@@ -635,12 +635,14 @@ class Console:
         return threads
 
     def start_poller(self):
-        """Poll connected repos' conductor logs and locks so live updates reach open SSE streams and /api/state."""
+        """Poll connected repos' conductor logs and locks, and T3 Code projects when configured."""
         def poll():
             while not self.stopping.wait(POLL):
                 with contextlib.suppress(Exception):
                     self.load_threads(wait=False)
         threading.Thread(target=poll, daemon=True, name="hq-web-poll").start()
+        if self.t3:
+            self.t3.start_poller(self)
 
     def state(self) -> dict:
         threads = self.load_threads()
@@ -870,6 +872,8 @@ class Console:
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
         result = config.save(self.h, f["root"], edits, mode)
         self.clear_cache()  # gate settings and connected repos may have changed
+        if self.t3:
+            self.t3.projects_refreshed = 0.0
         f["name"] = str(self.h.load_instance(f["root"]).get("name") or f["name"])  # the id stays, so links hold
         return self.h.redact_data(result)
 
@@ -877,7 +881,7 @@ class Console:
 
     def new_chat(self, fid: str | None, text: str, issue: str, permissions: str | None = None) -> chat.Chat:
         """A chat in the factory with its first message; one opened for an issue asks for its spec unless the human
-        wrote something else."""
+        wrote something else. With T3 Code configured, launches synchronously so errors return HTTP 502 with no orphan."""
         h = self.h
         mode = chat.validate_permissions(h, permissions, "permissions") if permissions else self.default_permissions
         if issue.strip():
@@ -890,8 +894,29 @@ class Console:
             raise h.HqError("write a message first")
         seat = chat.spec_seat(h, factory["root"], bound[0] if bound else None)
         title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
-        args = (factory, h.connected_repos(factory["root"]), seat, bound, title, mode)
-        c = t3.T3Chat(self.t3, *args) if self.t3 else chat.Chat(*args)
+        repos = h.connected_repos(factory["root"])
+        args = (factory, repos, seat, bound, title, mode)
+        if self.t3:
+            tid = self.t3.launch(factory["root"], title, seat, t3.RUNTIME[mode])
+            if bound:
+                with contextlib.suppress(t3.T3Error):
+                    self.t3.call("link_issue", {"threadId": tid, "url": f"https://github.com/{bound[0]}/issues/{bound[1]}"})
+            pid = self.t3.projects.get(str(factory["root"].resolve()))
+            self.t3.register_project(factory, repos, factory["root"], pid)
+            c = t3.T3Chat(self.t3, *args, thread_id=tid, project_id=pid, loaded=True)
+            if bound:
+                c.issue_source = "linked"
+            with self.lock:
+                old = self.chats.get(c.id)
+                self.chats[c.id] = c
+            if isinstance(old, t3.T3Chat) and old is not c:
+                with old.cond:
+                    old.stopped = True
+                    old.cond.notify_all()
+            self.t3.track(c)
+            c.send(text.strip())
+            return c
+        c = chat.Chat(*args)
         with self.lock:
             self.chats[c.id] = c
         c.send(text.strip())
@@ -899,9 +924,17 @@ class Console:
 
     def chat(self, cid: str) -> chat.Chat:
         with self.lock:
-            if cid not in self.chats:
-                raise NotFound(f"no chat {cid}; chats live until hq web stops")
-            return self.chats[cid]
+            existing = self.chats.get(cid)
+        if existing is not None:
+            return existing
+        if self.t3 is not None:
+            tid = t3.thread_id_from_chat(cid)
+            if tid:
+                found = self.t3.open_thread(self, tid)
+                if found is not None:
+                    return found
+            raise NotFound(f"no chat {cid}")
+        raise NotFound(f"no chat {cid}; chats live until hq web stops")
 
     def bridge(self) -> t3.Bridge:
         if self.t3 is None:
@@ -1202,6 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(t, Timeline):
             t.enrich()
         else:
+            if isinstance(t, t3.T3Chat):
+                t.hydrate()
             t.viewer(1)
         sent, last = 0, time.monotonic()
         try:
