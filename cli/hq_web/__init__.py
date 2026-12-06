@@ -80,8 +80,9 @@ POLL = 0.5  # seconds between background polls of connected repos' conductor log
 KEEP_ALIVE = 15  # seconds between keep-alive comments on an idle SSE stream
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
 CLOSED_TTL = 600  # seconds closed/historical GitHub issue and PR metadata stays cached in memory
-CLOSED_MAX_PAGES = 3  # max 100-item pages scanned per repo for closed issues/PRs
-CLOSED_SINGLE_CAP = 10  # max individual issue lookups when a historical issue falls past CLOSED_MAX_PAGES
+CLOSED_MAX_PAGES = 50  # safety guard for paginated closed issue/PR scans (5,000 items per repo)
+STATE_TITLE_CHARS = 120  # max characters per sidebar title in /api/state issue_titles
+STATE_TITLE_BUDGET = 4096  # max UTF-8 JSON bytes for /api/state issue_titles so /api/state stays bounded
 DEAD_RUN = "conductor's log has no stop line for this run, and no conductor process is running."
 RECENT_CAP = 20  # max finished/stopped threads and max closed/stopped chats included in /api/state
 ACTIVITY_LIMIT = 50
@@ -1127,9 +1128,24 @@ class Console:
         past_chats.sort(key=lambda s: (_parse_ts(s["updated_at"]), s["id"]), reverse=True)
         shown_threads = live_threads + past_threads[:RECENT_CAP]
         shown_chats = open_chats + past_chats[:RECENT_CAP]
-        shown_issues = {t["id"] for t in shown_threads} | {c["issue"] for c in shown_chats if c.get("issue")}
+        # Only active/waiting runs and open chats appear in Active sessions, so only their titles go into
+        # /api/state (never finished runs), bounded by STATE_TITLE_BUDGET bytes.
+        active_issues = {t["id"] for t in live_threads} | {c["issue"] for c in open_chats if c.get("issue")}
+        issue_titles: dict[str, str] = {}
+        used_bytes = 2  # "{}"
         with self.cache_lock:
-            issue_titles = {k: self.issue_titles[k] for k in shown_issues if k in self.issue_titles}
+            for k in sorted(active_issues):
+                raw_title = self.issue_titles.get(k)
+                if not raw_title:
+                    continue
+                clipped = raw_title if len(raw_title) <= STATE_TITLE_CHARS else raw_title[:STATE_TITLE_CHARS - 1] + "…"
+                entry_bytes = len(json.dumps(k, ensure_ascii=False).encode("utf-8")) + 1 + len(
+                    json.dumps(clipped, ensure_ascii=False).encode("utf-8")
+                ) + (1 if issue_titles else 0)
+                if used_bytes + entry_bytes > STATE_TITLE_BUDGET:
+                    break
+                issue_titles[k] = clipped
+                used_bytes += entry_bytes
         data = self.h.redact_data({
             "factories": factories,
             "repos": active_repos,
@@ -1139,7 +1155,7 @@ class Console:
             "default_permissions": perms,
             "chat_backend": backend,
         })
-        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         etag = f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
         with self._state_lock:
             if self._state_ver == ver:
@@ -1157,8 +1173,12 @@ class Console:
         if not issues:
             return
         with self.lock:
-            active_issues = {t.id for t in self.threads.values() if t.has_run()} | {
-                f"{c.issue[0]}#{c.issue[1]}" for c in self.chats.values() if c.issue
+            active_issues = {
+                t.id for t in self.threads.values()
+                if t.has_run() and (t.proc is not None or t.ext_holder is not None or t.status in ("new", "running", "waiting"))
+            } | {
+                f"{c.issue[0]}#{c.issue[1]}" for c in self.chats.values()
+                if c.issue and not c.closed and c.status in ("new", "running", "waiting", "idle")
             }
         changed_active = False
         with self.cache_lock:
@@ -1226,68 +1246,94 @@ class Console:
         return sessions
 
     def _fetch_closed_repo(self, repo: str, needed: set[int]) -> dict:
-        """Batched GitHub read for closed issues and closed/merged PRs of one repo, capped at CLOSED_MAX_PAGES."""
+        """Batched GitHub read for closed issues and closed/merged PRs of one repo, paginating until all needed
+        issues are resolved or the endpoint ends (bounded by CLOSED_MAX_PAGES with truncation warnings)."""
         h = self.h
 
-        def read_issues() -> tuple[dict[int, dict], bool]:
+        def read_issues() -> tuple[dict[int, dict], bool, list[str]]:
             by_num: dict[int, dict] = {}
+            seen_ids: set[int] = set()
             exhausted = False
+            warns: list[str] = []
             for page in range(1, CLOSED_MAX_PAGES + 1):
                 raw = h.gh("api", "-X", "GET", f"repos/{repo}/issues",
                            "-f", "state=closed", "-f", "sort=updated", "-f", "direction=desc",
                            "-f", "per_page=100", "-f", f"page={page}", parse_json=True)
                 rows = raw if isinstance(raw, list) else []
+                added_any = False
                 for item in rows:
-                    if isinstance(item, dict) and "pull_request" not in item and isinstance(item.get("number"), int):
-                        by_num[item["number"]] = item
-                if len(rows) < 100:
+                    if not isinstance(item, dict) or not isinstance(item.get("number"), int):
+                        continue
+                    num = item["number"]
+                    if num not in seen_ids:
+                        seen_ids.add(num)
+                        added_any = True
+                    if "pull_request" not in item:
+                        by_num[num] = item
+                if len(rows) < 100 or (page > 1 and not added_any):
                     exhausted = True
                     break
                 if needed and needed <= set(by_num):
                     break
             still_missing = sorted(needed - set(by_num)) if not exhausted else []
-            for num in still_missing[:CLOSED_SINGLE_CAP]:
+            for num in still_missing:
                 try:
                     one = h.gh("api", f"repos/{repo}/issues/{num}", parse_json=True)
-                except h.HqError:
+                except h.HqError as e:
+                    if "404" not in str(e) and "Not Found" not in str(e):
+                        warns.append(h.redact(f"{repo}#{num}: {e}"))
                     continue
                 if isinstance(one, dict) and "pull_request" not in one and isinstance(one.get("number"), int):
                     by_num[one["number"]] = one
-            return by_num, exhausted
+            return by_num, exhausted, warns
 
-        def read_pulls() -> dict[int, list[dict]]:
+        def read_pulls() -> tuple[dict[int, list[dict]], bool, list[str]]:
             by_issue: dict[int, list[dict]] = collections.defaultdict(list)
+            seen_prs: set[int] = set()
             merged_issues: set[int] = set()
+            exhausted = False
+            warns: list[str] = []
             for page in range(1, CLOSED_MAX_PAGES + 1):
                 raw = h.gh("api", "-X", "GET", f"repos/{repo}/pulls",
                            "-f", "state=closed", "-f", "sort=updated", "-f", "direction=desc",
                            "-f", "per_page=100", "-f", f"page={page}", parse_json=True)
                 rows = raw if isinstance(raw, list) else []
+                added_any = False
                 for pr in rows:
                     if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
                         continue
+                    pnum = pr["number"]
+                    if pnum not in seen_prs:
+                        seen_prs.add(pnum)
+                        added_any = True
                     summary = _pr_summary(repo, pr)
                     for n in _pr_linked_numbers(h, pr):
                         by_issue[n].append(summary)
                         if summary["merged"]:
                             merged_issues.add(n)
-                if len(rows) < 100:
+                if len(rows) < 100 or (page > 1 and not added_any):
+                    exhausted = True
                     break
                 if needed and needed <= merged_issues:
                     break
-            return dict(by_issue)
+            if not exhausted and (needed - merged_issues):
+                warns.append(f"{repo}: closed pull request history truncated after {CLOSED_MAX_PAGES * 100} PRs")
+            return dict(by_issue), exhausted, warns
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             issues_f = pool.submit(read_issues)
             pulls_f = pool.submit(read_pulls)
-            issues_by_num, exhausted = issues_f.result()
-            pulls_by_issue = pulls_f.result()
+            issues_by_num, issues_exhausted, issue_warns = issues_f.result()
+            pulls_by_issue, pulls_exhausted, pull_warns = pulls_f.result()
         self._remember_titles(repo, list(issues_by_num.values()))
         return {
             "issues": issues_by_num,
             "pulls_by_issue": pulls_by_issue,
-            "exhausted": exhausted,
-            "fetched_nums": set(issues_by_num) | set(needed),
+            "issues_exhausted": issues_exhausted,
+            "pulls_exhausted": pulls_exhausted,
+            "fetched_issue_nums": set(issues_by_num) | set(needed),
+            "fetched_pull_nums": set(needed),
+            "warnings": issue_warns + pull_warns,
         }
 
     def closed_items(self, repo: str, needed: set[int], refresh: bool = False) -> tuple[float, dict]:
@@ -1302,7 +1348,8 @@ class Console:
                     not refresh
                     and hit is not None
                     and time.time() - hit[0] <= CLOSED_TTL
-                    and (hit[1]["exhausted"] or needed <= hit[1]["fetched_nums"])
+                    and (hit[1]["issues_exhausted"] or needed <= hit[1]["fetched_issue_nums"])
+                    and (hit[1]["pulls_exhausted"] or needed <= hit[1]["fetched_pull_nums"])
                 ):
                     return hit
                 if not refresh:
@@ -1374,6 +1421,8 @@ class Console:
                 else:
                     closed_issues = closed["issues"]
                     closed_prs = closed["pulls_by_issue"]
+                    if closed.get("warnings"):
+                        warning = "; ".join(closed["warnings"])
                     for num in missing:
                         iss = closed_issues.get(num)
                         prs = list(open_prs_by_issue.get(num, [])) + list(closed_prs.get(num, []))
