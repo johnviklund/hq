@@ -270,11 +270,11 @@ function RunningIndicator({ timeline }: { timeline: Timeline }) {
   if (!timeline.running) return null
   const waitingPerm = timeline.items.some((i) => i.kind === "card" && i.content.kind === "permission" && i.content.state === "waiting")
   const runningTool = [...timeline.items].reverse().find((i): i is Extract<Item, { kind: "tool" }> => i.kind === "tool" && i.status === "running")
-  if (waitingPerm) {
+  if (waitingPerm || timeline.status === "waiting") {
     return (
       <div data-testid="thinking-indicator" className="flex items-center gap-2 text-xs text-amber-600">
         <CircleAlertIcon className="size-4 shrink-0" />
-        <span>Waiting for your permission decision…</span>
+        <span>{waitingPerm ? "Waiting for your permission decision…" : "Waiting for your response in T3 Code…"}</span>
       </div>
     )
   }

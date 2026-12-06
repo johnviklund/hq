@@ -65,11 +65,21 @@ export function Page({
   )
 }
 
+export type JSONState<T> = {
+  data: T | null
+  error: string | null
+  loading: boolean
+  reload: (refresh?: boolean) => Promise<void>
+}
+
 /** GET a JSON endpoint; `reload(true)` asks the server to read GitHub again rather than use its cache. */
-export function useJSON<T>(path: string, { reloadOnFocus = false }: { reloadOnFocus?: boolean } = {}) {
+export function useJSON<T>(
+  path: string,
+  { reloadOnFocus = false, enabled = true }: { reloadOnFocus?: boolean; enabled?: boolean } = {},
+): JSONState<T> {
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
-  const [loading, setLoading] = React.useState(true)
+  const [loading, setLoading] = React.useState(enabled)
   // Only the newest request may set the state: a slow answer for a query the page has left, such as Everyone after
   // a switch back to Mine, is dropped.
   const latest = React.useRef(0)
@@ -83,8 +93,12 @@ export function useJSON<T>(path: string, { reloadOnFocus = false }: { reloadOnFo
       setError(null)
       const url = refresh ? `${path}${path.includes("?") ? "&" : "?"}refresh=1` : path
       return getJSON<T>(url)
-        .then((d) => mine() && setData(d))
-        .catch((e: Error) => mine() && setError(e.message))
+        .then((d) => {
+          if (mine()) setData(d)
+        })
+        .catch((e: Error) => {
+          if (mine()) setError(e.message)
+        })
         .finally(() => {
           if (mine()) {
             inFlight.current = false
@@ -95,15 +109,19 @@ export function useJSON<T>(path: string, { reloadOnFocus = false }: { reloadOnFo
     [path],
   )
   React.useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
     setData(null)
     void reload()
     return () => {
       latest.current += 1
       inFlight.current = false
     }
-  }, [reload])
+  }, [reload, enabled])
   React.useEffect(() => {
-    if (!reloadOnFocus) return
+    if (!reloadOnFocus || !enabled) return
     const onVisible = () => {
       if (document.visibilityState === "visible" && !inFlight.current) void reload(false)
     }
@@ -116,7 +134,7 @@ export function useJSON<T>(path: string, { reloadOnFocus = false }: { reloadOnFo
       document.removeEventListener("visibilitychange", onVisible)
       window.removeEventListener("focus", onFocus)
     }
-  }, [reload, reloadOnFocus])
+  }, [reload, reloadOnFocus, enabled])
   return { data, error, loading, reload }
 }
 

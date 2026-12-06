@@ -371,12 +371,27 @@ class Chat:
         self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
 
+    def waiting_for(self) -> str | None:
+        """What this chat waits on the human for, or None when it is not waiting."""
+        titles = list(dict.fromkeys(
+            str(c.get("title") or "")
+            for c in self.cards.values()
+            if c["kind"] == "permission" and c["state"] == "waiting"
+        ))
+        if not titles:
+            return None
+        named = [t for t in titles if t]
+        return f"Permission: {', '.join(named)}" if named else "Permission requested"
+
     def summary(self) -> dict:
-        return {"id": self.id, "factory": self.factory["id"], "title": self.title,
-                "status": "closed" if self.closed else self.status,
-                "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
-                "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
-                "permissions": self.permissions, "started_at": self.started_at, "updated_at": self.updated_at}
+        with self.cond:
+            question = self.waiting_for() if self.run_id is not None and not self.closed else None
+            status = "closed" if self.closed else ("waiting" if question is not None else self.status)
+            return {"id": self.id, "factory": self.factory["id"], "title": self.title,
+                    "status": status, "question": question,
+                    "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
+                    "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
+                    "permissions": self.permissions, "started_at": self.started_at, "updated_at": self.updated_at}
 
     def viewer(self, delta: int):
         """A page starts (1) or stops (-1) streaming the chat."""

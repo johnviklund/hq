@@ -460,13 +460,16 @@ class T3Chat(chat.Chat):
         self.stopped = False
         self.watcher: threading.Thread | None = None
 
+    def waiting_for(self) -> str | None:
+        if self.paused and self.run_id is not None and not self.closed:
+            asked = " ".join(dict.fromkeys(t for t in self.pending.values() if t))
+            return asked or "Waiting in T3 Code"
+        return super().waiting_for()
+
     def summary(self) -> dict:
-        found = dict(super().summary(), backend="t3",
-                     t3={"threadId": self.thread_id, "url": self.bridge.link(self.thread_id) if self.thread_id
-                         else None})
-        if self.paused and self.run_id is not None:
-            found["status"] = "waiting"  # T3 Code waits on the human, so the sidebar puts the chat first
-        return found
+        return dict(super().summary(), backend="t3",
+                    t3={"threadId": self.thread_id, "url": self.bridge.link(self.thread_id) if self.thread_id
+                        else None})
 
     def viewer(self, delta: int):
         """A page starts or stops watching: the first one in makes an idle chat read T3 Code at once."""
@@ -477,8 +480,9 @@ class T3Chat(chat.Chat):
 
     def turn(self, text: str):
         error = None
-        self.paused, self.echo = False, text
-        self.pending.clear()
+        with self.cond:
+            self.paused, self.echo = False, text
+            self.pending.clear()
         try:
             if self.thread_id is None:
                 mode = self.permissions
@@ -498,6 +502,8 @@ class T3Chat(chat.Chat):
             self.interrupt()
         self.echo = None
         with self.cond:
+            self.paused = False
+            self.pending.clear()
             self.due = time.monotonic() + IDLE_POLL
             if self.thread_id and self.watcher is None and not self.stopped:
                 self.watcher = threading.Thread(target=self.watch, daemon=True)
@@ -522,10 +528,17 @@ class T3Chat(chat.Chat):
 
     def active(self, thread: dict) -> bool:
         """The turn still runs or waits on the human; a new pause posts its one notice."""
-        waiting = self.waiting(thread)
-        if waiting and not self.paused:
-            self.notice()
-        self.paused = waiting
+        with self.cond:
+            if self.cancelling:
+                self.paused = False
+                return False
+            waiting = self.waiting(thread)
+            if waiting and not self.paused:
+                self.paused = True
+                self.notice()
+            elif not waiting and self.paused:
+                self.paused = False
+                self.push(chat.event("CUSTOM", name="t3.resumed", value={}))
         return waiting or bool(thread.get("activeRunId"))
 
     def read(self) -> tuple[list[dict], dict]:
@@ -671,6 +684,9 @@ class T3Chat(chat.Chat):
                 self.cond.notify_all()
 
     def end(self, cancelled: bool, error: str | None):
+        with self.cond:
+            self.paused = False
+            self.pending.clear()
         self.finish(cancelled, error)
         self.synced = None
 
@@ -790,6 +806,8 @@ class T3Chat(chat.Chat):
             if self.run_id is None:
                 raise chat.Busy(f"{self.id} is not answering")
             self.cancelling = True
+            self.paused = False
+            self.pending.clear()
             self.cond.notify_all()
         self.settle_permissions("cancelled")
 
