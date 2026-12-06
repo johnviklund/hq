@@ -938,9 +938,11 @@ waits for the access-control decision in `PRODUCT.md`:
   and is asked about again after each later turn, until it gets its one card. The No spec yet
   card has a Spec in session button, which opens a chat that sends `jflow spec` for the issue; that
   chat's Start run card waits for `ready-for-agent` the same way.
-- Chats live in the server's memory only: no database and no transcript on disk. A reload replays
-  every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
-  chat leads to land in git and GitHub as before.
+- Direct ACP chats live in the server's memory only: no database and no transcript on disk. A reload
+  replays every open direct ACP chat while the server runs, and stopping the server stops every
+  chat's ACP server. T3-backed sessions keep no database or transcript files in `hq` either; they
+  persist in T3 Code and survive `hq web` restarts. Specs, runs and decisions a session leads to
+  land in git and GitHub as before.
 - T3 Code is an optional chat backend, off unless configured; with no T3 settings, chats stay
   direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
   HTTP MCP endpoint. The block's keys are `url`, `web_url`, `open_mode` (`web` or `desktop`),
@@ -961,38 +963,53 @@ waits for the access-control decision in `PRODUCT.md`:
   is refreshed once with the stored refresh token; without one, or when the refresh fails, the turn
   ends with an error that names `hq t3 login` and Settings. Sign out revokes the tokens when the
   server offers revocation (RFC 7009), then forgets them.
-- With T3 Code configured, each new chat is one T3 Code thread in the factory's T3 project, which the
-  server registers when T3 Code has none. The thread runs the factory's `spec` seat, with `ask`,
-  `auto-read` and `auto` mapped to T3's `approval-required`, `auto-accept-edits` and `full-access`.
-  The server sends each message with `t3_thread_send`, streams the turn by polling `t3_thread_read`
-  into the same AG-UI events, and sends `t3_thread_interrupt` on Cancel. MCP cannot approve a T3
-  permission prompt. The turn waits on the human while the thread's status is `waiting`, its
-  `pendingRequestCount` is above 0, or an `approval_request` or `user_input_request` item is open;
-  live T3 Code keeps the status `running` and names the tool only in the item's `text`. Each such
-  pause shows one notice with what T3 Code asks and an Open in T3 Code link, and is never a tool
-  call. The server keeps polling, so once the human answers in T3 Code the reply streams on in the
-  same turn; Cancel interrupts the thread as before. A turn
-  whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails first, ends
-  with an error that links to the thread instead of polling forever.
-- A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
-  thread every 2 seconds while a page watches the chat, and at once when a page connects. Watched or
-  not, one `t3_thread_list` call across projects every 3 seconds covers every chat's thread; an idle
-  thread gets no `t3_thread_read`. While a chat's thread is missing from the pages read so far, the
-  next call asks for the next page. A thread whose entry shows a turn under way, or a run the server
-  has not seen, gets read, so a turn or a pause reaches the sidebar within seconds with no page open.
-  A thread newly settled in T3 Code closes its chat, and a later turn there opens it again. A failed
-  list call shows nothing and the next one tries again. A turn started in T3 Code itself, a new message, a run or a pause, becomes
-  its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
-  message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
-  turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
-  again. While such a turn runs the chat is `running`, or `waiting` while T3 Code or an ACP
-  permission card waits on the human, with what it waits on in `question`; a waiting chat sits
-  first in Active sessions, appears in Inbox's Answer group, Home's Needs you and its factory
-  Overview's Needs you, and counts in the Inbox badge and tab title. A message and Start run get
-  409, and Cancel
-  interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
-  `RUN_ERROR`. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
-  synced, never an issue run's thread.
+- With T3 Code configured, each new chat launches synchronously as one T3 Code thread in the
+  factory's T3 project, which the server registers when T3 Code has none. A T3 error during
+  `POST /api/chats` returns HTTP 502 with redacted guidance and leaves no orphan chat. Launching a
+  spec session for an issue also calls `link_issue`. Every T3-backed session uses a deterministic
+  `#chat/<id>` link and `/api/chats/<id>/...` ID derived from its T3 `threadId`, with no local
+  database or transcript files in `hq`. After a restart, opening an old `#chat/<id>` link replays
+  the thread's history from `t3_thread_read` and sends the next turn on the same T3 thread. The
+  thread runs the factory's `spec` seat, with `ask`, `auto-read` and `auto` mapped to T3's
+  `approval-required`, `auto-accept-edits` and `full-access`. The server sends each message with
+  `t3_thread_send`, streams the turn by polling `t3_thread_read` into the same AG-UI events, and
+  sends `t3_thread_interrupt` on Cancel. MCP cannot approve a T3 permission prompt. The turn waits
+  on the human while the thread's status is `waiting`, its `pendingRequestCount` is above 0, or an
+  `approval_request` or `user_input_request` item is open; live T3 Code keeps the status `running`
+  and names the tool only in the item's `text`. Each such pause shows one notice with what T3 Code
+  asks and an Open in T3 Code link, and is never a tool call. The server keeps polling, so once the
+  human answers in T3 Code the reply streams on in the same turn; Cancel interrupts the thread as
+  before. A turn whose run has not started 30 seconds after `t3_thread_send`, or whose thread fails
+  first, ends with an error that links to the thread instead of polling forever.
+- `hq web` discovers non-subagent T3 Code threads across each factory's root project and connected
+  repo projects via `t3_project_list` and `t3_thread_list`, with the first matching factory winning.
+  Initial discovery loads all unsettled threads plus the newest settled page per matched project.
+  Older settled factory threads open on demand by `#chat/<id>` link and stay `closed` after history
+  replay until a new message or T3 turn reopens them; subagents and unrelated host projects return
+  HTTP 404. For each discovered thread, `hq web` picks the first factory-repo entry from cached
+  `list_thread_issues` so later Backlog spillovers do not hijack the thread, falling back to a
+  linked pull request's `jflow/<N>` branch and then an issue reference in the thread title. Discovery
+  starts cleanly while signed out or when T3 Code is unreachable and populates factory threads
+  without a restart once OAuth sign-in succeeds.
+- A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
+  every 2 seconds while a page watches it, and on connect unless just hydrated. Watched or not,
+  `t3_thread_list` per matched project every 3 seconds covers every tracked and newly created factory
+  thread. Idle discovered threads stay read-free, with zero `t3_thread_read` calls and at most one
+  `list_thread_issues` call while unchanged. While a tracked thread is missing from the pages read so
+  far, the next cycle asks for the next page. A thread whose entry shows a turn under way, a pending
+  approval or a run the server has not seen gets read, so a running or paused thread reaches Active
+  sessions and Inbox within 10 seconds with no tab open. A thread newly settled in T3 Code closes its
+  session, and a later turn or message opens it again. A failed list call shows nothing and the next
+  one tries again. A turn started in T3 Code itself becomes its own AG-UI run in the session, read
+  every 0.4 seconds, watched or not, until it ends: its user message, tool calls, pause notice and
+  reply stream in, and it gets Start run cards as hq web's own turns do. hq web's own message shows
+  once, as sent; the same words typed later in T3 Code show again. While such a turn runs the session
+  is `running`, or `waiting` while T3 Code or an ACP permission card waits on the human, with what it
+  waits on in `question`; a waiting session sits first in Active sessions, appears in Inbox's Answer
+  group, Home's Needs you and its factory Overview's Needs you, and counts in the Inbox badge and tab
+  title. A message and Start run get 409, and Cancel interrupts the thread. An idle read that fails
+  shows nothing; a failed T3 turn ends in `RUN_ERROR`. Stopping hq web interrupts only turns hq web
+  started, so T3-started turns keep running and rediscover after restart.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
@@ -1046,8 +1063,9 @@ stays an addition rather than a rebuild:
   in the browser beyond what is on screen. Pointing it at another host's server is then a base
   address, not a new data path.
 - Each host keeps its own settings, sign-ins and live state: its `factories.yml`, its
-  `t3-auth.json` entries keyed by endpoint URL, and chats in its server's memory. Several hosts sit
-  side by side with nothing to merge, and no host holds a database the others depend on.
+  `t3-auth.json` entries keyed by endpoint URL, and direct ACP chats in its server's memory while
+  T3-backed sessions live in the host's T3 Code server. Several hosts sit side by side with nothing
+  to merge, and no host holds a database the others depend on.
 - Who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own, so access
   control across hosts can build on those.
 

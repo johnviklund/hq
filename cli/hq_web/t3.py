@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,14 +37,18 @@ KEYS = ("url", "web_url", "open_mode", "thread_url_template", "environment_id", 
 OPEN_MODES = ("web", "desktop")
 TEMPLATE = "/threads/{environmentId}/{threadId}"
 RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
+RUNTIME_INV = {v: k for k, v in RUNTIME.items()}
 # T3 Code's provider instance and effort option id per roster harness, matching orchestrator_capabilities.
 PROVIDER = {"claude-code": "claudeAgent", "codex": "codex", "antigravity": "antigravity", "copilot-cli": "copilot"}
+PROVIDER_INV = {v: k for k, v in PROVIDER.items()}
+VENDOR_BY_HARNESS = {"claude-code": "anthropic", "codex": "openai", "antigravity": "google", "copilot-cli": "github"}
 EFFORT_OPTION = {"claudeAgent": "effort", "codex": "reasoningEffort", "antigravity": "thought_level"}
 MAX_CHARS_PER_ITEM = 20000  # T3 Code's t3_thread_read defaults to 500 chars unless maxCharsPerItem is set
 TIMEOUT = 60  # seconds for each MCP request
 POLL = 0.4  # seconds between t3_thread_read calls while a turn runs
 IDLE_POLL = 2  # seconds between them while the chat is idle and a page watches it (#192)
-LIST_POLL = 3  # seconds between t3_thread_list calls, one for every tracked thread, watched or not (#231)
+LIST_POLL = 3  # seconds between t3_thread_list calls per matched project (#231, #232)
+PROJECT_REFRESH = 30  # seconds between t3_project_list refreshes
 LIST_LIMIT = 100  # threads one t3_thread_list call returns, newest first: T3 Code's maximum
 BUSY = ("preparing", "queued", "starting", "running", "waiting")  # a T3 thread status with a turn under way
 DETAIL_READ = 65536  # bytes of an HTTP error body read, so a long token echoed in it is redacted whole
@@ -53,6 +58,180 @@ HOLD = 80  # characters of an open message held back past the token's length, so
 # is redacted whole: the configured token at any length, and hq.redact's patterns up to HOLD characters
 PENDING = ("approval_request", "user_input_request")  # items T3 Code waits on the human for; never tool calls
 SILENT = ("user_message", "reasoning", "checkpoint", "notification")  # items the chat already shows or never shows
+CHAT_ID_TAG = b"t3:"
+ISSUE_URL_RE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b")
+ISSUE_SHORT_RE = re.compile(r"(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b")
+PR_URL_RE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+\b")
+JFLOW_BRANCH_RE = re.compile(r"^(?:refs/heads/)?jflow/(\d+)$")
+TITLE_ISSUE_RE = re.compile(
+    r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b"
+    r"|(?<![\w/])([\w.-]+/[\w.-]+)#(\d+)\b"
+    r"|(?<![\w/#])#(\d+)\b"
+    r"|\bissue\s+#?(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def chat_id(thread_id: str) -> str:
+    """Deterministic hq web chat id for a T3 Code threadId, matching chat_[0-9a-f]+."""
+    return "chat_" + (CHAT_ID_TAG + str(thread_id).encode("utf-8")).hex()
+
+
+def thread_id_from_chat(cid: str) -> str | None:
+    """Decode the T3 Code threadId from a chat_<hex> id, or None when cid is not a T3 chat id."""
+    if not cid.startswith("chat_"):
+        return None
+    raw_hex = cid[5:]
+    if not raw_hex or len(raw_hex) % 2:
+        return None
+    try:
+        raw = bytes.fromhex(raw_hex).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not raw.startswith("t3:"):
+        return None
+    tid = raw[3:]
+    if not tid or any(ord(ch) < 32 or ord(ch) == 127 for ch in tid):
+        return None
+    return tid
+
+
+def _iso_time(raw) -> str | None:
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if isinstance(raw, (int, float)) and raw > 0:
+        secs = raw / 1000.0 if raw > 1e11 else float(raw)
+        return datetime.fromtimestamp(secs, timezone.utc).isoformat(timespec="seconds")
+    return None
+
+
+def _repo_name(raw) -> str | None:
+    if isinstance(raw, str) and "/" in raw:
+        return raw.strip()
+    if isinstance(raw, dict):
+        name = _first(raw, "full_name", "nameWithOwner", "slug")
+        if isinstance(name, str) and "/" in name:
+            return name.strip()
+    return None
+
+
+def _issue_from_entry(entry, by_name: dict[str, str]) -> tuple[str, int] | None:
+    if isinstance(entry, str):
+        for pat in (ISSUE_URL_RE, ISSUE_SHORT_RE):
+            m = pat.search(entry)
+            if m and m[1].casefold() in by_name:
+                return by_name[m[1].casefold()], int(m[2])
+        return None
+    if not isinstance(entry, dict):
+        return None
+    for key in ("url", "html_url", "issueUrl", "ref", "key", "issue"):
+        val = entry.get(key)
+        if isinstance(val, str):
+            found = _issue_from_entry(val, by_name)
+            if found:
+                return found
+    num = _first(entry, "number", "issueNumber")
+    if isinstance(num, int) or (isinstance(num, str) and num.isdigit()):
+        repo = _repo_name(entry.get("repo") or entry.get("repository"))
+        if not repo and entry.get("owner") and (entry.get("repo") or entry.get("name")):
+            repo = f"{entry['owner']}/{entry.get('repo') or entry.get('name')}"
+        if repo and repo.casefold() in by_name:
+            return by_name[repo.casefold()], int(num)
+    return None
+
+
+def parse_linked_issues(found: dict, factory_repos: list[str]) -> tuple[str, int] | None:
+    """First factory-repo issue returned by list_thread_issues, so later Backlog spillovers do not hijack the thread."""
+    entries = found.get("issues") or found.get("links") or found.get("items") or []
+    if not isinstance(entries, list):
+        return None
+    by_name = {r.casefold(): r for r in factory_repos}
+    for entry in entries:
+        hit = _issue_from_entry(entry, by_name)
+        if hit:
+            return hit
+    return None
+
+
+def pr_branch_issue(item: dict, factory_repos: list[str], project_repos: list[str]) -> tuple[str, int] | None:
+    """Issue inferred from a linked pull request's jflow/<N> branch."""
+    prs: list[dict] = []
+    for key in ("pullRequest", "pr"):
+        val = item.get(key)
+        if isinstance(val, dict):
+            prs.append(val)
+    for key in ("pullRequests", "linkedPullRequests", "prs"):
+        val = item.get(key)
+        if isinstance(val, list):
+            prs += [x for x in val if isinstance(x, dict)]
+    if not prs:
+        return None
+    by_name = {r.casefold(): r for r in factory_repos}
+    for pr in prs:
+        head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+        branch = _first(pr, "headRefName", "headRef", "branch", "headBranch", "sourceBranch") or head.get("ref")
+        if not isinstance(branch, str):
+            continue
+        m = JFLOW_BRANCH_RE.match(branch.strip())
+        if not m:
+            continue
+        repo = None
+        url = _first(pr, "url", "html_url", "htmlUrl")
+        if isinstance(url, str):
+            um = PR_URL_RE.search(url)
+            if um:
+                repo = um[1]
+        if not repo:
+            repo = _repo_name(pr.get("repo") or pr.get("repository"))
+        if not repo and pr.get("owner") and (pr.get("repo") or pr.get("name")):
+            repo = f"{pr['owner']}/{pr.get('repo') or pr.get('name')}"
+        if not repo and len(project_repos) == 1:
+            repo = project_repos[0]
+        if repo and repo.casefold() in by_name:
+            return by_name[repo.casefold()], int(m[1])
+    return None
+
+
+def title_issue(title: str, factory_repos: list[str], project_repos: list[str]) -> tuple[str, int] | None:
+    """Issue inferred from a thread title: explicit URL or owner/repo#N, or #N / Issue N when one repo is in scope."""
+    by_name = {r.casefold(): r for r in factory_repos}
+    for m in TITLE_ISSUE_RE.finditer(title or ""):
+        if m[1]:
+            repo, num = by_name.get(m[1].casefold()), int(m[2])
+        elif m[3]:
+            repo, num = by_name.get(m[3].casefold()), int(m[4])
+        else:
+            repo, num = (project_repos[0] if len(project_repos) == 1 else None), int(m[5] or m[6])
+        if repo:
+            return repo, num
+    return None
+
+
+def _seat_from_thread(item: dict, fallback: dict) -> dict:
+    sel = item.get("modelSelection")
+    if not isinstance(sel, dict) or not sel.get("model"):
+        return dict(fallback)
+    inst = str(sel.get("instanceId") or "")
+    harness = PROVIDER_INV.get(inst, inst)
+    effort_id = EFFORT_OPTION.get(inst)
+    effort = ""
+    for opt in sel.get("options") or []:
+        if isinstance(opt, dict) and (opt.get("id") == effort_id or opt.get("id") in EFFORT_OPTION.values()):
+            effort = str(opt.get("value") or "")
+            break
+    vendor = VENDOR_BY_HARNESS.get(harness) or str(fallback.get("vendor") or "")
+    return {"harness": harness, "model": str(sel["model"]), "vendor": vendor, "effort": effort}
+
+
+def _thread_sig(item: dict) -> tuple:
+    return (item.get("status"), item.get("latestRunId"), item.get("activeRunId"), item.get("updatedAt"),
+            item.get("settled"), item.get("settledAt"), item.get("title"), item.get("pendingRequestCount"))
+
+
+def _is_busy(item: dict) -> bool:
+    count = item.get("pendingRequestCount")
+    return (str(item.get("status") or "") in BUSY or bool(item.get("activeRunId"))
+            or (isinstance(count, int) and count > 0))
 
 
 class T3Error(Exception):
@@ -259,11 +438,17 @@ class Bridge:
         self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId, for this server's life
         self.lock = threading.Lock()
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
+        self.opening_threads = threading.Lock()  # dedup concurrent on-demand thread opens
         self.tracked: dict[str, T3Chat] = {}  # every chat's thread, by threadId, for the list poller
+        self.console = None
         self.lister: threading.Thread | None = None
         self.halt = threading.Event()
-        self.cursor: int | None = None  # the list page the next cycle asks for: None is the first
-        self.swept: set[str] = set()  # tracked threads found since the sweep went back to the first page
+        self.wake = threading.Event()
+        self.matched_projects: dict[str, tuple[dict, list[str], str]] = {}  # projectId -> (factory, project_repos, root)
+        self.initialized_projects: set[str] = set()
+        self.projects_refreshed = 0.0
+        self.cursors: dict[str, int | None] = {}
+        self.swept: dict[str, set[str]] = {}
 
     def summary(self) -> dict:
         """What the page shows: never a token, nor the variable's value."""
@@ -296,6 +481,7 @@ class Bridge:
         with self.lock:
             self.logins.pop(state, None)
         self.mcp.ready = False  # the next call initializes a session with the new token
+        self.wake.set()  # discover factory threads right away without a restart
 
     def logout(self) -> dict:
         try:
@@ -308,8 +494,22 @@ class Bridge:
     def call(self, name: str, arguments: dict) -> dict:
         return self.mcp.call(name, arguments)
 
+    def start_poller(self, console):
+        """Start background project and thread discovery for console; safe to call while signed out."""
+        with self.lock:
+            self.console = console
+            if self.lister is None:
+                self.lister = threading.Thread(target=self.list_threads, daemon=True, name="hq-web-t3-list")
+                self.lister.start()
+
+    def register_project(self, factory: dict, project_repos: list[str], folder: Path, project_id: str | None):
+        if not project_id:
+            return
+        with self.lock:
+            self.matched_projects.setdefault(str(project_id), (factory, list(project_repos), str(folder.resolve())))
+
     def track(self, c: T3Chat):
-        """List the chat's thread from now on; the first one starts the poller."""
+        """List the chat's thread from now on; starts the poller if not running."""
         with self.lock:
             self.tracked[str(c.thread_id)] = c
             if self.lister is None:
@@ -318,38 +518,309 @@ class Bridge:
 
     def untrack(self, c: T3Chat):
         with self.lock:
-            self.tracked.pop(str(c.thread_id), None)
+            if self.tracked.get(str(c.thread_id)) is c:
+                self.tracked.pop(str(c.thread_id), None)
 
     def stop(self):
         self.halt.set()
+        self.wake.set()
+
+    def workspace_map(self, console) -> dict[str, tuple[dict, list[str]]]:
+        """Map each factory root and connected repo checkout to (factory, project_repos); first factory wins."""
+        workspaces: dict[str, tuple[dict, list[str]]] = {}
+        for f in console.factories:
+            try:
+                repos = console.h.connected_repos(f["root"])
+            except console.h.HqError:
+                repos = []
+            workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
+            for repo in repos:
+                try:
+                    checkout = console.h.find_checkout(f["root"], repo)
+                except console.h.HqError:
+                    continue
+                workspaces.setdefault(str(checkout.resolve()), (f, [repo]))
+        return workspaces
+
+    def _list_projects(self) -> list[dict]:
+        """Every T3 project across all cursor pages."""
+        out, cursor, seen = [], None, set()
+        for _ in range(50):
+            params = {"environmentId": self.environment()}
+            if cursor is not None:
+                params["cursor"] = cursor
+            found = self.call("t3_project_list", params)
+            out += [p for p in found.get("projects") or [] if isinstance(p, dict)]
+            nxt = found.get("nextCursor")
+            if nxt is None or nxt in seen:
+                break
+            seen.add(nxt)
+            cursor = nxt
+        return out
+
+    def refresh_projects(self, console) -> dict[str, tuple[dict, list[str], str]]:
+        """List T3 projects and match them against factories' roots and connected repo checkouts."""
+        workspaces = self.workspace_map(console)
+        matched: dict[str, tuple[dict, list[str], str]] = {}
+        by_root: dict[str, str] = {}
+        for p in self._list_projects():
+            root = _first(p, "workspaceRoot", "cwd", "path")
+            pid = _first(p, "projectId", "id")
+            if not root or not pid:
+                continue
+            key = str(Path(str(root)).resolve())
+            by_root[key] = str(pid)
+            hit = workspaces.get(key)
+            if hit is not None:
+                matched[str(pid)] = (hit[0], list(hit[1]), key)
+        with self.lock:
+            self.projects.update(by_root)
+            self.matched_projects = matched
+            self.projects_refreshed = time.monotonic()
+        return matched
+
+    def resolve_issue(self, tid: str, item: dict, factory_repos: list[str],
+                      project_repos: list[str]) -> tuple[tuple[str, int] | None, str | None]:
+        """Resolve a discovered thread's primary issue: linked issues first, then PR jflow/<N>, then title."""
+        try:
+            linked = self.call("list_thread_issues", {"threadId": tid})
+        except T3Error:
+            linked = None
+        if isinstance(linked, dict):
+            found = parse_linked_issues(linked, factory_repos)
+            if found is not None:
+                return found, "linked"
+        found = pr_branch_issue(item, factory_repos, project_repos)
+        if found is not None:
+            return found, "pr"
+        found = title_issue(str(item.get("title") or ""), factory_repos, project_repos)
+        if found is not None:
+            return found, "title"
+        return None, None
+
+    def _build_chat(self, console, item: dict, factory: dict, project_repos: list[str], project_id: str) -> T3Chat:
+        tid = str(item["threadId"])
+        try:
+            factory_repos = console.h.connected_repos(factory["root"])
+        except console.h.HqError:
+            factory_repos = []
+        issue, source = self.resolve_issue(tid, item, factory_repos, project_repos)
+        title = self.mcp.redact(str(item.get("title") or "").strip()) or tid
+        fallback_seat = chat.seat_info(console.h, factory["root"], issue[0] if issue else None) or \
+            {"harness": "", "model": "", "vendor": "", "effort": ""}
+        seat = _seat_from_thread(item, fallback_seat)
+        perms = RUNTIME_INV.get(str(item.get("runtimeMode") or ""), console.default_permissions)
+        created = _iso_time(item.get("createdAt")) or _iso_time(item.get("updatedAt")) or chat.now()
+        updated = _iso_time(item.get("updatedAt")) or _iso_time(item.get("settledAt")) or created
+        busy = _is_busy(item)
+        settled = bool(item.get("settled")) and not busy
+        c = T3Chat(self, factory, factory_repos, seat, issue, title, perms, thread_id=tid, project_id=project_id,
+                   loaded=False, started_at=created, updated_at=updated)
+        c.closed = settled
+        c.settled_seen = item.get("settledAt") if settled else None
+        c.status = "running" if busy else ("failed" if str(item.get("status") or "") == "failed" else "idle")
+        c.last_run = str(item.get("latestRunId") or item.get("activeRunId") or "") or None
+        c.issue_sig = _thread_sig(item)
+        c.issue_source = source
+        return c
+
+    def discover_thread(self, console, item: dict, factory: dict, project_repos: list[str], project_id: str) -> T3Chat:
+        """Create and track a read-free T3Chat for a discovered non-subagent factory thread."""
+        cid = chat_id(str(item["threadId"]))
+        with console.lock:
+            existing = console.chats.get(cid)
+        if existing is not None:
+            if isinstance(existing, T3Chat):
+                existing.listed(item)
+                self.update_thread_meta(existing, item, project_repos)
+            return existing
+        c = self._build_chat(console, item, factory, project_repos, project_id)
+        with console.lock:
+            if cid in console.chats:
+                return console.chats[cid]
+            console.chats[cid] = c
+        self.track(c)
+        if _is_busy(item):
+            with c.cond:
+                c.nudged, c.due = True, 0.0
+                c.ensure_watcher()
+                c.cond.notify_all()
+        return c
+
+    def update_thread_meta(self, c: T3Chat, item: dict, project_repos: list[str]):
+        """Refresh title and issue resolution when a thread's list signature changes; zero calls while unchanged."""
+        raw_title = str(item.get("title") or "").strip()
+        if raw_title:
+            c.title = self.mcp.redact(raw_title)
+        sig = _thread_sig(item)
+        if c.issue_sig == sig:
+            return
+        c.issue_sig = sig
+        if c.issue_source == "linked":
+            return
+        issue, source = self.resolve_issue(str(c.thread_id), item, c.repos, project_repos)
+        if issue is not None:
+            with c.cond:
+                c.issue = issue
+                c.issue_source = source
+
+    def poll_projects(self, console):
+        """Discover and follow non-subagent factory threads per matched project: all unsettled + newest settled page."""
+        if not self.matched_projects or time.monotonic() - self.projects_refreshed >= PROJECT_REFRESH:
+            self.refresh_projects(console)
+        with self.lock:
+            projects = dict(self.matched_projects)
+        for pid, (factory, project_repos, _) in projects.items():
+            if self.halt.is_set():
+                return
+            if pid not in self.initialized_projects:
+                self._initial_project_scan(console, pid, factory, project_repos)
+                self.initialized_projects.add(pid)
+            else:
+                self._poll_project_page(console, pid, factory, project_repos)
+
+    def _ingest_page(self, console, found: dict, pid: str, factory: dict, project_repos: list[str],
+                     allow_settled: bool, swept: set[str] | None = None):
+        for item in found.get("threads") or []:
+            if not isinstance(item, dict) or not item.get("threadId") or item.get("parentThreadId"):
+                continue
+            if item.get("projectId") and str(item["projectId"]) != pid:
+                continue
+            tid = str(item["threadId"])
+            with self.lock:
+                c = self.tracked.get(tid)
+            if c is not None:
+                if swept is not None:
+                    swept.add(tid)
+                c.listed(item)
+                self.update_thread_meta(c, item, project_repos)
+            elif allow_settled or not item.get("settled"):
+                if swept is not None:
+                    swept.add(tid)
+                self.discover_thread(console, item, factory, project_repos, pid)
+
+    def _initial_project_scan(self, console, pid: str, factory: dict, project_repos: list[str]):
+        cursor, seen_cursors = None, set()
+        for _ in range(50):
+            if self.halt.is_set():
+                return
+            args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
+            if cursor is not None:
+                args["cursor"] = cursor
+            found = self.call("t3_thread_list", args)
+            self._ingest_page(console, found, pid, factory, project_repos, allow_settled=(cursor is None))
+            nxt = found.get("nextCursor")
+            if not isinstance(nxt, int) or nxt in seen_cursors:
+                break
+            seen_cursors.add(nxt)
+            cursor = nxt
+
+    def _poll_project_page(self, console, pid: str, factory: dict, project_repos: list[str]):
+        cursor = self.cursors.get(pid)
+        args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
+        if cursor is not None:
+            args["cursor"] = cursor
+        found = self.call("t3_thread_list", args)
+        swept = self.swept.setdefault(pid, set())
+        self._ingest_page(console, found, pid, factory, project_repos, allow_settled=(cursor is None), swept=swept)
+        with self.lock:
+            pid_tracked = {tid for tid, c in self.tracked.items() if c.project_id == pid}
+        nxt = found.get("nextCursor")
+        if (pid_tracked - swept) and isinstance(nxt, int) and nxt != cursor:
+            self.cursors[pid] = nxt
+        else:
+            self.cursors[pid] = None
+            self.swept[pid] = set()
 
     def list_threads(self):
-        """Every LIST_POLL seconds, one t3_thread_list call across projects, and each tracked thread's entry to its
-        chat. While a tracked thread is missing from the pages read so far, the next cycle asks for the next page, so
-        a thread older than T3 Code's newest LIST_LIMIT is still listed, a few cycles later. A failed call, a 401 or
-        T3 Code being down included, shows nothing: the next cycle asks again."""
-        while not self.halt.wait(LIST_POLL):
-            with self.lock:
-                chats = dict(self.tracked)
-            if not chats:
-                continue
-            args = {"environmentId": self.environment(), "allProjects": True, "limit": LIST_LIMIT}
-            if self.cursor is not None:
-                args["cursor"] = self.cursor
+        """Every LIST_POLL seconds, discover and poll matched factory projects. Runs immediately on startup and after
+        OAuth sign-in; silent while signed out or when T3 Code is unreachable."""
+        while not self.halt.is_set():
+            self.wake.clear()
+            if self.console is not None and self.creds.source():
+                with contextlib.suppress(T3Error):
+                    self.poll_projects(self.console)
+            self.wake.wait(LIST_POLL)
+
+    def read_thread(self, thread_id: str, after: int = -1, cancelling=None) -> tuple[list[dict], dict, int]:
+        """Every page of items after `after`, each truncated message read whole, the thread state, and next position."""
+        open_at, items, found, nxt = [], [], {}, None
+        while True:  # every page before the turn's state counts: the last page may hold its end
+            found = self.call("t3_thread_read", {"environmentId": self.environment(), "threadId": thread_id,
+                                                 "view": "activity", "afterPosition": after,
+                                                 "maxCharsPerItem": MAX_CHARS_PER_ITEM})
+            page = [i for i in found.get("items") or [] if isinstance(i, dict)]
+            items += [dict(i, text=self.full_text(thread_id, i, cancelling))
+                      if i.get("type") in ("assistant_message", "user_message") and i.get("textTruncated") else i
+                      for i in page]
+            open_at += [int(i["position"]) for i in page if isinstance(i.get("position"), int)
+                        and i.get("status") not in DONE]
+            nxt = found.get("nextPosition")
+            if not found.get("hasMore") or not isinstance(nxt, int) or nxt <= after:
+                break
+            after = nxt
+        next_pos = (min(open_at) - 1) if open_at else (nxt if isinstance(nxt, int) else after)
+        return items, found.get("thread") or {}, next_pos
+
+    def full_text(self, thread_id: str, item: dict, cancelling=None) -> str:
+        """Read the rest of a truncated message via itemId + textOffset: a token cut in half would pass redaction."""
+        text = str(item.get("text") or "")
+        iid, offset = str(item.get("itemId") or ""), item.get("nextTextOffset")
+        while iid and isinstance(offset, int) and offset >= len(text) and not (cancelling and cancelling()):
+            more = self.call("t3_thread_read", {"environmentId": self.environment(), "threadId": thread_id,
+                                                "view": "activity", "itemId": iid, "textOffset": offset,
+                                                "maxCharsPerItem": MAX_CHARS_PER_ITEM})
+            chunk = next((x for x in more.get("items") or [] if isinstance(x, dict) and x.get("itemId") == iid), None)
+            if not chunk or not chunk.get("text"):
+                break
+            text += str(chunk["text"])
+            if not chunk.get("textTruncated"):
+                break
+            nxt = chunk.get("nextTextOffset")
+            if not isinstance(nxt, int) or nxt <= offset:
+                break
+            offset = nxt
+        return text
+
+    def open_thread(self, console, tid: str) -> T3Chat | None:
+        """Load an older factory thread on demand by threadId, refusing subagents and unrelated projects (None -> 404)."""
+        cid = chat_id(tid)
+        with self.opening_threads:
+            with console.lock:
+                existing = console.chats.get(cid)
+            if existing is not None:
+                return existing
             try:
-                found = self.call("t3_thread_list", args)
+                items, thread, next_pos = self.read_thread(tid, -1)
             except T3Error:
-                continue
-            for item in found.get("threads") or []:
-                c = chats.get(str(item.get("threadId"))) if isinstance(item, dict) else None
-                if c:
-                    self.swept.add(c.thread_id)
-                    c.listed(item)
-            nxt = found.get("nextCursor")
-            if set(chats) - self.swept and isinstance(nxt, int) and nxt != self.cursor:
-                self.cursor = nxt
-            else:
-                self.cursor, self.swept = None, set()
+                return None
+            if not isinstance(thread, dict) or not thread.get("threadId") or thread.get("parentThreadId"):
+                return None
+            pid = _first(thread, "projectId")
+            if not pid:
+                return None
+            pid = str(pid)
+            with self.lock:
+                match = self.matched_projects.get(pid)
+            if match is None:
+                try:
+                    self.refresh_projects(console)
+                except T3Error:
+                    return None
+                with self.lock:
+                    match = self.matched_projects.get(pid)
+            if match is None:
+                return None
+            factory, project_repos, _ = match
+            c = self._build_chat(console, thread, factory, project_repos, pid)
+            c.position = next_pos
+            c.hydrate(preloaded=(items, thread))
+            with console.lock:
+                if cid in console.chats:
+                    return console.chats[cid]
+                console.chats[cid] = c
+            self.track(c)
+            return c
 
     def environment(self) -> str:
         if not self.env:
@@ -366,22 +837,12 @@ class Bridge:
         with self.lock:
             if key in self.projects:
                 return self.projects[key]
-        pid, cursor, seen_cursors = None, None, set()
-        for _ in range(50):
-            params = {"environmentId": self.environment()}
-            if cursor is not None:
-                params["cursor"] = cursor
-            found = self.call("t3_project_list", params)
-            for p in found.get("projects") or []:
-                root = isinstance(p, dict) and _first(p, "workspaceRoot", "cwd", "path")
-                if root and str(Path(str(root)).resolve()) == key:
-                    pid = _first(p, "projectId", "id")
-                    break
-            nxt = found.get("nextCursor")
-            if pid or nxt is None or nxt in seen_cursors:
+        pid = None
+        for p in self._list_projects():
+            root = _first(p, "workspaceRoot", "cwd", "path")
+            if root and str(Path(str(root)).resolve()) == key:
+                pid = _first(p, "projectId", "id")
                 break
-            seen_cursors.add(nxt)
-            cursor = nxt
         if not pid:
             made = self.call("t3_project_create", {"environmentId": self.environment(), "workspaceRoot": key,
                                                    "title": folder.name})
@@ -440,10 +901,22 @@ class T3Chat(chat.Chat):
     chat, and every POLL seconds through a turn started in T3 Code itself, which it streams as a run of its own. With
     no page watching, the bridge's list poller wakes it once the thread's entry shows a new or running turn."""
 
-    def __init__(self, bridge: Bridge, *args, **kwargs):
+    def __init__(self, bridge: Bridge, *args, thread_id: str | None = None, project_id: str | None = None,
+                 loaded: bool = True, started_at: str | None = None, updated_at: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.bridge = bridge
-        self.thread_id: str | None = None
+        self.thread_id: str | None = str(thread_id) if thread_id else None
+        self.project_id: str | None = str(project_id) if project_id else None
+        if self.thread_id:
+            self.id = chat_id(self.thread_id)
+        if started_at:
+            self.started_at = started_at
+        if updated_at:
+            self.updated_at = updated_at
+        self.loaded = loaded  # False on idle discovered threads until opened or moved
+        self.last_read_at = 0.0
+        self.issue_sig: tuple | None = None
+        self.issue_source: str | None = None
         self.position = -1  # the afterPosition of the next read
         self.seen: dict[str, int] = {}  # assistant text already streamed, by T3 itemId
         self.messages: dict[str, str] = {}  # AG-UI message id by T3 itemId
@@ -460,6 +933,12 @@ class T3Chat(chat.Chat):
         self.stopped = False
         self.watcher: threading.Thread | None = None
 
+    def ensure_watcher(self):
+        """Start the background watcher thread once, under cond."""
+        if self.thread_id and self.watcher is None and not self.stopped:
+            self.watcher = threading.Thread(target=self.watch, daemon=True)
+            self.watcher.start()
+
     def waiting_for(self) -> str | None:
         if self.paused and self.run_id is not None and not self.closed:
             asked = " ".join(dict.fromkeys(t for t in self.pending.values() if t))
@@ -472,11 +951,64 @@ class T3Chat(chat.Chat):
                         else None})
 
     def viewer(self, delta: int):
-        """A page starts or stops watching: the first one in makes an idle chat read T3 Code at once."""
+        """A page starts or stops watching: the first one in reads T3 Code unless just hydrated."""
         with self.cond:
             super().viewer(delta)
             if delta > 0:
-                self.due = 0.0
+                self.due = time.monotonic() + IDLE_POLL if time.monotonic() - self.last_read_at < 0.5 else 0.0
+                self.ensure_watcher()
+
+    def hydrate(self, preloaded: tuple[list[dict], dict] | None = None):
+        """Load a discovered thread's history from t3_thread_read once, keeping updated_at and settled state intact."""
+        with self.reading:
+            if self.loaded or self.stopped or not self.thread_id:
+                return
+            if preloaded is not None:
+                items, thread = preloaded
+            else:
+                try:
+                    items, thread = self.read()
+                except T3Error:
+                    return
+            self.last_read_at = time.monotonic()
+            self.last_run = str(thread.get("latestRunId") or thread.get("activeRunId") or "") or self.last_run
+            if thread.get("settled"):
+                self.settled_seen = thread.get("settledAt") or self.settled_seen
+            busy = _is_busy(thread)
+            finish_replay = False
+            with self.cond:
+                self.loaded = True
+                if self.run_id is not None or self.stopped:
+                    return
+                if not items and not busy:
+                    self.closed = bool(thread.get("settled"))
+                    self.status = "failed" if thread.get("status") == "failed" else "idle"
+                    self.due = time.monotonic() + IDLE_POLL
+                    return
+                self.live = False
+                self.begin(reopen=busy or not thread.get("settled"))
+                for i in items:
+                    self.known.add(str(i.get("itemId") or ""))
+                    self.item(i)
+                if busy:
+                    self.active(thread)
+                    self.live = True
+                    self.due = time.monotonic() + POLL
+                    self.ensure_watcher()
+                else:
+                    finish_replay = True
+            if finish_replay:
+                try:
+                    self.end(False, None, check_ready=not self.closed)
+                finally:
+                    with self.cond:
+                        self.live = True
+                        self.due = time.monotonic() + IDLE_POLL
+
+    def send(self, text: str):
+        if self.thread_id and not self.loaded:
+            self.hydrate()
+        super().send(text)
 
     def turn(self, text: str):
         error = None
@@ -489,6 +1021,8 @@ class T3Chat(chat.Chat):
                 tid = self.bridge.launch(self.factory["root"], self.title, self.seat, RUNTIME[mode])
                 with self.cond:
                     self.thread_id = tid
+                    self.id = chat_id(tid)
+                    self.project_id = self.bridge.projects.get(str(self.factory["root"].resolve()))
                     self.cond.notify_all()
                 self.bridge.track(self)
             if not self.cancelling:
@@ -505,9 +1039,7 @@ class T3Chat(chat.Chat):
             self.paused = False
             self.pending.clear()
             self.due = time.monotonic() + IDLE_POLL
-            if self.thread_id and self.watcher is None and not self.stopped:
-                self.watcher = threading.Thread(target=self.watch, daemon=True)
-                self.watcher.start()
+            self.ensure_watcher()
         self.finish(self.cancelling, error)
 
     def waiting(self, thread: dict) -> bool:
@@ -544,26 +1076,10 @@ class T3Chat(chat.Chat):
     def read(self) -> tuple[list[dict], dict]:
         """Every page of items after self.position, each truncated message read whole, and the thread's state.
         An open item comes back on the next read with more text; a settled one never again."""
-        after, open_at, items, found = self.position, [], [], {}
-        while True:  # every page before the turn's state counts: the last page may hold its end
-            found = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
-                                                        "threadId": self.thread_id, "view": "activity",
-                                                        "afterPosition": after,
-                                                        "maxCharsPerItem": MAX_CHARS_PER_ITEM})
-            page = [i for i in found.get("items") or [] if isinstance(i, dict)]
-            items += [dict(i, text=self.full_text(i)) if i.get("type") in ("assistant_message", "user_message") and
-                      i.get("textTruncated") else i for i in page]
-            open_at += [int(i["position"]) for i in page if isinstance(i.get("position"), int)
-                        and i.get("status") not in DONE]
-            nxt = found.get("nextPosition")
-            if not found.get("hasMore") or not isinstance(nxt, int) or nxt <= after:
-                break
-            after = nxt
-        if open_at:
-            self.position = min(open_at) - 1
-        elif isinstance(nxt, int):
-            self.position = nxt
-        return items, found.get("thread") or {}
+        items, thread, self.position = self.bridge.read_thread(str(self.thread_id), self.position,
+                                                               cancelling=lambda: self.cancelling)
+        self.last_read_at = time.monotonic()
+        return items, thread
 
     def poll(self, watcher: bool = False) -> tuple[dict, bool] | None:
         """One read pass, streamed into the running turn: the thread and whether an item belongs to it. Read by the
@@ -578,11 +1094,10 @@ class T3Chat(chat.Chat):
                 if watcher and self.run_id is not None and self.run_id != self.synced:
                     self.position = position
                     return None
+                self.loaded = True
                 if self.run_id is None:
-                    count = thread.get("pendingRequestCount")
                     fresh = any(str(i.get("itemId") or "") not in self.known for i in items if i.get("itemId"))
-                    busy = bool(thread.get("activeRunId") or thread.get("status") == "waiting"
-                                or (isinstance(count, int) and count > 0))
+                    busy = _is_busy(thread)
                     if self.stopped or not (fresh or busy):
                         return None
                     # A turn under way, or a thread T3 Code no longer lists as settled, opens a closed chat; a
@@ -668,26 +1183,34 @@ class T3Chat(chat.Chat):
         """The thread's t3_thread_list entry, every LIST_POLL seconds. A new settle in T3 Code closes the chat; a turn
         under way or a run hq web has not seen opens it again and wakes the watcher, which reads the thread. Nothing
         while hq web follows a turn: its reads see everything."""
-        status, run = str(item.get("status") or ""), str(item.get("latestRunId") or "") or None
+        run = str(item.get("latestRunId") or item.get("activeRunId") or "") or None
+        busy = _is_busy(item)
+        updated = _iso_time(item.get("updatedAt")) or _iso_time(item.get("settledAt"))
         with self.cond:
             if self.run_id is not None or self.stopped:
                 return
-            if item.get("settled") and item.get("settledAt") != self.settled_seen:
+            if item.get("settled") and item.get("settledAt") != self.settled_seen and not busy:
                 self.settled_seen = item.get("settledAt")
                 self.last_run = run or self.last_run  # the settle covers every run so far, seen or not
                 if not self.closed:
-                    self.closed, self.updated_at = True, chat.now()
+                    self.closed, self.updated_at = True, updated or chat.now()
                     self.cond.notify_all()
-            elif status in BUSY or (run and run != self.last_run):
+            elif busy or (run and run != self.last_run):
                 self.last_run = run or self.last_run
                 self.closed, self.nudged, self.due = False, True, 0.0
+                self.ensure_watcher()
+                self.cond.notify_all()
+            elif self.closed and not item.get("settled") and self.settled_seen is not None:
+                self.closed, self.settled_seen = False, None
+                if updated:
+                    self.updated_at = updated
                 self.cond.notify_all()
 
-    def end(self, cancelled: bool, error: str | None):
+    def end(self, cancelled: bool, error: str | None, check_ready: bool = True):
         with self.cond:
             self.paused = False
             self.pending.clear()
-        self.finish(cancelled, error)
+        self.finish(cancelled, error, check_ready=check_ready)
         self.synced = None
 
     def item(self, i: dict) -> bool:
@@ -740,27 +1263,6 @@ class T3Chat(chat.Chat):
             self.push(chat.event("TOOL_CALL_END", toolCallId=aid),
                       chat.event("TOOL_CALL_RESULT", messageId=f"result_{aid}", toolCallId=aid, content=status))
         return True
-
-    def full_text(self, item: dict) -> str:
-        """Read the rest of a truncated message via itemId + textOffset: a token cut in half would pass redaction."""
-        text = str(item.get("text") or "")
-        iid, offset = str(item.get("itemId") or ""), item.get("nextTextOffset")
-        while iid and isinstance(offset, int) and offset >= len(text) and not self.cancelling:
-            more = self.bridge.call("t3_thread_read", {"environmentId": self.bridge.environment(),
-                                                       "threadId": self.thread_id, "view": "activity",
-                                                       "itemId": iid, "textOffset": offset,
-                                                       "maxCharsPerItem": MAX_CHARS_PER_ITEM})
-            chunk = next((x for x in more.get("items") or [] if isinstance(x, dict) and x.get("itemId") == iid), None)
-            if not chunk or not chunk.get("text"):
-                break
-            text += str(chunk["text"])
-            if not chunk.get("textTruncated"):
-                break
-            nxt = chunk.get("nextTextOffset")
-            if not isinstance(nxt, int) or nxt <= offset:
-                break
-            offset = nxt
-        return text
 
     def set_permissions(self, mode: str):
         """T3 Code fixes runtimeMode when the thread launches; reject changes once launched."""
