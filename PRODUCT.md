@@ -25,8 +25,9 @@ lightweight and run jflow alone from local files. `hq web` is the human console 
 shows each factory on that host. There they chat live with a factory's conductor to write
 a spec or triage an issue, start, watch, cancel and answer conductor runs across the repos, and
 change a factory's settings, lanes and seats, with no terminal. Git and GitHub stay the record: the
-page keeps no data of its own, a config change lands as a checked commit or pull request, and a chat
-lasts only while the page runs.
+page keeps no database or transcript files of its own, and a config change lands as a checked commit
+or pull request. Direct ACP chats live in server memory only; with T3 Code configured, sessions map
+to the host's T3 Code threads, survive restarts, and include factory threads started in T3 Code.
 
 ### Every change proved
 A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
