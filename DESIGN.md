@@ -823,22 +823,30 @@ waits for the access-control decision in `PRODUCT.md`:
   going or waiting and open live chats, with a button for a new one; one folder per factory; and
   Settings at its foot. The page opens on Home: the session composer, then Needs you (sessions
   waiting for an answer and the `hq queue` items for the logged-in GitHub user) and recent sessions.
-- Inbox is a triage split view over every factory: waiting sessions to answer, escalated issues to
-  decide and items to review, for the logged-in GitHub user or, with the Everyone toggle, for all.
-  The pane beside the list answers a session in place, or offers Spec in session, Start run and
-  GitHub on an issue; after an answer, Next opens the next item. A repo GitHub fails on shows as a
-  warning, and the rest stays listed. Activity is a timeline of every session, newest movement first
-  and grouped by day, from the server's start and last-moved times, with search, factory and status
-  filters. Settings uses the same grouped rows as a factory's Settings: Sessions (the default
-  permissions, saved to `factories.yml` at once, and the backend with its T3 Code endpoint and
-  sign-in), Factories (each one, where it came from, and a link to its Settings, plus skipped
+- Inbox is a triage split view over every factory: waiting sessions to answer (both waiting
+  conductor runs and waiting live chats blocked on an ACP permission card or T3 Code approval),
+  escalated issues to decide and items to review, for the logged-in GitHub user or, with the
+  Everyone toggle, for all. The pane beside the list answers a session or permission card in place,
+  links to T3 Code for a paused T3 chat, or offers Spec in session, Start run and GitHub on an
+  issue; after an answer, Next opens the next item. Every page shares live waiting sessions from
+  `/api/state` and `Mine` GitHub items from `/api/inbox`: the sidebar's Inbox badge and
+  `document.title` (`(N) hq web`, or `hq web` at 0) always show the `Mine` count, and switching
+  Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
+  stays listed. Activity is a timeline of every session, newest movement first and grouped by day,
+  from the server's start and last-moved times, with search, factory and status filters. Settings
+  uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
+  `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
+  under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
+  focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
+  Factories (each one, where it came from, and a link to its Settings, plus skipped
   `factories.yml` entries), Host brains (each `factories.yml` `brains:` name with its checkout and
   whether it holds `raw/`, read fresh on each load, read-only, with a warning instead of an error
   when the key is broken), Server (the bind URL, `--allow-host` entries and the factories file),
   and the conductor and session flags hq web started with.
 - A factory folder holds six views:
   - Overview is the factory's front page: its `PRODUCT.md` purpose, three lines until opened with its
-    inline Markdown read as text, what in it needs you, its live sessions, then one line each for
+    inline Markdown read as text, what in it needs you (live from `/api/state` and shared `Mine`
+    `/api/inbox`), its live sessions (omitting waiting live chats), then one line each for
     Queue, Health and Setup, each leading into its view.
   - Queue is the factory's ranked `hq feed` grouped by board column, the board read right to left
     so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
@@ -977,9 +985,11 @@ waits for the access-control decision in `PRODUCT.md`:
   its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
   message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
   turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
-  again. While such a turn runs the chat is `running`, or `waiting` while T3 Code waits on the
-  human; a waiting chat sits first in Active sessions, and the Inbox badge still counts only the
-  conductor runs Inbox lists. A message and Start run get 409, and Cancel
+  again. While such a turn runs the chat is `running`, or `waiting` while T3 Code or an ACP
+  permission card waits on the human, with what it waits on in `question`; a waiting chat sits
+  first in Active sessions, appears in Inbox's Answer group, Home's Needs you and its factory
+  Overview's Needs you, and counts in the Inbox badge and tab title. A message and Start run get
+  409, and Cancel
   interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
   `RUN_ERROR`. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
   synced, never an issue run's thread.
