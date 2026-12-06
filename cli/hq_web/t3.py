@@ -647,10 +647,12 @@ class Bridge:
                 self.update_thread_meta(existing, item, project_repos)
             return existing
         c = self._build_chat(console, item, factory, project_repos, project_id)
+        c.on_change = console.bump_state
         with console.lock:
             if cid in console.chats:
                 return console.chats[cid]
             console.chats[cid] = c
+        console.bump_state()
         self.track(c)
         if _is_busy(item):
             with c.cond:
@@ -663,7 +665,11 @@ class Bridge:
         """Refresh title and issue resolution when a thread's list signature changes; zero calls while unchanged."""
         raw_title = str(item.get("title") or "").strip()
         if raw_title:
-            c.title = self.mcp.redact(raw_title)
+            redacted = self.mcp.redact(raw_title)
+            if redacted != c.title:
+                with c.cond:
+                    c.title = redacted
+                    c._changed()
         sig = _thread_sig(item)
         if c.issue_sig == sig:
             return
@@ -673,8 +679,11 @@ class Bridge:
         issue, source = self.resolve_issue(str(c.thread_id), item, c.repos, project_repos)
         if issue is not None:
             with c.cond:
+                changed = c.issue != issue
                 c.issue = issue
                 c.issue_source = source
+                if changed:
+                    c._changed()
 
     def poll_projects(self, console):
         """Discover and follow non-subagent factory threads across all pages of each matched project."""
@@ -798,12 +807,14 @@ class Bridge:
                 return None
             factory, project_repos, _ = match
             c = self._build_chat(console, thread, factory, project_repos, pid)
+            c.on_change = console.bump_state
             c.position = next_pos
             c.hydrate(preloaded=(items, thread))
             with console.lock:
                 if cid in console.chats:
                     return console.chats[cid]
                 console.chats[cid] = c
+            console.bump_state()
             self.track(c)
             return c
 
@@ -1006,6 +1017,7 @@ class T3Chat(chat.Chat):
                     self.closed = bool(thread.get("settled"))
                     self.status = "failed" if thread.get("status") == "failed" else "idle"
                     self.due = time.monotonic() + IDLE_POLL
+                    self._changed()
                     return
                 self.live = False
                 self.begin(reopen=busy or not thread.get("settled"))
@@ -1048,6 +1060,7 @@ class T3Chat(chat.Chat):
                     self.id = chat_id(tid)
                     self.project_id = self.bridge.projects.get(str(self.factory["root"].resolve()))
                     self.cond.notify_all()
+                    self._changed()
                 self.bridge.track(self)
             if not self.cancelling:
                 sent = self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
@@ -1219,16 +1232,19 @@ class T3Chat(chat.Chat):
                 if not self.closed:
                     self.closed, self.updated_at = True, updated or chat.now()
                     self.cond.notify_all()
+                    self._changed()
             elif busy or (run and run != self.last_run):
                 self.last_run = run or self.last_run
                 self.closed, self.nudged, self.due = False, True, 0.0
                 self.ensure_watcher()
                 self.cond.notify_all()
+                self._changed()
             elif self.closed and not item.get("settled") and self.settled_seen is not None:
                 self.closed, self.settled_seen = False, None
                 if updated:
                     self.updated_at = updated
                 self.cond.notify_all()
+                self._changed()
 
     def end(self, cancelled: bool, error: str | None, check_ready: bool = True):
         with self.cond:
@@ -1255,10 +1271,13 @@ class T3Chat(chat.Chat):
             return kind == "user_message"
         if kind in PENDING:
             if status in DONE:
-                self.pending.pop(iid, None)
+                if self.pending.pop(iid, None) is not None:
+                    self._changed()
             else:
-                self.pending[iid] = self.bridge.mcp.redact(" ".join(
-                    str(x) for x in (i.get("title"), i.get("text")) if x))
+                val = self.bridge.mcp.redact(" ".join(str(x) for x in (i.get("title"), i.get("text")) if x))
+                if self.pending.get(iid) != val:
+                    self.pending[iid] = val
+                    self._changed()
             return True
         if kind == "assistant_message":
             text = self.bridge.mcp.redact(str(i.get("text") or ""))
