@@ -287,12 +287,12 @@ function QueueRow({
   const review = (!issue && !i.draft) || i.column === "Review"
   // One linked pull request opens itself; with several, the issue lists them all.
   const reviewUrl = issue && i.pulls?.length === 1 ? pullUrl(i.repo, i.pulls[0]) : i.url
-  // A run thread is live until it ends; a spec chat only while a turn runs, since it idles after every turn.
+  // A run thread is live until it ends; a spec chat only while a turn runs or waits, since it idles after every turn.
   const live =
     !!session &&
     (session.kind === "run"
       ? !["finished", "cancelled", "failed", "stale"].includes(session.status)
-      : ["new", "running"].includes(session.status))
+      : ["new", "running", "waiting"].includes(session.status))
   // Start run only where the board says the issue is ready or being built, and no hq web run is live on it; the
   // toolbar's field stays the way to start any issue.
   const canStart = issue && !gate && (i.column === "Ready" || i.column === "In Progress") && !live

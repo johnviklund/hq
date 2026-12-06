@@ -18,6 +18,8 @@ import {
   stopHeadline,
   STATUS_WORD,
   post,
+  waitingChats,
+  waitingThreads,
   type ChatBackend,
   type ChatSummary,
   type FeedItem,
@@ -26,12 +28,13 @@ import {
   type State,
 } from "@/lib/api"
 import { ArrowRightIcon, CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, FactoryIcon, GitPullRequestIcon } from "lucide-react"
-import { Page, ReadAt, RefreshButton, useJSON, Warnings } from "./page"
+import { Page, ReadAt, RefreshButton, Warnings, type JSONState } from "./page"
 
 const RECENT = 6
 
 export function Home({
   state,
+  inbox,
   backend,
   permissions,
   onPermissionsChange,
@@ -39,13 +42,17 @@ export function Home({
   onOpen,
 }: {
   state: State
+  inbox: JSONState<InboxData>
   backend?: ChatBackend
   permissions: PermissionMode
   onPermissionsChange: (mode: PermissionMode) => void
   onCreated: (session: ChatSummary) => void
   onOpen: (id: string) => void
 }) {
-  const inbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
+  const skip = new Set([
+    ...waitingThreads(state).map((t) => t.id),
+    ...waitingChats(state).map((c) => c.id),
+  ])
   return (
     <Page
       trail={["Home"]}
@@ -55,15 +62,13 @@ export function Home({
       actions={
         <>
           <ReadAt at={inbox.data?.read_at} />
-          <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
+          <RefreshButton loading={inbox.loading} onClick={() => void inbox.reload(true)} />
         </>
       }
     >
       <Start state={state} backend={backend} permissions={permissions} onPermissionsChange={onPermissionsChange} onCreated={onCreated} />
       <NeedsYou state={state} inbox={inbox} onOpen={onOpen} />
-      {(inbox.data || inbox.error) && (
-        <Recent state={state} skip={new Set(state.threads.filter((t) => t.status === "waiting").map((t) => t.id))} onOpen={onOpen} />
-      )}
+      {(inbox.data || inbox.error) && <Recent state={state} skip={skip} onOpen={onOpen} />}
     </Page>
   )
 }
@@ -195,8 +200,9 @@ function NeedsYou({
   onOpen: (id: string) => void
 }) {
   const data = inbox.data
-  const waiting = state.threads.filter((t) => t.status === "waiting")
-  const count = data ? waiting.length + data.items.length : undefined
+  const threads = waitingThreads(state)
+  const chats = waitingChats(state)
+  const count = data ? threads.length + chats.length + data.items.length : undefined
   const many = state.factories.length > 1
   return (
     <section aria-labelledby="needs-title" className="space-y-3 pt-6">
@@ -238,7 +244,7 @@ function NeedsYou({
         <>
           <Warnings title="Some of GitHub could not be read" items={data.errors} />
           <div role="list" aria-label="Needs you" data-testid="needs-you" className="divide-y overflow-hidden rounded-lg border">
-            {waiting.map((t) => (
+            {threads.map((t) => (
               <Item key={t.id} role="listitem" className="rounded-none" data-testid="waiting-session">
                 <ItemMedia variant="icon" className="text-amber-600 dark:text-amber-500">
                   <StatusIcon status={t.status} />
@@ -249,6 +255,22 @@ function NeedsYou({
                 </ItemContent>
                 <ItemActions>
                   <Button size="sm" onClick={() => onOpen(t.id)}>
+                    Answer
+                  </Button>
+                </ItemActions>
+              </Item>
+            ))}
+            {chats.map((c) => (
+              <Item key={c.id} role="listitem" className="rounded-none" data-testid="waiting-session">
+                <ItemMedia variant="icon" className="text-amber-600 dark:text-amber-500">
+                  <StatusIcon status={c.status} />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle className="line-clamp-1">{c.question || c.title}</ItemTitle>
+                  <Meta parts={[c.question ? c.title : c.issue, many && factoryName(state, c.factory)]} />
+                </ItemContent>
+                <ItemActions>
+                  <Button size="sm" onClick={() => onOpen(c.id)}>
                     Answer
                   </Button>
                 </ItemActions>

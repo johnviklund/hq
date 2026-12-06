@@ -812,9 +812,11 @@ class Console:
                     items = []
                 else:
                     items = [i for i in items if h.waits_on(i, person.casefold())]
+        with self.lock:
+            waiting_chats = [s for c in self.chats.values() if (s := c.summary())["status"] == "waiting"]
         read_at = iso_utc(min(times)) if times else iso_utc(time.time())
-        return h.redact_data({"person": person, "everyone": everyone, "runs": waiting, "items": items,
-                              "errors": errors, "read_at": read_at})
+        return h.redact_data({"person": person, "everyone": everyone, "runs": waiting, "chats": waiting_chats,
+                              "items": items, "errors": errors, "read_at": read_at})
 
     def settings(self) -> dict:
         a = self.a

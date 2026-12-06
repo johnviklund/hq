@@ -8,11 +8,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Skeleton } from "@/components/ui/skeleton"
-import { STATUS_WORD, stopHeadline, type Factory, type FeedItem, type Inbox as InboxData, type State, type ViewData } from "@/lib/api"
+import { STATUS_WORD, stopHeadline, waitingChats, waitingThreads, type Factory, type FeedItem, type Inbox as InboxData, type State, type ViewData } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { ArrowRightIcon, CircleCheckIcon, CircleDotIcon, CircleXIcon, ExternalLinkIcon, GitPullRequestIcon } from "lucide-react"
 import { Meta } from "./home"
-import { useJSON, Warnings } from "./page"
+import { useJSON, Warnings, type JSONState } from "./page"
 
 export type Overview = {
   purpose: string | null
@@ -32,7 +32,17 @@ const STEP: Record<string, string> = { spec: "Spec", build: "Builder", check: "C
 
 type Open = (id: string) => void
 
-export function OverviewView({ factory, state, onOpen }: { factory: Factory; state: State; onOpen: Open }) {
+export function OverviewView({
+  factory,
+  state,
+  inbox,
+  onOpen,
+}: {
+  factory: Factory
+  state: State
+  inbox: JSONState<InboxData>
+  onOpen: Open
+}) {
   const overview = useJSON<ViewData<Overview>>(`/api/factories/${factory.id}/overview`)
   const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue`, { reloadOnFocus: true })
   const setup = useJSON<ViewData<Setup>>(`/api/factories/${factory.id}/setup`)
@@ -49,7 +59,7 @@ export function OverviewView({ factory, state, onOpen }: { factory: Factory; sta
           <Skeleton className="h-4 w-2/3" />
         )}
       </header>
-      <NeedsYou factory={factory} state={state} onOpen={onOpen} />
+      <NeedsYou factory={factory} state={state} inbox={inbox} onOpen={onOpen} />
       <Sessions factory={factory} state={state} onOpen={onOpen} />
       <div className="divide-y rounded-lg border" data-testid="factory-facts">
         <QueueLine queue={queue} onOpen={view("queue")} />
@@ -179,13 +189,23 @@ const Go = ({ label, onClick }: { label: string; onClick: () => void }) => (
 const ref = (i: FeedItem) => (i.kind === "pr" ? `${i.repo} PR #${i.number}` : `${i.repo}#${i.number}`)
 const mine = (factory: Factory, f: string | null | undefined) => f === factory.id
 
-/** What waits on you in this factory, by the Inbox's own rule: its sessions waiting for your answer, then the items
- * assigned to you or waiting on your review. The Inbox's data, narrowed to this factory. */
-function NeedsYou({ factory, state, onOpen }: { factory: Factory; state: State; onOpen: Open }) {
-  const inbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
-  const runs = inbox.data?.runs.filter((t) => mine(factory, t.factory)) ?? []
+/** What waits on you in this factory, by the Inbox's own rule: its sessions waiting for your answer from live state,
+ * then the items assigned to you or waiting on your review from the shared Mine Inbox. */
+function NeedsYou({
+  factory,
+  state,
+  inbox,
+  onOpen,
+}: {
+  factory: Factory
+  state: State
+  inbox: JSONState<InboxData>
+  onOpen: Open
+}) {
+  const runs = waitingThreads(state).filter((t) => mine(factory, t.factory))
+  const chats = waitingChats(state).filter((c) => mine(factory, c.factory))
   const items = inbox.data?.items.filter((i) => mine(factory, i.factory)) ?? []
-  const count = runs.length + items.length
+  const count = runs.length + chats.length + items.length
   // The Inbox reads every factory: drop the GitHub errors that name only another factory's repos, and keep the rest,
   // such as a failed GitHub login, which touches this factory too.
   const others = state.factories.filter((f) => f.id !== factory.id).flatMap((f) => f.repos)
@@ -196,9 +216,9 @@ function NeedsYou({ factory, state, onOpen }: { factory: Factory; state: State; 
       <Head id="needs-title" title="Needs you" count={count}>
         <Go label="Inbox" onClick={() => onOpen("inbox")} />
       </Head>
-      {inbox.error ? (
+      {inbox.error && !count ? (
         <Warnings title="Could not read what waits on you" items={[inbox.error]} />
-      ) : !inbox.data ? (
+      ) : !inbox.data && !count ? (
         <Skeleton className="h-14 w-full" />
       ) : !count ? (
         <p className="flex items-center gap-2 rounded-lg border px-4 py-3 text-sm text-muted-foreground" data-testid="nothing">
@@ -219,6 +239,24 @@ function NeedsYou({ factory, state, onOpen }: { factory: Factory; state: State; 
                 </ItemContent>
                 <ItemActions>
                   <Button size="sm" onClick={() => onOpen(t.id)}>
+                    Answer
+                  </Button>
+                </ItemActions>
+              </Item>
+            </li>
+          ))}
+          {chats.map((c) => (
+            <li key={c.id}>
+              <Item className="rounded-none" data-testid="waiting-session">
+                <ItemMedia variant="icon" className="text-amber-600 dark:text-amber-500">
+                  <StatusIcon status={c.status} />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle className="line-clamp-1">{c.question || c.title}</ItemTitle>
+                  <Meta parts={[c.question ? c.title : c.issue, c.backend === "t3" ? "waiting in T3 Code" : "waiting for your answer"]} />
+                </ItemContent>
+                <ItemActions>
+                  <Button size="sm" onClick={() => onOpen(c.id)}>
                     Answer
                   </Button>
                 </ItemActions>
@@ -267,7 +305,7 @@ function Sessions({ factory, state, onOpen }: { factory: Factory; state: State; 
       .filter((t) => mine(factory, t.factory) && t.status !== "waiting" && (t.active || t.status === "running"))
       .map((t) => ({ id: t.id, title: t.id, status: t.status as string, at: t.updated_at ?? "" })),
     ...state.chats
-      .filter((c) => mine(factory, c.factory) && !["failed", "cancelled", "closed"].includes(c.status))
+      .filter((c) => mine(factory, c.factory) && !["waiting", "failed", "cancelled", "closed"].includes(c.status))
       .map((c) => ({ id: c.id, title: c.title, status: c.status as string, at: c.updated_at ?? "" })),
   ].sort((a, b) => b.at.localeCompare(a.at))
   return (

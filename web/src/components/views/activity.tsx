@@ -67,7 +67,7 @@ function entries(state: State): Entry[] {
       title: c.title,
       factory: c.factory as string | null,
       status: c.status as Status,
-      line: [DOING[c.status] ?? c.status, c.issue].filter(Boolean).join(" · "),
+      line: [c.status === "waiting" && c.question ? c.question : (DOING[c.status] ?? c.status), c.issue].filter(Boolean).join(" · "),
       at: when(c.updated_at),
     })),
   ].sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))

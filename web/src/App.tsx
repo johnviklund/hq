@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { closeChat, getJSON, openT3, post, threadPath, VIEWS, type ChatBackend, type ChatSummary, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { closeChat, getJSON, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { notifyWaitingSession } from "@/lib/notifications"
+import { useJSON } from "@/components/views/page"
 import { ExternalLinkIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
@@ -112,9 +114,35 @@ export default function App() {
   // A new default from Settings replaces Home's own pick, so the next session and Spec in session use it.
   React.useEffect(() => setPermissions(null), [state.default_permissions])
 
-  const load = React.useCallback(() => {
-    getJSON<typeof state>("/api/state").then(setState).catch(() => {})
+  const select = React.useCallback((id: string) => {
+    window.location.hash = toHash(id)
+    setSelected(id)
   }, [])
+  const prevWaiting = React.useRef<Set<string> | null>(null)
+  const load = React.useCallback(() => {
+    getJSON<State>("/api/state")
+      .then((next) => {
+        const waiting = [
+          ...waitingThreads(next).map((t) => ({ id: t.id, title: `${t.id} needs you`, body: stopHeadline(t.question) })),
+          ...waitingChats(next).map((c) => ({ id: c.id, title: `${c.title} needs you`, body: c.question || "Waiting for your answer" })),
+        ]
+        const ids = new Set(waiting.map((w) => w.id))
+        const prev = prevWaiting.current
+        prevWaiting.current = ids
+        if (prev !== null) {
+          for (const item of waiting) {
+            if (!prev.has(item.id)) notifyWaitingSession(item, select)
+          }
+        }
+        setState(next)
+      })
+      .catch(() => {})
+  }, [select])
+  const mineInbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
+  const inboxCount = mineInboxCount(state, mineInbox.data)
+  React.useEffect(() => {
+    document.title = inboxCount > 0 ? `(${inboxCount}) hq web` : "hq web"
+  }, [inboxCount])
   React.useEffect(() => {
     load()
     const timer = setInterval(load, 2000)
@@ -125,11 +153,6 @@ export default function App() {
       window.removeEventListener("hashchange", onHash)
     }
   }, [load])
-
-  const select = React.useCallback((id: string) => {
-    window.location.hash = toHash(id)
-    setSelected(id)
-  }, [])
   const start = React.useCallback(
     async (target: string, factory?: string) => {
       const t = await post("/api/threads", { target, factory })
@@ -187,6 +210,7 @@ export default function App() {
           threads={state.threads}
           chats={state.chats}
           factories={state.factories}
+          inboxCount={inboxCount}
           selected={selected}
           onOpen={select}
           onClose={close}
@@ -195,6 +219,7 @@ export default function App() {
           {!selected || selected === "new" ? (
             <Home
               state={state}
+              inbox={mineInbox}
               backend={state.chat_backend}
               permissions={effectivePermissions}
               onPermissionsChange={setPermissions}
@@ -218,7 +243,7 @@ export default function App() {
             <GlobalSettings />
           ) : selected?.startsWith("f:") ? (
             factory && VIEWS.includes(viewName as ViewName) ? (
-              <FactoryView key={selected} factory={factory} view={viewName as ViewName} state={state} actions={queueActions} />
+              <FactoryView key={selected} factory={factory} view={viewName as ViewName} state={state} inbox={mineInbox} actions={queueActions} />
             ) : (
               <div className="p-6 text-sm text-muted-foreground">Loading the factory…</div>
             )
@@ -231,7 +256,7 @@ export default function App() {
               onStatus={load}
             />
           ) : (
-            <Inbox state={state} actions={queueActions} />
+            <Inbox state={state} mineInbox={mineInbox} actions={queueActions} onStatus={load} />
           )}
         </SidebarInset>
       </SidebarProvider>

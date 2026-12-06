@@ -221,18 +221,25 @@ def test_permission_card_waits_for_the_pick(chats):
     evs = chats.chat_events(c["id"], lambda evs: snapshots(evs))
     [(card_id, card)] = snapshots(evs).items()
     assert card["kind"] == "permission" and card["state"] == "waiting"
+    state_chat = chats.call("GET", "/api/state")[1]["chats"][0]
+    assert state_chat["status"] == "waiting" and state_chat["question"] == "Permission: Edit spec.md"
+    inbox_chats = chats.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert [x["id"] for x in inbox_chats] == [c["id"]]
     assert [b["action"]["event"]["context"]["option"] for b in buttons(card)] == ["allow", "reject"]
     assert chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": card_id, "option": "maybe"})[0] == 409
-    assert chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": card_id, "option": "allow"})[0] == 202
+    code, answered = chats.call("POST", f"/api/chats/{c['id']}/permission", {"card": card_id, "option": "allow"})
+    assert code == 202 and answered["status"] != "waiting" and answered["question"] is None
     evs = chats.chat_events(c["id"], finished(1))
     assert evs[-1]["result"]["status"] == "idle" and snapshots(evs)[card_id]["state"] == "answered"
     assert not buttons(snapshots(evs)[card_id])
     assert {"outcome": "selected", "optionId": "allow"} in [line.get("permission", {}).get("outcome") for line in
                                                            chats.acp()]
-    # Cancel settles an open request as cancelled, and the agent hears it.
+    # Cancel settles an open request as cancelled, clears waiting at once, and the agent hears it.
     chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "permission again"})
     chats.chat_events(c["id"], lambda evs: len(snapshots(evs)) == 2)
-    chats.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    assert chats.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
+    code, cancelled = chats.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    assert code == 202 and cancelled["status"] != "waiting" and cancelled["question"] is None
     evs = chats.chat_events(c["id"], finished(2))
     assert list(snapshots(evs).values())[-1]["state"] == "cancelled"
     assert any(line.get("permission") == {"outcome": {"outcome": "cancelled"}} for line in chats.acp())
@@ -307,9 +314,10 @@ def test_permission_modes_defaults_and_live_switch(chats, tmp_path):
     evs = chats.chat_events(c["id"], lambda evs: snapshots(evs))
     [(card_id, card)] = snapshots(evs).items()
     assert card["kind"] == "permission" and card["state"] == "waiting"
+    assert chats.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
     assert chats.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "bogus"})[0] == 400
     code, updated = chats.call("POST", f"/api/chats/{c['id']}/permissions", {"mode": "auto"})
-    assert code == 202 and updated["permissions"] == "auto"
+    assert code == 202 and updated["permissions"] == "auto" and updated["status"] != "waiting" and updated["question"] is None
     evs = chats.chat_events(c["id"], finished(2))
     assert snapshots(evs)[card_id]["state"] == "answered"
     # A subsequent edit auto-approves with no new card.

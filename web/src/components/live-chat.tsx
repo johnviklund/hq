@@ -186,6 +186,7 @@ export function LiveChat({
     setError(null)
     try {
       await post(`${chatPath(id)}/cancel`, {})
+      onStatus()
     } catch (e) {
       setError((e as Error).message)
     }
@@ -290,11 +291,11 @@ const STATUS_TONE: Record<string, string> = {
   new: "bg-muted-foreground/50",
 }
 
-/** Where the session stands, as a dot and a word. A turn in flight spins. */
+/** Where the session stands, as a dot and a word. A turn in flight spins unless it waits on you. */
 function SessionStatus({ status, running }: { status: string; running: boolean }) {
   return (
     <span data-testid="status" role="status" className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      {running ? (
+      {running && status !== "waiting" ? (
         <LoaderIcon aria-hidden className="size-3 animate-spin" />
       ) : (
         <span aria-hidden className={cn("size-1.5 rounded-full", STATUS_TONE[status] ?? "bg-muted-foreground/50")} />

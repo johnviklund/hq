@@ -2,8 +2,10 @@
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import { PermissionSelect } from "@/components/live-chat"
 import { formatBackend, post, type ChatBackend, type PermissionMode, type T3Auth } from "@/lib/api"
+import { useNotifications } from "@/lib/notifications"
 import { Badge } from "@/components/ui/badge"
 import { ChevronRightIcon } from "lucide-react"
 import { Group, Setting } from "./config-forms"
@@ -52,6 +54,7 @@ export function GlobalSettings() {
                   pinned={!!s.overrides["--chat-permissions"]}
                   reload={settings.reload}
                 />
+                <BrowserNotifications />
                 <Setting
                   label="Backend"
                   help={
@@ -247,6 +250,36 @@ function DefaultPermissions({ mode, pinned, reload }: { mode: PermissionMode; pi
           disabled={busy}
           label="Default session permissions"
           testId="default-permission-select"
+        />
+      </div>
+    </Setting>
+  )
+}
+
+/** Opt-in browser desktop notifications when a session enters waiting in a background tab; localStorage only. */
+function BrowserNotifications() {
+  const id = React.useId()
+  const { enabled, support, setEnabled } = useNotifications()
+  const stateLabel =
+    support === "unsupported" ? "Unavailable" : support === "denied" ? "Blocked" : enabled ? "On" : "Off"
+  const help =
+    support === "unsupported"
+      ? "This browser does not support desktop notifications."
+      : support === "denied"
+        ? "This browser blocked notifications for this site. Allow notifications in browser site settings to turn this on."
+        : "Show a desktop notification when a session enters waiting while this tab is hidden. Stored in this browser only, never in factories.yml."
+  return (
+    <Setting label="Browser notifications" htmlFor={id} help={help}>
+      <div className="flex items-center gap-3 sm:justify-end">
+        <span id={`${id}-state`} data-testid="notifications-state" className="text-xs text-muted-foreground">
+          {stateLabel}
+        </span>
+        <Switch
+          id={id}
+          checked={enabled}
+          aria-describedby={`${id}-help ${id}-state`}
+          onCheckedChange={(checked) => void setEnabled(checked)}
+          data-testid="notifications-switch"
         />
       </div>
     </Setting>

@@ -79,6 +79,9 @@ export function apply(prev: Timeline, e: Any): Timeline {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: `Auto-allowed (${e.value?.mode ?? "auto"}): ${e.value?.title ?? "tool"}` })
       } else if (e.name === "t3.waiting") {
         t.items.push({ kind: "notice", id: `${t.items.length}`, text: String(e.value?.text ?? ""), url: String(e.value?.url ?? "") })
+        if (t.running) t.status = "waiting"
+      } else if (e.name === "t3.resumed") {
+        if (t.running && t.status === "waiting") t.status = "running"
       } else if (e.name === "conductor.cancel") {
         t.items.push({ kind: "note", id: `${t.items.length}`, text: "Cancelling: conductor got SIGTERM" })
       }
@@ -90,6 +93,12 @@ export function apply(prev: Timeline, e: Any): Timeline {
       const card = { kind: "card" as const, id: e.messageId, content: e.content }
       if (i >= 0) t.items[i] = card
       else t.items.push(card)
+      if (t.running && e.content?.kind === "permission") {
+        const anyWaiting = t.items.some(
+          (x) => x.kind === "card" && x.content.kind === "permission" && x.content.state === "waiting",
+        )
+        t.status = anyWaiting ? "waiting" : "running"
+      }
       break
     }
     case EventType.RUN_FINISHED: {
