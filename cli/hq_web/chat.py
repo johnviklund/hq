@@ -368,10 +368,12 @@ class Chat:
         self.unready: list[tuple[str, int]] = [issue] if issue else []  # named, not offered yet: asked about again
         self.live = True  # False while session/load replays the history, which the page already shows
         self.viewers = 0  # pages streaming the chat's events now
+        self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
 
     def summary(self) -> dict:
-        return {"id": self.id, "factory": self.factory["id"], "title": self.title, "status": self.status,
+        return {"id": self.id, "factory": self.factory["id"], "title": self.title,
+                "status": "closed" if self.closed else self.status,
                 "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
                 "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
                 "permissions": self.permissions, "started_at": self.started_at, "updated_at": self.updated_at}
@@ -400,6 +402,7 @@ class Chat:
         with self.cond:
             if self.run_id is not None:
                 raise Busy(f"{self.id} is already answering")
+            self.closed = False  # a message to a closed session opens it again
             self.run_id, self.status, self.cancelling, self.text = f"run_{uuid.uuid4().hex[:12]}", "running", False, ""
             mid = f"msg_{uuid.uuid4().hex[:12]}"
             self.push(event("RUN_STARTED", threadId=self.id, runId=self.run_id),
@@ -664,6 +667,18 @@ class Chat:
             if late and stuck:
                 stuck.close()  # the turn's wait then sees the exit and ends the run as cancelled
         threading.Thread(target=watchdog, daemon=True).start()
+
+    def close(self):
+        """The human closes the session between turns: it leaves Active sessions and its ACP server stops at once.
+        Busy while a turn runs, which goes on. The next message opens it again on a new ACP server."""
+        with self.cond:
+            if self.run_id is not None:
+                raise Busy(f"{self.id} is answering: cancel the turn or wait for it to end, then close it")
+            self.closed, self.updated_at = True, now()
+            client, self.client = self.client, None
+            self.cond.notify_all()
+        if client:
+            client.close()
 
     def stop(self):
         """hq web is stopping: release any waiting permission request and stop the ACP server."""

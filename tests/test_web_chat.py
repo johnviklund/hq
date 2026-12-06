@@ -176,6 +176,26 @@ def test_cancel_stops_the_turn_and_the_acp_server(chats):
     assert [e["content"] for e in evs if e["type"] == "TOOL_CALL_RESULT"] == ["completed", "failed", "completed"]
 
 
+def test_close_stops_the_acp_server_and_a_message_reopens_the_chat(chats):
+    """Rows 4, 5 and 6 for direct ACP: 409 while a turn runs; closed, the ACP server is gone at once."""
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "slow, please"})[1]
+    chats.chat_events(c["id"], lambda evs: "TOOL_CALL_START" in types(evs))
+    assert chats.call("POST", f"/api/chats/{c['id']}/close", {})[0] == 409
+    chats.call("POST", f"/api/chats/{c['id']}/cancel", {})
+    chats.chat_events(c["id"], finished(1))
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "first"})[0] == 202
+    chats.chat_events(c["id"], finished(2))
+    pid = chats.acp()[-1]["pid"]
+    assert os.path.exists(f"/proc/{pid}")
+    code, body = chats.call("POST", f"/api/chats/{c['id']}/close", {})
+    assert code == 202 and body["status"] == "closed" and not os.path.exists(f"/proc/{pid}")
+    assert [x["status"] for x in chats.call("GET", "/api/state")[1]["chats"]] == ["closed"]
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "hello"})[0] == 202
+    evs = chats.chat_events(c["id"], finished(3))
+    assert evs[-1]["result"]["status"] == "idle" and chats.acp()[-1]["pid"] != pid
+
+
 def test_seat_model_through_set_model(chats, monkeypatch):
     monkeypatch.setenv("STUB_ACP_MODELS", "1")
     chats.start()

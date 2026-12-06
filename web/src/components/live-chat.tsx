@@ -8,9 +8,9 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { chatPath, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
+import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon } from "lucide-react"
+import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react"
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   ask: "Ask each time",
@@ -149,7 +149,8 @@ function Header({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** An open session: its timeline, model info, live permission switcher, Cancel while a turn runs, and the next message. */
+/** An open session: its timeline, model info, live permission switcher, Cancel while a turn runs, Close between turns,
+ * and the next message, which opens a closed session again. */
 export function LiveChat({
   id,
   summary,
@@ -157,6 +158,7 @@ export function LiveChat({
   backend,
   onStatus,
   onPermissionsChange,
+  closeError,
 }: {
   id: string
   summary?: ChatSummary
@@ -164,12 +166,17 @@ export function LiveChat({
   backend?: ChatBackend
   onStatus: () => void
   onPermissionsChange: (mode: PermissionMode) => void
+  /** Why a Close from the sidebar failed. */
+  closeError?: string | null
 }) {
   const timeline = useTimeline(chatPath(id))
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, onStatus])
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<string | null>(closeError ?? null)
+  React.useEffect(() => {
+    if (closeError) setError(closeError)
+  }, [closeError])
   const [perm, setPerm] = React.useState<PermissionMode>(summary?.permissions ?? "auto")
   React.useEffect(() => {
     if (summary?.permissions) setPerm(summary.permissions)
@@ -183,6 +190,16 @@ export function LiveChat({
       setError((e as Error).message)
     }
   }
+  const close = async () => {
+    setError(null)
+    try {
+      await closeChat(id)
+      onStatus()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  const closed = summary?.status === "closed"
   const changePermissions = async (mode: PermissionMode) => {
     setError(null)
     setPerm(mode)
@@ -209,7 +226,7 @@ export function LiveChat({
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <SessionStatus status={timeline.status} running={timeline.running} />
+        <SessionStatus status={closed && !timeline.running ? "closed" : timeline.status} running={timeline.running} />
         <div className="flex shrink-0 items-center gap-2">
           {summary?.t3?.url && (
             <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={summary.t3.url} onClick={() => openT3(summary.t3!.url!)}>
@@ -221,13 +238,18 @@ export function LiveChat({
               <SquareIcon /> Cancel
             </Button>
           )}
+          {summary?.status === "idle" && !timeline.running && (
+            <Button variant="outline" size="sm" data-testid="close-chat" aria-label="Close session" title="Close session: it leaves Active sessions, and a new message opens it again" onClick={close}>
+              <XIcon /> <span className="hidden sm:inline">Close</span>
+            </Button>
+          )}
         </div>
       </Header>
       <Chat scope={{ chat: id }} timeline={timeline} empty={summary ? "Starting the conductor…" : "This session is gone: sessions live until hq web stops."}>
         <SessionComposer
           className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
           disabled={timeline.running || !summary}
-          placeholder={timeline.running ? "The conductor is answering" : "Your next message"}
+          placeholder={timeline.running ? "The conductor is answering" : closed ? "A new message opens this session again" : "Your next message"}
           onSend={async (text) => {
             await post(`${chatPath(id)}/messages`, { text })
           }}
