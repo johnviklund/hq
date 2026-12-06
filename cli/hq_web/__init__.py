@@ -41,6 +41,7 @@ from __future__ import annotations
 import collections
 import concurrent.futures
 import contextlib
+import fcntl
 import html
 import json
 import mimetypes
@@ -69,8 +70,10 @@ TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".w
 WAIT_MARK = "To approve, rerun with --answer yes"  # conductor's stop text at a wait point
 GRACE = 10  # seconds a cancelled conductor gets to stop its step before its process group is killed
 GONE = 0.5  # seconds an idle SSE stream waits before it checks the page is still there
+POLL = 0.5  # seconds between background polls of connected repos' conductor logs and locks
 KEEP_ALIVE = 15  # seconds between keep-alive comments on an idle SSE stream
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
+DEAD_RUN = "conductor's log has no stop line for this run, and no conductor process is running."
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
@@ -96,6 +99,42 @@ def event(kind: str, **fields) -> dict:
     return {"type": kind, "timestamp": int(time.time() * 1000), **fields}
 
 
+def read_lock(path: Path) -> dict | None:
+    """The live holder dict from conductor.lock when an exclusive flock is held on it, else None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                data = json.loads(os.read(fd, 65536).decode("utf-8", errors="replace"))
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            pid, started = data.get("pid"), data.get("started_at")
+            try:
+                mtime_ns = os.fstat(fd).st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            return {"pid": pid if isinstance(pid, int) and pid > 0 else None,
+                    "started_at": started if isinstance(started, str) else None, "path": path, "mtime_ns": mtime_ns}
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return None
+    finally:
+        os.close(fd)
+
+
+def holder_key(holder: dict | None) -> tuple | None:
+    if holder is None:
+        return None
+    return (holder.get("pid"), holder.get("started_at"), str(holder.get("path") or ""))
+
+
 class NotFound(Exception):
     """No such chat: 404."""
 
@@ -103,11 +142,15 @@ class NotFound(Exception):
 class Timeline:
     """One issue's AG-UI timeline and, while conductor runs, its process. Every change notifies `cond`."""
 
-    def __init__(self, repo: str, number: int, lines: list[dict]):
+    def __init__(self, repo: str, number: int, lines: list[dict] | None = None, holder: dict | None = None):
         self.repo, self.number, self.id = repo, number, f"{repo}#{number}"
         self.cond = threading.Condition()
+        self.sync_lock = threading.Lock()
         self.events: list[dict] = []
         self.proc: subprocess.Popen | None = None
+        self.ext_holder: dict | None = None  # live external conductor.lock holder when not started by hq web
+        self.stopped_holder: tuple | None = None  # lock holder that already wrote its stop line before exiting
+        self.log_count = 0  # conductor lines from conductor.jsonl already reflected in `events`
         self.run_id, self.steps, self.tools = None, [], []
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
@@ -118,7 +161,8 @@ class Timeline:
         self.started_at: str | None = None
         self.updated_at: str | None = None
         self.replaying = False
-        self.replay([line for line in lines if line.get("step") == "conductor"])
+        if lines or holder is not None:
+            self._apply_log([line for line in (lines or []) if line.get("step") == "conductor"], holder, initial=True)
 
     # ---------------------------------------------------------------- the AG-UI event sequence
 
@@ -186,9 +230,9 @@ class Timeline:
         if self.steps:
             self.push(event("STEP_FINISHED", stepName=self.steps.pop()))
 
-    def finish(self, code: int, reason: str, details: dict | None = None):
+    def finish(self, code: int, reason: str, details: dict | None = None, status: str | None = None):
         self.end_step()
-        self.status = STATUS.get(code, "failed")
+        self.status = status or STATUS.get(code, "failed")
         self.wait_point = self.status == "waiting" and WAIT_MARK in reason
         self.question = reason if self.status == "waiting" else None
         if reason:
@@ -199,7 +243,7 @@ class Timeline:
                          "enriched": details is not None, "target": self.id}
             self.show_card()
         result = {"status": self.status, "exit": code, "question": self.question, "wait_point": self.wait_point}
-        if self.status == "failed":
+        if self.status in ("failed", "stale"):
             self.push(event("RUN_ERROR", message=reason or f"conductor exited {code}", code=str(code), metadata=result))
         else:
             # A stop for the human is AG-UI's interrupt outcome: the page answers it with a new run in the thread.
@@ -230,39 +274,105 @@ class Timeline:
         else:  # tool_update, permission, cancel and anything newer: the page shows what it knows
             self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
 
-    def replay(self, lines: list[dict]):
-        """Past conductor runs from its log: each invocation's lines end with its stop line."""
+    def sync(self, read_fn, *, initial: bool = False, wait: bool = True):
+        """Bring the timeline up to date from conductor.jsonl and conductor.lock without repeating events."""
+        if not self.sync_lock.acquire(blocking=wait):
+            return
+        try:
+            with self.cond:
+                if self.proc is not None or self.starting:
+                    return
+                seen = self.log_count
+            lines, holder, log_mtime_ns = read_fn()
+            new = lines[seen:] if len(lines) > seen else []
+            details, stop_at = None, None
+            if not initial and self.details_for is not None:
+                for idx, line in enumerate(new, start=seen):
+                    if line.get("event") == "stop":
+                        found = cards.card(int(line.get("exit") or 0), str(line.get("reason") or ""))
+                        if found and found["kind"] != "spec":
+                            stop_at = idx
+                if stop_at is not None:
+                    details = self.details_for()
+            with self.cond:
+                if self.proc is not None or self.starting or self.log_count != seen:
+                    return
+                self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
+                                log_mtime_ns=log_mtime_ns)
+        finally:
+            self.sync_lock.release()
+
+    def _apply_log(self, new: list[dict], holder: dict | None, *, seen: int = 0, initial: bool = False,
+                   details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0):
+        """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
         self.replaying = True
-        for i, line in enumerate(lines):
-            kind = line.get("event")
-            if isinstance(line.get("at"), str):
-                self.started_at = self.started_at or line["at"]
-                self.updated_at = line["at"]
-            if self.run_id is None:
-                self.start_run(f"log-{i}")
-            if kind == "start":
-                self.start_step(str(line.get("for") or "step"), {k: line.get(k) for k in ("model", "effort", "cli")})
-            elif kind in ("end", "interrupted"):
-                self.end_step()
-            elif kind == "answer":
-                self.message("user", str(line.get("words") or "yes"))
-            elif kind == "stop":
-                self.finish(int(line.get("exit") or 0), str(line.get("reason") or ""))
+        try:
+            for i, line in enumerate(new, start=seen):
+                kind = line.get("event")
+                if isinstance(line.get("at"), str):
+                    self.started_at = self.started_at or line["at"]
+                    self.updated_at = line["at"]
+                elif not initial:
+                    now = chat.now()
+                    self.started_at = self.started_at or now
+                    self.updated_at = now
+                if self.run_id is None:
+                    self.start_run(f"log-{i}")
+                if kind == "start":
+                    self.start_step(str(line.get("for") or "step"),
+                                    {k: line.get(k) for k in ("model", "effort", "cli")})
+                elif kind in ("end", "interrupted"):
+                    self.end_step()
+                elif kind == "answer":
+                    self.message("user", str(line.get("words") or "yes"))
+                elif kind == "stop":
+                    self.finish(int(line.get("exit") or 0), str(line.get("reason") or ""),
+                                details if i == stop_at else None)
+                else:
+                    self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
+            self.log_count = seen + len(new)
+            prev_hkey = holder_key(self.ext_holder)
+            hkey = holder_key(holder)
+            exiting = (
+                not initial
+                and bool(new)
+                and new[-1].get("event") == "stop"
+                and holder is not None
+                and (hkey == prev_hkey if prev_hkey is not None
+                     else (holder.get("mtime_ns") or 0) < log_mtime_ns)
+            )
+            if exiting:
+                self.stopped_holder = hkey
+            elif hkey is None or hkey != self.stopped_holder or (new and self.run_id is not None):
+                self.stopped_holder = None
+            live = holder if (holder is not None and hkey != self.stopped_holder) else None
+            if live is not None:
+                self.ext_holder = live
+                if self.run_id is None:
+                    at = live.get("started_at") or chat.now()
+                    self.started_at = self.started_at or at
+                    self.updated_at = at
+                    self.start_run(f"ext-{self.log_count}-{uuid.uuid4().hex[:8]}")
             else:
-                self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
-        if self.run_id is not None:
-            self.finish(-1, "conductor's log has no stop line for this run: it may still run in a terminal, "
-                            "or it was killed.")
-            self.status = "stale"
-        self.replaying = False
+                self.ext_holder = None
+                if self.run_id is not None:
+                    if not initial:
+                        now = chat.now()
+                        self.started_at = self.started_at or now
+                        self.updated_at = now
+                    self.finish(-1, DEAD_RUN, status="stale")
+        finally:
+            self.replaying = False
 
     # ---------------------------------------------------------------- the process
 
     def summary(self) -> dict:
-        return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
-                "question": self.question, "wait_point": self.wait_point, "active": self.proc is not None,
-                "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
-                "updated_at": self.updated_at}
+        with self.cond:
+            return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
+                    "question": self.question, "wait_point": self.wait_point,
+                    "active": self.proc is not None or self.ext_holder is not None,
+                    "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
+                    "updated_at": self.updated_at}
 
     def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
@@ -305,6 +415,9 @@ class Timeline:
         details = self.details_for() if self.details_for and code in (0, 2) else None
         with self.cond:
             self.proc = None
+            self.ext_holder = None
+            self.stopped_holder = None
+            self.log_count += sum(1 for line in new if line.get("step") == "conductor")
             self.finish(code, reason, details)
 
     def cancel(self):
@@ -341,6 +454,8 @@ class Console:
         self.cache_lock = threading.Lock()
         self.cache: dict = {}  # GitHub reads by key, as (time, value), kept FEED_TTL seconds with SWR
         self.cache_gen = 0
+        self.common_dirs: dict[tuple[Path, str], Path] = {}
+        self.log_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.inflight: dict[object, threading.Event] = {}
         self.refreshing: set[object] = set()
         self.active = next(f for f in factories if f["active"])
@@ -348,6 +463,7 @@ class Console:
         self.threads: dict[str, Timeline] = {}
         self.chats: dict[str, chat.Chat] = {}
         self.lock = threading.Lock()
+        self.stopping = threading.Event()
 
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.root)
@@ -377,24 +493,93 @@ class Console:
             return (known.factory if known and known.factory else f), repo, number
         raise error
 
-    def logs(self, root: Path, repo: str) -> dict:
-        """conductor.jsonl lines by issue number from the repo's checkout and its worktrees; {} without a checkout."""
+    def common_dir(self, root: Path, repo: str) -> Path | None:
+        """The repo checkout's common git dir, cached once found so polling runs no git subprocesses."""
+        key = (root, repo)
+        with self.cache_lock:
+            hit = self.common_dirs.get(key)
+        if hit is not None and hit.is_dir():
+            return hit
         try:
             checkout = self.h.find_checkout(root, repo)
         except self.h.HqError:
+            return None
+        out = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True).stdout.strip()
+        if not out:
+            return None
+        common = Path(out)
+        with self.cache_lock:
+            self.common_dirs[key] = common
+        return common
+
+    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
+        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
+        common = self.common_dir(root, repo)
+        if common is None:
             return {}
-        return self.h.checkout_runs(checkout)[1]
+        dirs: dict[int, list[Path]] = collections.defaultdict(list)
+        for path in sorted([*common.glob("jflow/*"), *common.glob("worktrees/*/jflow/*")]):
+            if path.is_dir() and path.name.isdigit():
+                dirs[int(path.name)].append(path)
+        return dirs
+
+    def _read_conductor_log(self, path: Path) -> tuple[list[dict], int]:
+        """Conductor lines and mtime_ns from one conductor.jsonl, re-read only when inode, size or mtime changes."""
+        try:
+            st = path.stat()
+        except OSError:
+            return [], 0
+        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        with self.cache_lock:
+            hit = self.log_cache.get(path)
+        if hit is not None and hit[0] == sig:
+            return hit[1], st.st_mtime_ns
+        lines = [line for line in self.h.read_jsonl(path) if line.get("step") == "conductor"]
+        with self.cache_lock:
+            self.log_cache[path] = (sig, lines)
+        return lines, st.st_mtime_ns
+
+    def read_issue_state(self, root: Path, repo: str, number: int,
+                         dirs: list[Path] | None = None) -> tuple[list[dict], dict | None, int]:
+        """All conductor.jsonl lines, any live conductor.lock holder, and latest log mtime_ns for one issue."""
+        paths = dirs if dirs is not None else self.issue_dirs(root, repo).get(number, [])
+        lines: list[dict] = []
+        holder: dict | None = None
+        log_mtime_ns = 0
+        for d in paths:
+            log_path = d / "conductor.jsonl"
+            if log_path.is_file():
+                more, mtime_ns = self._read_conductor_log(log_path)
+                lines += more
+                log_mtime_ns = max(log_mtime_ns, mtime_ns)
+            if holder is None:
+                holder = read_lock(d / "conductor.lock")
+        return lines, holder, log_mtime_ns
+
+    def issue_holder(self, root: Path, repo: str, number: int) -> dict | None:
+        """The live conductor.lock holder for an issue, checked right now, or None."""
+        for d in self.issue_dirs(root, repo).get(number, []):
+            holder = read_lock(d / "conductor.lock")
+            if holder is not None:
+                return holder
+        return None
 
     def thread(self, factory: dict, repo: str, number: int, lines: list[dict] | None = None) -> Timeline:
         key = f"{repo}#{number}"
         with self.lock:
             if key not in self.threads:
                 root = factory["root"]
-                t = Timeline(repo, number, self.logs(root, repo).get(number, []) if lines is None else lines)
+                t = Timeline(repo, number, lines)
                 t.factory = factory
                 t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
                 self.threads[key] = t
             return self.threads[key]
+
+    def sync_issue(self, factory: dict, repo: str, number: int) -> Timeline:
+        t = self.thread(factory, repo, number)
+        t.sync(lambda: self.read_issue_state(t.factory["root"], repo, number), wait=True)
+        return t
 
     def worktree(self, root: Path, repo: str, number: int) -> Path | None:
         """The issue's jflow/N worktree when it exists, for its local `.jflow/` files."""
@@ -403,19 +588,44 @@ class Console:
         except (self.h.HqError, OSError, subprocess.SubprocessError):
             return None
 
-    def load_threads(self) -> list[Timeline]:
-        """Every factory's conductor runs from its repos' logs, then the threads and runs this server started. An
-        issue logged in two factories' checkouts shows under the first factory, as `locate` picks it."""
+    def load_threads(self, *, initial: bool = False, wait: bool = False) -> list[Timeline]:
+        """Every factory's conductor runs from its repos' logs and locks, synced live. An issue logged in two
+        factories' checkouts shows under the first factory, as `locate` picks it."""
+        seen: set[str] = set()
         for f in self.factories:
             try:
                 repos = self.h.connected_repos(f["root"])
             except self.h.HqError:
                 continue
             for repo in repos:
-                for number, lines in self.logs(f["root"], repo).items():
-                    self.thread(f, repo, number, lines)
+                for number, dirs in self.issue_dirs(f["root"], repo).items():
+                    key = f"{repo}#{number}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    with self.lock:
+                        existing = self.threads.get(key)
+                    if existing is None:
+                        lines, holder, _ = self.read_issue_state(f["root"], repo, number, dirs)
+                        if not lines and holder is None:
+                            continue
+                    t = self.thread(f, repo, number)
+                    t.sync(lambda r=t.factory["root"], rp=repo, n=number: self.read_issue_state(r, rp, n),
+                           initial=initial, wait=wait)
         with self.lock:
-            return list(self.threads.values())
+            threads = list(self.threads.values())
+        for t in threads:
+            if t.id not in seen and t.ext_holder is not None:
+                t.sync(lambda: ([], None, 0), initial=initial, wait=wait)
+        return threads
+
+    def start_poller(self):
+        """Poll connected repos' conductor logs and locks so live updates reach open SSE streams and /api/state."""
+        def poll():
+            while not self.stopping.wait(POLL):
+                with contextlib.suppress(Exception):
+                    self.load_threads(wait=False)
+        threading.Thread(target=poll, daemon=True, name="hq-web-poll").start()
 
     def state(self) -> dict:
         threads = self.load_threads()
@@ -441,6 +651,7 @@ class Console:
     def clear_cache(self):
         with self.cache_lock:
             self.cache.clear()
+            self.common_dirs.clear()
             self.cache_gen += 1
 
     def cached(self, key, refresh: bool, read, read_refresh=None, *, swr: bool = True):
@@ -705,11 +916,11 @@ class Console:
                 raise h.HqError("the answer is blank")
             if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
-        t = self.thread(factory, repo, number)
+        t = self.sync_issue(factory, repo, number)
         with t.cond:
             # The thread stays held from here until conductor runs, so two requests in two factories can neither
             # both bind it nor both set up its worktree: the second gets Busy, HTTP 409 (#170).
-            busy = t.proc is not None or t.starting
+            busy = t.proc is not None or t.starting or t.ext_holder is not None
             if t.factory is not factory:
                 # One issue has one jflow/N worktree, so it runs in one factory; a thread with no history may move.
                 if t.events or busy:
@@ -722,10 +933,33 @@ class Console:
                 raise Busy(f"{t.id} is not stopped for an answer")
             t.starting = True
         try:
+            if self.issue_holder(t.factory["root"], repo, number) is not None:
+                raise Busy(f"{t.id} is already running")
             self.launch(t, t.factory["root"], repo, number, answer, reason)
         finally:
             with t.cond:
                 t.starting = False
+        return t
+
+    def cancel(self, target: str) -> Timeline:
+        """Stop a running conductor: hq web's own child, or an external holder's PID alone (never its group)."""
+        factory, repo, number = self.locate(target)
+        t = self.sync_issue(factory, repo, number)
+        if t.proc is not None:
+            t.cancel()
+            return t
+        holder = self.issue_holder(t.factory["root"], repo, number)
+        if holder is None:
+            raise Busy(f"{t.id} is not running")
+        pid = holder.get("pid")
+        if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+            raise Busy(f"{t.id} has no live conductor pid in its lock")
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            raise Busy(f"{t.id} is not running") from None
+        except PermissionError as e:
+            raise self.h.HqError(f"cannot signal {t.id} (pid {pid}): {e}") from None
         return t
 
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
@@ -750,6 +984,7 @@ class Console:
         t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env)
 
     def stop_all(self):
+        self.stopping.set()
         with self.lock:
             procs = [t.proc for t in self.threads.values() if t.proc is not None]
             chats = list(self.chats.values())
@@ -808,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
-                return self.stream(c.thread(*c.locate(f"{m[1]}#{m[2]}")))
+                return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")))
             m = CHAT_PATH.match(path)
             if m and m[2] == "events":
                 return self.stream(c.chat(m[1]))
@@ -872,9 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
             if m and m[3] == "t3":
                 return self.reply(200, c.open_in_t3(f"{m[1]}#{m[2]}", str(body.get("factory") or "") or None))
             if m and m[3] == "cancel":
-                t = c.thread(*c.locate(f"{m[1]}#{m[2]}"))
-                t.cancel()
-                return self.reply(202, t.summary())
+                return self.reply(202, c.cancel(f"{m[1]}#{m[2]}").summary())
         except config.Invalid as e:
             errors = [c.h.redact(x) for x in e.errors]
             return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",
@@ -966,6 +1199,8 @@ def serve(h, a):
     bridge = t3.Bridge(found, h.redact) if found else None
     skipped: list[dict] = []
     console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped), perms, bridge)
+    console.load_threads(initial=True, wait=True)
+    console.start_poller()
     server = ThreadingHTTPServer((HOST, a.port), Handler)
     server.daemon_threads = True
     server.console = console

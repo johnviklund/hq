@@ -336,7 +336,7 @@ function SessionPane({
           </Badge>
         )}
         <span data-testid="status" className="text-sm text-muted-foreground">
-          {timeline.status || live.status}
+          {(timeline.status || live.status) === "stale" ? "stopped" : timeline.status || live.status}
         </span>
         <div className="ml-auto flex items-center gap-1">
           <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onOpen(session.id)}>
