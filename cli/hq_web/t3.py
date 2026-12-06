@@ -445,9 +445,7 @@ class Bridge:
         self.halt = threading.Event()
         self.wake = threading.Event()
         self.matched_projects: dict[str, tuple[dict, list[str], str]] = {}  # projectId -> (factory, project_repos, root)
-        self.initialized_projects: set[str] = set()
         self.projects_refreshed = 0.0
-        self.deep_cursors: dict[str, int | None] = {}
 
     def summary(self) -> dict:
         """What the page shows: never a token, nor the variable's value."""
@@ -664,7 +662,7 @@ class Bridge:
                 c.issue_source = source
 
     def poll_projects(self, console):
-        """Discover and follow non-subagent factory threads per matched project: all unsettled + newest settled page."""
+        """Discover and follow non-subagent factory threads across all pages of each matched project."""
         if not self.matched_projects or time.monotonic() - self.projects_refreshed >= PROJECT_REFRESH:
             self.refresh_projects(console)
         with self.lock:
@@ -672,11 +670,7 @@ class Bridge:
         for pid, (factory, project_repos, _) in projects.items():
             if self.halt.is_set():
                 return
-            if pid not in self.initialized_projects:
-                self._initial_project_scan(console, pid, factory, project_repos)
-                self.initialized_projects.add(pid)
-            else:
-                self._poll_project_page(console, pid, factory, project_repos)
+            self._poll_project(console, pid, factory, project_repos)
 
     def _ingest_page(self, console, found: dict, pid: str, factory: dict, project_repos: list[str],
                      allow_settled: bool):
@@ -694,7 +688,7 @@ class Bridge:
             elif allow_settled or not item.get("settled") or _is_busy(item):
                 self.discover_thread(console, item, factory, project_repos, pid)
 
-    def _initial_project_scan(self, console, pid: str, factory: dict, project_repos: list[str]):
+    def _poll_project(self, console, pid: str, factory: dict, project_repos: list[str]):
         cursor, seen_cursors = None, set()
         for _ in range(50):
             if self.halt.is_set():
@@ -709,23 +703,6 @@ class Bridge:
                 break
             seen_cursors.add(nxt)
             cursor = nxt
-
-    def _poll_project_page(self, console, pid: str, factory: dict, project_repos: list[str]):
-        found = self.call("t3_thread_list", {"environmentId": self.environment(), "projectId": pid,
-                                             "limit": LIST_LIMIT})
-        self._ingest_page(console, found, pid, factory, project_repos, allow_settled=True)
-        first_nxt = found.get("nextCursor")
-        if not isinstance(first_nxt, int):
-            self.deep_cursors.pop(pid, None)
-            return
-        cursor = self.deep_cursors.get(pid)
-        if not isinstance(cursor, int) or cursor < first_nxt:
-            cursor = first_nxt
-        deeper = self.call("t3_thread_list", {"environmentId": self.environment(), "projectId": pid,
-                                              "limit": LIST_LIMIT, "cursor": cursor})
-        self._ingest_page(console, deeper, pid, factory, project_repos, allow_settled=False)
-        nxt = deeper.get("nextCursor")
-        self.deep_cursors[pid] = nxt if isinstance(nxt, int) and nxt > cursor else None
 
     def list_threads(self):
         """Every LIST_POLL seconds, discover and poll matched factory projects. Runs immediately on startup and after

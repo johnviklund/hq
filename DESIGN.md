@@ -993,10 +993,11 @@ waits for the access-control decision in `PRODUCT.md`:
   without a restart once OAuth sign-in succeeds.
 - A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
   every 2 seconds while a page watches it, and on connect unless just hydrated. Watched or not,
-  `t3_thread_list` per matched project every 3 seconds covers every tracked and newly created factory
-  thread. Idle discovered threads stay read-free, with zero `t3_thread_read` calls and at most one
-  `list_thread_issues` call while unchanged. While a tracked thread is missing from the pages read so
-  far, the next cycle asks for the next page. A thread whose entry shows a turn under way, a pending
+  `t3_thread_list` per matched project every 3 seconds walks all pages of that project to cover
+  every tracked, unsettled and newly active factory thread while still omitting older settled
+  threads past page 1 until opened. Idle discovered threads stay read-free, with zero
+  `t3_thread_read` calls and at most one `list_thread_issues` call while unchanged. A thread whose
+  entry shows a turn under way, a pending
   approval or a run the server has not seen gets read, so a running or paused thread reaches Active
   sessions and Inbox within 10 seconds with no tab open. A thread newly settled in T3 Code closes its
   session, and a later turn or message opens it again. A failed list call shows nothing and the next
