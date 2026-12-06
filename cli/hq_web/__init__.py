@@ -356,7 +356,7 @@ def resolve_issue_stage(
             return "checking"
         if cstage in ("build", "fix", "done"):
             return "building"
-    if column == "In Progress" or "status:in-progress" in labels:
+    if column == "In Progress" or bool({"in-progress", "status:doing"} & labels):
         return "building"
     if all_sessions:
         primary = min(all_sessions, key=session_priority_key)
@@ -1558,13 +1558,27 @@ class Console:
             gate_label, gate_column = gate_for(fobj)
             gh_info = gh_meta.get(key)
             prs = list(gh_info["pull_requests"]) if gh_info else []
+            open_prs = [p for p in prs if p.get("state") == "open"]
             primary_pr = _pick_primary_pr(prs)
+            board_column = (
+                self.h.board_fields(
+                    gh_info.get("labels") or [],
+                    gh_info.get("state") == "closed",
+                    bool(open_prs),
+                    bool(open_prs) and all(p.get("draft") for p in open_prs),
+                    gate_label,
+                    gate_column,
+                )["Status"]
+                if gh_info
+                else None
+            )
             stage_key = resolve_issue_stage(
                 run=run_entry,
                 chats=chat_entries,
                 gh_issue=gh_info,
                 prs=prs,
                 gate_label=gate_label,
+                column=board_column,
                 gate_column=gate_column,
             )
             gh_title = self.h.redact(gh_info["title"]) if gh_info and gh_info.get("title") else None

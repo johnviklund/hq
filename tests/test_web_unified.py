@@ -479,3 +479,29 @@ def test_state_snapshot_stays_under_15kb_after_activity_caches_multibyte_titles(
     # Finished runs' titles stay out of /api/state, while the active waiting run keeps its title for the sidebar.
     assert "org/demo#500" not in state["issue_titles"]
     assert state["issue_titles"].get("org/demo#501") == "Active multibyte 标题"
+
+
+def test_board_labels_yield_consistent_stage_between_activity_and_queue(chats, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
+    """check-2 defect 1: issues labelled in-progress or status:doing with an idle linked spec chat resolve to
+    Building in both /api/activity and /api/factories/<id>/queue, matching hq.board_fields."""
+    _install_gh_stub(tmp_path, monkeypatch, {
+        "login": "tester",
+        "issues": {
+            "org/demo": [
+                _gh_issue(41, "In progress label", labels=["in-progress"]),
+                _gh_issue(42, "Doing label", labels=["status:doing"]),
+            ],
+        },
+        "pulls": {},
+    })
+    chats.start()
+    for n in (41, 42):
+        c = chats.call("POST", "/api/chats", {"factory": "inst", "issue": f"org/demo#{n}"})[1]
+        chats.chat_events(c["id"], finished(1))
+
+    act_by_id = {i["id"]: i for i in chats.call("GET", "/api/activity?refresh=1")[1]["items"]}
+    q_by_id = {f"{i['repo']}#{i['number']}": i for i in chats.call("GET", "/api/factories/inst/queue?refresh=1")[1]["items"]}
+    for key in ("org/demo#41", "org/demo#42"):
+        assert q_by_id[key]["column"] == "In Progress"
+        assert act_by_id[key]["stage"] == "building" and act_by_id[key]["stage_label"] == "Building"
+        assert q_by_id[key]["stage"] == "building" and q_by_id[key]["stage_label"] == "Building"

@@ -252,9 +252,9 @@ export default function App() {
         if (res.status === 304) return
         if (!res.ok) return
         const etag = res.headers.get("ETag")
-        if (etag) stateEtag.current = etag
         const next = (await res.json()) as State
         if (seq !== loadSeq.current) return
+        if (etag) stateEtag.current = etag
         const waiting = [
           ...waitingThreads(next).map((t) => ({ id: t.id, title: `${t.id} needs you`, body: stopHeadline(t.question) })),
           ...waitingChats(next).map((c) => ({ id: c.id, title: `${c.title} needs you`, body: c.question || "Waiting for your answer" })),
