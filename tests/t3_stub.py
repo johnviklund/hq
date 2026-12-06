@@ -399,7 +399,7 @@ class Stub:
             else:
                 shaped.append(dict(i, textTruncated=False, nextTextOffset=None))
         return {"thread": {"threadId": args["threadId"], "status": t["status"], "activeRunId": t["run"],
-                           "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
+                           "latestRunId": f"run-{t['turns']}" if t["turns"] else None, "settled": t["settled"],
                            "pendingRequestCount": t["pending"], "link": f"[x](t3-thread://v2/{ENV}/{args['threadId']})"},
                 "items": shaped, "nextPosition": items[-1]["position"] if more else len(t["items"]) - 1,
                 "hasMore": more}

@@ -660,6 +660,12 @@ def test_a_turn_settled_before_the_next_list_stays_closed(bridge):
     becomes(bridge, cid, "closed")
     time.sleep(2 * t3.LIST_POLL + 1)
     assert status_of(bridge, cid) == "closed"
+    page = Watch(bridge, cid)  # check-2 defect 1: reading that settled turn's history leaves it closed
+    evs = page.until(finished(2))
+    time.sleep(t3.LIST_POLL + 1)
+    page.close()
+    assert bubbles(evs)[-2:] == [("user", "quick one"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert status_of(bridge, cid) == "closed"
 
 
 def test_a_t3_code_turn_on_a_watched_closed_chat_opens_it(bridge):
