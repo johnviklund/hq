@@ -5,6 +5,7 @@ import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
 import { Chat, Composer, useTimeline } from "@/components/chat"
+import { SessionComposer } from "@/components/live-chat"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -13,7 +14,20 @@ import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { stopHeadline, threadPath, type FeedItem, type Inbox as InboxData, type State, type ThreadSummary } from "@/lib/api"
+import {
+  chatPath,
+  openT3,
+  post,
+  stopHeadline,
+  threadPath,
+  waitingChats,
+  waitingThreads,
+  type ChatSummary,
+  type FeedItem,
+  type Inbox as InboxData,
+  type State,
+  type ThreadSummary,
+} from "@/lib/api"
 import { cn } from "@/lib/utils"
 import {
   ArrowLeftIcon,
@@ -26,7 +40,7 @@ import {
   MessageSquareIcon,
   PlayIcon,
 } from "lucide-react"
-import { PageHeader, ReadAt, RefreshButton, useJSON, Warnings } from "./page"
+import { PageHeader, ReadAt, RefreshButton, useJSON, Warnings, type JSONState } from "./page"
 
 export type InboxActions = {
   onOpen: (id: string) => void
@@ -36,6 +50,7 @@ export type InboxActions = {
 
 type Row =
   | { key: string; group: Group; kind: "session"; session: ThreadSummary }
+  | { key: string; group: Group; kind: "chat"; chat: ChatSummary }
   | { key: string; group: Group; kind: "item"; item: FeedItem }
 type Group = "Answer" | "Decide" | "Review"
 const GROUPS: Group[] = ["Answer", "Decide", "Review"]
@@ -45,33 +60,61 @@ const issueRef = (i: FeedItem) => `${i.repo}#${i.number}`
 
 /** The rows in list order. Waiting sessions come from the live state, so an answer moves on at once. */
 function rows(state: State, data: InboxData | null): Row[] {
-  const sessions: Row[] = state.threads
-    .filter((t) => t.status === "waiting")
-    .map((t) => ({ key: `s:${t.id}`, group: "Answer", kind: "session", session: t }))
+  const sessions: Row[] = waitingThreads(state).map((t) => ({
+    key: `s:${t.id}`,
+    group: "Answer",
+    kind: "session",
+    session: t,
+  }))
+  const chats: Row[] = waitingChats(state).map((c) => ({
+    key: `c:${c.id}`,
+    group: "Answer",
+    kind: "chat",
+    chat: c,
+  }))
   const items: Row[] = (data?.items ?? []).map((i) => ({
     key: `i:${i.factory ?? ""}:${ref(i)}`,
     group: i.column === "Review" ? "Review" : "Decide",
     kind: "item",
     item: i,
   }))
-  return [...sessions, ...items].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))
+  return [...sessions, ...chats, ...items].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))
 }
 
-export function Inbox({ state, actions }: { state: State; actions: InboxActions }) {
+export function Inbox({
+  state,
+  mineInbox,
+  actions,
+  onStatus,
+}: {
+  state: State
+  mineInbox: JSONState<InboxData>
+  actions: InboxActions
+  onStatus: () => void
+}) {
   const [everyone, setEveryone] = React.useState(false)
-  const inbox = useJSON<InboxData>(`/api/inbox${everyone ? "?everyone=1" : ""}`, { reloadOnFocus: true })
+  const everyoneInbox = useJSON<InboxData>("/api/inbox?everyone=1", { reloadOnFocus: true, enabled: everyone })
+  const inbox = everyone ? everyoneInbox : mineInbox
+  const refresh = () => {
+    if (!everyone) {
+      void mineInbox.reload(true)
+      return
+    }
+    void everyoneInbox.reload(true).then(() => void mineInbox.reload(false))
+  }
   const isMobile = useIsMobile()
   const list = React.useMemo(() => rows(state, inbox.data), [state, inbox.data])
   const [picked, setPicked] = React.useState<string | null>(null)
   // A picked session stays open after it leaves the list (an answered session runs on), until another is picked.
   // GitHub items drop out as soon as a refresh removes them so closed issues never keep stale actions.
   const [held, setHeld] = React.useState<Row | null>(null)
-  const current = list.find((r) => r.key === picked) ?? (held?.kind === "session" && held.key === picked ? held : null)
+  const isLiveRow = (r: Row | null) => r?.kind === "session" || r?.kind === "chat"
+  const current = list.find((r) => r.key === picked) ?? (isLiveRow(held) && held?.key === picked ? held : null)
   const pick = React.useCallback(
     (key: string | null) => {
       setPicked(key)
       const found = list.find((r) => r.key === key)
-      setHeld(found?.kind === "session" ? found : null)
+      setHeld(found && (found.kind === "session" || found.kind === "chat") ? found : null)
     },
     [list],
   )
@@ -121,7 +164,7 @@ export function Inbox({ state, actions }: { state: State; actions: InboxActions 
               </TabsList>
             </Tabs>
             {!isMobile && <ReadAt at={inbox.data?.read_at} />}
-            <RefreshButton loading={inbox.loading} onClick={() => inbox.reload(true)} />
+            <RefreshButton loading={inbox.loading} onClick={refresh} />
           </>
         }
       />
@@ -207,7 +250,9 @@ export function Inbox({ state, actions }: { state: State; actions: InboxActions 
               </div>
             )}
             {current?.kind === "session" ? (
-              <SessionPane key={current.key} session={current.session} state={state} onOpen={actions.onOpen} onNext={next} />
+              <SessionPane key={current.key} session={current.session} state={state} onOpen={actions.onOpen} onStatus={onStatus} onNext={next} />
+            ) : current?.kind === "chat" ? (
+              <ChatPane key={current.key} chat={current.chat} state={state} onOpen={actions.onOpen} onStatus={onStatus} onNext={next} />
             ) : current?.kind === "item" ? (
               <ItemPane key={current.key} item={current.item} state={state} everyone={everyone} actions={actions} />
             ) : loading ? (
@@ -245,9 +290,14 @@ function RowButton({
 }) {
   const many = state.factories.length > 1
   const session = row.kind === "session" ? row.session : null
+  const chat = row.kind === "chat" ? row.chat : null
   const item = row.kind === "item" ? row.item : null
-  const title = session ? stopHeadline(session.question) : item!.title
-  const meta = session ? [session.id, many && factoryName(state, session.factory)] : [ref(item!), many && factoryName(state, item!.factory)]
+  const title = session ? stopHeadline(session.question) : chat ? chat.question || chat.title : item!.title
+  const meta = session
+    ? [session.id, many && factoryName(state, session.factory)]
+    : chat
+      ? [chat.question ? chat.title : chat.issue, many && factoryName(state, chat.factory)]
+      : [ref(item!), many && factoryName(state, item!.factory)]
   return (
     <Item
       asChild
@@ -274,6 +324,8 @@ function RowButton({
         <ItemMedia variant="icon">
           {session ? (
             <StatusIcon status={session.status} />
+          ) : chat ? (
+            <StatusIcon status={chat.status} />
           ) : item!.kind === "pr" ? (
             <GitPullRequestIcon className="text-muted-foreground" />
           ) : (
@@ -286,7 +338,7 @@ function RowButton({
             {meta.filter(Boolean).map((m, i) => (
               <React.Fragment key={i}>
                 {i > 0 && <span aria-hidden>·</span>}
-                <span className={i === 0 ? "font-mono" : undefined}>{m}</span>
+                <span className={i === 0 && !chat ? "font-mono" : undefined}>{m}</span>
               </React.Fragment>
             ))}
             {item?.draft && (
@@ -322,14 +374,19 @@ function SessionPane({
   session,
   state,
   onOpen,
+  onStatus,
   onNext,
 }: {
   session: ThreadSummary
   state: State
   onOpen: (id: string) => void
+  onStatus: () => void
   onNext?: () => void
 }) {
   const timeline = useTimeline(threadPath(session.id))
+  React.useEffect(() => {
+    onStatus()
+  }, [timeline.status, onStatus])
   const live = state.threads.find((t) => t.id === session.id) ?? session
   return (
     <>
@@ -359,6 +416,79 @@ function SessionPane({
       </div>
       <Chat scope={{ thread: session.id }} timeline={timeline} empty="Loading the session…">
         <Composer id={session.id} timeline={timeline} />
+      </Chat>
+    </>
+  )
+}
+
+/** A waiting live chat, worked on in place: answer a permission card or open it in T3 Code, then move on with Next. */
+function ChatPane({
+  chat,
+  state,
+  onOpen,
+  onStatus,
+  onNext,
+}: {
+  chat: ChatSummary
+  state: State
+  onOpen: (id: string) => void
+  onStatus: () => void
+  onNext?: () => void
+}) {
+  const timeline = useTimeline(chatPath(chat.id))
+  React.useEffect(() => {
+    onStatus()
+  }, [timeline.status, onStatus])
+  const live = state.chats.find((c) => c.id === chat.id) ?? chat
+  const displayStatus = (live.status === "closed" && !timeline.running ? "closed" : timeline.status || live.status) as ChatSummary["status"]
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2.5">
+        <span className="[&_svg]:size-4">
+          <StatusIcon status={displayStatus} />
+        </span>
+        <span className="min-w-0 truncate text-sm font-medium" title={live.title}>
+          {live.title}
+        </span>
+        {state.factories.length > 1 && (
+          <Badge variant="outline" className="shrink-0 font-normal">
+            {factoryName(state, live.factory)}
+          </Badge>
+        )}
+        <span data-testid="status" className="shrink-0 text-sm text-muted-foreground">
+          {displayStatus}
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {live.t3?.url && (
+            <Button variant="outline" size="sm" data-testid="open-in-t3" onClick={() => openT3(live.t3!.url!)}>
+              <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onOpen(chat.id)}>
+            <MaximizeIcon /> <span className="hidden sm:inline">Open session</span>
+          </Button>
+          {onNext && (
+            <Button size="sm" data-testid="inbox-next" onClick={onNext}>
+              Next <ArrowRightIcon />
+            </Button>
+          )}
+        </div>
+      </div>
+      <Chat scope={{ chat: chat.id }} timeline={timeline} empty="Loading the session…">
+        <SessionComposer
+          className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
+          disabled={timeline.running}
+          placeholder={
+            timeline.running
+              ? displayStatus === "waiting"
+                ? "Answer the permission card above or in T3 Code"
+                : "The conductor is answering"
+              : "Your next message"
+          }
+          onSend={async (text) => {
+            await post(`${chatPath(chat.id)}/messages`, { text })
+          }}
+        />
       </Chat>
     </>
   )
