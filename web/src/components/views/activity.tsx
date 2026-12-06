@@ -1,5 +1,5 @@
-// Activity: every session across the factories as a timeline, newest movement first, grouped by day, with search,
-// factory and status filters.
+// Activity: every session across the factories as a timeline, newest movement first, grouped by day, with server-side
+// search, factory and status filters, and paging over GET /api/activity.
 import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
@@ -8,12 +8,17 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { stopHeadline, type State } from "@/lib/api"
+import { Skeleton } from "@/components/ui/skeleton"
+import { stopHeadline, type ActivityCounts, type ActivityItem, type ActivityPage, type State } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { ActivityIcon, SearchIcon } from "lucide-react"
-import { PageHeader } from "./page"
+import { ActivityIcon, LoaderIcon, SearchIcon } from "lucide-react"
+import { PageHeader, Warnings } from "./page"
 
 type Status = Parameters<typeof StatusIcon>[0]["status"]
+
+const PAGE_SIZE = 50
+const MAX_PAGE_SIZE = 200
+const EMPTY_COUNTS: ActivityCounts = { all: 0, waiting: 0, running: 0, open: 0, done: 0, stopped: 0 }
 
 /** One session as the timeline shows it: a run on an issue or a session with a conductor, alike. */
 type Entry = {
@@ -27,11 +32,11 @@ type Entry = {
 
 /** The status filter's buckets, in the order a person cares about them. */
 const BUCKETS = [
-  { id: "waiting", label: "Waiting for you", has: ["waiting"] },
-  { id: "running", label: "Running", has: ["running", "new"] },
-  { id: "open", label: "Open", has: ["idle"] },
-  { id: "done", label: "Finished", has: ["finished", "closed"] },
-  { id: "stopped", label: "Stopped", has: ["cancelled", "failed", "stale"] },
+  { id: "waiting", label: "Waiting for you" },
+  { id: "running", label: "Running" },
+  { id: "open", label: "Open" },
+  { id: "done", label: "Finished" },
+  { id: "stopped", label: "Stopped" },
 ] as const
 
 const DOING: Record<string, string> = {
@@ -52,25 +57,75 @@ const when = (iso: string | null | undefined) => {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
-function entries(state: State): Entry[] {
-  return [
-    ...state.threads.map((t) => ({
-      id: t.id,
-      title: t.id,
-      factory: t.factory,
-      status: t.status,
-      line: t.status === "waiting" ? stopHeadline(t.question) : (DOING[t.status] ?? t.status),
-      at: when(t.updated_at),
-    })),
-    ...state.chats.map((c) => ({
-      id: c.id,
-      title: c.title,
-      factory: c.factory as string | null,
-      status: c.status as Status,
-      line: [c.status === "waiting" && c.question ? c.question : (DOING[c.status] ?? c.status), c.issue].filter(Boolean).join(" · "),
-      at: when(c.updated_at),
-    })),
-  ].sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))
+function toEntry(item: ActivityItem): Entry {
+  if (item.kind === "thread") {
+    return {
+      id: item.id,
+      title: item.title || item.id,
+      factory: item.factory,
+      status: item.status,
+      line: item.status === "waiting" ? stopHeadline(item.question) : (DOING[item.status] ?? item.status),
+      at: when(item.updated_at),
+    }
+  }
+  return {
+    id: item.id,
+    title: item.title,
+    factory: item.factory as string | null,
+    status: item.status as Status,
+    line: [item.status === "waiting" && item.question ? item.question : (DOING[item.status] ?? item.status), item.issue]
+      .filter(Boolean)
+      .join(" · "),
+    at: when(item.updated_at),
+  }
+}
+
+function activityUrl(query: string, factory: string, bucket: string, offset: number, limit: number): string {
+  const params = new URLSearchParams()
+  const q = query.trim()
+  if (q) params.set("q", q)
+  if (factory !== "all") params.set("factory", factory)
+  if (bucket !== "all") params.set("status", bucket)
+  params.set("offset", String(offset))
+  params.set("limit", String(limit))
+  return `/api/activity?${params.toString()}`
+}
+
+function mergeUnique(prev: ActivityItem[], next: ActivityItem[]): ActivityItem[] {
+  const seen = new Set(prev.map((x) => x.id))
+  const out = [...prev]
+  for (const item of next) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
+      out.push(item)
+    }
+  }
+  return out
+}
+
+/** Reload up to `wantCount` items across `/api/activity` pages so filtered items never keep a stale tail. */
+async function fetchWindow(
+  query: string,
+  factory: string,
+  bucket: string,
+  wantCount: number,
+  signal: AbortSignal,
+): Promise<ActivityPage | null> {
+  let collected: ActivityItem[] = []
+  let offset = 0
+  let lastPage: ActivityPage | null = null
+  while (offset < wantCount) {
+    const chunk = Math.min(MAX_PAGE_SIZE, wantCount - offset)
+    const res = await fetch(activityUrl(query, factory, bucket, offset, chunk), { cache: "no-store", signal })
+    if (!res.ok) return null
+    const page = (await res.json()) as ActivityPage
+    lastPage = page
+    collected = offset === 0 ? page.items : mergeUnique(collected, page.items)
+    if (!page.has_more || page.next_offset === null || page.items.length === 0) break
+    offset = page.next_offset
+  }
+  if (!lastPage) return null
+  return { ...lastPage, items: collected }
 }
 
 export const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
@@ -102,18 +157,98 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
   const [factory, setFactory] = React.useState("all")
   const [bucket, setBucket] = React.useState("all")
   const [query, setQuery] = React.useState("")
+  const [items, setItems] = React.useState<ActivityItem[]>([])
+  const [total, setTotal] = React.useState(0)
+  const [filteredTotal, setFilteredTotal] = React.useState(0)
+  const [counts, setCounts] = React.useState<ActivityCounts>(EMPTY_COUNTS)
+  const [hasMore, setHasMore] = React.useState(false)
+  const [nextOffset, setNextOffset] = React.useState<number | null>(null)
+  const [loaded, setLoaded] = React.useState(false)
+  const [loadingMore, setLoadingMore] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [reloadTick, setReloadTick] = React.useState(0)
+  const itemsLenRef = React.useRef(0)
+  itemsLenRef.current = items.length
+  const reqSeqRef = React.useRef(0)
   const ids = React.useId()
-  const all = React.useMemo(() => entries(state), [state])
-  const words = query.trim().toLowerCase()
-  const has = BUCKETS.find((b) => b.id === bucket)?.has as readonly string[] | undefined
-  // `near` passes the factory filter and the search; the status menu counts it, so its numbers match what a pick shows.
-  const near = all.filter(
-    (e) =>
-      (factory === "all" || e.factory === factory) &&
-      (!words || `${e.title} ${e.line} ${e.id}`.toLowerCase().includes(words)),
-  )
-  const shown = has ? near.filter((e) => has.includes(e.status)) : near
+
+  // Load page 1 whenever filters change or a manual retry runs.
+  React.useEffect(() => {
+    const seq = ++reqSeqRef.current
+    const abort = new AbortController()
+    setError(null)
+    fetch(activityUrl(query, factory, bucket, 0, PAGE_SIZE), { cache: "no-store", signal: abort.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`/api/activity: HTTP ${res.status}`)
+        return (await res.json()) as ActivityPage
+      })
+      .then((page) => {
+        if (abort.signal.aborted || seq !== reqSeqRef.current) return
+        setItems(page.items)
+        setTotal(page.total)
+        setFilteredTotal(page.filtered_total)
+        setCounts(page.counts)
+        setHasMore(page.has_more)
+        setNextOffset(page.next_offset)
+        setLoaded(true)
+      })
+      .catch((e) => {
+        if (abort.signal.aborted || seq !== reqSeqRef.current) return
+        setError((e as Error).message)
+        setLoaded(true)
+      })
+    return () => abort.abort()
+  }, [query, factory, bucket, reloadTick])
+
+  // Refresh the full visible window quietly only when /api/state actually changed (skipped on HTTP 304).
+  const lastStateRef = React.useRef(state)
+  React.useEffect(() => {
+    if (lastStateRef.current === state) return
+    lastStateRef.current = state
+    const seq = ++reqSeqRef.current
+    const abort = new AbortController()
+    const wantCount = Math.max(PAGE_SIZE, itemsLenRef.current)
+    fetchWindow(query, factory, bucket, wantCount, abort.signal)
+      .then((page) => {
+        if (!page || abort.signal.aborted || seq !== reqSeqRef.current) return
+        setItems(page.items)
+        setHasMore(page.has_more)
+        setNextOffset(page.next_offset)
+        setTotal(page.total)
+        setFilteredTotal(page.filtered_total)
+        setCounts(page.counts)
+        setLoaded(true)
+      })
+      .catch(() => {})
+    return () => abort.abort()
+  }, [state, query, factory, bucket])
+
+  const loadMore = async () => {
+    if (!hasMore || nextOffset === null || loadingMore) return
+    const seq = reqSeqRef.current
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const res = await fetch(activityUrl(query, factory, bucket, nextOffset, PAGE_SIZE), { cache: "no-store" })
+      if (!res.ok) throw new Error(`/api/activity: HTTP ${res.status}`)
+      const page = (await res.json()) as ActivityPage
+      if (seq !== reqSeqRef.current) return
+      setItems((prev) => mergeUnique(prev, page.items))
+      setTotal(page.total)
+      setFilteredTotal(page.filtered_total)
+      setCounts(page.counts)
+      setHasMore(page.has_more)
+      setNextOffset(page.next_offset)
+    } catch (e) {
+      if (seq === reqSeqRef.current) setError((e as Error).message)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  const words = query.trim()
   const filtered = factory !== "all" || bucket !== "all" || !!words
+  const shown = React.useMemo(() => items.map(toEntry), [items])
   const now = Date.now()
   const today = startOfDay(new Date(now))
   const days: { label: string; rows: Entry[] }[] = []
@@ -124,7 +259,6 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
   }
   const many = state.factories.length > 1
   const name = (id: string | null) => state.factories.find((f) => f.id === id)?.name ?? id ?? ""
-  const count = (b: (typeof BUCKETS)[number]) => near.filter((e) => (b.has as readonly string[]).includes(e.status)).length
 
   return (
     <>
@@ -176,7 +310,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                 <SelectItem value="all">All statuses</SelectItem>
                 {BUCKETS.map((b) => (
                   <SelectItem key={b.id} value={b.id}>
-                    {b.label} <span className="text-muted-foreground tabular-nums">{count(b)}</span>
+                    {b.label} <span className="text-muted-foreground tabular-nums">{counts[b.id]}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -185,9 +319,32 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
               className="w-full text-right text-xs text-muted-foreground tabular-nums sm:ml-auto sm:w-auto"
               data-testid="activity-count"
             >
-              {filtered ? `${shown.length} of ${all.length}` : all.length} {all.length === 1 ? "session" : "sessions"}
+              {filtered ? `${filteredTotal} of ${total}` : total} {total === 1 ? "session" : "sessions"}
             </span>
           </div>
+
+          {error && (
+            <div className="space-y-2">
+              <Warnings title="Could not load activity" items={[error]} />
+              <Button variant="outline" size="sm" onClick={() => setReloadTick((n) => n + 1)}>
+                Retry
+              </Button>
+            </div>
+          )}
+
+          {!loaded && (
+            <div className="space-y-2">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="flex items-center gap-3 py-2">
+                  <Skeleton className="size-4 rounded-full" />
+                  <div className="flex-1 space-y-1.5">
+                    <Skeleton className="h-3.5 w-1/3" />
+                    <Skeleton className="h-3 w-1/2" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {days.map((d, i) => (
             <section key={d.label} aria-labelledby={`${ids}-day-${i}`} className="space-y-1">
@@ -226,7 +383,25 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
             </section>
           ))}
 
-          {!shown.length && (
+          {hasMore && (
+            <div className="flex flex-col items-center gap-2 pt-2 pb-4">
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="activity-load-more"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore && <LoaderIcon className="animate-spin" />}
+                {loadingMore ? "Loading…" : "Load more"}
+              </Button>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                Showing {items.length} of {filteredTotal}
+              </span>
+            </div>
+          )}
+
+          {loaded && !error && !shown.length && (
             <Empty className="border py-12" data-testid="empty">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
