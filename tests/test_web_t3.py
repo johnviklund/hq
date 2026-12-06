@@ -650,6 +650,45 @@ def test_unwatched_t3_chats_list_each_cycle_and_follow_t3_code(bridge):
     assert bubbles(evs)[-2:] == [("user", "back again"), ("assistant", "Turn 3: Next is org/demo#7.")]
 
 
+def test_a_turn_settled_before_the_next_list_stays_closed(bridge):
+    """check-1 defect 1: the settle covers the run it ended, so its unseen run id does not open the chat again."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    time.sleep(1)  # the page has gone
+    stub.say("quick one", done=True)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed")
+    time.sleep(2 * t3.LIST_POLL + 1)
+    assert status_of(bridge, cid) == "closed"
+
+
+def test_a_t3_code_turn_on_a_watched_closed_chat_opens_it(bridge):
+    """check-1 defect 2: the watcher, not the list, sees the turn first while a page shows the closed chat."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed")
+    page = Watch(bridge, cid)
+    stub.mode = "slow"
+    stub.say("slow, please")
+    page.until(lambda evs: types(evs).count("RUN_STARTED") == 2)
+    becomes(bridge, cid, "running")
+    page.close()
+
+
+def test_a_thread_past_the_first_list_page_is_still_followed(bridge):
+    """check-1 defect 3: newer threads push a tracked one onto page two; the next cycle reads that page."""
+    stub = bridge.stub()
+    cid = idle_chat(bridge, stub)
+    time.sleep(1)  # the page has gone
+    stub.list_page = 2
+    for n in range(2, 6):  # four newer threads, launched in T3 Code itself
+        stub.threads[f"t-{n}"] = dict(stub.threads["t-1"], items=[], turns=0, settled=False, settledAt=None)
+    stub.settle("t-1")
+    becomes(bridge, cid, "closed", timeout=15)
+    assert any(a.get("cursor") for a in stub.args("t3_thread_list"))
+
+
 def test_close_settles_the_t3_thread_or_fails_and_a_message_reopens_it(bridge):
     """Rows 4, 6 and 7."""
     stub = bridge.stub()

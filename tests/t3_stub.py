@@ -11,7 +11,7 @@ echoes the token; "never" accepts a message but starts no run; "failed" fails th
 `say()`, or a POST to /stub/say with {"threadId", "text"}, sends a message as if typed in T3 Code itself; with
 `done=True` its turn plays to the end before any read. `settle()`, or a POST to /stub/settle with {"threadId"},
 settles a thread as T3 Code's own Settle does; t3_thread_list lists every thread, newest first, with its status,
-latestRunId, settled and settledAt, and t3_thread_organize settles or unsettles one. `fail_organize` fails
+latestRunId, settled and settledAt, and t3_thread_organize settles or unsettles one. `list_page` caps one list page, with nextCursor. `fail_organize` fails
 t3_thread_organize with HTTP 502; a POST to /stub/set with {"mode"} or {"fail_organize"} changes either while the stub
 runs. A new message unsettles its thread. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
 tools/call as (name, arguments), and `refused` counts 401 answers.
@@ -52,6 +52,7 @@ class Stub:
         self.launch_delay = 0.0
         self.fail_organize = False
         self.settles = 0
+        self.list_page = None  # caps the threads one t3_thread_list returns, as T3 Code's limit of 100 does
         self.calls: list[tuple[str, dict]] = []
         self.refused = 0  # requests answered 401
         self.sessions: set[str] = set()
@@ -306,11 +307,13 @@ class Stub:
 
     def t3_thread_list(self, args):
         """Every thread, newest first, as T3 Code lists them: no items, and no pendingRequestCount."""
-        return {"projectId": None, "currentThreadId": None, "nextCursor": None, "total": len(self.threads),
-                "threads": [{"threadId": tid, "title": tid, "status": t["status"],
-                             "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
-                             "settled": t["settled"], "settledAt": t["settledAt"]}
-                            for tid, t in reversed(self.threads.items())]}
+        threads = [{"threadId": tid, "title": tid, "status": t["status"],
+                    "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
+                    "settled": t["settled"], "settledAt": t["settledAt"]} for tid, t in reversed(self.threads.items())]
+        start = int(args.get("cursor") or 0)
+        end = start + min(int(args.get("limit") or 100), self.list_page or 100)
+        return {"projectId": None, "currentThreadId": None, "nextCursor": end if end < len(threads) else None,
+                "total": len(threads), "threads": threads[start:end]}
 
     def t3_thread_organize(self, args):
         if args.get("action") == "settle":
