@@ -91,6 +91,7 @@ ACTIVITY_BUCKETS = {
     "stopped": frozenset({"cancelled", "failed", "stale"}),
 }
 ACTIVITY_STATUSES = frozenset().union(*ACTIVITY_BUCKETS.values())
+ISSUE_QUERY_RE = re.compile(r"^(?:[\w.-]+/[\w.-]+)?#\d+$")
 ACTIVITY_DOING = {
     "new": "Starting",
     "running": "Running",
@@ -143,7 +144,7 @@ def _parse_ts(raw: str | None) -> float:
         return -1.0
 
 
-def _stat_sig(path: Path) -> tuple | None:
+def _stat_sig(path: Path | str) -> tuple | None:
     try:
         st = os.stat(path)
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
@@ -246,7 +247,7 @@ class Timeline:
         self.replaying = False
         self.viewers = 0  # pages streaming the thread's events now
         self.on_change = None  # optional callback notified when summary-visible state changes
-        self._last_log_sigs: tuple | None = None  # last conductor.jsonl stat sigs applied cleanly with no live lock
+        self._last_probe_sigs: tuple | None = None  # last (dir, jsonl_sig, lock_sig) applied cleanly with no live lock
         if lines or holder is not None:
             self._apply_log([line for line in (lines or []) if line.get("step") == "conductor"], holder, initial=True)
 
@@ -374,7 +375,7 @@ class Timeline:
         with self.cond:
             self.viewers = max(0, self.viewers + delta)
 
-    def sync(self, read_fn, *, initial: bool = False, wait: bool = True, log_sigs: tuple | None = None):
+    def sync(self, read_fn, *, initial: bool = False, wait: bool = True, probe_sigs: tuple | None = None):
         """Bring the timeline up to date from conductor.jsonl and conductor.lock without repeating events."""
         if not self.sync_lock.acquire(blocking=wait):
             return
@@ -409,13 +410,13 @@ class Timeline:
                     return
                 self._file_seen = next_seen
                 self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
-                                log_mtime_ns=log_mtime_ns, log_sigs=log_sigs)
+                                log_mtime_ns=log_mtime_ns, probe_sigs=probe_sigs)
         finally:
             self.sync_lock.release()
 
     def _apply_log(self, new: list[dict], holder: dict | None, *, seen: int = 0, initial: bool = False,
                    details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0,
-                   log_sigs: tuple | None = None):
+                   probe_sigs: tuple | None = None):
         """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
         before = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
                   self.started_at, self.updated_at, self.run_id, self.log_count)
@@ -475,10 +476,10 @@ class Timeline:
                         self.started_at = self.started_at or now
                         self.updated_at = now
                     self.finish(-1, DEAD_RUN, status="stale")
-            if log_sigs is not None and self.ext_holder is None and self.run_id is None:
-                self._last_log_sigs = log_sigs
+            if probe_sigs is not None and self.ext_holder is None and self.run_id is None:
+                self._last_probe_sigs = probe_sigs
             elif self.ext_holder is not None or self.run_id is not None:
-                self._last_log_sigs = None
+                self._last_probe_sigs = None
         finally:
             self.replaying = False
         after = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
@@ -515,7 +516,7 @@ class Timeline:
             self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, start_new_session=True,
                                          env={**os.environ, **env} if env else None)
-            self._last_log_sigs = None
+            self._last_probe_sigs = None
             self._changed()
         threading.Thread(target=self.pump, args=(self.proc, log, seen, done, log_path), daemon=True).start()
 
@@ -553,7 +554,7 @@ class Timeline:
             self.proc = None
             self.ext_holder = None
             self.stopped_holder = None
-            self._last_log_sigs = None
+            self._last_probe_sigs = None
             self.log_count += sum(1 for line in new if line.get("step") == "conductor")
             if fkey is not None:
                 self._file_seen[fkey] = sum(1 for line in all_lines if line.get("step") == "conductor")
@@ -611,6 +612,7 @@ class Console:
         self._snapshot_bytes = b""
         self._snapshot_data: dict | None = None
         self._factory_cache: dict[Path, tuple[tuple, dict]] = {}
+        self._issue_dir_cache: dict[Path, tuple[tuple, dict[int, list[tuple[Path, str, str, str]]], list[str]]] = {}
 
     def bump_state(self):
         with self._state_lock:
@@ -690,46 +692,75 @@ class Console:
             self.common_dirs[key] = common
         return common
 
-    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
-        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
+    def _issue_dir_entries(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
+        """Cached per-issue (Path, dir_str, jsonl_str, lock_str) entries; rescans only when jflow/ or worktrees/
+        changes on disk, plus any worktree that did not yet have a jflow/<N> folder."""
         common = self.common_dir(root, repo)
         if common is None:
             return {}
-        dirs: dict[int, list[Path]] = collections.defaultdict(list)
+        jflow_base = os.path.join(common, "jflow")
+        wt_base = os.path.join(common, "worktrees")
+        dir_sig = (_stat_sig(jflow_base), _stat_sig(wt_base))
+        with self.cache_lock:
+            hit = self._issue_dir_cache.get(common)
+        if hit is not None and hit[0] == dir_sig:
+            cached_dirs, pending_wts = hit[1], hit[2]
+            if not pending_wts:
+                return cached_dirs
+            found_new = False
+            for wt_jflow in pending_wts:
+                if os.path.isdir(wt_jflow):
+                    found_new = True
+                    break
+            if not found_new:
+                return cached_dirs
 
-        def scan_jflow(base: str):
+        dirs: dict[int, list[tuple[Path, str, str, str]]] = collections.defaultdict(list)
+        pending_wts: list[str] = []
+
+        def scan_jflow(base: str) -> bool:
+            added = False
             try:
                 with os.scandir(base) as it:
                     for entry in it:
                         if entry.name.isdigit() and entry.is_dir():
-                            dirs[int(entry.name)].append(Path(entry.path))
+                            d_str = entry.path
+                            dirs[int(entry.name)].append((
+                                Path(d_str), d_str,
+                                os.path.join(d_str, "conductor.jsonl"),
+                                os.path.join(d_str, "conductor.lock"),
+                            ))
+                            added = True
             except OSError:
                 pass
+            return added
 
-        scan_jflow(os.path.join(common, "jflow"))
-        wt_root = os.path.join(common, "worktrees")
+        scan_jflow(jflow_base)
         try:
-            with os.scandir(wt_root) as it:
+            with os.scandir(wt_base) as it:
                 for wt in it:
                     if wt.is_dir():
-                        scan_jflow(os.path.join(wt.path, "jflow"))
+                        wt_jflow = os.path.join(wt.path, "jflow")
+                        if not scan_jflow(wt_jflow):
+                            pending_wts.append(wt_jflow)
         except OSError:
             pass
-        for paths in dirs.values():
-            if len(paths) > 1:
-                paths.sort()
-        return dirs
+        for items in dirs.values():
+            if len(items) > 1:
+                items.sort(key=lambda x: x[1])
+        frozen = dict(dirs)
+        with self.cache_lock:
+            self._issue_dir_cache[common] = (dir_sig, frozen, pending_wts)
+        return frozen
+
+    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
+        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
+        return {num: [x[0] for x in items] for num, items in self._issue_dir_entries(root, repo).items()}
 
     @staticmethod
-    def _probe_dirs(dirs: list[Path]) -> tuple[tuple, dict | None]:
-        """Fast stat signature of each dir's conductor.jsonl and any live conductor.lock holder."""
-        sigs = []
-        holder = None
-        for d in dirs:
-            sigs.append((str(d), _stat_sig(d / "conductor.jsonl")))
-            if holder is None:
-                holder = read_lock(d / "conductor.lock")
-        return tuple(sigs), holder
+    def _probe_entries(entries: list[tuple[Path, str, str, str]]) -> tuple:
+        """Fast stat-only signature of each dir's conductor.jsonl and conductor.lock (zero open/flock syscalls)."""
+        return tuple((d_str, _stat_sig(jsonl_str), _stat_sig(lock_str)) for _, d_str, jsonl_str, lock_str in entries)
 
     def _read_conductor_log(self, path: Path) -> tuple[list[dict], int, tuple[str, int, int] | None]:
         """Conductor lines, mtime_ns and (dir, dev, ino) from one conductor.jsonl, cached by stat sig."""
@@ -805,33 +836,34 @@ class Console:
         """Every factory's conductor runs from its repos' logs and locks, synced live. An issue logged in two
         factories' checkouts shows under the first factory, as `locate` picks it."""
         seen: set[str] = set()
+        with self.lock:
+            known_threads = dict(self.threads)
         for f in self.factories:
+            f_root = f["root"]
             repos = self._factory_meta(f)[1]["repos"]
             for repo in repos:
-                for number, dirs in self.issue_dirs(f["root"], repo).items():
+                for number, entries in self._issue_dir_entries(f_root, repo).items():
                     key = f"{repo}#{number}"
                     if key in seen:
                         continue
                     seen.add(key)
-                    with self.lock:
-                        existing = self.threads.get(key)
+                    existing = known_threads.get(key)
                     if existing is not None:
-                        if existing.factory["root"] == f["root"]:
-                            log_sigs, holder = self._probe_dirs(dirs)
-                            with existing.cond:
-                                unchanged = (
-                                    existing.proc is None
-                                    and not existing.starting
-                                    and existing.ext_holder is None
-                                    and existing.run_id is None
-                                    and holder is None
-                                    and existing._last_log_sigs == log_sigs
-                                )
-                            if unchanged:
+                        if existing.factory["root"] == f_root:
+                            probe_sigs = self._probe_entries(entries)
+                            # Fast lock-free check for already-idle threads whose jsonl and lock stats did not move.
+                            if (
+                                existing.proc is None
+                                and not existing.starting
+                                and existing.ext_holder is None
+                                and existing.run_id is None
+                                and existing._last_probe_sigs == probe_sigs
+                            ):
                                 continue
+                            dirs = [x[0] for x in entries]
                             existing.sync(
-                                lambda r=f["root"], rp=repo, n=number, ds=dirs: self.read_issue_state(r, rp, n, ds),
-                                initial=initial, wait=wait, log_sigs=log_sigs,
+                                lambda r=f_root, rp=repo, n=number, ds=dirs: self.read_issue_state(r, rp, n, ds),
+                                initial=initial, wait=wait, probe_sigs=probe_sigs,
                             )
                         else:
                             existing.sync(
@@ -839,13 +871,15 @@ class Console:
                                 initial=initial, wait=wait,
                             )
                         continue
-                    log_sigs = tuple((str(d), _stat_sig(d / "conductor.jsonl")) for d in dirs)
-                    chunks, holder, log_mtime_ns = self.read_issue_state(f["root"], repo, number, dirs)
+                    dirs = [x[0] for x in entries]
+                    probe_sigs = self._probe_entries(entries)
+                    chunks, holder, log_mtime_ns = self.read_issue_state(f_root, repo, number, dirs)
                     if not any(more for _, more in chunks) and holder is None:
                         continue
                     t = self.thread(f, repo, number)
+                    known_threads[key] = t
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns: (ch, hd, mt),
-                           initial=initial, wait=wait, log_sigs=log_sigs)
+                           initial=initial, wait=wait, probe_sigs=probe_sigs)
         with self.lock:
             threads = list(self.threads.values())
         for t in threads:
@@ -940,6 +974,7 @@ class Console:
         with self.lock:
             all_threads = [t for t in self.threads.values() if t.has_run()]
             all_chats = list(self.chats.values())
+            chat_ids = set(self.chats.keys())
         items: list[dict] = []
         for t in all_threads:
             s = self.h.redact_data(t.summary())
@@ -947,8 +982,19 @@ class Console:
         for c in all_chats:
             s = self.h.redact_data(c.summary())
             items.append({"kind": "chat", **s})
+        if self.t3 is not None:
+            items.extend(
+                {"kind": "chat", **self.h.redact_data(archived)}
+                for archived in self.t3.archived_summaries()
+                if archived["id"] not in chat_ids
+            )
         items.sort(key=lambda item: (_parse_ts(item.get("updated_at")), item["id"]), reverse=True)
         total = len(items)
+        issue_pat = (
+            re.compile(rf"(?<![\w/]){re.escape(words)}(?!\d)")
+            if words and ISSUE_QUERY_RE.match(words)
+            else None
+        )
         near = []
         for item in items:
             if factory_norm and factory_norm != "all" and item.get("factory") != factory_norm:
@@ -961,18 +1007,12 @@ class Console:
                     str(item.get("issue") or ""),
                     ACTIVITY_DOING.get(str(item.get("status") or ""), str(item.get("status") or "")),
                 )).lower()
-                if words not in haystack:
+                if issue_pat is not None:
+                    if not issue_pat.search(haystack):
+                        continue
+                elif words not in haystack:
                     continue
             near.append(item)
-        if words:
-            near.sort(
-                key=lambda item: (
-                    1 if words in (str(item.get("id") or "").lower(), str(item.get("title") or "").lower()) else 0,
-                    _parse_ts(item.get("updated_at")),
-                    item["id"],
-                ),
-                reverse=True,
-            )
         counts = {"all": len(near)}
         for bucket_id, statuses in ACTIVITY_BUCKETS.items():
             counts[bucket_id] = sum(1 for item in near if item["status"] in statuses)
@@ -1006,6 +1046,7 @@ class Console:
             self.cache.clear()
             self.built_from.clear()
             self.common_dirs.clear()
+            self._issue_dir_cache.clear()
             self.cache_gen += 1
         with self._state_lock:
             self._factory_cache.clear()

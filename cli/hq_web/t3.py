@@ -455,6 +455,7 @@ class Bridge:
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
         self.opening_threads = threading.Lock()  # dedup concurrent on-demand thread opens
         self.tracked: dict[str, T3Chat] = {}  # every chat's thread, by threadId, for the list poller
+        self.archived: dict[str, tuple[str, tuple, dict]] = {}  # page 2+ settled threads for /api/activity: cid -> (pid, sig, summary)
         self.console = None
         self.lister: threading.Thread | None = None
         self.halt = threading.Event()
@@ -652,6 +653,8 @@ class Bridge:
             if cid in console.chats:
                 return console.chats[cid]
             console.chats[cid] = c
+        with self.lock:
+            self.archived.pop(cid, None)
         console.bump_state()
         self.track(c)
         if _is_busy(item):
@@ -696,8 +699,40 @@ class Bridge:
                 return
             self._poll_project(console, pid, factory, project_repos)
 
+    def archived_summaries(self) -> list[dict]:
+        """Read-free summaries of settled T3 threads past page 1 of t3_thread_list, for /api/activity."""
+        with self.lock:
+            return [dict(entry[2]) for entry in self.archived.values()]
+
+    def _record_archived(self, console, item: dict, pid: str, factory: dict, project_repos: list[str]) -> str:
+        tid = str(item["threadId"])
+        cid = chat_id(tid)
+        sig = _thread_sig(item)
+        with self.lock:
+            hit = self.archived.get(cid)
+        if hit is not None and hit[0] == pid and hit[1] == sig:
+            return cid
+        meta = console._factory_meta(factory)[1]
+        factory_repos = meta["repos"]
+        title = self.mcp.redact(str(item.get("title") or "").strip()) or tid
+        issue = pr_branch_issue(item, factory_repos, project_repos) or title_issue(title, factory_repos, project_repos)
+        fallback_seat = meta.get("seat") or {"harness": "", "model": "", "vendor": "", "effort": ""}
+        seat = _seat_from_thread(item, fallback_seat)
+        perms = RUNTIME_INV.get(str(item.get("runtimeMode") or ""), console.default_permissions)
+        created = _iso_time(item.get("createdAt")) or _iso_time(item.get("updatedAt")) or chat.now()
+        updated = _iso_time(item.get("updatedAt")) or _iso_time(item.get("settledAt")) or created
+        summary = {
+            "id": cid, "factory": factory["id"], "title": title, "status": "closed", "question": None,
+            "issue": f"{issue[0]}#{issue[1]}" if issue else None, "active": False, "seat": seat,
+            "permissions": perms, "started_at": created, "updated_at": updated, "backend": "t3",
+            "t3": {"threadId": tid, "url": self.link(tid)},
+        }
+        with self.lock:
+            self.archived[cid] = (pid, sig, summary)
+        return cid
+
     def _ingest_page(self, console, found: dict, pid: str, factory: dict, project_repos: list[str],
-                     allow_settled: bool):
+                     allow_settled: bool, seen_archived: set[str] | None = None):
         for item in found.get("threads") or []:
             if not isinstance(item, dict) or not item.get("threadId") or item.get("parentThreadId"):
                 continue
@@ -709,11 +744,17 @@ class Bridge:
             if c is not None:
                 c.listed(item)
                 self.update_thread_meta(c, item, project_repos)
+                with self.lock:
+                    self.archived.pop(c.id, None)
             elif allow_settled or not item.get("settled") or _is_busy(item):
                 self.discover_thread(console, item, factory, project_repos, pid)
+            else:
+                cid = self._record_archived(console, item, pid, factory, project_repos)
+                if seen_archived is not None:
+                    seen_archived.add(cid)
 
     def _poll_project(self, console, pid: str, factory: dict, project_repos: list[str]):
-        cursor, seen_cursors = None, set()
+        cursor, seen_cursors, seen_archived = None, set(), set()
         for _ in range(50):
             if self.halt.is_set():
                 return
@@ -721,12 +762,16 @@ class Bridge:
             if cursor is not None:
                 args["cursor"] = cursor
             found = self.call("t3_thread_list", args)
-            self._ingest_page(console, found, pid, factory, project_repos, allow_settled=(cursor is None))
+            self._ingest_page(console, found, pid, factory, project_repos, allow_settled=(cursor is None),
+                              seen_archived=seen_archived)
             nxt = found.get("nextCursor")
             if not isinstance(nxt, int) or nxt in seen_cursors:
                 break
             seen_cursors.add(nxt)
             cursor = nxt
+        with self.lock:
+            for cid in [k for k, v in self.archived.items() if v[0] == pid and k not in seen_archived]:
+                self.archived.pop(cid, None)
 
     def list_threads(self):
         """Every LIST_POLL seconds, discover and poll matched factory projects. Runs immediately on startup and after
@@ -814,6 +859,8 @@ class Bridge:
                 if cid in console.chats:
                     return console.chats[cid]
                 console.chats[cid] = c
+            with self.lock:
+                self.archived.pop(cid, None)
             console.bump_state()
             self.track(c)
             return c
