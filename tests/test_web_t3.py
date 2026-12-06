@@ -1101,3 +1101,21 @@ def test_omitted_older_settled_thread_resumed_in_t3_surfaces_waiting(bridge):
     assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
     inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
     assert any(c["id"] == old_id for c in inbox)
+
+
+def test_deep_tracked_idle_thread_pauses_within_ten_seconds(bridge):
+    """check-2 defect 1: pausing the oldest of 12 idle threads with list_page=2 surfaces in Inbox within 10 s."""
+    stub = bridge.stub()
+    stub.list_page = 2
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    for n in range(12):
+        stub.seed_thread(pid, f"t-deep-{n}", title=f"Idle thread {n}", status="idle")
+    bridge.start("--t3-url", stub.url)
+    cid = t3.chat_id("t-deep-0")
+    wait_for_chat(bridge, cid)
+    wait_for_chat(bridge, t3.chat_id("t-deep-11"))
+    stub.say("needs approval", "t-deep-0")
+    found = wait_for_chat(bridge, cid, lambda c: c["status"] == "waiting", timeout=10)
+    assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
+    inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert any(c["id"] == cid for c in inbox)
