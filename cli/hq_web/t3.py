@@ -568,21 +568,25 @@ class T3Chat(chat.Chat):
                 if self.run_id is None:
                     count = thread.get("pendingRequestCount")
                     fresh = any(str(i.get("itemId") or "") not in self.known for i in items if i.get("itemId"))
-                    if self.stopped or not (fresh or thread.get("activeRunId") or thread.get("status") == "waiting"
-                                           or (isinstance(count, int) and count > 0)):
+                    busy = bool(thread.get("activeRunId") or thread.get("status") == "waiting"
+                                or (isinstance(count, int) and count > 0))
+                    if self.stopped or not (fresh or busy):
                         return None
-                    self.begin()
+                    # A turn under way, or a thread T3 Code no longer lists as settled, opens a closed chat; a
+                    # settled turn's history only catches up.
+                    self.begin(reopen=busy or not thread.get("settled"))
                 started = False
                 for i in items:
                     self.known.add(str(i.get("itemId") or ""))
                     started = self.item(i) or started
             return thread, started
 
-    def begin(self):
-        """Open a run for a turn started in T3 Code itself, as send() does for one started here. Under cond."""
+    def begin(self, reopen: bool):
+        """Open a run for a turn started in T3 Code itself, as send() does for one started here; reopen opens a
+        closed chat again, watched or not. Under cond."""
         self.run_id = self.synced = f"run_{uuid.uuid4().hex[:12]}"
         self.status, self.cancelling, self.text, self.paused = "running", False, "", False
-        self.closed = False  # a turn in T3 Code opens a closed chat again, watched or not
+        self.closed = self.closed and not reopen
         self.pending.clear()
         self.push(chat.event("RUN_STARTED", threadId=self.id, runId=self.run_id))
 
