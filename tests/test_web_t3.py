@@ -1061,3 +1061,43 @@ def test_shutdown_interrupts_only_hq_web_turns_and_rediscovers_t3_turn_alive(bri
     page.close()
     assert "Completed after restart." in said(evs)
     assert wait_for_chat(bridge, ext_id, lambda c: c["status"] == "idle")["status"] == "idle"
+
+
+def test_failed_discovered_thread_replay_preserves_failed_and_emits_run_error(bridge):
+    """check-1 defect 1: opening a discovered failed thread with history keeps status failed and ends with RUN_ERROR."""
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-failed", title="Failed T3 job", status="failed", turns=1,
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Run a job"},
+            {"type": "command_execution", "status": "failed", "itemId": "c1", "title": "job failed"},
+        ],
+    )
+    bridge.start("--t3-url", stub.url)
+    cid = t3.chat_id("t-failed")
+    assert wait_for_chat(bridge, cid)["status"] == "failed"
+    evs = bridge.chat_events(cid, lambda es: any(e["type"] in ("RUN_FINISHED", "RUN_ERROR") for e in es))
+    assert evs[-1]["type"] == "RUN_ERROR"
+    assert wait_for_chat(bridge, cid)["status"] == "failed"
+
+
+def test_omitted_older_settled_thread_resumed_in_t3_surfaces_waiting(bridge):
+    """check-1 defect 2: resuming an omitted older settled thread in T3 is discovered on deeper list pages."""
+    stub = bridge.stub()
+    stub.list_page = 2
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(pid, "t-old", title="Old settled spec", status="completed", settled=True, turns=1)
+    stub.seed_thread(pid, "t-mid", title="Middle settled spec", status="completed", settled=True)
+    stub.seed_thread(pid, "t-new", title="Newest settled spec", status="completed", settled=True)
+    bridge.start("--t3-url", stub.url)
+    wait_for_chat(bridge, t3.chat_id("t-new"))
+    wait_for_chat(bridge, t3.chat_id("t-mid"))
+    old_id = t3.chat_id("t-old")
+    assert old_id not in {c["id"] for c in bridge.call("GET", "/api/state")[1]["chats"]}
+
+    stub.say("needs approval", "t-old")
+    found = wait_for_chat(bridge, old_id, lambda c: c["status"] == "waiting", timeout=10)
+    assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
+    inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert any(c["id"] == old_id for c in inbox)
