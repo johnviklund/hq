@@ -1,10 +1,39 @@
 // The hq web server's JSON endpoints. Every write is JSON, which the server requires.
 
+export type StageKey = "spec" | "building" | "checking" | "waiting" | "review" | "merged" | "closed" | "stopped"
+
+export type IssueSession = {
+  id: string
+  kind: "run" | "chat"
+  title: string
+  status: ThreadSummary["status"] | ChatSummary["status"]
+  step?: string | null
+  active: boolean
+  question?: string | null
+  backend?: "acp" | "t3"
+  t3?: { threadId: string | null; url: string | null }
+  started_at?: string | null
+  updated_at?: string | null
+}
+
+export type PullRequestRef = {
+  number: number
+  url: string
+  state: string
+  draft: boolean
+  merged: boolean
+}
+
+export type WorktreeRef = {
+  path: string
+}
+
 export type ThreadSummary = {
   id: string
   repo: string
   number: number
   status: "new" | "running" | "waiting" | "finished" | "cancelled" | "failed" | "stale"
+  step?: string | null
   question: string | null
   wait_point: boolean
   active: boolean
@@ -12,6 +41,8 @@ export type ThreadSummary = {
   /** When the session started and last moved, UTC ISO 8601; null when its log has no times. */
   started_at?: string | null
   updated_at?: string | null
+  /** Other sessions linked to the same issue, returned by GET /api/threads/<owner>/<repo>/<N>. */
+  linked_sessions?: IssueSession[]
 }
 
 export type PermissionMode = "ask" | "auto-read" | "auto"
@@ -68,6 +99,8 @@ export type ChatSummary = {
   t3?: { threadId: string | null; url: string | null }
   started_at?: string
   updated_at?: string
+  /** Other sessions linked to the same issue, returned by GET /api/chats/<id>. */
+  linked_sessions?: IssueSession[]
 }
 
 export type State = {
@@ -75,22 +108,47 @@ export type State = {
   repos: string[]
   threads: ThreadSummary[]
   chats: ChatSummary[]
+  /** Cached GitHub issue titles for visible sessions; populated on demand, never fetched by /api/state. */
+  issue_titles?: Record<string, string>
   default_permissions?: PermissionMode
   chat_backend?: ChatBackend
 }
 
-export type ActivityItem =
-  | ({ kind: "thread"; title: string } & ThreadSummary)
-  | ({ kind: "chat" } & ChatSummary)
+export type ActivityIssueItem = {
+  kind: "issue"
+  id: string
+  repo: string
+  number: number
+  issue: string
+  issue_url: string
+  factory: string | null
+  title: string
+  github_title: string | null
+  stage: StageKey
+  stage_label: string
+  status: ThreadSummary["status"] | ChatSummary["status"]
+  question: string | null
+  active: boolean
+  primary_session: IssueSession
+  sessions: IssueSession[]
+  pull_request: PullRequestRef | null
+  pull_requests: PullRequestRef[]
+  worktree: WorktreeRef | null
+  started_at?: string | null
+  updated_at?: string | null
+}
+
+export type ActivityChatItem = {
+  kind: "chat"
+  stage: StageKey
+  stage_label: string
+} & ChatSummary
+
+export type ActivityItem = ActivityIssueItem | ActivityChatItem
 
 export type ActivityCounts = {
   all: number
-  waiting: number
-  running: number
-  open: number
-  done: number
-  stopped: number
-}
+} & Record<StageKey, number>
 
 export type ActivityPage = {
   items: ActivityItem[]
@@ -101,6 +159,8 @@ export type ActivityPage = {
   has_more: boolean
   next_offset: number | null
   counts: ActivityCounts
+  warnings?: string[]
+  read_at?: string
 }
 
 /** The short word for a session's state, the same on every page that lists sessions. */
@@ -129,9 +189,14 @@ export type FeedItem = Issue & {
   author?: string | null
   assignees?: string[]
   pulls?: number[]
+  pull_requests?: PullRequestRef[]
   draft?: boolean
   order?: number | null
   factory?: string
+  stage?: StageKey
+  stage_label?: string
+  sessions?: IssueSession[]
+  worktree?: WorktreeRef | null
   run?: { stage: string | null; at: string | null; seat: string | null; check: Record<string, number> | null; reason: string | null } | null
 }
 

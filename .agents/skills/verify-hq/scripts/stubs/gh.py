@@ -42,7 +42,11 @@ if len(parts) >= 3 and parts[0] == "repos":
     if tail == ["issues"]:
         state = fields.get("state", "open")
         answer([i for i in issues if state == "all" or i.get("state", "open") == state])
-    if tail in (["pulls"], ["issues", "comments"]) or (len(tail) == 3 and tail[0] == "issues" and tail[2] == "comments"):
+    if tail == ["pulls"]:
+        state = fields.get("state", "open")
+        pulls = seed.get("pulls", {}).get(repo, [])
+        answer([p for p in pulls if state == "all" or p.get("state", "open") == state])
+    if tail == ["issues", "comments"] or (len(tail) == 3 and tail[0] == "issues" and tail[2] == "comments"):
         answer([])
     if len(tail) == 2 and tail[0] == "issues" and tail[1].isdigit():
         found = next((i for i in issues if i["number"] == int(tail[1])), None)

@@ -1,8 +1,10 @@
-// Activity: every session across the factories as a timeline, newest movement first, grouped by day, with server-side
-// search, factory and status filters, and paging over GET /api/activity.
+// Activity: unified timeline across every factory with one row per issue (collapsing conductor runs and linked
+// live/T3 sessions) plus unlinked chats, ordered newest movement first and grouped by day, with cached GitHub
+// titles and PR states, Refresh, server-side search, factory and stage filters, and paging over GET /api/activity.
 import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
+import { PullRequestChip, SessionChip, StageBadge, WorktreeLinks } from "@/components/issue-links"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
@@ -10,34 +12,26 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle }
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { stopHeadline, type ActivityCounts, type ActivityItem, type ActivityPage, type State } from "@/lib/api"
+import { STAGE_LABELS, STAGE_ORDER } from "@/lib/sessions"
 import { cn } from "@/lib/utils"
 import { ActivityIcon, LoaderIcon, SearchIcon } from "lucide-react"
-import { PageHeader, Warnings } from "./page"
+import { PageHeader, ReadAt, RefreshButton, Warnings } from "./page"
 
 type Status = Parameters<typeof StatusIcon>[0]["status"]
 
 const PAGE_SIZE = 50
 const MAX_PAGE_SIZE = 200
-const EMPTY_COUNTS: ActivityCounts = { all: 0, waiting: 0, running: 0, open: 0, done: 0, stopped: 0 }
-
-/** One session as the timeline shows it: a run on an issue or a session with a conductor, alike. */
-type Entry = {
-  id: string
-  title: string
-  factory: string | null
-  status: Status
-  line: string
-  at: Date | null
+const EMPTY_COUNTS: ActivityCounts = {
+  all: 0,
+  spec: 0,
+  building: 0,
+  checking: 0,
+  waiting: 0,
+  review: 0,
+  merged: 0,
+  closed: 0,
+  stopped: 0,
 }
-
-/** The status filter's buckets, in the order a person cares about them. */
-const BUCKETS = [
-  { id: "waiting", label: "Waiting for you" },
-  { id: "running", label: "Running" },
-  { id: "open", label: "Open" },
-  { id: "done", label: "Finished" },
-  { id: "stopped", label: "Stopped" },
-] as const
 
 const DOING: Record<string, string> = {
   new: "Starting",
@@ -57,37 +51,22 @@ const when = (iso: string | null | undefined) => {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
-function toEntry(item: ActivityItem): Entry {
-  if (item.kind === "thread") {
-    return {
-      id: item.id,
-      title: item.title || item.id,
-      factory: item.factory,
-      status: item.status,
-      line: item.status === "waiting" ? stopHeadline(item.question) : (DOING[item.status] ?? item.status),
-      at: when(item.updated_at),
-    }
-  }
-  return {
-    id: item.id,
-    title: item.title,
-    factory: item.factory as string | null,
-    status: item.status as Status,
-    line: [item.status === "waiting" && item.question ? item.question : (DOING[item.status] ?? item.status), item.issue]
-      .filter(Boolean)
-      .join(" · "),
-    at: when(item.updated_at),
-  }
-}
-
-function activityUrl(query: string, factory: string, bucket: string, offset: number, limit: number): string {
+function activityUrl(
+  query: string,
+  factory: string,
+  stage: string,
+  offset: number,
+  limit: number,
+  refresh = false,
+): string {
   const params = new URLSearchParams()
   const q = query.trim()
   if (q) params.set("q", q)
   if (factory !== "all") params.set("factory", factory)
-  if (bucket !== "all") params.set("status", bucket)
+  if (stage !== "all") params.set("stage", stage)
   params.set("offset", String(offset))
   params.set("limit", String(limit))
+  if (refresh) params.set("refresh", "1")
   return `/api/activity?${params.toString()}`
 }
 
@@ -107,16 +86,20 @@ function mergeUnique(prev: ActivityItem[], next: ActivityItem[]): ActivityItem[]
 async function fetchWindow(
   query: string,
   factory: string,
-  bucket: string,
+  stage: string,
   wantCount: number,
   signal: AbortSignal,
+  refresh = false,
 ): Promise<ActivityPage | null> {
   let collected: ActivityItem[] = []
   let offset = 0
   let lastPage: ActivityPage | null = null
   while (offset < wantCount) {
     const chunk = Math.min(MAX_PAGE_SIZE, wantCount - offset)
-    const res = await fetch(activityUrl(query, factory, bucket, offset, chunk), { cache: "no-store", signal })
+    const res = await fetch(activityUrl(query, factory, stage, offset, chunk, refresh && offset === 0), {
+      cache: "no-store",
+      signal,
+    })
     if (!res.ok) return null
     const page = (await res.json()) as ActivityPage
     lastPage = page
@@ -153,52 +136,85 @@ function timeLabel(d: Date, now: number, today: number): string {
   })
 }
 
+function descriptionLine(item: ActivityItem): string {
+  if (item.kind === "chat") {
+    return item.status === "waiting" && item.question ? item.question : (DOING[item.status] ?? item.status)
+  }
+  const primary = item.primary_session
+  const statusLine =
+    primary.status === "waiting"
+      ? primary.kind === "run"
+        ? stopHeadline(primary.question ?? null)
+        : primary.question || "Waiting for your answer"
+      : primary.kind === "run" && primary.active && primary.step
+        ? `Running ${primary.step}`
+        : (DOING[primary.status] ?? primary.status)
+  return [item.github_title ? item.id : null, statusLine].filter(Boolean).join(" · ")
+}
+
 export function Activity({ state, onOpen }: { state: State; onOpen: (id: string) => void }) {
   const [factory, setFactory] = React.useState("all")
-  const [bucket, setBucket] = React.useState("all")
+  const [stage, setStage] = React.useState("all")
   const [query, setQuery] = React.useState("")
   const [items, setItems] = React.useState<ActivityItem[]>([])
   const [total, setTotal] = React.useState(0)
   const [filteredTotal, setFilteredTotal] = React.useState(0)
   const [counts, setCounts] = React.useState<ActivityCounts>(EMPTY_COUNTS)
+  const [warnings, setWarnings] = React.useState<string[]>([])
+  const [readAt, setReadAt] = React.useState<string | undefined>(undefined)
   const [hasMore, setHasMore] = React.useState(false)
   const [nextOffset, setNextOffset] = React.useState<number | null>(null)
   const [loaded, setLoaded] = React.useState(false)
+  const [refreshing, setRefreshing] = React.useState(false)
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [rowError, setRowError] = React.useState<{ id: string; message: string } | null>(null)
   const [reloadTick, setReloadTick] = React.useState(0)
+  const forceRefreshRef = React.useRef(false)
   const itemsLenRef = React.useRef(0)
   itemsLenRef.current = items.length
   const reqSeqRef = React.useRef(0)
   const ids = React.useId()
 
-  // Load page 1 whenever filters change or a manual retry runs.
+  const applyPage = React.useCallback((page: ActivityPage) => {
+    setItems(page.items)
+    setTotal(page.total)
+    setFilteredTotal(page.filtered_total)
+    setCounts(page.counts)
+    setWarnings(page.warnings ?? [])
+    setReadAt(page.read_at)
+    setHasMore(page.has_more)
+    setNextOffset(page.next_offset)
+    setLoaded(true)
+  }, [])
+
+  // Load page 1 whenever filters change or a manual refresh/retry runs.
   React.useEffect(() => {
     const seq = ++reqSeqRef.current
     const abort = new AbortController()
+    const doRefresh = forceRefreshRef.current
+    forceRefreshRef.current = false
     setError(null)
-    fetch(activityUrl(query, factory, bucket, 0, PAGE_SIZE), { cache: "no-store", signal: abort.signal })
+    if (doRefresh) setRefreshing(true)
+    fetch(activityUrl(query, factory, stage, 0, PAGE_SIZE, doRefresh), { cache: "no-store", signal: abort.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error(`/api/activity: HTTP ${res.status}`)
         return (await res.json()) as ActivityPage
       })
       .then((page) => {
         if (abort.signal.aborted || seq !== reqSeqRef.current) return
-        setItems(page.items)
-        setTotal(page.total)
-        setFilteredTotal(page.filtered_total)
-        setCounts(page.counts)
-        setHasMore(page.has_more)
-        setNextOffset(page.next_offset)
-        setLoaded(true)
+        applyPage(page)
       })
       .catch((e) => {
         if (abort.signal.aborted || seq !== reqSeqRef.current) return
         setError((e as Error).message)
         setLoaded(true)
       })
+      .finally(() => {
+        if (!abort.signal.aborted && seq === reqSeqRef.current) setRefreshing(false)
+      })
     return () => abort.abort()
-  }, [query, factory, bucket, reloadTick])
+  }, [query, factory, stage, reloadTick, applyPage])
 
   // Refresh the full visible window quietly only when /api/state actually changed (skipped on HTTP 304).
   const lastStateRef = React.useRef(state)
@@ -208,20 +224,19 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
     const seq = ++reqSeqRef.current
     const abort = new AbortController()
     const wantCount = Math.max(PAGE_SIZE, itemsLenRef.current)
-    fetchWindow(query, factory, bucket, wantCount, abort.signal)
+    fetchWindow(query, factory, stage, wantCount, abort.signal)
       .then((page) => {
         if (!page || abort.signal.aborted || seq !== reqSeqRef.current) return
-        setItems(page.items)
-        setHasMore(page.has_more)
-        setNextOffset(page.next_offset)
-        setTotal(page.total)
-        setFilteredTotal(page.filtered_total)
-        setCounts(page.counts)
-        setLoaded(true)
+        applyPage(page)
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [state, query, factory, bucket])
+  }, [state, query, factory, stage, applyPage])
+
+  const triggerRefresh = () => {
+    forceRefreshRef.current = true
+    setReloadTick((n) => n + 1)
+  }
 
   const loadMore = async () => {
     if (!hasMore || nextOffset === null || loadingMore) return
@@ -229,7 +244,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
     setLoadingMore(true)
     setError(null)
     try {
-      const res = await fetch(activityUrl(query, factory, bucket, nextOffset, PAGE_SIZE), { cache: "no-store" })
+      const res = await fetch(activityUrl(query, factory, stage, nextOffset, PAGE_SIZE), { cache: "no-store" })
       if (!res.ok) throw new Error(`/api/activity: HTTP ${res.status}`)
       const page = (await res.json()) as ActivityPage
       if (seq !== reqSeqRef.current) return
@@ -237,6 +252,8 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
       setTotal(page.total)
       setFilteredTotal(page.filtered_total)
       setCounts(page.counts)
+      setWarnings(page.warnings ?? [])
+      setReadAt(page.read_at)
       setHasMore(page.has_more)
       setNextOffset(page.next_offset)
     } catch (e) {
@@ -247,22 +264,30 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
   }
 
   const words = query.trim()
-  const filtered = factory !== "all" || bucket !== "all" || !!words
-  const shown = React.useMemo(() => items.map(toEntry), [items])
+  const filtered = factory !== "all" || stage !== "all" || !!words
   const now = Date.now()
   const today = startOfDay(new Date(now))
-  const days: { label: string; rows: Entry[] }[] = []
-  for (const e of shown) {
-    const label = dayLabel(e.at, today)
+  const days: { label: string; rows: { item: ActivityItem; at: Date | null }[] }[] = []
+  for (const item of items) {
+    const at = when(item.updated_at)
+    const label = dayLabel(at, today)
     if (days[days.length - 1]?.label !== label) days.push({ label, rows: [] })
-    days[days.length - 1].rows.push(e)
+    days[days.length - 1].rows.push({ item, at })
   }
   const many = state.factories.length > 1
   const name = (id: string | null) => state.factories.find((f) => f.id === id)?.name ?? id ?? ""
 
   return (
     <>
-      <PageHeader trail={["Activity"]} />
+      <PageHeader
+        trail={["Activity"]}
+        actions={
+          <>
+            <ReadAt at={readAt} />
+            <RefreshButton loading={refreshing} onClick={triggerRefresh} />
+          </>
+        }
+      />
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl space-y-6 px-3 py-4 md:px-4 md:py-6">
           <div className="flex flex-wrap items-center gap-2">
@@ -271,8 +296,8 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                 <SearchIcon />
               </InputGroupAddon>
               <InputGroupInput
-                aria-label="Search sessions"
-                placeholder="Search sessions"
+                aria-label="Search issues and sessions"
+                placeholder="Search issues and sessions"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -297,20 +322,20 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                 </SelectContent>
               </Select>
             )}
-            <Select value={bucket} onValueChange={setBucket}>
+            <Select value={stage} onValueChange={setStage}>
               <SelectTrigger
-                aria-label="Status"
-                data-testid="status-filter"
+                aria-label="Stage"
+                data-testid="stage-filter"
                 size="sm"
-                className="flex-1 text-xs sm:w-40 sm:flex-none"
+                className="flex-1 text-xs sm:w-44 sm:flex-none"
               >
-                <SelectValue>{BUCKETS.find((b) => b.id === bucket)?.label ?? "All statuses"}</SelectValue>
+                <SelectValue>{stage === "all" ? "All stages" : STAGE_LABELS[stage as keyof typeof STAGE_LABELS]}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                {BUCKETS.map((b) => (
-                  <SelectItem key={b.id} value={b.id}>
-                    {b.label} <span className="text-muted-foreground tabular-nums">{counts[b.id]}</span>
+                <SelectItem value="all">All stages</SelectItem>
+                {STAGE_ORDER.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {STAGE_LABELS[s]} <span className="text-muted-foreground tabular-nums">{counts[s]}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -319,7 +344,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
               className="w-full text-right text-xs text-muted-foreground tabular-nums sm:ml-auto sm:w-auto"
               data-testid="activity-count"
             >
-              {filtered ? `${filteredTotal} of ${total}` : total} {total === 1 ? "session" : "sessions"}
+              {filtered ? `${filteredTotal} of ${total}` : total} {total === 1 ? "item" : "items"}
             </span>
           </div>
 
@@ -331,6 +356,8 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
               </Button>
             </div>
           )}
+
+          {warnings.length > 0 && <Warnings title="Some GitHub details could not be loaded" items={warnings} />}
 
           {!loaded && (
             <div className="space-y-2">
@@ -352,33 +379,71 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                 {d.label}
               </h2>
               <ul data-testid="activity" className="-mx-3">
-                {d.rows.map((e) => (
-                  <li key={e.id}>
-                    <Item asChild size="sm" className="py-2 hover:bg-muted/50">
-                      <button type="button" onClick={() => onOpen(e.id)} className="text-left">
-                        <ItemMedia variant="icon" className={cn(e.status !== "waiting" && "text-muted-foreground")}>
-                          <StatusIcon status={e.status} />
+                {d.rows.map(({ item, at }) => {
+                  const isIssue = item.kind === "issue"
+                  const primaryTarget = isIssue ? item.primary_session.id : item.id
+                  const otherSessions = isIssue ? item.sessions.slice(1) : []
+                  const pr = isIssue ? item.pull_request : null
+                  const worktree = isIssue ? item.worktree : null
+                  const hasLinks = otherSessions.length > 0 || !!pr || !!worktree
+                  return (
+                    <li key={item.id} data-testid="activity-item" data-issue={isIssue ? item.id : undefined}>
+                      <Item size="sm" className="items-start py-2.5 hover:bg-muted/50">
+                        <ItemMedia variant="icon" className={cn("mt-0.5", item.status !== "waiting" && "text-muted-foreground")}>
+                          <StatusIcon status={item.status as Status} />
                         </ItemMedia>
-                        <ItemContent className="min-w-0 gap-0.5">
-                          <ItemTitle className="w-full truncate">{e.title}</ItemTitle>
-                          <ItemDescription className="text-xs">
-                            <span className="flex min-w-0 gap-1">
-                              <span className="truncate">{e.line}</span>
-                              {many && <span className="shrink-0">· {name(e.factory)}</span>}
-                            </span>
-                          </ItemDescription>
+                        <ItemContent className="min-w-0 flex-1 gap-1">
+                          <button
+                            type="button"
+                            data-testid="activity-primary"
+                            onClick={() => onOpen(primaryTarget)}
+                            className="w-full min-w-0 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <ItemTitle className="w-full flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="min-w-0 truncate">{item.title}</span>
+                              <StageBadge stage={item.stage} label={item.stage_label} />
+                            </ItemTitle>
+                            <ItemDescription className="mt-0.5 text-xs">
+                              <span className="flex min-w-0 flex-wrap items-center gap-x-1">
+                                <span className="truncate">{descriptionLine(item)}</span>
+                                {many && item.factory && <span className="shrink-0">· {name(item.factory)}</span>}
+                              </span>
+                            </ItemDescription>
+                          </button>
+                          {hasLinks && isIssue && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="row-links">
+                              {otherSessions.map((s) => (
+                                <SessionChip key={s.id} session={s} onOpen={onOpen} />
+                              ))}
+                              {pr && <PullRequestChip pr={pr} />}
+                              {worktree && (
+                                <WorktreeLinks
+                                  issueId={item.id}
+                                  factory={item.factory}
+                                  worktree={worktree}
+                                  backend={state.chat_backend}
+                                  onError={(message) => setRowError({ id: item.id, message })}
+                                />
+                              )}
+                            </div>
+                          )}
+                          {rowError?.id === item.id && (
+                            <p role="alert" className="text-xs text-destructive">
+                              {rowError.message}
+                            </p>
+                          )}
                         </ItemContent>
                         <ItemActions className="self-start pt-0.5 text-xs text-muted-foreground tabular-nums">
-                          {e.at && (
-                            <time dateTime={e.at.toISOString()} title={e.at.toLocaleString()}>
-                              {timeLabel(e.at, now, today)}
+                          {at && (
+                            <time dateTime={at.toISOString()} title={at.toLocaleString()}>
+                              {timeLabel(at, now, today)}
                             </time>
                           )}
                         </ItemActions>
-                      </button>
-                    </Item>
-                  </li>
-                ))}
+                      </Item>
+                    </li>
+                  )
+                })}
               </ul>
             </section>
           ))}
@@ -401,16 +466,16 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
             </div>
           )}
 
-          {loaded && !error && !shown.length && (
+          {loaded && !error && !items.length && (
             <Empty className="border py-12" data-testid="empty">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <ActivityIcon />
                 </EmptyMedia>
-                <EmptyTitle>{filtered ? "No sessions match" : "No sessions yet"}</EmptyTitle>
+                <EmptyTitle>{filtered ? "No items match" : "No activity yet"}</EmptyTitle>
                 <EmptyDescription>
                   {filtered
-                    ? "Try other words, or another factory or status."
+                    ? "Try other words, or another factory or stage."
                     : "Sessions you start from Home, and the ones conductor starts on issues, show up here as they move."}
                 </EmptyDescription>
               </EmptyHeader>
@@ -421,7 +486,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                     size="sm"
                     onClick={() => {
                       setFactory("all")
-                      setBucket("all")
+                      setStage("all")
                       setQuery("")
                     }}
                   >
