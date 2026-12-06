@@ -17,6 +17,7 @@ import { PageHeader, Warnings } from "./page"
 type Status = Parameters<typeof StatusIcon>[0]["status"]
 
 const PAGE_SIZE = 50
+const MAX_PAGE_SIZE = 200
 const EMPTY_COUNTS: ActivityCounts = { all: 0, waiting: 0, running: 0, open: 0, done: 0, stopped: 0 }
 
 /** One session as the timeline shows it: a run on an issue or a session with a conductor, alike. */
@@ -102,6 +103,31 @@ function mergeUnique(prev: ActivityItem[], next: ActivityItem[]): ActivityItem[]
   return out
 }
 
+/** Reload up to `wantCount` items across `/api/activity` pages so filtered items never keep a stale tail. */
+async function fetchWindow(
+  query: string,
+  factory: string,
+  bucket: string,
+  wantCount: number,
+  signal: AbortSignal,
+): Promise<ActivityPage | null> {
+  let collected: ActivityItem[] = []
+  let offset = 0
+  let lastPage: ActivityPage | null = null
+  while (offset < wantCount) {
+    const chunk = Math.min(MAX_PAGE_SIZE, wantCount - offset)
+    const res = await fetch(activityUrl(query, factory, bucket, offset, chunk), { cache: "no-store", signal })
+    if (!res.ok) return null
+    const page = (await res.json()) as ActivityPage
+    lastPage = page
+    collected = offset === 0 ? page.items : mergeUnique(collected, page.items)
+    if (!page.has_more || page.next_offset === null || page.items.length === 0) break
+    offset = page.next_offset
+  }
+  if (!lastPage) return null
+  return { ...lastPage, items: collected }
+}
+
 export const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
 export function dayLabel(d: Date | null, today: number): string {
@@ -174,28 +200,20 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
     return () => abort.abort()
   }, [query, factory, bucket, reloadTick])
 
-  // Refresh the visible window quietly only when /api/state actually changed (skipped on HTTP 304).
+  // Refresh the full visible window quietly only when /api/state actually changed (skipped on HTTP 304).
   const lastStateRef = React.useRef(state)
   React.useEffect(() => {
     if (lastStateRef.current === state) return
     lastStateRef.current = state
     const seq = ++reqSeqRef.current
     const abort = new AbortController()
-    const windowSize = Math.min(200, Math.max(PAGE_SIZE, itemsLenRef.current))
-    fetch(activityUrl(query, factory, bucket, 0, windowSize), { cache: "no-store", signal: abort.signal })
-      .then(async (res) => {
-        if (!res.ok) return null
-        return (await res.json()) as ActivityPage
-      })
+    const wantCount = Math.max(PAGE_SIZE, itemsLenRef.current)
+    fetchWindow(query, factory, bucket, wantCount, abort.signal)
       .then((page) => {
         if (!page || abort.signal.aborted || seq !== reqSeqRef.current) return
-        if (itemsLenRef.current > windowSize) {
-          setItems((prev) => mergeUnique(page.items, prev))
-        } else {
-          setItems(page.items)
-          setHasMore(page.has_more)
-          setNextOffset(page.next_offset)
-        }
+        setItems(page.items)
+        setHasMore(page.has_more)
+        setNextOffset(page.next_offset)
         setTotal(page.total)
         setFilteredTotal(page.filtered_total)
         setCounts(page.counts)

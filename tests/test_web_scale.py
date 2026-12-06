@@ -80,7 +80,7 @@ def test_state_snapshot_cap_and_500_run_poll_latency(web):
         t0 = time.perf_counter()
         console.load_threads(wait=False)
         poll_times.append((time.perf_counter() - t0) * 1000)
-    assert statistics.median(poll_times) <= 50.0, poll_times
+    assert max(poll_times) <= 50.0, poll_times
 
     web.start()
     # Warm up initial snapshot, then measure 5 fresh 200 polls and 5 conditional 304 polls.
@@ -267,9 +267,13 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):
     assert code == 200 and search_two["filtered_total"] == 2
     assert search_two["counts"] == {"all": 2, "waiting": 0, "running": 0, "open": 0, "done": 2, "stopped": 0}
 
-    # Exact id match floats to position 0 even when newer #10..#19 match the substring.
+    # Issue ref search matches exact #1 (not #10..#19) and multi-match search stays strictly newest-first.
     code, exact_one = chats.call("GET", f"/api/activity?q={urllib.parse.quote('org/demo#1')}")
-    assert code == 200 and exact_one["items"][0]["id"] == "org/demo#1"
+    assert code == 200 and [i["id"] for i in exact_one["items"]] == ["org/demo#1"]
+    code, multi = chats.call("GET", "/api/activity?q=org/demo&limit=200")
+    assert code == 200 and len(multi["items"]) == 35
+    multi_times = [hq_web._parse_ts(i.get("updated_at")) for i in multi["items"]]
+    assert multi_times == sorted(multi_times, reverse=True)
 
     # Foreign Host rejected with HTTP 403, invalid query params rejected with 400.
     assert chats.call("GET", "/api/activity", headers={"Host": "evil.example"})[0] == 403
@@ -342,5 +346,47 @@ def test_old_sessions_outside_state_cap_load_metadata_and_history_acp_and_t3(cha
         c_evs = chats.chat_events(oldest_t3, finished(1))
         said = "".join(e.get("delta", "") for e in c_evs if e["type"] == "TEXT_MESSAGE_CONTENT")
         assert "Hello 1" in said and "Reply 1" in said
+    finally:
+        stub.close()
+
+
+def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeypatch):
+    """check-1 defect 2: 130 settled T3 threads across 2 list pages all appear in /api/activity
+    totals, pages and search, while staying read-free until opened on demand."""
+    token = "t3tok-history-130"
+    monkeypatch.setenv("HQ_T3_TOKEN", token)
+    stub = Stub(token)
+    try:
+        pid = stub.seed_project(str(chats.two.resolve()), "two")
+        base = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+        for i in range(130):
+            ts = (base + timedelta(minutes=i)).isoformat(timespec="seconds").replace("+00:00", "Z")
+            stub.seed_thread(
+                pid, f"history-{i:03d}", title=f"T3 historical {i}", status="idle",
+                settled=True, settled_at=ts, created_at=ts, updated_at=ts, turns=1,
+                items=[
+                    {"type": "user_message", "status": "completed", "itemId": f"u-{i}", "text": f"Ask {i}"},
+                    {"type": "assistant_message", "status": "completed", "itemId": f"a-{i}", "text": f"Ans {i}"},
+                ],
+            )
+        chats.start("--factory", str(chats.two), "--t3-url", stub.url)
+        wait_until(lambda: chats.call("GET", "/api/activity")[1]["total"] == 130, timeout=8.0)
+
+        # All 130 appear in Activity newest-first across pages with zero t3_thread_read calls.
+        code, page = chats.call("GET", "/api/activity?limit=200")
+        assert code == 200 and page["total"] == 130 and len(page["items"]) == 130
+        times = [hq_web._parse_ts(i.get("updated_at")) for i in page["items"]]
+        assert times == sorted(times, reverse=True)
+        assert stub.names().count("t3_thread_read") == 0
+
+        # Oldest page-2 thread is searchable in Activity, absent from /api/state, and opens on demand.
+        oldest = hq_t3.chat_id("history-000")
+        assert all(c["id"] != oldest for c in chats.call("GET", "/api/state")[1]["chats"])
+        found = chats.call("GET", "/api/activity?q=T3%20historical%200")[1]
+        assert any(i["id"] == oldest for i in found["items"])
+        code, meta = chats.call("GET", f"/api/chats/{oldest}")
+        assert code == 200 and meta["title"] == "T3 historical 0" and meta["status"] == "closed"
+        evs = chats.chat_events(oldest, finished(1))
+        assert "Ans 0" in "".join(e.get("delta", "") for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
     finally:
         stub.close()
