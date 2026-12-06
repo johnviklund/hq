@@ -1148,6 +1148,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.stream(c.chat(m[1]))
         except (c.h.HqError, NotFound) as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
+        except t3.T3Error as e:
+            return self.reply(502, {"error": c.h.redact(str(e))})
         if path.startswith("/api/"):
             return self.reply(404, {"error": f"no such endpoint {path}"})
         self.static(path)

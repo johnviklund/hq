@@ -1151,3 +1151,56 @@ def test_open_in_t3_reuses_issue_thread_across_restarts_without_local_file(bridg
     assert code2 == 200 and second["threadId"] == first["threadId"] and second["reused"] is True
     assert stub.names().count("t3_thread_launch") == 1
     assert snapshot_files() == before
+
+
+def test_transient_t3_outage_returns_502_not_404_on_chat_events(bridge):
+    """check-1 defect 1: upstream 503 during on-demand T3 chat open returns 502 so clients retry, while missing is 404."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-survivor", title="Existing persistent session", status="completed", turns=1,
+        items=[{"type": "assistant_message", "itemId": "a1", "text": "Saved reply", "status": "completed"}],
+    )
+    healthy = [False]
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if not healthy[0]:
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b"Temporary T3 outage")
+                return
+            req = urllib.request.Request(stub.url, data=data, headers=dict(self.headers))
+            try:
+                resp = urllib.request.urlopen(req, timeout=10)
+            except urllib.error.HTTPError as e:
+                resp = e
+            with resp as r:
+                self.send_response(r.status)
+                for k, v in r.headers.items():
+                    if k.lower() not in ("server", "date", "transfer-encoding"):
+                        self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(r.read())
+
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        bridge.start("--t3-url", f"http://127.0.0.1:{proxy.server_port}/mcp")
+        cid = t3.chat_id("t-survivor")
+        code, body = bridge.call("GET", f"/api/chats/{cid}/events")
+        assert code == 502 and "503" in body["error"], (code, body)
+
+        healthy[0] = True
+        assert bridge.call("GET", f"/api/chats/{t3.chat_id('missing')}/events")[0] == 404
+        evs = bridge.chat_events(cid, finished(1))
+        assert said(evs) == "Saved reply"
+    finally:
+        proxy.shutdown()
+        proxy.server_close()

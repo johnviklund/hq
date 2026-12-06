@@ -239,6 +239,13 @@ class T3Error(Exception):
     pass
 
 
+class T3NotFound(T3Error):
+    """T3 Code reported that the requested thread does not exist or is forbidden."""
+
+
+NOT_FOUND_RE = re.compile(r"not found|does not exist|no such|unknown thread|forbidden", re.I)
+
+
 # ---------------------------------------------------------------- configuration
 
 def _http_url(h, raw, where: str) -> str:
@@ -383,7 +390,11 @@ class Mcp:
         if not isinstance(reply, dict):
             raise T3Error(f"T3 Code MCP: no reply to {method}")
         if reply.get("error"):
-            raise T3Error(self.redact(f"T3 Code MCP: {(reply['error'] or {}).get('message') or reply['error']}"))
+            raw_msg = str((reply["error"] or {}).get("message") or reply["error"])
+            msg = self.redact(f"T3 Code MCP: {raw_msg}")
+            if NOT_FOUND_RE.search(raw_msg):
+                raise T3NotFound(msg)
+            raise T3Error(msg)
         return reply.get("result") or {}
 
     def connect(self):
@@ -408,7 +419,10 @@ class Mcp:
             result = self.rpc("tools/call", {"name": name, "arguments": arguments})
         text = "".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict))
         if result.get("isError"):
-            raise T3Error(self.redact(f"{name}: {text or 'failed'}"))
+            msg = self.redact(f"{name}: {text or 'failed'}")
+            if NOT_FOUND_RE.search(text):
+                raise T3NotFound(msg)
+            raise T3Error(msg)
         if isinstance(result.get("structuredContent"), dict):
             return result["structuredContent"]
         try:
@@ -763,9 +777,10 @@ class Bridge:
                 existing = console.chats.get(cid)
             if existing is not None:
                 return existing
+            self.environment()
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
-            except T3Error:
+            except T3NotFound:
                 return None
             if not isinstance(thread, dict) or not thread.get("threadId") or thread.get("parentThreadId"):
                 return None
@@ -776,10 +791,7 @@ class Bridge:
             with self.lock:
                 match = self.matched_projects.get(pid)
             if match is None:
-                try:
-                    self.refresh_projects(console)
-                except T3Error:
-                    return None
+                self.refresh_projects(console)
                 with self.lock:
                     match = self.matched_projects.get(pid)
             if match is None:
