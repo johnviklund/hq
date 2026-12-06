@@ -17,12 +17,11 @@ import hq_web
 from hq_web import chat as hq_chat
 from hq_web import t3 as hq_t3
 from t3_stub import Stub
-from test_web import finished, start_external, wait_until
+from test_web import finished, start_external, wait_until, web  # noqa: F401 - web is a pytest fixture, used by name
+from test_web_chat import chats  # noqa: F401 - chats is a pytest fixture, used by name
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-pytest_plugins = ["test_web", "test_web_chat"]
 
 
 def _seed_finished_runs(checkout: Path, count: int, *, base_time: datetime | None = None,
@@ -66,7 +65,7 @@ def _raw_get(url: str, headers: dict[str, str] | None = None) -> tuple[int, dict
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
 
 
-def test_state_snapshot_cap_and_500_run_poll_latency(web):
+def test_state_snapshot_cap_and_500_run_poll_latency(web):  # noqa: F811 - the fixture, by name
     """Proof row 1: at 500 finished runs, /api/state stays capped (<=20 finished, <=15 KB, <=25 ms),
     conditional If-None-Match returns 304/0 bytes in <=10 ms, and one poll cycle finishes in <=50 ms."""
     _seed_finished_runs(web.checkout, 500)
@@ -109,7 +108,7 @@ def test_state_snapshot_cap_and_500_run_poll_latency(web):
     assert statistics.median(cond_ms) <= 10.0, cond_ms
 
 
-def test_state_etag_304_and_invalidation(chats):
+def test_state_etag_304_and_invalidation(chats):  # noqa: F811 - the fixture, by name
     """Proof row 2: idle /api/state polls return 304 with 0 bytes; changing default permissions or
     starting a run immediately yields a new ETag and 200."""
     chats.start()
@@ -141,7 +140,7 @@ def test_state_etag_304_and_invalidation(chats):
     assert any(t["id"] == "org/demo#7" and t["status"] == "waiting" for t in threads)
 
 
-def test_500_finished_runs_external_resume_and_open_chat_in_state_and_inbox(chats, tmp_path):
+def test_500_finished_runs_external_resume_and_open_chat_in_state_and_inbox(chats, tmp_path):  # noqa: F811 - the fixture, by name
     """Proof row 3: with 500 finished runs on disk, an external lock-holding conductor on #1 that
     stops exit 2 and an open live chat both appear in /api/state alongside <=20 finished threads,
     and #1 appears in /api/inbox."""
@@ -190,7 +189,7 @@ def test_500_finished_runs_external_resume_and_open_chat_in_state_and_inbox(chat
     assert any(r["id"] == "org/demo#1" and r["status"] == "waiting" for r in inbox["runs"])
 
 
-def test_activity_paging_filters_counts_redaction_and_host_guard(chats):
+def test_activity_paging_filters_counts_redaction_and_host_guard(chats):  # noqa: F811 - the fixture, by name
     """Proof row 4: /api/activity pages every session across two factories newest first with accurate
     search, factory, status filters and bucket counts, redacts token-shaped text and returns 403 on foreign Host."""
     secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
@@ -281,7 +280,7 @@ def test_activity_paging_filters_counts_redaction_and_host_guard(chats):
     assert chats.call("GET", "/api/activity?status=bogus")[0] == 400
 
 
-def test_old_sessions_outside_state_cap_load_metadata_and_history_acp_and_t3(chats, monkeypatch):
+def test_old_sessions_outside_state_cap_load_metadata_and_history_acp_and_t3(chats, monkeypatch):  # noqa: F811 - the fixture, by name
     """Proof row 5: old finished runs and closed chats outside /api/state's 20-item recent cap
     expose their full timeline and real header metadata in both direct ACP and T3 mode."""
     # Direct ACP mode: 25 finished runs + 25 closed chats -> #1 and oldest closed chat sit outside /api/state.
@@ -350,7 +349,7 @@ def test_old_sessions_outside_state_cap_load_metadata_and_history_acp_and_t3(cha
         stub.close()
 
 
-def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeypatch):
+def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeypatch):  # noqa: F811 - the fixture, by name
     """check-1 defect 2: 130 settled T3 threads across 2 list pages all appear in /api/activity
     totals, pages and search, while staying read-free until opened on demand."""
     token = "t3tok-history-130"
