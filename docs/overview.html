@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>00df865</code>, 2026-12-05.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7ac9a53</code>, 2026-12-06.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -623,7 +623,8 @@ machine that can be rebuilt at any time.</p>
   any <code>run.jsonl</code> it appended to. It checks out with <code>HQ_SWEEP_TOKEN</code>, so the push reaches the
   protected <code>main</code>, and runs <code>git pull --rebase</code> before <code>git push</code> in case <code>main</code> moved meanwhile. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
   Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.</li>
-<li><strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
+<li>
+<p><strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
   learn how a person decides. One JSON line per decision holds <code>v</code>, <code>id</code>, <code>at</code>, <code>repo</code>, <code>target</code>,
   <code>kind</code>, <code>decision</code>, <code>reason</code>, <code>actor</code>, <code>context</code> and <code>source</code>. Every string is redacted before
   it is written, and <code>hq check all</code> rejects a line that holds a secret or is malformed. <code>hq gate</code>
@@ -632,8 +633,47 @@ machine that can be rebuilt at any time.</p>
   conductor's own log says it took, so an answer counts even when a later step fails.
   <code>hq decisions sync</code> collects the owner's applied <code>/approve</code> and <code>/reject</code> comments, plus jflow's
   <code>Yes:</code>, <code>Checks allowed:</code> and Accepted lines, from GitHub and <code>.jflow/</code> files. It skips ids it
-  already holds, and the defect-sweep workflow runs it daily. <code>hq scores</code> ignores the file.</li>
+  already holds, and the defect-sweep workflow runs it daily. <code>hq scores</code> ignores the file.</p>
+</li>
+<li>
+<p><strong><code>retrieval_entries</code></strong> in <code>.hq/scores.db</code> holds one row per knowledge entry a <code>jflow.py recall</code>
+  lookup returned: <code>ref</code>, <code>kind</code>, <code>layer</code>, <code>at</code>, <code>repo</code> and <code>slug</code>. It is how hq counts a lesson's use.</p>
+</li>
+<li><strong><code>hq improve</code></strong> turns these signals into at most one draft pull request and one Backlog issue per
+  run, at factory scope. It reads <code>.hq/scores.db</code>, <code>scores/decisions.jsonl</code>, <code>scores/trials.jsonl</code>,
+  <code>scores/improvements.jsonl</code>, <code>hq learn report</code>, the factory brain's lessons and research, and the
+  j-skills <code>SKILL-IMPACT.md</code> and <code>PRODUCT.md</code>. It proposes one of three changes:</li>
+<li>a <strong>skill edit</strong> in the connected <code>j-skills</code> clone, for a failure seen in at least two runs or a
+    lesson <code>hq learn report</code> marks ready to promote. The diff may touch only Markdown under
+    <code>skills/</code> and must add a <code>proposed</code> row to <code>skills/checkup/SKILL-IMPACT.md</code> with a <code>Judge:</code>
+    prediction and the build and check seats' models, changing no earlier line;</li>
+<li><strong>brain upkeep</strong> in the factory's own brain: retiring an active lesson with no factory-layer
+    retrieval in <code>--max-unused-days</code> (30) after at least <code>--min-retrieval-runs</code> (10) <code>retrieval: on</code>
+    runs since its <code>last-confirmed</code> date. Only <code>wiki/lessons/</code> may change, and <code>hq brain check</code> must
+    pass. An index built before <code>retrieval_entries</code> existed retires nothing. Read-only
+    <code>upstream_brains</code> are never read for this or written;</li>
+<li>a <strong>seat-pool update</strong> in the instance: one builder added to <code>seats.build.pool</code>. A YAML diff of
+    <code>roster.yml</code> refuses any other key, and <code>hq check all</code> must pass in the worktree.</li>
 </ul>
+<p>The agent runs headless on <code>roster.yml</code>'s <code>spec</code> seat, or <code>--harness</code>, <code>--model</code> and <code>--effort</code>, in
+  a new worktree of the target clone's default branch, so no checkout or installed skill copy
+  changes. Its prompt carries the ledger, <code>SKILL-IMPACT.md</code> and a rule against editing scorers,
+  holdouts or reported results. Python then checks the staged diff: any path under <code>benchmarks/</code>,
+  <code>cli/</code>, <code>web/</code>, <code>tests/</code>, <code>scores/</code> or <code>.github/workflows/</code>, any <code>check.md</code> or evals file, or
+  anything outside the category's allowlist, rejects the candidate before a push. Without
+  <code>--open-prs</code> it is a dry run that prints the diff and writes nothing. With it, hq pushes an
+  <code>improve-agent/&lt;category&gt;-&lt;time&gt;</code> branch, never the default branch, and opens a draft pull request.
+  It skips a repo that already has an open <code>improve-agent/</code> pull request, or whose pull requests <code>gh</code>
+  cannot list, and files a <code>todo</code> issue
+  for a High-confidence research claim naming <code>PRODUCT.md</code>, or for a check seat with escaped defects
+  in two runs. It never adds <code>next</code> or merges. <code>systemd/hq-improve.{service,timer}</code> run
+  <code>hq scores index</code> and then <code>hq improve --open-prs</code> nightly on the host, like hq-brain's dream timer.
+- <strong><code>scores/improvements.jsonl</code></strong> is the improve-agent ledger: one JSON line per proposal or state
+  change, with <code>v</code>, <code>id</code>, <code>at</code>, <code>key</code>, <code>category</code>, <code>kind</code>, <code>repo</code>, <code>url</code>, <code>title</code>, <code>state</code> and
+  <code>evidence</code>. The newest line for an <code>id</code> wins. Each run first syncs open entries from GitHub: a
+  merged pull request becomes <code>merged</code>, one closed unmerged <code>rejected</code>, a closed issue <code>closed</code>. A
+  <code>key</code> already in the ledger is never proposed again. hq commits only this file in the instance, so
+  other edits there stay as they are, and <code>hq check all</code> rejects a malformed or secret-bearing line.</p>
 <p>SQLite is not the source of truth, because a binary file in git cannot be merged or reviewed, and
 several machines and hosted agents write results.</p>
 <h3 id="scorers">Scorers</h3>
@@ -1288,9 +1328,12 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   <code>jflow/&lt;N&gt;</code> worktree, as <code>hq conduct</code> does, and streams its steps and tool calls as AG-UI events
   over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with <code>--answer</code> and is
   logged to <code>scores/decisions.jsonl</code>; any answer but yes needs a reason.</li>
-<li>The server keeps live runs in memory only. Past and waiting runs come back from each worktree's
-  <code>conductor.jsonl</code>, so a reload or a restart loses no timeline. Stopping the server stops its
-  runs.</li>
+<li>The server keeps runs it started in memory and polls each connected repo's <code>conductor.jsonl</code> and
+  <code>conductor.lock</code> every 0.5 s so runs started outside <code>hq web</code> update live in Active sessions,
+  Inbox and open SSE streams without a restart. While another process holds <code>conductor.lock</code>, Start
+  run and Answer return HTTP 409 and Cancel sends <code>SIGTERM</code> to the lock's <code>pid</code> alone. A run whose
+  conductor dies without writing a <code>stop</code> line closes with <code>RUN_ERROR</code> and status <code>stale</code>, labelled
+  Stopped in the UI, and stopping the server stops only runs it started.</li>
 <li>Each conductor stop is an A2UI v1.0 card, sent as an AG-UI <code>ACTIVITY_SNAPSHOT</code> with
   <code>activityType</code> <code>a2ui-surface</code>. The 4 wait points, the 4 human blockers and the missing spec each
   get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
@@ -1361,8 +1404,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     Workflow files follow, to read.</li>
 <li>The views read the factory's files, git, GitHub and <code>.hq/scores.db</code> through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
-  reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
-  Host and Origin.</li>
+  reads are cached for 60 seconds: expired reads wait for fresh data while sharing one fetch across
+  concurrent callers and endpoints, and explicit Refresh bypasses the cache. Queue, Inbox and Home
+  show when their list was read, and returning to the tab or focusing the window reloads Queue,
+  Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
+  and the server answers only the local Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
   <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code> and <code>people</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
   <code>roster.yml</code> seats, fallbacks, the build seat's challenger <code>pool</code>, per-repo seats with their reason, <code>different_vendors</code>,
