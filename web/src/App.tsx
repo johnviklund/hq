@@ -2,7 +2,7 @@ import * as React from "react"
 
 import { CardActions } from "@/components/a2ui-card"
 import { AppSidebar, StatusIcon } from "@/components/app-sidebar"
-import { Chat, Composer, useTimeline } from "@/components/chat"
+import { Chat, Composer, SessionNotFound, useTimeline } from "@/components/chat"
 import { LiveChat } from "@/components/live-chat"
 import { FactoryView } from "@/components/views/factory"
 import { Activity } from "@/components/views/activity"
@@ -11,13 +11,14 @@ import { Inbox } from "@/components/views/inbox"
 import { Home } from "@/components/views/home"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { closeChat, getJSON, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { ApiError, closeChat, getJSON, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { notifyWaitingSession } from "@/lib/notifications"
 import { useJSON } from "@/components/views/page"
-import { ExternalLinkIcon, SquareIcon } from "lucide-react"
+import { CircleDotIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
 // session, `#f/<factory>/<view>` for a factory's view, and `#new` (Home), `#inbox`, `#activity` or `#settings`. The
@@ -38,14 +39,45 @@ const fromHash = () => {
 const toHash = (id: string) =>
   GLOBAL.includes(id) ? id : id.startsWith("chat_") ? `chat/${id}` : id.startsWith("f:") ? id.replace(/:/g, "/") : id.replace("#", "/")
 
-function Thread({ id, factory, backend, onStatus }: { id: string; factory?: string | null; backend?: ChatBackend; onStatus: () => void }) {
+function Thread({
+  id,
+  factory,
+  backend,
+  existingChat,
+  onStatus,
+  onStart,
+  onSpec,
+  onOpen,
+}: {
+  id: string
+  factory?: string | null
+  backend?: ChatBackend
+  existingChat?: ChatSummary
+  onStatus: () => void
+  onStart: (target: string, factory?: string) => Promise<void>
+  onSpec: (target: string, factory?: string) => Promise<void>
+  onOpen: (id: string) => void
+}) {
   const timeline = useTimeline(threadPath(id))
   // The sidebar polls every 2 s; a status change here refreshes it at once.
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, onStatus])
   const [error, setError] = React.useState<string | null>(null)
+  const [busy, setBusy] = React.useState<"start" | "spec" | null>(null)
   const [repo, number] = id.split("#")
+  const githubUrl = `https://github.com/${repo}/issues/${number}`
+  const act = async (kind: "start" | "spec", fn: () => Promise<void>) => {
+    setError(null)
+    setBusy(kind)
+    try {
+      await fn()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
   const cancel = async () => {
     setError(null)
     try {
@@ -67,6 +99,8 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
       setError((e as Error).message)
     }
   }
+  const hasRun = timeline.items.length > 0 || timeline.running || (timeline.connected && timeline.status !== "new")
+  const unstarted = timeline.connected && !timeline.notFound && !hasRun
   return (
     <>
       <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
@@ -81,12 +115,14 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <span data-testid="status" className="flex items-center gap-1 text-sm text-muted-foreground [&_svg]:size-4">
-          <StatusIcon status={timeline.status as ThreadSummary["status"]} />
-          {timeline.status === "stale" ? "stopped" : timeline.status}
-        </span>
+        {!timeline.notFound && timeline.connected && (
+          <span data-testid="status" className="flex items-center gap-1 text-sm text-muted-foreground [&_svg]:size-4">
+            <StatusIcon status={timeline.status as ThreadSummary["status"]} />
+            {unstarted ? "no run yet" : timeline.status === "stale" ? "stopped" : timeline.status}
+          </span>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {backend?.backend === "t3" && (
+          {timeline.connected && !timeline.notFound && backend?.backend === "t3" && (
             <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" onClick={openInT3}>
               <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
             </Button>
@@ -97,11 +133,58 @@ function Thread({ id, factory, backend, onStatus }: { id: string; factory?: stri
             </Button>
           )}
         </div>
-        {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
+        {error && !unstarted && <span role="alert" className="text-sm text-destructive">{error}</span>}
       </header>
-      <Chat scope={{ thread: id }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
-        <Composer id={id} timeline={timeline} />
-      </Chat>
+      {timeline.notFound ? (
+        <SessionNotFound kind="thread" id={id} onOpen={onOpen} />
+      ) : unstarted ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-4 md:p-6">
+          <Empty className="max-w-lg flex-none border p-8" data-testid="empty-issue">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <CircleDotIcon />
+              </EmptyMedia>
+              <EmptyTitle>No conductor run for {id} yet</EmptyTitle>
+              <EmptyDescription>
+                Start a conductor run on this issue, or open a live session to write or refine its spec.
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent className="max-w-lg">
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button size="sm" disabled={busy !== null} onClick={() => act("start", () => onStart(id, factory ?? undefined))}>
+                  <PlayIcon /> {busy === "start" ? "Starting…" : "Start run"}
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("spec", () => onSpec(id, factory ?? undefined))}>
+                  <MessageSquareIcon /> {busy === "spec" ? "Opening…" : "Spec in session"}
+                </Button>
+                {existingChat && (
+                  <Button size="sm" variant="outline" title={existingChat.title} onClick={() => onOpen(existingChat.id)}>
+                    <MessageSquareIcon /> Open existing session
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" asChild>
+                  <a href={githubUrl} target="_blank" rel="noreferrer">
+                    <ExternalLinkIcon /> Open on GitHub
+                  </a>
+                </Button>
+              </div>
+              {error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              )}
+            </EmptyContent>
+          </Empty>
+        </div>
+      ) : !timeline.connected ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+          Loading {id}…
+        </div>
+      ) : (
+        <Chat scope={{ thread: id }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
+          <Composer id={id} timeline={timeline} />
+        </Chat>
+      )}
     </>
   )
 }
@@ -166,9 +249,11 @@ export default function App() {
       try {
         await start(target, factory)
       } catch (e) {
-        // A run already going is the run to watch.
-        if (!/already running/.test((e as Error).message)) throw e
-        select(target)
+        // A run already going is the run to watch, using the canonical owner/repo#N id from the 409 body.
+        if (!(e instanceof ApiError) || e.status !== 409 || typeof e.data.id !== "string" || !/already running/.test(e.message)) {
+          throw e
+        }
+        select(e.data.id)
       }
     },
     [start, select],
@@ -201,6 +286,17 @@ export default function App() {
   const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
   const [, viewFactory, viewName] = selected?.startsWith("f:") ? selected.split(":") : []
   const factory = state.factories.find((f) => f.id === viewFactory)
+  const selectedIssue = selected && selected.includes("#") ? selected : null
+  const issueChats = selectedIssue
+    ? [...state.chats.filter((c) => c.issue === selectedIssue)].sort((a, b) => {
+        const openDiff = Number(a.status === "closed") - Number(b.status === "closed")
+        return openDiff || (b.updated_at ?? "").localeCompare(a.updated_at ?? "")
+      })
+    : []
+  const issueFactory = selectedIssue
+    ? (state.threads.find((t) => t.id === selectedIssue)?.factory ??
+        state.factories.find((f) => f.repos.includes(selectedIssue.split("#")[0]))?.id)
+    : undefined
 
   return (
     <TooltipProvider>
@@ -234,6 +330,7 @@ export default function App() {
               factory={state.factories.find((f) => f.id === chat?.factory)}
               backend={state.chat_backend}
               onStatus={load}
+              onOpen={select}
               onPermissionsChange={setPermissions}
               closeError={closeError?.id === selected ? closeError.message : null}
             />
@@ -251,9 +348,13 @@ export default function App() {
             <Thread
               key={selected}
               id={selected}
-              factory={state.threads.find((t) => t.id === selected)?.factory}
+              factory={issueFactory}
               backend={state.chat_backend}
+              existingChat={issueChats[0]}
               onStatus={load}
+              onStart={startIn}
+              onSpec={specChat}
+              onOpen={select}
             />
           ) : (
             <Inbox state={state} mineInbox={mineInbox} actions={queueActions} onStatus={load} />

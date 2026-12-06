@@ -18,9 +18,19 @@ export type Timeline = {
   status: string
   question: string | null
   waitPoint: boolean
+  connected: boolean
+  notFound: boolean
 }
 
-export const empty: Timeline = { items: [], running: false, status: "new", question: null, waitPoint: false }
+export const empty: Timeline = {
+  items: [],
+  running: false,
+  status: "new",
+  question: null,
+  waitPoint: false,
+  connected: false,
+  notFound: false,
+}
 
 type Any = BaseEvent & Record<string, any>
 
@@ -113,20 +123,56 @@ export function apply(prev: Timeline, e: Any): Timeline {
   return t
 }
 
-/** Follow a thread's or chat's events until `signal` aborts; `onReset` runs before each (re)connect replays the history. */
-export function follow(path: string, signal: AbortSignal, onReset: () => void, onEvent: (e: Any) => void) {
-  const connect = () => {
+/** Follow a thread's or chat's events until `signal` aborts. Stops on HTTP 404 via `onNotFound`; reconnects after 1.5 s
+ * on network errors, 5xx responses and closed streams, calling `onReset` when each 200 stream opens to replay history. */
+export function follow(
+  path: string,
+  signal: AbortSignal,
+  onReset: () => void,
+  onEvent: (e: Any) => void,
+  onNotFound?: () => void,
+) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let activeSub: { unsubscribe(): void } | null = null
+  const retry = () => {
     if (signal.aborted) return
+    timer = setTimeout(connect, 1500)
+  }
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (timer !== null) clearTimeout(timer)
+      activeSub?.unsubscribe()
+    },
+    { once: true },
+  )
+  const connect = async () => {
+    if (signal.aborted) return
+    let res: Response
+    try {
+      res = await fetch(`${path}/events`, { signal })
+    } catch {
+      retry()
+      return
+    }
+    if (signal.aborted) return
+    if (res.status === 404) {
+      onNotFound?.()
+      return
+    }
+    if (!res.ok) {
+      retry()
+      return
+    }
     onReset()
-    const sub = transformHttpEventStream(runHttpRequest(() => fetch(`${path}/events`, { signal })))
+    activeSub = transformHttpEventStream(runHttpRequest(() => Promise.resolve(res)))
       .pipe(verifyEvents())
       .subscribe({
         next: (e) => onEvent(e as Any),
         // The server stopped or restarted: reconnect, and the history replays from conductor's log.
-        error: () => setTimeout(connect, 1500),
-        complete: () => setTimeout(connect, 1500),
+        error: () => retry(),
+        complete: () => retry(),
       })
-    signal.addEventListener("abort", () => sub.unsubscribe(), { once: true })
   }
-  connect()
+  void connect()
 }
