@@ -506,3 +506,98 @@ def test_settings_refuses_bad_permission_writes(chats, tmp_path):
         code, body = chats.call("POST", path, {"mode": "ask"})
         assert code == 400 and "factories.yml" in body["error"] and file.read_bytes() == bad
     assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
+
+
+AGY_INHERITED = {
+    "SSH_CONNECTION": "10.0.0.1 12345 10.0.0.2 22",
+    "GEMINI_HOME": "/tmp/fake-gemini",
+    "ANTIGRAVITY_APP_DATA_DIR": "/tmp/fake-agy-data",
+    "AGY_ACP_FORCE_FILE_STORAGE": "1",
+    "SECURE_KEY_CONTAINER_BACKEND": "file",
+}
+
+
+def install_acp_stubs(bin_dir: Path, *names: str):
+    for name in names:
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/sh\nexec {sys.executable} {STUB} \"$@\"\n")
+        stub.chmod(0o755)
+
+
+def test_agy_acp_strips_inherited_env(chats, tmp_path, monkeypatch):
+    """Proof row 1: launch() and hq web strip the five SSH/Antigravity vars for agy acp without mutating os.environ."""
+    for key, value in {**AGY_INHERITED, "KEEP_ME": "1", "STUB_ACP_LOG_ENV": "1"}.items():
+        monkeypatch.setenv(key, value)
+    args, meta, env = chat.launch({"command": ["agy", "acp", "--stdio"], "model": "m-spec", "effort": "high"})
+    assert args == ["agy", "acp", "--stdio"] and meta is None
+    assert AGY_INHERITED.keys().isdisjoint(env) and env["KEEP_ME"] == "1"
+    assert {k: os.environ.get(k) for k in AGY_INHERITED} == AGY_INHERITED
+
+    install_acp_stubs(tmp_path / "bin", "agy")
+    (chats.root / "roster.yml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "seats": {"spec": {"harness": "antigravity", "model": "m-spec", "vendor": "google", "effort": "high"}},
+    }))
+    chats.start("--factory", str(chats.two))
+    c_agy = chats.call("POST", "/api/chats", {"text": "hello agy"})[1]
+    assert chats.chat_events(c_agy["id"], finished(1))[-1]["result"]["status"] == "idle"
+    c_other = chats.call("POST", "/api/chats", {"factory": "two", "text": "hello claude"})[1]
+    assert chats.chat_events(c_other["id"], finished(1))[-1]["result"]["status"] == "idle"
+    agy_init, claude_init = [line for line in chats.acp() if line.get("method") == "initialize"]
+    assert agy_init["argv"] == ["acp", "--stdio"]
+    assert AGY_INHERITED.keys().isdisjoint(agy_init["env"]) and agy_init["env"]["KEEP_ME"] == "1"
+    assert {k: claude_init["env"].get(k) for k in AGY_INHERITED} == AGY_INHERITED
+
+
+def test_google_jflow_config_and_reopen_strip_agy_env(chats, tmp_path, monkeypatch):
+    """Proof row 2: .jflow/config.json with vendor: google and a restarted agy acp after Close strip all five vars."""
+    for key, value in {**AGY_INHERITED, "KEEP_ME": "1", "STUB_ACP_LOG_ENV": "1"}.items():
+        monkeypatch.setenv(key, value)
+    install_acp_stubs(tmp_path / "bin", "agy")
+    (chats.root / "roster.yml").unlink()
+    (chats.root / ".jflow").mkdir(exist_ok=True)
+    (chats.root / ".jflow" / "config.json").write_text(json.dumps({
+        "schema_version": 1,
+        "seats": {"spec": {"model": "m-spec", "vendor": "google", "effort": "high"}},
+    }))
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "first turn"})[1]
+    assert chats.chat_events(c["id"], finished(1))[-1]["result"]["status"] == "idle"
+    assert chats.call("POST", f"/api/chats/{c['id']}/close", {})[0] == 202
+    assert chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "second turn"})[0] == 202
+    assert chats.chat_events(c["id"], finished(2))[-1]["result"]["status"] == "idle"
+    inits = [line for line in chats.acp() if line.get("method") == "initialize"]
+    assert len(inits) == 2 and inits[0]["pid"] != inits[1]["pid"]
+    for init in inits:
+        assert init["argv"] == ["acp", "--stdio"]
+        assert AGY_INHERITED.keys().isdisjoint(init["env"]) and init["env"]["KEEP_ME"] == "1"
+
+
+def test_non_agy_harnesses_keep_inherited_env_and_options(chats, tmp_path, monkeypatch):
+    """Proof row 3: claude-agent-acp, codex-acp, and copilot keep all five vars and their launch options."""
+    for key, value in {**AGY_INHERITED, "KEEP_ME": "1", "STUB_ACP_LOG_ENV": "1"}.items():
+        monkeypatch.setenv(key, value)
+    install_acp_stubs(tmp_path / "bin", "codex-acp", "copilot")
+    (chats.two / "roster.yml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "seats": {"spec": {"model": "m-spec", "vendor": "openai", "effort": "high"}},
+    }))
+    three = factory(chats.root.parent, "three", "org/three")
+    (three / "roster.yml").write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "seats": {"spec": {"harness": "copilot-cli", "model": "m-spec", "vendor": "github", "effort": "high"}},
+    }))
+    chats.start("--factory", str(chats.two), "--factory", str(three))
+    for fid in ("inst", "two", "three"):
+        c = chats.call("POST", "/api/chats", {"factory": fid, "text": f"hi {fid}"})[1]
+        assert chats.chat_events(c["id"], finished(1))[-1]["result"]["status"] == "idle"
+    acp = chats.acp()
+    inits = [line for line in acp if line.get("method") == "initialize"]
+    news = [line for line in acp if line.get("method") == "session/new"]
+    assert len(inits) == 3 and len(news) == 3
+    for init in inits:
+        assert {k: init["env"].get(k) for k in AGY_INHERITED} == AGY_INHERITED
+        assert init["env"]["KEEP_ME"] == "1"
+    assert news[0]["params"]["_meta"]["claudeCode"]["options"] == {"model": "m-spec", "effort": "high"}
+    assert json.loads(inits[1]["env"]["CODEX_CONFIG"]) == {"model": "m-spec", "model_reasoning_effort": "high"}
+    assert inits[2]["argv"] == ["--acp", "--stdio"]
