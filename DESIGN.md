@@ -869,8 +869,11 @@ waits for the access-control decision in `PRODUCT.md`:
     Workflow files follow, to read.
 - The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
-  reads are cached for 60 seconds. Every view is redacted, and the server answers only the local
-  Host and Origin.
+  reads are cached for 60 seconds: expired reads wait for fresh data while sharing one fetch across
+  concurrent callers and endpoints, and explicit Refresh bypasses the cache. Queue, Inbox and Home
+  show when their list was read, and returning to the tab or focusing the window reloads Queue,
+  Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
+  and the server answers only the local Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
   `hq.yml` switches, `repos`, `upstream_brains` and `people`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
