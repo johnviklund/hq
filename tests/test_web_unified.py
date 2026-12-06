@@ -408,3 +408,74 @@ def test_worktree_links_live_presence_and_removal(chats, tmp_path, monkeypatch):
     assert act_after["items"][0]["worktree"] is None
     q_after = chats.call("GET", "/api/factories/inst/queue")[1]
     assert q_after["items"][0]["worktree"] is None
+
+
+def test_closed_history_past_300_items_resolves_merged_pr_and_titles(chats, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
+    """check-1 defect 1: historical runs behind 300+ newer closed issues and PRs paginate past page 3
+    and resolve both their Merged PR link and all older issue titles."""
+    issues = [_gh_issue(n, f"Newer closed {n}", state="closed") for n in range(1000, 1300)] + [
+        _gh_issue(n, f"Old issue {n}", state="closed") for n in range(1, 16)
+    ]
+    pulls = [_gh_pr(n + 2000, n, merged=True) for n in range(1000, 1300)] + [
+        _gh_pr(101, 1, merged=True),
+    ]
+    _, log_path, gh_bin = _install_gh_stub(tmp_path, monkeypatch, {
+        "login": "tester",
+        "issues": {"org/demo": issues},
+        "pulls": {"org/demo": pulls},
+    })
+    # Honor page/per_page slicing on closed lists, matching GitHub's REST API.
+    paginated = GH_STUB.read_text(encoding="utf-8").replace(
+        '    print(json.dumps([value] if "--slurp" in args else value))',
+        '    if isinstance(value, list) and fields.get("state") == "closed":\n'
+        '        size = int(fields.get("per_page", 100))\n'
+        '        page = int(fields.get("page", 1))\n'
+        '        value = value[(page - 1) * size:page * size]\n'
+        '    print(json.dumps([value] if "--slurp" in args else value))',
+    )
+    gh_bin.write_text(f"#!{sys.executable}\n{paginated}", encoding="utf-8")
+    gh_bin.chmod(0o755)
+    _seed_finished_runs(chats.checkout, 15, base_time=datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc))
+    chats.start()
+
+    code, act = chats.call("GET", "/api/activity?limit=50")
+    assert code == 200 and act["warnings"] == []
+    by_id = {i["id"]: i for i in act["items"]}
+    assert by_id["org/demo#1"]["title"] == "Old issue 1"
+    assert by_id["org/demo#1"]["stage"] == "merged"
+    assert by_id["org/demo#1"]["pull_request"]["number"] == 101
+    for n in range(2, 16):
+        assert by_id[f"org/demo#{n}"]["title"] == f"Old issue {n}"
+        assert by_id[f"org/demo#{n}"]["stage"] == "closed"
+    calls_first = len(_gh_calls(log_path))
+    assert chats.call("GET", "/api/activity?limit=50")[0] == 200
+    assert len(_gh_calls(log_path)) == calls_first
+
+
+def test_state_snapshot_stays_under_15kb_after_activity_caches_multibyte_titles(chats, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
+    """check-1 defect 2: caching 103-char UTF-8 titles for finished runs in Activity never pushes /api/state
+    over its 15 KB cap, while active sessions still receive their cached GitHub titles."""
+    import urllib.request
+
+    _seed_finished_runs(chats.checkout, 500, base_time=datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc), skip={501})
+    _, s501 = _add_worktree(chats.checkout, tmp_path, "org/demo", 501)
+    _write_run(s501, [{"v": 1, "step": "conductor", "event": "stop", "exit": 2,
+                       "reason": "The human decides: approve #501", "at": "2026-12-06T12:00:00+00:00"}])
+    issues = [_gh_issue(n, "中文标题" * 25 + str(n), state="closed") for n in range(481, 501)] + [
+        _gh_issue(501, "Active multibyte 标题", labels=["ready-for-agent"]),
+    ]
+    _install_gh_stub(tmp_path, monkeypatch, {"login": "tester", "issues": {"org/demo": issues}, "pulls": {}})
+    chats.start()
+
+    code, act = chats.call("GET", "/api/activity?refresh=1&limit=50")
+    assert code == 200 and act["warnings"] == []
+    by_id = {i["id"]: i for i in act["items"]}
+    assert by_id["org/demo#500"]["title"] == "中文标题" * 25 + "500"
+
+    with urllib.request.urlopen(chats.url + "/api/state", timeout=10) as r:
+        raw = r.read()
+    assert len(raw) <= 15 * 1024, len(raw)
+    state = json.loads(raw)
+    # Finished runs' titles stay out of /api/state, while the active waiting run keeps its title for the sidebar.
+    assert "org/demo#500" not in state["issue_titles"]
+    assert state["issue_titles"].get("org/demo#501") == "Active multibyte 标题"
