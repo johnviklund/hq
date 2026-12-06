@@ -447,8 +447,7 @@ class Bridge:
         self.matched_projects: dict[str, tuple[dict, list[str], str]] = {}  # projectId -> (factory, project_repos, root)
         self.initialized_projects: set[str] = set()
         self.projects_refreshed = 0.0
-        self.cursors: dict[str, int | None] = {}
-        self.swept: dict[str, set[str]] = {}
+        self.deep_cursors: dict[str, int | None] = {}
 
     def summary(self) -> dict:
         """What the page shows: never a token, nor the variable's value."""
@@ -680,7 +679,7 @@ class Bridge:
                 self._poll_project_page(console, pid, factory, project_repos)
 
     def _ingest_page(self, console, found: dict, pid: str, factory: dict, project_repos: list[str],
-                     allow_settled: bool, swept: set[str] | None = None):
+                     allow_settled: bool):
         for item in found.get("threads") or []:
             if not isinstance(item, dict) or not item.get("threadId") or item.get("parentThreadId"):
                 continue
@@ -690,13 +689,9 @@ class Bridge:
             with self.lock:
                 c = self.tracked.get(tid)
             if c is not None:
-                if swept is not None:
-                    swept.add(tid)
                 c.listed(item)
                 self.update_thread_meta(c, item, project_repos)
-            elif allow_settled or not item.get("settled"):
-                if swept is not None:
-                    swept.add(tid)
+            elif allow_settled or not item.get("settled") or _is_busy(item):
                 self.discover_thread(console, item, factory, project_repos, pid)
 
     def _initial_project_scan(self, console, pid: str, factory: dict, project_repos: list[str]):
@@ -716,21 +711,21 @@ class Bridge:
             cursor = nxt
 
     def _poll_project_page(self, console, pid: str, factory: dict, project_repos: list[str]):
-        cursor = self.cursors.get(pid)
-        args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
-        if cursor is not None:
-            args["cursor"] = cursor
-        found = self.call("t3_thread_list", args)
-        swept = self.swept.setdefault(pid, set())
-        self._ingest_page(console, found, pid, factory, project_repos, allow_settled=(cursor is None), swept=swept)
-        with self.lock:
-            pid_tracked = {tid for tid, c in self.tracked.items() if c.project_id == pid}
-        nxt = found.get("nextCursor")
-        if (pid_tracked - swept) and isinstance(nxt, int) and nxt != cursor:
-            self.cursors[pid] = nxt
-        else:
-            self.cursors[pid] = None
-            self.swept[pid] = set()
+        found = self.call("t3_thread_list", {"environmentId": self.environment(), "projectId": pid,
+                                             "limit": LIST_LIMIT})
+        self._ingest_page(console, found, pid, factory, project_repos, allow_settled=True)
+        first_nxt = found.get("nextCursor")
+        if not isinstance(first_nxt, int):
+            self.deep_cursors.pop(pid, None)
+            return
+        cursor = self.deep_cursors.get(pid)
+        if not isinstance(cursor, int) or cursor < first_nxt:
+            cursor = first_nxt
+        deeper = self.call("t3_thread_list", {"environmentId": self.environment(), "projectId": pid,
+                                              "limit": LIST_LIMIT, "cursor": cursor})
+        self._ingest_page(console, deeper, pid, factory, project_repos, allow_settled=False)
+        nxt = deeper.get("nextCursor")
+        self.deep_cursors[pid] = nxt if isinstance(nxt, int) and nxt > cursor else None
 
     def list_threads(self):
         """Every LIST_POLL seconds, discover and poll matched factory projects. Runs immediately on startup and after
@@ -998,8 +993,10 @@ class T3Chat(chat.Chat):
                 else:
                     finish_replay = True
             if finish_replay:
+                replay_error = "the T3 Code turn failed; Open in T3 Code shows why" \
+                    if thread.get("status") == "failed" else None
                 try:
-                    self.end(False, None, check_ready=not self.closed)
+                    self.end(False, replay_error, check_ready=not self.closed)
                 finally:
                     with self.cond:
                         self.live = True
