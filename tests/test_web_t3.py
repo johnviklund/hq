@@ -111,10 +111,10 @@ def test_config_reads_env_tokens_only_and_redacts_them(bridge):
     factories_yml({})
     unauthorized = bridge.stub(mode="401")
     bridge.start("--t3-url", unauthorized.url)
-    c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
-    evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
-    assert "HTTP 401" in evs[-1]["message"] and "[redacted]" in evs[-1]["message"]
-    assert TOKEN not in json.dumps(evs) and "SECRETVALUE" not in json.dumps(evs)
+    code, body = bridge.call("POST", "/api/chats", {"text": "hello"})
+    assert code == 502 and "HTTP 401" in body["error"] and "[redacted]" in body["error"]
+    assert TOKEN not in json.dumps(body) and "SECRETVALUE" not in json.dumps(body)
+    assert bridge.call("GET", "/api/state")[1]["chats"] == []
 
 
 def test_cancel_interrupts_the_t3_thread_and_the_next_turn_reuses_it(bridge):
@@ -138,9 +138,9 @@ def test_cancel_interrupts_the_t3_thread_and_the_next_turn_reuses_it(bridge):
 def test_errors_end_with_guidance(bridge):
     down = bridge.stub(mode="502")
     bridge.start("--t3-url", down.url)
-    c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
-    evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
-    assert "HTTP 502" in evs[-1]["message"] and "upstream T3 server is down" in evs[-1]["message"]
+    code, body = bridge.call("POST", "/api/chats", {"text": "hello"})
+    assert code == 502 and "HTTP 502" in body["error"] and "upstream T3 server is down" in body["error"]
+    assert bridge.call("GET", "/api/state")[1]["chats"] == []
 
 
 def notices(evs):
@@ -408,9 +408,9 @@ def test_hq_web_signs_in_from_settings_refreshes_and_signs_out(bridge, monkeypat
     bridge.start("--t3-url", stub.url)
     auth = bridge.call("GET", "/api/settings")[1]["chat_backend"]["auth"]
     assert auth["signed_in"] is False and auth["source"] is None
-    c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
-    evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
-    assert "hq t3 login" in evs[-1]["message"]
+    code, err = bridge.call("POST", "/api/chats", {"text": "hello"})
+    assert code == 502 and "hq t3 login" in err["error"]
+    assert bridge.call("GET", "/api/state")[1]["chats"] == []
     # Sign in the way Settings does: the page opens authorize_url, T3 Code sends the browser back to hq web.
     code, body = bridge.call("POST", "/api/t3/login", {})
     assert code == 200
@@ -499,11 +499,10 @@ def test_a_401_echoing_a_long_or_short_token_leaks_none_of_it(bridge, monkeypatc
     stub = Stub(token, mode="401")
     try:
         bridge.start("--t3-url", stub.url)
-        c = bridge.call("POST", "/api/chats", {"text": "hello"})[1]
-        evs = bridge.chat_events(c["id"], lambda evs: "RUN_ERROR" in types(evs))
+        code, body = bridge.call("POST", "/api/chats", {"text": "hello"})
     finally:
         stub.close()
-    assert "HTTP 401" in evs[-1]["message"] and token[:8] not in evs[-1]["message"]
+    assert code == 502 and "HTTP 401" in body["error"] and token[:8] not in body["error"]
 
 
 def test_logout_never_repeats_a_token_a_revocation_error_echoes(bridge, monkeypatch):  # check-1 defect 2
@@ -639,7 +638,7 @@ def test_unwatched_t3_chats_list_each_cycle_and_follow_t3_code(bridge):
     lists, reads = stub.names().count("t3_thread_list"), len(stub.args("t3_thread_read"))
     time.sleep(7)
     assert stub.names().count("t3_thread_list") >= lists + 2 and len(stub.args("t3_thread_read")) == reads
-    assert all(a["allProjects"] for a in stub.args("t3_thread_list"))
+    assert all(a.get("projectId") for a in stub.args("t3_thread_list"))
     stub.mode = "slow"
     stub.say("slow, please", "t-2")
     becomes(bridge, second, "running")
@@ -811,3 +810,312 @@ def test_long_user_messages_arrive_whole_once_and_redacted(bridge):
     users = [text for role, text in bubbles(evs) if role == "user"]
     assert users[:2] == [long, long] and len(users) == 3
     assert users[2].endswith("A[redacted]") and "t3tok" not in json.dumps(evs)
+
+
+# ---------------------------------------------------------------- T3 session persistence and discovery (#232)
+
+def wait_for_chat(bridge, cid, predicate=None, timeout=10):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        items = bridge.call("GET", "/api/state")[1]["chats"]
+        found = next((c for c in items if c["id"] == cid), None)
+        last = found
+        if found is not None and (predicate is None or predicate(found)):
+            return found
+        time.sleep(0.15)
+    raise AssertionError((cid, last))
+
+
+def test_restart_keeps_t3_chat_id_replays_history_and_continues_on_same_thread(bridge):
+    """Proof row 1: deterministic chat id survives restart, replays Turn 1, and sends Turn 2 on the same thread."""
+    from test_web_chat import in_runs
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    code, c = bridge.call("POST", "/api/chats", {"text": "what next?"})
+    assert code == 201 and c["id"] == t3.chat_id("t-1") and c["backend"] == "t3"
+    bridge.chat_events(c["id"], finished(1))
+    bridge.stop()
+
+    bridge.start("--t3-url", stub.url)
+    found = wait_for_chat(bridge, c["id"])
+    assert found["backend"] == "t3" and found["t3"]["threadId"] == "t-1"
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert in_runs(evs) and bubbles(evs) == [("user", "what next?"), ("assistant", "Turn 1: Next is org/demo#7.")]
+    assert bridge.call("POST", f"/api/chats/{c['id']}/messages", {"text": "follow up"})[0] == 202
+    evs2 = bridge.chat_events(c["id"], finished(2))
+    assert bubbles(evs2)[-2:] == [("user", "follow up"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert [a["threadId"] for a in stub.args("t3_thread_send")] == ["t-1", "t-1"]
+    assert stub.names().count("t3_thread_launch") == 1
+
+
+def test_discovered_t3_thread_uses_primary_linked_issue_and_ignores_spillover(bridge):
+    """Proof row 2: a T3-started factory thread shows with its primary linked issue, replays history and takes replies."""
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-ext", title="Spec session in T3", status="completed", turns=1,
+        issues=[{"url": "https://github.com/org/demo/issues/7"}, {"url": "https://github.com/org/demo/issues/99"}],
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Let us spec #7"},
+            {"type": "assistant_message", "status": "completed", "itemId": "a1", "text": "Here is the spec draft."},
+        ],
+    )
+    bridge.start("--t3-url", stub.url)
+    cid = t3.chat_id("t-ext")
+    found = wait_for_chat(bridge, cid)
+    assert found["factory"] == "inst" and found["issue"] == "org/demo#7" and found["status"] == "idle"
+    evs = bridge.chat_events(cid, finished(1))
+    assert bubbles(evs) == [("user", "Let us spec #7"), ("assistant", "Here is the spec draft.")]
+    assert bridge.call("POST", f"/api/chats/{cid}/messages", {"text": "looks good"})[0] == 202
+    evs2 = bridge.chat_events(cid, finished(2))
+    assert bubbles(evs2)[-2:] == [("user", "looks good"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert [a["threadId"] for a in stub.args("t3_thread_send")] == ["t-ext"]
+    assert stub.names().count("t3_thread_launch") == 0
+
+
+def test_discovery_includes_connected_repos_and_excludes_subagents_and_unrelated_projects(bridge):
+    """Proof row 3: include factory root + connected repo projects; exclude subagents and /elsewhere; 404 on demand."""
+    stub = bridge.stub()
+    p_root = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    p_repo = stub.seed_project(str(Path(bridge.checkout).resolve()), "demo", "p-demo")
+    stub.seed_thread(p_root, "t-root", title="Factory root thread", status="idle")
+    stub.seed_thread(p_repo, "t-repo", title="Connected repo thread", status="idle")
+    stub.seed_thread(p_root, "t-sub", title="Subagent thread", parent_thread_id="t-root", status="idle")
+    stub.seed_thread("p-other", "t-other", title="Unrelated project thread", status="idle")
+    bridge.start("--t3-url", stub.url)
+    wait_for_chat(bridge, t3.chat_id("t-root"))
+    wait_for_chat(bridge, t3.chat_id("t-repo"))
+    listed = {c["id"]: c for c in bridge.call("GET", "/api/state")[1]["chats"]}
+    assert set(listed) == {t3.chat_id("t-root"), t3.chat_id("t-repo")}
+    assert all(c["factory"] == "inst" for c in listed.values())
+    for forbidden in ("t-sub", "t-other"):
+        code, _ = bridge.call("GET", f"/api/chats/{t3.chat_id(forbidden)}/events")
+        assert code == 404
+
+
+def test_issue_resolution_fallbacks_and_spec_chat_calls_link_issue(bridge):
+    """Proof row 4: PR jflow/<N> fallback, title fallback, and link_issue on hq web spec chat launch."""
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(pid, "t-pr", title="Working on branch", status="idle",
+                     pull_request={"repo": "org/demo", "branch": "jflow/8", "url": "https://github.com/org/demo/pull/55"})
+    stub.seed_thread(pid, "t-title", title="Spec org/demo#10", status="idle")
+    bridge.start("--t3-url", stub.url)
+    code, created = bridge.call("POST", "/api/chats", {"issue": "org/demo#7"})
+    assert code == 201 and created["issue"] == "org/demo#7"
+    bridge.chat_events(created["id"], finished(1))
+    pr_chat = wait_for_chat(bridge, t3.chat_id("t-pr"))
+    title_chat = wait_for_chat(bridge, t3.chat_id("t-title"))
+    assert pr_chat["issue"] == "org/demo#8"
+    assert title_chat["issue"] == "org/demo#10"
+    assert {"threadId": created["t3"]["threadId"], "url": "https://github.com/org/demo/issues/7"} in \
+        stub.args("link_issue")
+
+
+@pytest.mark.parametrize("title, factory_repos, project_repos, want", [
+    ("Check https://github.com/org/a/issues/14 today", ["org/a", "org/b"], ["org/a", "org/b"], ("org/a", 14)),
+    ("Spec org/b#22", ["org/a", "org/b"], ["org/a", "org/b"], ("org/b", 22)),
+    ("Fix #9", ["org/a"], ["org/a"], ("org/a", 9)),
+    ("Issue 11 cleanup", ["org/a", "org/b"], ["org/b"], ("org/b", 11)),
+    ("Fix #9", ["org/a", "org/b"], ["org/a", "org/b"], None),
+    ("Issue 11 cleanup", ["org/a", "org/b"], ["org/a", "org/b"], None),
+    ("Other other/repo#5", ["org/a"], ["org/a"], None),
+])
+def test_title_issue_fallback_scope_rules(title, factory_repos, project_repos, want):
+    assert t3.title_issue(title, factory_repos, project_repos) == want
+
+
+def test_older_settled_thread_opens_on_demand_stays_closed_and_reopens_on_message(bridge):
+    """Proof row 5: settled thread past list_page is omitted initially, opens on demand staying closed, reopens on send."""
+    from test_web_chat import in_runs
+    stub = bridge.stub()
+    stub.list_page = 2
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-old", title="Older settled thread", status="completed", settled=True,
+        settled_at="2026-12-01T10:00:00Z", turns=1,
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Old question"},
+            {"type": "assistant_message", "status": "completed", "itemId": "a1", "text": "Old answer"},
+        ],
+    )
+    stub.seed_thread(pid, "t-mid", title="Mid settled", status="completed", settled=True, settled_at="2026-12-05T10:00:00Z")
+    stub.seed_thread(pid, "t-new", title="New settled", status="completed", settled=True, settled_at="2026-12-06T10:00:00Z")
+    bridge.start("--t3-url", stub.url)
+    wait_for_chat(bridge, t3.chat_id("t-new"))
+    wait_for_chat(bridge, t3.chat_id("t-mid"))
+    old_id = t3.chat_id("t-old")
+    assert old_id not in {c["id"] for c in bridge.call("GET", "/api/state")[1]["chats"]}
+
+    evs = bridge.chat_events(old_id, finished(1))
+    assert in_runs(evs) and bubbles(evs) == [("user", "Old question"), ("assistant", "Old answer")]
+    old_summary = wait_for_chat(bridge, old_id)
+    assert old_summary["status"] == "closed"
+
+    assert bridge.call("POST", f"/api/chats/{old_id}/messages", {"text": "reopen it"})[0] == 202
+    evs2 = bridge.chat_events(old_id, finished(2))
+    assert bubbles(evs2)[-2:] == [("user", "reopen it"), ("assistant", "Turn 2: Next is org/demo#7.")]
+    assert [a["threadId"] for a in stub.args("t3_thread_send")] == ["t-old"]
+    assert wait_for_chat(bridge, old_id, lambda c: c["status"] == "idle")["status"] == "idle"
+
+
+def test_idle_discovered_threads_stay_read_free_while_paused_surfaces_in_inbox(bridge):
+    """Proof row 6: 0 t3_thread_read and <=1 list_thread_issues on idle threads; paused thread reaches Inbox unwatched."""
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(pid, "t-idle-1", title="Idle one", status="completed", turns=1)
+    stub.seed_thread(pid, "t-idle-2", title="Idle two", status="idle", turns=0)
+    stub.seed_thread(
+        pid, "t-paused", title="Paused thread", status="running", run="run-1", turns=1, pending=1,
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Run check"},
+            {"type": "approval_request", "status": "in_progress", "itemId": "r1", "title": None,
+             "text": "Run mcp_t3-code_read_issue"},
+        ],
+        script=["hold"],
+    )
+    bridge.start("--t3-url", stub.url)
+    idle1, idle2, paused = t3.chat_id("t-idle-1"), t3.chat_id("t-idle-2"), t3.chat_id("t-paused")
+    wait_for_chat(bridge, idle1)
+    wait_for_chat(bridge, idle2)
+    paused_state = wait_for_chat(bridge, paused, lambda c: c["status"] == "waiting")
+    assert "Run mcp_t3-code_read_issue" in (paused_state["question"] or "")
+    inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]
+    assert any(c["id"] == paused and "Run mcp_t3-code_read_issue" in (c.get("question") or "") for c in inbox["chats"])
+
+    def counts(tid):
+        reads = sum(1 for a in stub.args("t3_thread_read") if a.get("threadId") == tid)
+        issues = sum(1 for a in stub.args("list_thread_issues") if a.get("threadId") == tid)
+        return reads, issues
+
+    assert counts("t-idle-1")[0] == 0 and counts("t-idle-1")[1] <= 1
+    assert counts("t-idle-2")[0] == 0 and counts("t-idle-2")[1] <= 1
+    time.sleep(10)
+    bridge.call("GET", "/api/state")
+    bridge.call("GET", "/api/inbox?everyone=1")
+    assert counts("t-idle-1")[0] == 0 and counts("t-idle-1")[1] <= 1
+    assert counts("t-idle-2")[0] == 0 and counts("t-idle-2")[1] <= 1
+
+
+def test_signed_out_and_401_start_cleanly_502_on_create_and_discover_after_oauth(bridge, monkeypatch):
+    """Proof row 7: serve cleanly signed out and on 401; POST /api/chats -> 502 with no orphan; discover after OAuth."""
+    monkeypatch.delenv("HQ_T3_TOKEN")
+    stub = bridge.stub(oauth=True)
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(pid, "t-seed", title="Seeded factory thread", status="idle")
+    bridge.start("--t3-url", stub.url)
+
+    code, state = bridge.call("GET", "/api/state")
+    assert code == 200 and state["chats"] == []
+    code, err = bridge.call("POST", "/api/chats", {"text": "hello"})
+    assert code == 502 and "hq t3 login" in err["error"]
+    assert bridge.call("GET", "/api/state")[1]["chats"] == []
+
+    code, login = bridge.call("POST", "/api/t3/login", {})
+    assert code == 200 and consent(login["authorize_url"])[0] == 200
+    found = wait_for_chat(bridge, t3.chat_id("t-seed"))
+    assert found["title"] == "Seeded factory thread" and found["factory"] == "inst"
+    bridge.stop()
+
+    monkeypatch.setenv("HQ_T3_TOKEN", TOKEN)
+    bad = bridge.stub(mode="401")
+    bridge.start("--t3-url", bad.url)
+    code, err = bridge.call("POST", "/api/chats", {"text": "hello"})
+    assert code == 502 and "HTTP 401" in err["error"]
+    assert TOKEN not in json.dumps(err) and "SECRETVALUE" not in json.dumps(err)
+    assert bridge.call("GET", "/api/state")[1]["chats"] == []
+
+
+def test_shutdown_interrupts_only_hq_web_turns_and_rediscovers_t3_turn_alive(bridge):
+    """Proof row 8: stopping hq web interrupts only its own turns; T3-started turn keeps running and rediscovers."""
+    stub = bridge.stub(mode="slow")
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-ext", title="T3 started slow turn", status="running", run="run-1", turns=1,
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Run long job"},
+            {"type": "command_execution", "status": "in_progress", "itemId": "c1", "title": "sleep 600"},
+        ],
+        script=[[]] * 10000,
+    )
+    bridge.start("--t3-url", stub.url)
+    ext_id = t3.chat_id("t-ext")
+    wait_for_chat(bridge, ext_id, lambda c: c["status"] == "running")
+
+    code, local = bridge.call("POST", "/api/chats", {"text": "hq web slow turn"})
+    assert code == 201
+    local_tid = local["t3"]["threadId"]
+    bridge.chat_events(local["id"], lambda evs: "TOOL_CALL_START" in types(evs))
+    bridge.stop()
+
+    interrupted = {a["threadId"] for a in stub.args("t3_thread_interrupt")}
+    assert interrupted == {local_tid} and "t-ext" not in interrupted
+    assert stub.threads["t-ext"]["status"] == "running"
+
+    bridge.start("--t3-url", stub.url)
+    wait_for_chat(bridge, ext_id, lambda c: c["status"] == "running")
+    page = Watch(bridge, ext_id)
+    stub.finish_turn("t-ext", "Completed after restart.")
+    evs = page.until(finished(1))
+    page.close()
+    assert "Completed after restart." in said(evs)
+    assert wait_for_chat(bridge, ext_id, lambda c: c["status"] == "idle")["status"] == "idle"
+
+
+def test_failed_discovered_thread_replay_preserves_failed_and_emits_run_error(bridge):
+    """check-1 defect 1: opening a discovered failed thread with history keeps status failed and ends with RUN_ERROR."""
+    stub = bridge.stub()
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(
+        pid, "t-failed", title="Failed T3 job", status="failed", turns=1,
+        items=[
+            {"type": "user_message", "status": "completed", "itemId": "u1", "text": "Run a job"},
+            {"type": "command_execution", "status": "failed", "itemId": "c1", "title": "job failed"},
+        ],
+    )
+    bridge.start("--t3-url", stub.url)
+    cid = t3.chat_id("t-failed")
+    assert wait_for_chat(bridge, cid)["status"] == "failed"
+    evs = bridge.chat_events(cid, lambda es: any(e["type"] in ("RUN_FINISHED", "RUN_ERROR") for e in es))
+    assert evs[-1]["type"] == "RUN_ERROR"
+    assert wait_for_chat(bridge, cid)["status"] == "failed"
+
+
+def test_omitted_older_settled_thread_resumed_in_t3_surfaces_waiting(bridge):
+    """check-1 defect 2: resuming an omitted older settled thread in T3 is discovered on deeper list pages."""
+    stub = bridge.stub()
+    stub.list_page = 2
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    stub.seed_thread(pid, "t-old", title="Old settled spec", status="completed", settled=True, turns=1)
+    stub.seed_thread(pid, "t-mid", title="Middle settled spec", status="completed", settled=True)
+    stub.seed_thread(pid, "t-new", title="Newest settled spec", status="completed", settled=True)
+    bridge.start("--t3-url", stub.url)
+    wait_for_chat(bridge, t3.chat_id("t-new"))
+    wait_for_chat(bridge, t3.chat_id("t-mid"))
+    old_id = t3.chat_id("t-old")
+    assert old_id not in {c["id"] for c in bridge.call("GET", "/api/state")[1]["chats"]}
+
+    stub.say("needs approval", "t-old")
+    found = wait_for_chat(bridge, old_id, lambda c: c["status"] == "waiting", timeout=10)
+    assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
+    inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert any(c["id"] == old_id for c in inbox)
+
+
+def test_deep_tracked_idle_thread_pauses_within_ten_seconds(bridge):
+    """check-2 defect 1: pausing the oldest of 12 idle threads with list_page=2 surfaces in Inbox within 10 s."""
+    stub = bridge.stub()
+    stub.list_page = 2
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    for n in range(12):
+        stub.seed_thread(pid, f"t-deep-{n}", title=f"Idle thread {n}", status="idle")
+    bridge.start("--t3-url", stub.url)
+    cid = t3.chat_id("t-deep-0")
+    wait_for_chat(bridge, cid)
+    wait_for_chat(bridge, t3.chat_id("t-deep-11"))
+    stub.say("needs approval", "t-deep-0")
+    found = wait_for_chat(bridge, cid, lambda c: c["status"] == "waiting", timeout=10)
+    assert "Run mcp_t3-code_read_issue" in (found.get("question") or "")
+    inbox = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
+    assert any(c["id"] == cid for c in inbox)
