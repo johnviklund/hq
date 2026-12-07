@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>7ac9a53</code>, 2026-12-06.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0ce0bf8</code>, 2026-12-06.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -159,8 +159,9 @@ lightweight and run jflow alone from local files. <code>hq web</code> is the hum
 shows each factory on that host. There they chat live with a factory's conductor to write
 a spec or triage an issue, start, watch, cancel and answer conductor runs across the repos, and
 change a factory's settings, lanes and seats, with no terminal. Git and GitHub stay the record: the
-page keeps no data of its own, a config change lands as a checked commit or pull request, and a chat
-lasts only while the page runs.</p>
+page keeps no database or transcript files of its own, and a config change lands as a checked commit
+or pull request. Direct ACP chats live in server memory only; with T3 Code configured, sessions map
+to the host's T3 Code threads, survive restarts, and include factory threads started in T3 Code.</p>
 <h3 id="every-change-proved">Every change proved</h3>
 <p>A change is done when a fresh agent, which did not make it, has proved it on the real thing, such
 as the running app, the rendered page, the finished report, or the produced media, against a spec
@@ -1329,11 +1330,16 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with <code>--answer</code> and is
   logged to <code>scores/decisions.jsonl</code>; any answer but yes needs a reason.</li>
 <li>The server keeps runs it started in memory and polls each connected repo's <code>conductor.jsonl</code> and
-  <code>conductor.lock</code> every 0.5 s so runs started outside <code>hq web</code> update live in Active sessions,
-  Inbox and open SSE streams without a restart. While another process holds <code>conductor.lock</code>, Start
-  run and Answer return HTTP 409 and Cancel sends <code>SIGTERM</code> to the lock's <code>pid</code> alone. A run whose
-  conductor dies without writing a <code>stop</code> line closes with <code>RUN_ERROR</code> and status <code>stale</code>, labelled
-  Stopped in the UI, and stopping the server stops only runs it started.</li>
+  <code>conductor.lock</code> every 0.5 s using cached worktree directory scans and stat signatures so idle
+  finished runs incur no <code>open</code> or <code>flock</code> syscalls, while runs started or resumed outside <code>hq web</code>
+  update live in Active sessions, Inbox and open SSE streams without a restart. <code>GET /api/state</code>
+  serves from a bounded in-memory snapshot with HTTP <code>ETag</code> and <code>If-None-Match</code> (<code>304 Not Modified</code>,
+  0 body bytes while idle), returning every active, waiting and open session plus at most the 20
+  newest finished or stopped threads and 20 newest closed or stopped chats. While another process
+  holds <code>conductor.lock</code>, Start run and Answer return HTTP 409 and Cancel sends <code>SIGTERM</code> to the
+  lock's <code>pid</code> alone. A run whose conductor dies without writing a <code>stop</code> line closes with
+  <code>RUN_ERROR</code> and status <code>stale</code>, labelled Stopped in the UI, and stopping the server stops only
+  runs it started.</li>
 <li>Each conductor stop is an A2UI v1.0 card, sent as an AG-UI <code>ACTIVITY_SNAPSHOT</code> with
   <code>activityType</code> <code>a2ui-surface</code>. The 4 wait points, the 4 human blockers and the missing spec each
   get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
@@ -1358,22 +1364,33 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   going or waiting and open live chats, with a button for a new one; one folder per factory; and
   Settings at its foot. The page opens on Home: the session composer, then Needs you (sessions
   waiting for an answer and the <code>hq queue</code> items for the logged-in GitHub user) and recent sessions.</li>
-<li>Inbox is a triage split view over every factory: waiting sessions to answer, escalated issues to
-  decide and items to review, for the logged-in GitHub user or, with the Everyone toggle, for all.
-  The pane beside the list answers a session in place, or offers Spec in session, Start run and
-  GitHub on an issue; after an answer, Next opens the next item. A repo GitHub fails on shows as a
-  warning, and the rest stays listed. Activity is a timeline of every session, newest movement first
-  and grouped by day, from the server's start and last-moved times, with search, factory and status
-  filters. Settings uses the same grouped rows as a factory's Settings: Sessions (the default
-  permissions, saved to <code>factories.yml</code> at once, and the backend with its T3 Code endpoint and
-  sign-in), Factories (each one, where it came from, and a link to its Settings, plus skipped
+<li>Inbox is a triage split view over every factory: waiting sessions to answer (both waiting
+  conductor runs and waiting live chats blocked on an ACP permission card or T3 Code approval),
+  escalated issues to decide and items to review, for the logged-in GitHub user or, with the
+  Everyone toggle, for all. The pane beside the list answers a session or permission card in place,
+  links to T3 Code for a paused T3 chat, or offers Spec in session, Start run and GitHub on an
+  issue; after an answer, Next opens the next item. Every page shares live waiting sessions from
+  <code>/api/state</code> and <code>Mine</code> GitHub items from <code>/api/inbox</code>: the sidebar's Inbox badge and
+  <code>document.title</code> (<code>(N) hq web</code>, or <code>hq web</code> at 0) always show the <code>Mine</code> count, and switching
+  Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
+  stays listed. Activity reads paged <code>GET /api/activity</code> over every session across all factories,
+  newest movement first and grouped by day, with server-side search, factory and status bucket
+  filters, and bucket counts. Opening an older run or closed chat outside <code>/api/state</code>'s 20-item
+  recent cap loads its metadata from <code>GET /api/threads/&lt;owner&gt;/&lt;repo&gt;/&lt;N&gt;</code> or <code>GET /api/chats/&lt;id&gt;</code>
+  alongside SSE history replay. Settings
+  uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
+  <code>factories.yml</code> at once; the opt-in Browser notifications switch stored in browser <code>localStorage</code>
+  under <code>hq-notifications</code>, which notifies when a session enters <code>waiting</code> in a hidden tab and
+  focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
+  Factories (each one, where it came from, and a link to its Settings, plus skipped
   <code>factories.yml</code> entries), Host brains (each <code>factories.yml</code> <code>brains:</code> name with its checkout and
   whether it holds <code>raw/</code>, read fresh on each load, read-only, with a warning instead of an error
   when the key is broken), Server (the bind URL, <code>--allow-host</code> entries and the factories file),
   and the conductor and session flags hq web started with.</li>
 <li>A factory folder holds six views:</li>
 <li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, three lines until opened with its
-    inline Markdown read as text, what in it needs you, its live sessions, then one line each for
+    inline Markdown read as text, what in it needs you (live from <code>/api/state</code> and shared <code>Mine</code>
+    <code>/api/inbox</code>), its live sessions (omitting waiting live chats), then one line each for
     Queue, Health and Setup, each leading into its view.</li>
 <li>Queue is the factory's ranked <code>hq feed</code> grouped by board column, the board read right to left
     so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
@@ -1436,8 +1453,15 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <li>A session reads as one column. The human's turns are tinted blocks, and the agent's replies run
   the full width with no avatar. Each turn's tool calls fold into one line that counts them and
   names any that failed. A turn with a failure opens by itself, and a cancelled call is not counted
-  as a failure. The header holds the title, a status dot, Open in T3 Code and Cancel. The composer
-  bar holds the session's permissions, the backend and the seat.</li>
+  as a failure. The header holds the title, a status dot, Open in T3 Code, Cancel, and Close
+  between turns. The composer bar holds the session's permissions, the backend and the seat.</li>
+<li>Close, in an idle session's header or on its Active sessions row, closes the session. A direct
+  ACP session's server process stops at once; a T3 session's thread is settled in T3 Code with
+  <code>t3_thread_organize</code> <code>action: "settle"</code>, and when T3 Code refuses or cannot be reached the
+  session stays open and the error shows. A session answering a turn gets 409 and the turn goes on.
+  A closed session leaves Active sessions and the factory Overview's Sessions and stays in Activity
+  as Closed, with its history. A new message opens it again, on a new ACP server or the same
+  thread.</li>
 <li>A new chat's permission mode is <code>ask</code>, <code>auto-read</code> or <code>auto</code>, shown as Ask each time, Auto-allow
   reads and Auto-allow all; the composer can pick another for one chat. The default is <code>auto</code> unless
   <code>chat_permissions</code> in <code>factories.yml</code> names another, and <code>--chat-permissions</code> overrides both when
@@ -1458,9 +1482,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   and is asked about again after each later turn, until it gets its one card. The No spec yet
   card has a Spec in session button, which opens a chat that sends <code>jflow spec</code> for the issue; that
   chat's Start run card waits for <code>ready-for-agent</code> the same way.</li>
-<li>Chats live in the server's memory only: no database and no transcript on disk. A reload replays
-  every chat, and stopping the server stops every chat's ACP server. Specs, runs and decisions the
-  chat leads to land in git and GitHub as before.</li>
+<li>Direct ACP chats live in the server's memory only: no database and no transcript on disk. A reload
+  replays every open direct ACP chat while the server runs, and stopping the server stops every
+  chat's ACP server. T3-backed sessions keep no database or transcript files in <code>hq</code> either; they
+  persist in T3 Code and survive <code>hq web</code> restarts. Specs, runs and decisions a session leads to
+  land in git and GitHub as before.</li>
 <li>T3 Code is an optional chat backend, off unless configured; with no T3 settings, chats stay
   direct ACP as above. <code>--t3-url</code>, <code>$HQ_T3_URL</code> or a <code>t3:</code> block in <code>factories.yml</code> sets T3 Code's
   HTTP MCP endpoint. The block's keys are <code>url</code>, <code>web_url</code>, <code>open_mode</code> (<code>web</code> or <code>desktop</code>),
@@ -1481,34 +1507,63 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   is refreshed once with the stored refresh token; without one, or when the refresh fails, the turn
   ends with an error that names <code>hq t3 login</code> and Settings. Sign out revokes the tokens when the
   server offers revocation (RFC 7009), then forgets them.</li>
-<li>With T3 Code configured, each new chat is one T3 Code thread in the factory's T3 project, which the
-  server registers when T3 Code has none. The thread runs the factory's <code>spec</code> seat, with <code>ask</code>,
-  <code>auto-read</code> and <code>auto</code> mapped to T3's <code>approval-required</code>, <code>auto-accept-edits</code> and <code>full-access</code>.
-  The server sends each message with <code>t3_thread_send</code>, streams the turn by polling <code>t3_thread_read</code>
-  into the same AG-UI events, and sends <code>t3_thread_interrupt</code> on Cancel. MCP cannot approve a T3
-  permission prompt. The turn waits on the human while the thread's status is <code>waiting</code>, its
-  <code>pendingRequestCount</code> is above 0, or an <code>approval_request</code> or <code>user_input_request</code> item is open;
-  live T3 Code keeps the status <code>running</code> and names the tool only in the item's <code>text</code>. Each such
-  pause shows one notice with what T3 Code asks and an Open in T3 Code link, and is never a tool
-  call. The server keeps polling, so once the human answers in T3 Code the reply streams on in the
-  same turn; Cancel interrupts the thread as before. A turn
-  whose run has not started 30 seconds after <code>t3_thread_send</code>, or whose thread fails first, ends
-  with an error that links to the thread instead of polling forever.</li>
-<li>A T3 chat stays in sync both ways. Between hq web's turns the server keeps reading the chat's
-  thread: every 2 seconds while a page watches the chat, not at all while none does, and at once
-  when a page connects. A turn started in T3 Code itself, a new message, a run or a pause, becomes
-  its own AG-UI run in the chat, read every 0.4 seconds, watched or not, until it ends: its user
-  message, tool calls, pause notice and reply stream in, and it gets Start run cards as hq web's own
-  turns do. hq web's own message shows once, as sent; the same words typed later in T3 Code show
-  again. While such a turn runs the chat is <code>running</code>: a message and Start run get 409, and Cancel
-  interrupts the thread. An idle read that fails shows nothing; a failed T3 turn ends in
-  <code>RUN_ERROR</code>. Stopping hq web interrupts only turns hq web started. Only chats hq web launched are
-  synced, never an issue run's thread.</li>
+<li>With T3 Code configured, each new chat launches synchronously as one T3 Code thread in the
+  factory's T3 project, which the server registers when T3 Code has none. A T3 error during
+  <code>POST /api/chats</code> returns HTTP 502 with redacted guidance and leaves no orphan chat. Launching a
+  spec session for an issue also calls <code>link_issue</code>. Every T3-backed session uses a deterministic
+  <code>#chat/&lt;id&gt;</code> link and <code>/api/chats/&lt;id&gt;/...</code> ID derived from its T3 <code>threadId</code>, with no local
+  database or transcript files in <code>hq</code>. After a restart, opening an old <code>#chat/&lt;id&gt;</code> link replays
+  the thread's history from <code>t3_thread_read</code> and sends the next turn on the same T3 thread. The
+  thread runs the factory's <code>spec</code> seat, with <code>ask</code>, <code>auto-read</code> and <code>auto</code> mapped to T3's
+  <code>approval-required</code>, <code>auto-accept-edits</code> and <code>full-access</code>. The server sends each message with
+  <code>t3_thread_send</code>, streams the turn by polling <code>t3_thread_read</code> into the same AG-UI events, and
+  sends <code>t3_thread_interrupt</code> on Cancel. MCP cannot approve a T3 permission prompt. The turn waits
+  on the human while the thread's status is <code>waiting</code>, its <code>pendingRequestCount</code> is above 0, or an
+  <code>approval_request</code> or <code>user_input_request</code> item is open; live T3 Code keeps the status <code>running</code>
+  and names the tool only in the item's <code>text</code>. Each such pause shows one notice with what T3 Code
+  asks and an Open in T3 Code link, and is never a tool call. The server keeps polling, so once the
+  human answers in T3 Code the reply streams on in the same turn; Cancel interrupts the thread as
+  before. A turn whose run has not started 30 seconds after <code>t3_thread_send</code>, or whose thread fails
+  first, ends with an error that links to the thread instead of polling forever.</li>
+<li><code>hq web</code> discovers non-subagent T3 Code threads across each factory's root project and connected
+  repo projects via <code>t3_project_list</code> and <code>t3_thread_list</code>, with the first matching factory winning.
+  Initial discovery loads all unsettled threads plus the newest settled page per matched project.
+  Older settled factory threads open on demand by <code>#chat/&lt;id&gt;</code> link and stay <code>closed</code> after history
+  replay until a new message or T3 turn reopens them; subagents and unrelated host projects return
+  HTTP 404. For each discovered thread, <code>hq web</code> picks the first factory-repo entry from cached
+  <code>list_thread_issues</code> so later Backlog spillovers do not hijack the thread, falling back to a
+  linked pull request's <code>jflow/&lt;N&gt;</code> branch and then an issue reference in the thread title. Discovery
+  starts cleanly while signed out or when T3 Code is unreachable and populates factory threads
+  without a restart once OAuth sign-in succeeds.</li>
+<li>A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
+  every 2 seconds while a page watches it, and on connect unless just hydrated. Watched or not,
+  <code>t3_thread_list</code> per matched project every 3 seconds walks all pages of that project to cover
+  every tracked, unsettled and newly active factory thread while still omitting older settled
+  threads past page 1 from <code>/api/state</code> until opened; read-free summaries of those settled threads
+  stay indexed in memory with their linked issues so <code>/api/activity</code> lists, searches and opens
+  every historical session on demand. Idle discovered threads stay read-free, with zero
+  <code>t3_thread_read</code> calls and at most one <code>list_thread_issues</code> call while unchanged. A thread whose
+  entry shows a turn under way, a pending
+  approval or a run the server has not seen gets read, so a running or paused thread reaches Active
+  sessions and Inbox within 10 seconds with no tab open. A thread newly settled in T3 Code closes its
+  session, and a later turn or message opens it again. A failed list call shows nothing and the next
+  one tries again. A turn started in T3 Code itself becomes its own AG-UI run in the session, read
+  every 0.4 seconds, watched or not, until it ends: its user message, tool calls, pause notice and
+  reply stream in, and it gets Start run cards as hq web's own turns do. hq web's own message shows
+  once, as sent; the same words typed later in T3 Code show again. While such a turn runs the session
+  is <code>running</code>, or <code>waiting</code> while T3 Code or an ACP permission card waits on the human, with what it
+  waits on in <code>question</code>; a waiting session sits first in Active sessions, appears in Inbox's Answer
+  group, Home's Needs you and its factory Overview's Needs you, and counts in the Inbox badge and tab
+  title. A message and Start run get 409, and Cancel interrupts the thread. An idle read that fails
+  shows nothing; a failed T3 turn ends in <code>RUN_ERROR</code>. Stopping hq web interrupts only turns hq web
+  started, so T3-started turns keep running and rediscover after restart.</li>
 <li><strong>Open in T3 Code</strong> sits in the header of each T3 chat and of each <code>jflow/&lt;N&gt;</code> issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
-  with the issue and run as a draft and no turn, and reuses that thread on later clicks. A link
+  with the issue and run as a draft and no turn. On later clicks and after an <code>hq web</code> restart, it
+  reuses the newest non-subagent thread titled <code>jflow/&lt;N&gt; &lt;owner/repo&gt;#&lt;N&gt;</code>, open or settled, in the
+  repo checkout's T3 project via <code>t3_thread_list</code>, with no local mapping file. A link
   opens T3 Code's web page by default, built from <code>web_url</code> or the endpoint's origin, or
-  <code>t3-thread://v2/</code> in the desktop app. Thread mappings live in server memory only. Settings shows the
+  <code>t3-thread://v2/</code> in the desktop app. Settings shows the
   backend, the endpoint host and the open mode, and a chat's composer bar names the backend with
   both in its tooltip, and Settings shows whether the
   server holds a token and where it comes from.</li>
@@ -1552,8 +1607,9 @@ stays an addition rather than a rebuild:</p>
   in the browser beyond what is on screen. Pointing it at another host's server is then a base
   address, not a new data path.</li>
 <li>Each host keeps its own settings, sign-ins and live state: its <code>factories.yml</code>, its
-  <code>t3-auth.json</code> entries keyed by endpoint URL, and chats in its server's memory. Several hosts sit
-  side by side with nothing to merge, and no host holds a database the others depend on.</li>
+  <code>t3-auth.json</code> entries keyed by endpoint URL, and direct ACP chats in its server's memory while
+  T3-backed sessions live in the host's T3 Code server. Several hosts sit side by side with nothing
+  to merge, and no host holds a database the others depend on.</li>
 <li>Who acts is a GitHub login or a T3 Code sign-in, never a user store of hq's own, so access
   control across hosts can build on those.</li>
 </ul><h2 id="risks">Risks</h2><ul>
