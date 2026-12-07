@@ -962,12 +962,32 @@ def test_package_declares_python_39():
 def test_ci_runs_tests_on_python_39():
     import yaml
 
-    steps = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())["jobs"]["tests"]["steps"]
+    jobs = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())["jobs"]
+    default_job, py39_job, gate = jobs["tests-default"], jobs["tests-py39"], jobs["tests"]
+    assert "needs" not in default_job and "needs" not in py39_job
+    default_run = "\n".join(s.get("run", "") for s in default_job["steps"])
+    for needle in ("npm test", "requirements.txt", "pyproject.toml", "REQUIRE_TESTS", "pytest-xdist", "pytest -n auto"):
+        assert needle in default_run
+    steps = py39_job["steps"]
     setups = [s for s in steps if s.get("uses", "").startswith("actions/setup-python")]
     assert [s["with"]["python-version"] for s in setups] == ["3.9"]
+    assert setups[0].get("if") == "hashFiles('cli/hq.py') != ''"
     after = steps[steps.index(setups[0]) + 1:]
-    assert any("pytest" in s.get("run", "") for s in after)
-    assert any("pytest" in s.get("run", "") for s in steps[: steps.index(setups[0])])
+    py39_pytest = [s for s in after if "pytest" in s.get("run", "")]
+    assert len(py39_pytest) == 1 and py39_pytest[0].get("if") == "hashFiles('cli/hq.py') != ''"
+    assert '".[test]"' in py39_pytest[0]["run"] and "pytest -n auto" in py39_pytest[0]["run"]
+    assert set(gate["needs"]) == {"tests-default", "tests-py39"} and gate.get("if") == "always()"
+    gate_step = gate["steps"][0]
+    assert set(gate_step["env"].values()) == {"${{ needs.tests-default.result }}", "${{ needs.tests-py39.result }}"}
+    for default_res, py39_res, want in (("success", "success", 0), ("failure", "success", 1),
+                                        ("success", "cancelled", 1), ("success", "skipped", 1)):
+        rc = subprocess.run(["sh", "-c", gate_step["run"]],
+                            env={"DEFAULT_RESULT": default_res, "PY39_RESULT": py39_res},
+                            capture_output=True).returncode
+        assert rc == want, (default_res, py39_res, rc)
+    for rel in ("pyproject.toml", "AGENTS.md"):
+        text = (REPO / rel).read_text()
+        assert "pytest-xdist" in text and "-n auto" in text, rel
 
 
 def test_ruff_is_configured_pinned_and_enforced():
@@ -980,9 +1000,11 @@ def test_ruff_is_configured_pinned_and_enforced():
     assert "--with ruff==0.17.6 ruff check" in (REPO / "AGENTS.md").read_text()
     workflow = yaml.safe_load((REPO / ".github/workflows/checks.yml").read_text())
     assert set(workflow[True]) >= {"push", "pull_request"}
-    ruff = [s for s in workflow["jobs"]["tests"]["steps"] if "ruff check" in s.get("run", "")]
+    ruff = [s for s in workflow["jobs"]["tests-py39"]["steps"] if "ruff check" in s.get("run", "")]
     assert len(ruff) == 1 and "ruff==0.17.6" in ruff[0]["run"] and "continue-on-error" not in ruff[0]
+    assert ruff[0].get("if") == "hashFiles('cli/hq.py') != ''"
     assert "|| true" not in ruff[0]["run"] and "set +e" not in ruff[0]["run"]
+    assert "tests-py39" in workflow["jobs"]["tests"]["needs"]
 
 
 def test_every_noqa_names_a_rule_and_a_reason():

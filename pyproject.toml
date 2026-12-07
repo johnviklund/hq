@@ -10,7 +10,8 @@ requires-python = ">=3.9"
 dependencies = ["pyyaml>=6", "markdown>=3.5"]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+# pytest-xdist enables `pytest -n auto` in CI and local runs; kept out of addopts so serial pytest works without it.
+test = ["pytest>=8", "pytest-xdist>=3"]
 
 [project.scripts]
 hq = "hq:main"

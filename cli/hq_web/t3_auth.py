@@ -298,30 +298,33 @@ class Credentials:
 
     def __init__(self, url: str, token_env: str):
         self.url, self.token_env = url, token_env
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.seen: set[str] = set()
         self._entry: dict | None = None
-        self._mtime: float | None = -1.0
+        self._mtime: object = -1
 
     def _remember(self, *values):
         self.seen.update(v for v in values if isinstance(v, str) and v)
 
     def entry(self) -> dict | None:
         """The stored entry, read again whenever the file changes: a `hq t3 login` in a terminal counts at once."""
-        file = auth_file()
-        try:
-            mtime = file.stat().st_mtime_ns
-        except OSError:
-            mtime = None
-        if mtime != self._mtime:
-            self._mtime = mtime
+        with self.lock:
+            file = auth_file()
             try:
-                self._entry = load().get(self.url) if mtime is not None else None
-            except AuthError:
-                self._entry = None
-            if self._entry:
-                self._remember(*(self._entry.get(k) for k in SECRET_KEYS))
-        return self._entry
+                st = file.stat()
+                sig: object = (st.st_ino, st.st_size, st.st_mtime_ns)
+            except OSError:
+                sig = None
+            if sig != self._mtime:
+                try:
+                    entry = load().get(self.url) if sig is not None else None
+                except AuthError:
+                    entry = None
+                self._entry = entry
+                self._mtime = sig
+                if entry:
+                    self._remember(*(entry.get(k) for k in SECRET_KEYS))
+            return self._entry
 
     def source(self) -> str | None:
         if os.environ.get(self.token_env):
@@ -346,7 +349,7 @@ class Credentials:
     def refreshed(self, rejected: str) -> dict:
         entry = refresh(self.url, rejected)
         self._remember(*(entry.get(k) for k in SECRET_KEYS))
-        self._mtime = -1.0  # read the new file next time
+        self._mtime = -1  # read the new file next time
         return entry
 
     def refresh(self, rejected: str) -> bool:
@@ -359,10 +362,11 @@ class Credentials:
         return True
 
     def secrets(self) -> list[str]:
-        env = os.environ.get(self.token_env)
-        self._remember(env)
-        self.entry()
-        return sorted(self.seen, key=len, reverse=True)
+        with self.lock:
+            env = os.environ.get(self.token_env)
+            self._remember(env)
+            self.entry()
+            return sorted(self.seen, key=len, reverse=True)
 
     def status(self) -> dict:
         source = self.source()
