@@ -1,0 +1,8 @@
+[Unit]
+Description=hq wake: reclaim expired leases and run the next due factory issue
+
+[Service]
+Type=oneshot
+# The factory instance to run in. Point a drop-in at another one with: systemctl --user edit hq-wake.service
+WorkingDirectory=%h/hq
+ExecStart=hq wake

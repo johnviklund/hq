@@ -83,9 +83,9 @@ def test_web_page_must_handle_key(engine, page, key, schema):
 
 
 def test_hq_web_has_caught_up_with_every_deferred_key():
-    """#218: hq web handles hq.yml `people` and the Retrieval table, so nothing is deferred."""
+    """#218: hq web handles hq.yml `people` and the Retrieval table; #88 defers `wake` for #177."""
     entries = yaml.safe_load((REPO / "cli/web_parity.yml").read_text())["allow"]
-    assert [e["key"] for e in entries if e["category"] == "deferred"] == []
+    assert [e["key"] for e in entries if e["category"] == "deferred"] == ["wake"]
 
 
 @pytest.mark.parametrize(("entry", "error"), [
