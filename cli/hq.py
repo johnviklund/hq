@@ -1164,25 +1164,51 @@ def load_valid_roster(root: Path) -> dict | None:
     return load_roster(root)
 
 
+def resolve_other_vendor(other: dict, check_vendor: str, different: bool, seats: dict, merged: dict,
+                         roster: dict) -> dict:
+    """Keep `other` unless different_vendors is true and it collides with check_vendor; then pick a valid alternate."""
+    if not different or other["vendor"] != check_vendor:
+        return other
+    candidates = (roster.get("other_vendor"), seats.get("build"), seats.get("spec"),
+                  merged.get("check"), merged.get("build"), merged.get("done"),
+                  roster["seats"].get("check"), roster["seats"].get("build"),
+                  roster["seats"].get("spec"), roster["seats"].get("done"))
+    for item in candidates:
+        cur = item
+        while isinstance(cur, dict):
+            seat = jflow_seat(cur) if all(k in cur for k in ("model", "vendor", "effort")) else None
+            if seat is None:
+                break
+            if seat["vendor"] != check_vendor:
+                return seat
+            cur = cur.get("fallback")
+    return other
+
+
 def runtime_jflow_config(roster: dict, repo: str, root: Path) -> dict:
     """Full jflow config for a runtime JFLOW_CONFIG file: sets every key jflow.py merges from .jflow/config.json so
     stale repo values never leak through."""
     base = jflow_config(roster, repo, root)
+    merged = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
     seats = base["seats"]
     build = seats["build"]
+    full_seats = {
+        "spec": seats["spec"],
+        "build": build,
+        "check": seats["check"],
+        "fix": build,
+        "live": build,
+        "accept": build,
+        "done": seats.get("done", build),
+    }
+    different = base.get("different_vendors", True)
+    other = resolve_other_vendor(base.get("other_vendor", build), full_seats["check"]["vendor"], different, full_seats,
+                                 merged, roster)
     return {
         "schema_version": 1,
-        "seats": {
-            "spec": seats["spec"],
-            "build": build,
-            "check": seats["check"],
-            "fix": build,
-            "live": build,
-            "accept": build,
-            "done": seats.get("done", build),
-        },
-        "different_vendors": base.get("different_vendors", True),
-        "other_vendor": base.get("other_vendor", build),
+        "seats": full_seats,
+        "different_vendors": different,
+        "other_vendor": other,
         "knowledge": base.get("knowledge"),
     }
 
@@ -4852,12 +4878,38 @@ def trial_config(root: Path, repo: str, trial: dict, arm: str, eligible: bool) -
     config["seats"].update({"build": build, "check": check, "fix": build, "live": build, "accept": build})
     if "done" not in merged:
         config["seats"]["done"] = build
-    if config["different_vendors"] and config["other_vendor"]["vendor"] == check["vendor"]:
-        for candidate in (build, config["seats"]["spec"]):
-            if candidate["vendor"] != check["vendor"]:
-                config["other_vendor"] = candidate
-                break
+    config["other_vendor"] = resolve_other_vendor(
+        config["other_vendor"], check["vendor"], config["different_vendors"], config["seats"], merged, roster)
     return config
+
+
+def complete_trial_config(root: Path, repo: str, existing: dict) -> dict:
+    """Fill roster fields missing from an existing pinned trial-config.json while preserving its pinned seats."""
+    roster = load_roster(root)
+    base = runtime_jflow_config(roster, repo, root)
+    merged = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
+    cur_seats = existing.get("seats") if isinstance(existing.get("seats"), dict) else {}
+    build = cur_seats.get("build", base["seats"]["build"])
+    check = cur_seats.get("check", base["seats"]["check"])
+    seats = {
+        "spec": cur_seats.get("spec", base["seats"]["spec"]),
+        "build": build,
+        "check": check,
+        "fix": cur_seats.get("fix", build),
+        "live": cur_seats.get("live", build),
+        "accept": cur_seats.get("accept", build),
+        "done": cur_seats.get("done", base["seats"]["done"] if "done" in merged else build),
+    }
+    different = existing["different_vendors"] if "different_vendors" in existing else base["different_vendors"]
+    other = existing["other_vendor"] if "other_vendor" in existing else base["other_vendor"]
+    other = resolve_other_vendor(other, check["vendor"], different, seats, merged, roster)
+    return {
+        "schema_version": 1,
+        "seats": seats,
+        "different_vendors": different,
+        "other_vendor": other,
+        "knowledge": existing["knowledge"] if "knowledge" in existing else base["knowledge"],
+    }
 
 
 def run_dir(worktree: Path, number: int) -> Path:
@@ -4874,8 +4926,14 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     if pin.is_file():
         try:
             data = json.loads(pin.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and (folder / TRIAL_CONFIG).is_file():
-                return dict(data, config_path=str(folder / TRIAL_CONFIG))
+            cfg_path = folder / TRIAL_CONFIG
+            if isinstance(data, dict) and cfg_path.is_file():
+                existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    completed = complete_trial_config(root, repo, existing)
+                    if completed != existing:
+                        write_runtime_config(cfg_path, completed)
+                return dict(data, config_path=str(cfg_path))
         except ValueError:
             pass
     trial = active_trial(root)
