@@ -1,5 +1,7 @@
 """Builder challenger trials: roster.yml seats.build.pool, scores/trials.jsonl, routing, evaluation and promotion (#217)."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -29,12 +31,12 @@ START = "2027-01-04T00:00:00+00:00"  # after the trials a test starts now
 # `pr list` lists the pull requests created so far, in $STUB_PR_STATE (default OPEN). Every call goes to $STUB_GH_LOG.
 GH = """import json, os, sys
 log = os.environ["STUB_GH_LOG"]
-made = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
 with open(log, "a") as out:
     out.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["issue", "view"]:
     print(json.dumps(json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"body": "", "labels": []})))
 elif sys.argv[1:3] == ["pr", "list"]:
+    made = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
     state = os.environ.get("STUB_PR_STATE", "OPEN")
     print(json.dumps([{"url": "https://github.com/org/inst/pull/9", "state": state} for c in made if c[:2] == ["pr", "create"]
                       and c[3] == sys.argv[4] and not c[-1].startswith("FAIL")]))
@@ -58,12 +60,62 @@ def git(path, *args):
 
 
 def hq_run(root, *args, **env):
-    return subprocess.run([sys.executable, hq.__file__, "--root", str(root), *map(str, args)], capture_output=True,
-                          text=True, env={**os.environ, **env})
+    argv = ["--root", str(root), *map(str, args)]
+    out, err = io.StringIO(), io.StringIO()
+    saved = {k: os.environ.get(k) for k in env}
+    try:
+        os.environ.update(env)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = hq.main(argv)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return subprocess.CompletedProcess([sys.executable, hq.__file__, *argv], rc, out.getvalue(), err.getvalue())
+
+
+@pytest.fixture(scope="module")
+def _fac_template(tmp_path_factory):
+    """Build the base git-backed factory and target repo once per module; `fac` copies it per test."""
+    base = tmp_path_factory.mktemp("fac_template")
+    git_env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    work = base / "work"
+    old_env = {k: os.environ.get(k) for k in git_env}
+    os.environ.update(git_env)
+    try:
+        target_repo(work / "demo", "org/demo")
+        root = work / "inst"
+        root.mkdir()
+        (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "inst", "gate_label": "needs-human",
+                                                     "gate_column": "Escalated", "repos": ["org/inst", "org/demo"],
+                                                     "default_lane": "jflow", "lanes": LANES}, sort_keys=False))
+        for name in ("agents", "harnesses", "prices.yml"):
+            (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
+        (root / "benchmarks").symlink_to(REPO / "benchmarks")
+        copy_roster(REPO / "roster.yml", root / "roster.yml")
+        (root / ".gitignore").write_text(".hq/\n")
+        (root / ".jflow").mkdir()
+        (root / ".jflow" / "config.json").write_text(
+            json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst", root), indent=2) + "\n")
+        bare = base / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
+                     ["add", "."], ["commit", "-qm", "init"]):
+            git(root, *args)
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return base
 
 
 @pytest.fixture
-def fac(tmp_path, monkeypatch):
+def fac(_fac_template, tmp_path, monkeypatch):
     """A git-backed factory, org/inst, connecting itself and org/demo, with REPO's roster, roles, harnesses, prices and
     benchmarks, its own .jflow/config.json in sync, a push origin in a local bare repo and a stub gh on PATH."""
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -78,25 +130,20 @@ def fac(tmp_path, monkeypatch):
     (bin_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     (tmp_path / "conductor.py").write_text(CONDUCTOR)
-    work = tmp_path / "work"
-    target_repo(work / "demo", "org/demo")
-    root = work / "inst"
-    root.mkdir()
-    (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "inst", "gate_label": "needs-human",
-                                                 "gate_column": "Escalated", "repos": ["org/inst", "org/demo"],
-                                                 "default_lane": "jflow", "lanes": LANES}, sort_keys=False))
-    for name in ("agents", "harnesses", "benchmarks", "prices.yml"):
-        (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
-    copy_roster(REPO / "roster.yml", root / "roster.yml")
-    (root / ".gitignore").write_text(".hq/\n")
-    (root / ".jflow").mkdir()
-    (root / ".jflow" / "config.json").write_text(
-        json.dumps(hq.jflow_config(hq.load_roster(root), "org/inst", root), indent=2) + "\n")
-    bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
-    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
-                 ["remote", "set-url", "--push", "origin", str(bare)], ["add", "."], ["commit", "-qm", "init"]):
-        git(root, *args)
+    shutil.copytree(_fac_template / "work", tmp_path / "work", symlinks=True)
+    shutil.copytree(_fac_template / "origin.git", tmp_path / "origin.git", symlinks=True)
+    root = tmp_path / "work" / "inst"
+    git(root, "remote", "set-url", "--push", "origin", str(tmp_path / "origin.git"))
+
+    def fake_gh(*args, parse_json=False):
+        if args[:2] == ("issue", "view"):
+            issues = json.loads(os.environ.get("STUB_ISSUES", "{}"))
+            data = issues.get(args[2], {"body": "", "labels": []})
+            return data if parse_json else json.dumps(data)
+        out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+        return json.loads(out) if parse_json else out
+
+    monkeypatch.setattr(hq, "gh", fake_gh)
     return root
 
 
