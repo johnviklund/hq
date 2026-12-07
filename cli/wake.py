@@ -1,6 +1,7 @@
 """`hq wake`: unattended factory wakes, lease management, follow-ups, and heartbeat health."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -41,6 +42,7 @@ WAKE_INT_KEYS = (
 WAKE_KEYS = frozenset(("enabled", *WAKE_INT_KEYS))
 HEARTBEAT_TITLE = "hq-wake-heartbeat"
 STATE_REL = Path(".hq") / "wake-state.json"
+WAKE_LOCK_REL = Path(".hq") / "wake.lock"
 READY_LABELS = frozenset(("ready-for-agent", "status:todo"))
 ACTIVE_LABELS = frozenset(("in-progress", "status:doing"))
 DURATION_RE = re.compile(r"^\+(\d+)([smhd])$", re.IGNORECASE)
@@ -273,6 +275,35 @@ def is_fork_pr(nwo: str, pr: dict) -> bool:
         return True
     full = (head_repo.get("full_name") or "").strip()
     return bool(full) and full.casefold() != nwo.casefold()
+
+
+def linked_pr_refusal(h: ModuleType, nwo: str, num: int, issue: dict, pulls: list[dict]) -> str | None:
+    """Return refusal reason if `issue` has a linked open fork or draft pull request."""
+    linked = [p for p in pulls if num in h.pr_links(p, {num: issue})]
+    if any(is_fork_pr(nwo, p) for p in linked):
+        return "fork_pr"
+    if any(p.get("draft") for p in linked):
+        return "draft_pr"
+    return None
+
+
+@contextlib.contextmanager
+def wake_admission_lock(root: Path):
+    """Serialize host-wake admission and lease claim across concurrent processes on the same instance."""
+    if fcntl is None:
+        yield
+        return
+    path = root / WAKE_LOCK_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------- local lock & state
@@ -847,8 +878,12 @@ def process_followups(h: ModuleType, followups: list[dict], gate_label: str,
             continue
         if not fu["due"]:
             continue
-        if any(is_fork_pr(nwo, p) for p in fu.get("linked_prs") or []):
+        linked_prs = fu.get("linked_prs") or []
+        if any(is_fork_pr(nwo, p) for p in linked_prs):
             refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "fork_pr"})
+            continue
+        if any(p.get("draft") for p in linked_prs):
+            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "draft_pr"})
             continue
         due_candidates.append({
             "repo": nwo,
@@ -888,6 +923,13 @@ def _live_recheck_candidate(h: ModuleType, root: Path, cand: dict, gate_label: s
     if gate_label in labels or "status:blocked" in labels:
         return "needs_human", live_issue, None, None
 
+    live_pulls = h.gh_paged(f"repos/{nwo}/pulls", "state=open", "per_page=100")
+    pr_reason = linked_pr_refusal(h, nwo, num, live_issue, live_pulls)
+    if pr_reason is not None:
+        return pr_reason, live_issue, None, None
+    if cand["source"] == "ready" and any(num in h.pr_links(p, {num: live_issue}) for p in live_pulls):
+        return "no_longer_ready", live_issue, None, None
+
     comments = h.gh_paged(f"repos/{nwo}/issues/{num}/comments", "per_page=100")
     lease_marker = latest_trusted_marker(comments, nwo, "lease", trust)
     if lease_marker is not None and (ACTIVE_LABELS & labels):
@@ -916,12 +958,11 @@ def _live_recheck_candidate(h: ModuleType, root: Path, cand: dict, gate_label: s
     return None, live_issue, lease_marker, fu_marker
 
 
-def claim_and_conduct(h: ModuleType, root: Path, cand: dict, live_issue: dict,
-                      lease_marker: tuple[dict, dict] | None,
-                      fu_marker: tuple[dict, dict] | None,
-                      lease_minutes: int, renew_seconds: float,
-                      a, now: dt.datetime) -> dict:
-    """Create/update the in-place lease comment, renew while `hq conduct` runs, and release on exit."""
+def _claim_lease(h: ModuleType, cand: dict, live_issue: dict,
+                 lease_marker: tuple[dict, dict] | None,
+                 fu_marker: tuple[dict, dict] | None,
+                 lease_minutes: int, now: dt.datetime) -> dict:
+    """Create or update the in-place lease comment and labels before launching `hq conduct`."""
     nwo, num = cand["repo"], cand["number"]
     prev_comment_id = int(lease_marker[0]["id"]) if lease_marker is not None else None
     prev_reclaims = int(lease_marker[1].get("reclaims") or 0) if lease_marker is not None else 0
@@ -956,6 +997,23 @@ def claim_and_conduct(h: ModuleType, root: Path, cand: dict, live_issue: dict,
             "woken_at": iso_utc(claimed_at),
         })
         followup_comment_id = upsert_comment(h, nwo, num, int(fu_comment["id"]), format_followup_comment(fu_updated))
+
+    return {
+        "repo": nwo,
+        "number": num,
+        "source": cand["source"],
+        "lease_comment_id": lease_comment_id,
+        "followup_comment_id": followup_comment_id,
+        "lease_data": lease_data,
+    }
+
+
+def _run_conduct_with_lease(h: ModuleType, root: Path, claim: dict,
+                            lease_minutes: int, renew_seconds: float, a) -> dict:
+    """Renew an already-claimed lease while `hq conduct` runs, and release it on exit."""
+    nwo, num = claim["repo"], claim["number"]
+    lease_comment_id = int(claim["lease_comment_id"])
+    lease_data = claim["lease_data"]
 
     lease_lock = threading.Lock()
     stop_event = threading.Event()
@@ -1014,9 +1072,9 @@ def claim_and_conduct(h: ModuleType, root: Path, cand: dict, live_issue: dict,
     return {
         "repo": nwo,
         "number": num,
-        "source": cand["source"],
+        "source": claim["source"],
         "lease_comment_id": lease_comment_id,
-        "followup_comment_id": followup_comment_id,
+        "followup_comment_id": claim["followup_comment_id"],
         "renewals": int(lease_data.get("renewals") or 0),
         "exit_code": conduct_code,
         "error": conduct_error,
@@ -1029,6 +1087,7 @@ def claim_and_conduct(h: ModuleType, root: Path, cand: dict, live_issue: dict,
 def cmd_followup(h: ModuleType, a) -> None:
     root, repos, chosen = h.scoped_repos(a)
     now = parse_now(h, getattr(a, "now", None))
+    dry_run = bool(getattr(a, "dry_run", False))
     trust = TrustCache(h)
     action = a.followup_cmd
 
@@ -1048,13 +1107,18 @@ def cmd_followup(h: ModuleType, a) -> None:
             "reason": h.redact((a.reason or "").strip()),
             "set_by": trust.current_user() or "",
         }
-        cid = upsert_comment(h, nwo, num, existing_id, format_followup_comment(payload))
-        result = {"repo": nwo, "number": num, "comment_id": cid, **payload}
+        if dry_run:
+            result = {"repo": nwo, "number": num, "comment_id": existing_id, "dry_run": True, "planned": True, **payload}
+        else:
+            cid = upsert_comment(h, nwo, num, existing_id, format_followup_comment(payload))
+            result = {"repo": nwo, "number": num, "comment_id": cid, **payload}
         if getattr(a, "json", False):
             print(json.dumps(h.redact_data(result), indent=2))
         else:
-            print(h.redact(f"{nwo}#{num}: follow-up set for {payload['due_at']}"
-                           + (f" ({payload['reason']})" if payload["reason"] else "")))
+            verb = "would set follow-up" if dry_run else "follow-up set"
+            suffix = " (dry-run)" if dry_run else ""
+            print(h.redact(f"{nwo}#{num}: {verb} for {payload['due_at']}"
+                           + (f" ({payload['reason']})" if payload["reason"] else "") + suffix))
         return
 
     if action == "cancel":
@@ -1071,12 +1135,16 @@ def cmd_followup(h: ModuleType, a) -> None:
             "cancelled_at": iso_utc(now),
             "cancel_reason": h.redact((a.reason or "cancelled by command").strip()),
         })
-        cid = upsert_comment(h, nwo, num, int(comment["id"]), format_followup_comment(updated))
-        result = {"repo": nwo, "number": num, "comment_id": cid, **updated}
+        if dry_run:
+            result = {"repo": nwo, "number": num, "comment_id": int(comment["id"]), "dry_run": True,
+                      "planned": True, **updated}
+        else:
+            cid = upsert_comment(h, nwo, num, int(comment["id"]), format_followup_comment(updated))
+            result = {"repo": nwo, "number": num, "comment_id": cid, **updated}
         if getattr(a, "json", False):
             print(json.dumps(h.redact_data(result), indent=2))
         else:
-            print(h.redact(f"{nwo}#{num}: follow-up cancelled"))
+            print(h.redact(f"{nwo}#{num}: {'would cancel follow-up (dry-run)' if dry_run else 'follow-up cancelled'}"))
         return
 
     if action == "list":
@@ -1268,201 +1336,245 @@ def cmd_wake(h: ModuleType, a) -> None:
         raise h.HqError("--renew-seconds must be positive")
 
     trust = TrustCache(h)
-    local_state = read_local_state(root)
     hb_repo = instance_repo(h, root, repos)
 
     all_leases: list[dict] = []
+    other_active_leases: list[dict] = []
     all_followups: list[dict] = []
     all_ready: list[dict] = []
     refused: list[dict] = []
     errors: list[str] = []
     failed_repos: set[str] = set()
     open_by_repo: dict[str, list[dict]] = {}
+    capacity_unknown = False
 
-    for nwo in chosen:
-        try:
-            scanned = scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
-        except h.HqError as exc:
-            failed_repos.add(nwo)
-            msg = h.redact(f"{nwo}: {exc}")
-            errors.append(msg)
-            print(f"hq wake: {msg}", file=sys.stderr)
-            continue
-        open_by_repo[nwo] = scanned["issues"]
-        all_leases.extend(scanned["leases"])
-        all_followups.extend(scanned["followups"])
-        all_ready.extend(scanned["ready"])
-        refused.extend(scanned["refused"])
-
-    # Step 1: Reclaim / escalate expired leases.
-    active_leases, reclaimed, escalated, skipped = reclaim_expired_leases(
-        h, root, all_leases, cfg, gate_label, trust, now, dry_run,
-    )
-
-    # Step 2: Cancel invalid follow-ups (closed / needs-human) and find due follow-ups.
-    due_followups, followups_cancelled, fu_refused = process_followups(
-        h, all_followups, gate_label, now, dry_run,
-    )
-    refused.extend(fu_refused)
-
-    # Step 3: Read heartbeat state (skip if the instance repo already failed to read).
-    hb_alert = False
-    hb: dict[str, object] = {"repo": hb_repo, "status": "uninitialized"}
-    if hb_repo and hb_repo not in failed_repos:
-        try:
-            hb = read_heartbeat(h, hb_repo, open_by_repo.get(hb_repo), trust, local_state, cfg, now, gate_label)
-        except h.HqError as exc:
-            msg = h.redact(f"{hb_repo} heartbeat: {exc}")
-            errors.append(msg)
-            print(f"hq wake: {msg}", file=sys.stderr)
-
-    # Step 4: Reclaim-only mode checks heartbeat health and exits without claiming/launching.
-    if reclaim_only:
-        if hb.get("overdue") or hb.get("paused"):
-            hb_alert = True
-            try:
-                hb = alert_heartbeat(h, hb_repo, hb, gate_label, now, dry_run)
-            except h.HqError as exc:
-                msg = h.redact(f"{hb_repo} heartbeat alert: {exc}")
-                errors.append(msg)
-                print(f"hq wake: {msg}", file=sys.stderr)
-            reason = "paused" if hb.get("paused") else "overdue"
-            print(f"hq wake: heartbeat {reason} on {hb_repo}#{hb.get('issue_number')}", file=sys.stderr)
-        status = "heartbeat_alert" if hb_alert else ("error" if errors else "ok")
-        out = {
-            "status": status,
-            "enabled": bool(cfg["enabled"]),
-            "dry_run": dry_run,
-            "reclaim_only": True,
-            "reclaimed": reclaimed,
-            "escalated": escalated,
-            "followups_cancelled": followups_cancelled,
-            "claimed": None,
-            "skipped": skipped,
-            "refused": refused,
-            "heartbeat": {k: v for k, v in hb.items() if k != "comment_payload"},
-            "errors": errors,
-        }
-        _emit_wake_result(h, out, getattr(a, "json", False))
-        if errors or hb_alert:
-            raise SystemExit(1)
-        return
-
-    # Step 5: Host wake — check consecutive-failure pause, capacity, and candidate ranking.
-    prev_failures = max(int(local_state.get("consecutive_failures") or 0), int(hb.get("consecutive_failures") or 0))
-    max_failures = int(cfg["max_consecutive_failures"])
-    paused_before = (prev_failures >= max_failures or bool(local_state.get("paused")) or bool(hb.get("paused"))) and not force
-
+    # Serialize admission, factory capacity check, live recheck, and lease claim on host wakes
+    # so concurrent `hq wake` invocations cannot claim the same issue or exceed max_active.
+    lock_cm = contextlib.nullcontext() if (reclaim_only or dry_run) else wake_admission_lock(root)
+    pending_claim: dict | None = None
     claimed: dict | None = None
     wake_status = "idle"
     conduct_failed = False
+    hb_alert = False
+    hb: dict[str, object] = {"repo": hb_repo, "status": "uninitialized"}
+    paused_before = False
+    prev_failures = 0
+    max_failures = int(cfg["max_consecutive_failures"])
 
-    if paused_before:
-        wake_status = "paused"
-        skipped.append({"action": "claim", "reason": "paused", "consecutive_failures": prev_failures})
-    elif len(active_leases) >= int(cfg["max_active"]):
-        wake_status = "at_capacity"
-        skipped.append({"action": "claim", "reason": "at_capacity", "active": len(active_leases),
-                        "max_active": int(cfg["max_active"])})
-    else:
-        repo_rank = {r: i for i, r in enumerate(repos)}
-        due_followups.sort(key=lambda c: (str(c.get("due_at") or ""), repo_rank.get(c["repo"], 999), c["number"]))
-        all_ready.sort(key=lambda c: (c.get("order") is None, c.get("order") or 0,
-                                      repo_rank.get(c["repo"], 999), c["number"]))
-        active_keys = {(lease["repo"], lease["number"]) for lease in active_leases}
-        ordered_candidates = [c for c in [*due_followups, *all_ready] if (c["repo"], c["number"]) not in active_keys]
+    with lock_cm:
+        local_state = read_local_state(root)
 
-        if dry_run:
-            for cand in ordered_candidates:
-                if has_active_conductor_lock(h, root, cand["repo"], cand["number"]):
-                    skipped.append({"repo": cand["repo"], "number": cand["number"],
-                                    "action": "claim", "reason": "conductor_lock_active"})
+        for nwo in chosen:
+            try:
+                scanned = scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
+            except h.HqError as exc:
+                failed_repos.add(nwo)
+                msg = h.redact(f"{nwo}: {exc}")
+                errors.append(msg)
+                print(f"hq wake: {msg}", file=sys.stderr)
+                continue
+            open_by_repo[nwo] = scanned["issues"]
+            all_leases.extend(scanned["leases"])
+            all_followups.extend(scanned["followups"])
+            all_ready.extend(scanned["ready"])
+            refused.extend(scanned["refused"])
+
+        # For host wakes filtered by --repo, still count active leases across the rest of the factory.
+        if not reclaim_only:
+            chosen_set = set(chosen)
+            for nwo in repos:
+                if nwo in chosen_set:
                     continue
-                claimed = {
-                    "repo": cand["repo"],
-                    "number": cand["number"],
-                    "source": cand["source"],
-                    "planned": True,
-                }
-                wake_status = "dry_run"
-                break
-        else:
-            for cand in ordered_candidates:
                 try:
-                    refusal, live_issue, lease_marker, fu_marker = _live_recheck_candidate(
-                        h, root, cand, gate_label, trust, now,
-                    )
+                    scanned = scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
                 except h.HqError as exc:
-                    msg = h.redact(f"{cand['repo']}#{cand['number']} recheck: {exc}")
+                    failed_repos.add(nwo)
+                    capacity_unknown = True
+                    msg = h.redact(f"{nwo}: {exc}")
                     errors.append(msg)
                     print(f"hq wake: {msg}", file=sys.stderr)
                     continue
-                if refusal is not None or live_issue is None:
-                    refused.append({
+                open_by_repo[nwo] = scanned["issues"]
+                other_active_leases.extend(
+                    lease for lease in scanned["leases"] if not lease["expired"] or lease["locked"]
+                )
+
+        # Step 1: Reclaim / escalate expired leases.
+        active_leases, reclaimed, escalated, skipped = reclaim_expired_leases(
+            h, root, all_leases, cfg, gate_label, trust, now, dry_run,
+        )
+
+        # Step 2: Cancel invalid follow-ups (closed / needs-human) and find due follow-ups.
+        due_followups, followups_cancelled, fu_refused = process_followups(
+            h, all_followups, gate_label, now, dry_run,
+        )
+        refused.extend(fu_refused)
+
+        # Step 3: Read heartbeat state (skip if the instance repo already failed to read).
+        if hb_repo and hb_repo not in failed_repos:
+            try:
+                hb = read_heartbeat(h, hb_repo, open_by_repo.get(hb_repo), trust, local_state, cfg, now, gate_label)
+            except h.HqError as exc:
+                msg = h.redact(f"{hb_repo} heartbeat: {exc}")
+                errors.append(msg)
+                print(f"hq wake: {msg}", file=sys.stderr)
+
+        # Step 4: Reclaim-only mode checks heartbeat health and exits without claiming/launching.
+        if reclaim_only:
+            if hb.get("overdue") or hb.get("paused"):
+                hb_alert = True
+                try:
+                    hb = alert_heartbeat(h, hb_repo, hb, gate_label, now, dry_run)
+                except h.HqError as exc:
+                    msg = h.redact(f"{hb_repo} heartbeat alert: {exc}")
+                    errors.append(msg)
+                    print(f"hq wake: {msg}", file=sys.stderr)
+                reason = "paused" if hb.get("paused") else "overdue"
+                print(f"hq wake: heartbeat {reason} on {hb_repo}#{hb.get('issue_number')}", file=sys.stderr)
+            status = "heartbeat_alert" if hb_alert else ("error" if errors else "ok")
+            out = {
+                "status": status,
+                "enabled": bool(cfg["enabled"]),
+                "dry_run": dry_run,
+                "reclaim_only": True,
+                "reclaimed": reclaimed,
+                "escalated": escalated,
+                "followups_cancelled": followups_cancelled,
+                "claimed": None,
+                "skipped": skipped,
+                "refused": refused,
+                "heartbeat": {k: v for k, v in hb.items() if k != "comment_payload"},
+                "errors": errors,
+            }
+            _emit_wake_result(h, out, getattr(a, "json", False))
+            if errors or hb_alert:
+                raise SystemExit(1)
+            return
+
+        # Step 5: Host wake — check consecutive-failure pause, factory capacity, and candidate ranking.
+        prev_failures = max(int(local_state.get("consecutive_failures") or 0), int(hb.get("consecutive_failures") or 0))
+        paused_before = (prev_failures >= max_failures or bool(local_state.get("paused")) or bool(hb.get("paused"))) and not force
+        factory_active = len(active_leases) + len(other_active_leases)
+
+        if paused_before:
+            wake_status = "paused"
+            skipped.append({"action": "claim", "reason": "paused", "consecutive_failures": prev_failures})
+        elif capacity_unknown:
+            wake_status = "error"
+            skipped.append({"action": "claim", "reason": "capacity_unknown"})
+        elif factory_active >= int(cfg["max_active"]):
+            wake_status = "at_capacity"
+            skipped.append({"action": "claim", "reason": "at_capacity", "active": factory_active,
+                            "max_active": int(cfg["max_active"])})
+        else:
+            repo_rank = {r: i for i, r in enumerate(repos)}
+            due_followups.sort(key=lambda c: (str(c.get("due_at") or ""), repo_rank.get(c["repo"], 999), c["number"]))
+            all_ready.sort(key=lambda c: (c.get("order") is None, c.get("order") or 0,
+                                          repo_rank.get(c["repo"], 999), c["number"]))
+            active_keys = {(lease["repo"], lease["number"]) for lease in active_leases}
+            ordered_candidates = [c for c in [*due_followups, *all_ready] if (c["repo"], c["number"]) not in active_keys]
+
+            if dry_run:
+                for cand in ordered_candidates:
+                    if has_active_conductor_lock(h, root, cand["repo"], cand["number"]):
+                        skipped.append({"repo": cand["repo"], "number": cand["number"],
+                                        "action": "claim", "reason": "conductor_lock_active"})
+                        continue
+                    claimed = {
                         "repo": cand["repo"],
                         "number": cand["number"],
-                        "kind": "issue",
-                        "reason": refusal or "recheck_failed",
-                    })
-                    continue
-                try:
-                    claimed = claim_and_conduct(
-                        h, root, cand, live_issue, lease_marker, fu_marker,
-                        lease_minutes, renew_seconds, a, now,
-                    )
-                except h.HqError as exc:
-                    conduct_failed = True
-                    msg = h.redact(f"{cand['repo']}#{cand['number']} claim: {exc}")
-                    errors.append(msg)
-                    print(f"hq wake: {msg}", file=sys.stderr)
-                    wake_status = "error"
+                        "source": cand["source"],
+                        "planned": True,
+                    }
+                    wake_status = "dry_run"
                     break
-                if claimed["exit_code"] not in (0, 2):
-                    conduct_failed = True
-                    msg = f"{cand['repo']}#{cand['number']}: hq conduct exited {claimed['exit_code']}"
-                    errors.append(msg)
-                    print(f"hq wake: {msg}", file=sys.stderr)
-                wake_status = "error" if conduct_failed else "ran"
-                break
+            else:
+                for cand in ordered_candidates:
+                    try:
+                        refusal, live_issue, lease_marker, fu_marker = _live_recheck_candidate(
+                            h, root, cand, gate_label, trust, now,
+                        )
+                    except h.HqError as exc:
+                        msg = h.redact(f"{cand['repo']}#{cand['number']} recheck: {exc}")
+                        errors.append(msg)
+                        print(f"hq wake: {msg}", file=sys.stderr)
+                        continue
+                    if refusal is not None or live_issue is None:
+                        refused.append({
+                            "repo": cand["repo"],
+                            "number": cand["number"],
+                            "kind": "issue",
+                            "reason": refusal or "recheck_failed",
+                        })
+                        continue
+                    try:
+                        pending_claim = _claim_lease(
+                            h, cand, live_issue, lease_marker, fu_marker, lease_minutes, now,
+                        )
+                    except h.HqError as exc:
+                        conduct_failed = True
+                        msg = h.redact(f"{cand['repo']}#{cand['number']} claim: {exc}")
+                        errors.append(msg)
+                        print(f"hq wake: {msg}", file=sys.stderr)
+                        wake_status = "error"
+                    break
+
+    # Run `hq conduct` outside the admission lock so later wakes can observe the lease and skip cleanly.
+    if pending_claim is not None:
+        claimed = _run_conduct_with_lease(h, root, pending_claim, lease_minutes, renew_seconds, a)
+        if claimed["exit_code"] not in (0, 2):
+            conduct_failed = True
+            msg = f"{claimed['repo']}#{claimed['number']}: hq conduct exited {claimed['exit_code']}"
+            errors.append(msg)
+            print(f"hq wake: {msg}", file=sys.stderr)
+        wake_status = "error" if conduct_failed else "ran"
 
     # Step 6: Update local .hq/wake-state.json and GitHub heartbeat issue (unless --dry-run).
     clean = not errors and not conduct_failed and not paused_before
     if not dry_run:
-        if paused_before:
-            new_failures = prev_failures
-            new_paused = True
-        elif clean:
-            new_failures = 0
-            new_paused = False
-        else:
-            new_failures = prev_failures + 1
-            new_paused = new_failures >= max_failures
-        new_state = {
-            "v": 1,
-            "last_wake_at": local_state.get("last_wake_at") if paused_before else iso_utc(now),
-            "last_success_at": iso_utc(now) if clean else local_state.get("last_success_at"),
-            "last_result": wake_status if not errors else "error",
-            "last_error": h.redact("; ".join(errors)) if errors else None,
-            "consecutive_failures": new_failures,
-            "paused": new_paused,
-            "last_target": f"{claimed['repo']}#{claimed['number']}" if claimed else local_state.get("last_target"),
-            "heartbeat_repo": hb_repo,
-            "heartbeat_issue": hb.get("issue_number"),
-        }
-        if hb_repo and hb_repo not in failed_repos and not paused_before:
-            try:
-                hb = update_heartbeat_on_host_wake(h, hb_repo, hb, new_state, gate_label, clean)
-                new_state["heartbeat_issue"] = hb.get("issue_number")
-            except h.HqError as exc:
-                msg = h.redact(f"{hb_repo} heartbeat update: {exc}")
-                errors.append(msg)
-                print(f"hq wake: {msg}", file=sys.stderr)
-                new_state["last_error"] = h.redact("; ".join(errors))
-                new_state["last_result"] = "error"
-                new_state["consecutive_failures"] = prev_failures + 1
-                new_state["paused"] = new_state["consecutive_failures"] >= max_failures
-        write_local_state(root, new_state)
-        local_state = new_state
+        with wake_admission_lock(root):
+            latest_local = read_local_state(root)
+            base_failures = prev_failures if paused_before else max(
+                prev_failures, int(latest_local.get("consecutive_failures") or 0),
+            )
+            if paused_before:
+                new_failures = prev_failures
+                new_paused = True
+            elif clean:
+                new_failures = 0
+                new_paused = False
+            else:
+                new_failures = base_failures + 1
+                new_paused = new_failures >= max_failures
+            new_state = {
+                "v": 1,
+                "last_wake_at": latest_local.get("last_wake_at") if paused_before else iso_utc(now),
+                "last_success_at": iso_utc(now) if clean else latest_local.get("last_success_at"),
+                "last_result": wake_status if not errors else "error",
+                "last_error": h.redact("; ".join(errors)) if errors else None,
+                "consecutive_failures": new_failures,
+                "paused": new_paused,
+                "last_target": f"{claimed['repo']}#{claimed['number']}" if claimed else latest_local.get("last_target"),
+                "heartbeat_repo": hb_repo,
+                "heartbeat_issue": hb.get("issue_number") or latest_local.get("heartbeat_issue"),
+            }
+            if hb_repo and hb_repo not in failed_repos and not paused_before:
+                try:
+                    # Re-read heartbeat if another wake ran while conduct was active, so only one heartbeat issue exists.
+                    if pending_claim is not None:
+                        hb = read_heartbeat(h, hb_repo, None, trust, latest_local, cfg, now, gate_label)
+                    hb = update_heartbeat_on_host_wake(h, hb_repo, hb, new_state, gate_label, clean)
+                    new_state["heartbeat_issue"] = hb.get("issue_number")
+                except h.HqError as exc:
+                    msg = h.redact(f"{hb_repo} heartbeat update: {exc}")
+                    errors.append(msg)
+                    print(f"hq wake: {msg}", file=sys.stderr)
+                    new_state["last_error"] = h.redact("; ".join(errors))
+                    new_state["last_result"] = "error"
+                    new_state["consecutive_failures"] = base_failures + 1
+                    new_state["paused"] = new_state["consecutive_failures"] >= max_failures
+            write_local_state(root, new_state)
+            local_state = new_state
 
     if errors and wake_status not in ("paused", "error"):
         wake_status = "error"
