@@ -66,12 +66,17 @@ def _bridge_template(tmp_path_factory):
 @pytest.fixture
 def bridge(_bridge_template, tmp_path, monkeypatch):
     """In-process hq web server over HTTP/SSE with $HQ_T3_TOKEN set, fast test poll intervals, and a T3 Stub."""
+    offline_bin = tmp_path / "offline-bin"
+    offline_bin.mkdir()
+    (offline_bin / "gh").write_text("#!/bin/sh\necho 'gh: offline stub' >&2\nexit 1\n")
+    (offline_bin / "gh").chmod(0o755)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "XDG_CONFIG_HOME": str(tmp_path / "config"), "USER": "tester",
-                       "GH_TOKEN": "", "GH_HOST": "github.invalid", "HQ_T3_TOKEN": TOKEN}.items():
+                       "GH_TOKEN": "", "HQ_T3_TOKEN": TOKEN,
+                       "PATH": f"{offline_bin}{os.pathsep}{os.environ['PATH']}"}.items():
         monkeypatch.setenv(key, value)
-    for key in ("HQ_ROOT", "HQ_T3_URL"):
+    for key in ("HQ_ROOT", "HQ_T3_URL", "GH_HOST"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(t3, "POLL", TEST_POLL)
     monkeypatch.setattr(t3, "IDLE_POLL", TEST_IDLE_POLL)
@@ -90,7 +95,11 @@ def bridge(_bridge_template, tmp_path, monkeypatch):
             raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: not found")
         return issues_map[key]
 
+    def fake_hq_gh(*args, parse_json=False):
+        raise hq.HqError("gh: offline stub")
+
     monkeypatch.setattr(cards, "gh", fake_cards_gh)
+    monkeypatch.setattr(hq, "gh", fake_hq_gh)
     stubs = []
     servers = []
 

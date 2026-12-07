@@ -103,12 +103,17 @@ stop(0, "Nothing next: done.")
 @pytest.fixture
 def web(tmp_path, monkeypatch):
     """A running `hq web` on a free port over an instance with org/demo connected; yields a client."""
+    offline_bin = tmp_path / "offline-bin"
+    offline_bin.mkdir()
+    (offline_bin / "gh").write_text("#!/bin/sh\necho 'gh: offline stub' >&2\nexit 1\n")
+    (offline_bin / "gh").chmod(0o755)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "STUB_SIGNALS": str(tmp_path / "signals.log"), "USER": "tester",
-                       "GH_TOKEN": "", "GH_HOST": "github.invalid"}.items():
+                       "GH_TOKEN": "", "PATH": f"{offline_bin}{os.pathsep}{os.environ['PATH']}"}.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("HQ_ROOT", raising=False)
+    for key in ("HQ_ROOT", "GH_HOST"):
+        monkeypatch.delenv(key, raising=False)
     (tmp_path / "stub.py").write_text(STUB)
     inst = instance(tmp_path, repos=["org/demo"])
     demo = target_repo(tmp_path / "work" / "demo", "org/demo")
