@@ -1,41 +1,169 @@
 """hq web's optional T3 Code bridge over HTTP MCP (#176), against the stub in t3_stub.py."""
+import argparse
 import contextlib
+import http.client
 import json
 import os
+import shutil
+import socket
 import subprocess
-import urllib.error
-import urllib.request
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
 from t3_stub import ENV, Stub
-from test_conduct import HQ
-from test_web import finished, types, web  # noqa: F401 - web is a pytest fixture, used by name
-from test_web_chat import chats, snapshots  # noqa: F401 - chats is a pytest fixture, used by name
+from test_conduct import HQ, instance, target_repo
+from test_web import finished, types
+from test_web_chat import READY, SEAT, snapshots
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
 import hq
-from hq_web import t3
+import hq_web
+from hq_web import cards, chat, t3
 
 TOKEN = "t3tok-SECRETVALUE-123"
+TEST_POLL = 0.05
+TEST_IDLE_POLL = 0.1
+TEST_LIST_POLL = 0.15
+TEST_GONE = 0.05
+TEST_KEEP_ALIVE = 1.0
+
+
+def wait_until(predicate, timeout=10, step=0.02):
+    deadline = time.time() + timeout
+    while not predicate():
+        assert time.time() < deadline
+        time.sleep(step)
+
+
+@pytest.fixture(scope="module")
+def _bridge_template(tmp_path_factory):
+    """Build the base factory instance and org/demo checkout once per module; `bridge` copies them per test."""
+    base = tmp_path_factory.mktemp("t3_bridge_template")
+    old_env = {k: os.environ.get(k) for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                                              "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
+    os.environ.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    try:
+        inst = instance(base, repos=["org/demo"])
+        (inst / "roster.yml").write_text(yaml.safe_dump(SEAT))
+        target_repo(base / "work" / "demo", "org/demo")
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return base
 
 
 @pytest.fixture
-def bridge(chats, monkeypatch):  # noqa: F811 - the fixture, by name
-    """hq web's chats fixture with $HQ_T3_TOKEN set and a stub to aim --t3-url at."""
-    monkeypatch.setenv("HQ_T3_TOKEN", TOKEN)
-    monkeypatch.delenv("HQ_T3_URL", raising=False)
-    stubs = []
+def bridge(_bridge_template, tmp_path, monkeypatch):
+    """In-process hq web server over HTTP/SSE with $HQ_T3_TOKEN set, fast test poll intervals, and a T3 Stub."""
+    for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                       "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
+                       "XDG_CONFIG_HOME": str(tmp_path / "config"), "USER": "tester",
+                       "GH_TOKEN": "", "GH_HOST": "github.invalid", "HQ_T3_TOKEN": TOKEN}.items():
+        monkeypatch.setenv(key, value)
+    for key in ("HQ_ROOT", "HQ_T3_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(t3, "POLL", TEST_POLL)
+    monkeypatch.setattr(t3, "IDLE_POLL", TEST_IDLE_POLL)
+    monkeypatch.setattr(t3, "LIST_POLL", TEST_LIST_POLL)
+    monkeypatch.setattr(hq_web, "GONE", TEST_GONE)
+    monkeypatch.setattr(hq_web, "KEEP_ALIVE", TEST_KEEP_ALIVE)
 
-    def stub(**kw):
-        stubs.append(Stub(TOKEN, **kw))
-        return stubs[-1]
-    chats.stub = stub
-    yield chats
+    shutil.copytree(_bridge_template / "work", tmp_path / "work")
+    inst, demo = tmp_path / "work" / "inst", tmp_path / "work" / "demo"
+    issues_map = {f"{repo}#{n}": READY for repo, n in [("org/two", 42), ("org/demo", 12), ("org/demo", 7)]}
+
+    def fake_cards_gh(*args):
+        path = args[-1].split("/") if args else []
+        key = f"{path[1]}/{path[2]}#{path[4]}" if len(path) == 5 and path[3] == "issues" else ""
+        if args[:1] != ("api",) or key not in issues_map:
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: not found")
+        return issues_map[key]
+
+    monkeypatch.setattr(cards, "gh", fake_cards_gh)
+    stubs = []
+    servers = []
+
+    class Client:
+        root, checkout, url = inst, demo, ""
+
+        def issues(self, found):
+            issues_map.clear()
+            issues_map.update(found)
+
+        def stub(self, **kw):
+            stubs.append(Stub(TOKEN, **kw))
+            return stubs[-1]
+
+        def start(self, *extra):
+            t3_url = extra[1] if len(extra) >= 2 and extra[0] == "--t3-url" else None
+            a = argparse.Namespace(root=str(inst), port=0, no_open=True, conductor=None, config=None, jflow=None,
+                                   factory=[], allow_host=[], chat_permissions=None, t3_url=t3_url)
+            root = inst.resolve()
+            perms = chat.default_permissions(hq, None)
+            found = t3.settings(hq, t3_url, chat.read_factories_config(hq))
+            t3_bridge = t3.Bridge(found, hq.redact) if found else None
+            skipped = []
+            console = hq_web.Console(hq, a, chat.discover(hq, root, [], skipped), perms, t3_bridge)
+            console.load_threads(initial=True, wait=True)
+            console.start_poller()
+            server = hq_web.ThreadingHTTPServer((hq_web.HOST, 0), hq_web.Handler)
+            server.daemon_threads = True
+            server.console = console
+            server.allowed_hosts = set()
+            url = f"http://{hq_web.HOST}:{server.server_address[1]}"
+            console.skipped, console.url, console.allowed_hosts = skipped, url + "/", set()
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            thread.start()
+            servers.append((server, console, thread))
+            self.url = url
+            return self
+
+        def stop(self):
+            if not servers:
+                return
+            server, console, thread = servers.pop()
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+            console.stop_all()
+
+        def call(self, method, path, body=None, headers=None):
+            data = json.dumps(body).encode() if body is not None else None
+            req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+                "Content-Type": "application/json", **(headers or {})})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read() or b"null")
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"null")
+
+        def chat_events(self, cid, until, timeout=15):
+            got, req = [], urllib.request.Request(f"{self.url}/api/chats/{cid}/events")
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                deadline = time.time() + timeout
+                for raw in r:
+                    if raw.startswith(b"data: "):
+                        got.append(json.loads(raw[6:]))
+                        if until(got):
+                            return got
+                    assert time.time() < deadline, got
+            raise AssertionError(got)
+
+    client = Client()
+    yield client
+    while servers:
+        client.stop()
     for s in stubs:
         s.close()
 
@@ -155,10 +283,8 @@ def test_a_t3_pause_shows_one_notice_and_streams_on_once_answered(bridge, mode, 
     bridge.start("--t3-url", stub.url)
     c = bridge.call("POST", "/api/chats", {"text": "hello", "permissions": "ask"})[1]
     bridge.chat_events(c["id"], lambda evs: notices(evs))
-    reads, deadline = len(stub.args("t3_thread_read")), time.time() + 10
-    while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while T3 Code waits
-        assert time.time() < deadline
-        time.sleep(0.1)
+    reads = len(stub.args("t3_thread_read"))
+    wait_until(lambda: len(stub.args("t3_thread_read")) >= reads + 3)  # it keeps polling while T3 Code waits
     waiting_chat = bridge.call("GET", "/api/state")[1]["chats"][0]
     assert waiting_chat["status"] == "waiting" and asked in (waiting_chat["question"] or "")
     inbox_chats = bridge.call("GET", "/api/inbox?everyone=1")[1]["chats"]
@@ -290,9 +416,8 @@ def test_every_page_is_read_before_the_turn_ends(bridge):
 
 
 def test_two_quick_opens_launch_one_thread(bridge):
-    import threading
     stub = bridge.stub()
-    stub.launch_delay = 1.0
+    stub.launch_delay = 0.25
     bridge.start("--t3-url", stub.url)
     got = []
     clicks = [threading.Thread(target=lambda: got.append(bridge.call("POST", "/api/threads/org/demo/42/t3", {})))
@@ -475,8 +600,8 @@ def test_sign_in_rejects_a_wrong_state_or_issuer_and_cross_site_requests(bridge,
 @pytest.mark.parametrize("mode, why", [("never", "did not start the turn within"),
                                        ("failed", "failed the thread before the turn started")])
 def test_a_turn_that_never_starts_ends_with_run_error(bridge, monkeypatch, mode, why):
-    import threading
-    monkeypatch.setattr(t3, "STARTUP", 0.5)
+    monkeypatch.setattr(t3, "STARTUP", 0.15)
+    monkeypatch.setattr(t3, "POLL", TEST_POLL)
     stub = bridge.stub(mode=mode)
     b = t3.Bridge(t3.settings(hq, stub.url, {"t3": {"environment_id": ENV}}), hq.redact)
     c = t3.T3Chat(b, {"id": "inst", "root": Path(bridge.root)}, [], {"harness": "claude-code", "model": "m"}, None,
@@ -491,6 +616,71 @@ def test_a_turn_that_never_starts_ends_with_run_error(bridge, monkeypatch, mode,
 
 def test_the_default_startup_timeout_is_30_seconds():
     assert t3.STARTUP == 30
+
+
+def test_production_poll_and_sse_defaults_are_unchanged():
+    assert (t3.POLL, t3.IDLE_POLL, t3.LIST_POLL, t3.STARTUP, hq_web.KEEP_ALIVE, hq_web.GONE) == (0.4, 2, 3, 30, 15, 0.5)
+
+
+def test_credentials_entry_reload_is_thread_safe(tmp_path, monkeypatch):
+    from hq_web import t3_auth
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("HQ_T3_TOKEN", raising=False)
+    url = "http://127.0.0.1:9/mcp"
+    creds = t3_auth.Credentials(url, "HQ_T3_TOKEN")
+    assert creds.status()["signed_in"] is False
+    t3_auth.save({url: {"access_token": "tok-1"}})
+
+    entered, release = threading.Event(), threading.Event()
+    real_load = t3_auth.load
+
+    def slow_load():
+        entered.set()
+        release.wait(5)
+        return real_load()
+
+    monkeypatch.setattr(t3_auth, "load", slow_load)
+    first = threading.Thread(target=creds.entry, daemon=True)
+    first.start()
+    assert entered.wait(5)
+    got = []
+    second = threading.Thread(target=lambda: got.append(creds.status()), daemon=True)
+    second.start()
+    time.sleep(0.05)
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert got == [creds.status()] and got[0]["signed_in"] is True and got[0]["source"] == "oauth"
+
+
+def test_cancel_during_t3_watcher_poll_still_interrupts(bridge):
+    stub = bridge.stub(mode="slow")
+    pid = stub.seed_project(str(Path(bridge.root).resolve()), "inst", "p-inst")
+    tid = stub.seed_thread(pid, "t-race", title="Race thread", status="idle")
+    b = t3.Bridge(t3.settings(hq, stub.url, {"t3": {"environment_id": ENV}}), hq.redact)
+    c = t3.T3Chat(b, {"id": "inst", "root": Path(bridge.root)}, [], {"harness": "claude-code", "model": "m"},
+                  None, "t", "ask", thread_id=tid, project_id=pid)
+    real_poll = c.poll
+    polls = 0
+
+    def cancel_mid_poll(watcher=False):
+        nonlocal polls
+        res = real_poll(watcher=watcher)
+        polls += 1
+        if watcher and c.synced and polls >= 1:
+            c.cancel()
+        return res
+
+    c.poll = cancel_mid_poll
+    stub.say("slow, please", tid)
+    c.viewer(1)
+    try:
+        wait_until(lambda: any(e["type"] == "RUN_FINISHED" for e in c.events))
+    finally:
+        c.stop()
+    assert c.events[-1]["result"]["status"] == "cancelled"
+    assert [a["threadId"] for a in stub.args("t3_thread_interrupt")] == [tid]
 
 
 @pytest.mark.parametrize("token", ["K" * 407, "Zq"])  # check-1 defect 1: cut before redaction, or too short to remember
@@ -526,8 +716,14 @@ class Watch:
     """A page watching a chat: its SSE stream, read on a thread, from the first event until close()."""
 
     def __init__(self, client, cid):
-        self.events, self.resp = [], urllib.request.urlopen(f"{client.url}/api/chats/{cid}/events", timeout=30)
-        threading.Thread(target=self.read, daemon=True).start()
+        parts = urlsplit(client.url)
+        self.conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
+        self.conn.request("GET", f"/api/chats/{cid}/events")
+        self.resp = self.conn.getresponse()
+        assert self.resp.status == 200, self.resp.status
+        self.events = []
+        self._thread = threading.Thread(target=self.read, daemon=True)
+        self._thread.start()
 
     def read(self):
         with contextlib.suppress(OSError, ValueError):
@@ -539,11 +735,21 @@ class Watch:
         deadline = time.time() + timeout
         while not check(self.events):
             assert time.time() < deadline, self.events
-            time.sleep(0.05)
+            time.sleep(0.02)
         return self.events
 
     def close(self):
-        self.resp.close()
+        sock = getattr(getattr(self.resp.fp, "raw", None), "_sock", None) or self.conn.sock
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                sock.close()
+        self._thread.join(2)
+        with contextlib.suppress(OSError):
+            self.resp.close()
+        with contextlib.suppress(OSError):
+            self.conn.close()
 
 
 def bubbles(evs):
@@ -593,10 +799,7 @@ def test_a_pause_in_a_t3_code_turn_shows_one_notice_and_keeps_polling_unwatched(
     page.until(lambda evs: notices(evs))
     reads = len(stub.args("t3_thread_read"))
     page.close()
-    deadline = time.time() + 10
-    while len(stub.args("t3_thread_read")) < reads + 3:  # it keeps polling while paused and unwatched
-        assert time.time() < deadline
-        time.sleep(0.1)
+    wait_until(lambda: len(stub.args("t3_thread_read")) >= reads + 3)  # it keeps polling while paused and unwatched
     assert bridge.call("GET", "/api/state")[1]["chats"][0]["status"] == "waiting"
     stub.answer()
     evs = bridge.chat_events(cid, finished(2))
@@ -618,7 +821,7 @@ def becomes(bridge, cid, want, timeout=10):
     deadline = time.time() + timeout
     while status_of(bridge, cid) != want:
         assert time.time() < deadline, (cid, status_of(bridge, cid), want)
-        time.sleep(0.2)
+        time.sleep(0.02)
 
 
 def unwatched_pair(bridge, stub):
@@ -626,7 +829,7 @@ def unwatched_pair(bridge, stub):
     first = idle_chat(bridge, stub)
     second = bridge.call("POST", "/api/chats", {"text": "and you?"})[1]["id"]
     bridge.chat_events(second, finished(1))
-    time.sleep(1)  # the pages have gone
+    time.sleep(3 * TEST_GONE)  # the pages have gone
     return first, second
 
 
@@ -636,8 +839,8 @@ def test_unwatched_t3_chats_list_each_cycle_and_follow_t3_code(bridge):
     stub = bridge.stub()
     first, second = unwatched_pair(bridge, stub)
     lists, reads = stub.names().count("t3_thread_list"), len(stub.args("t3_thread_read"))
-    time.sleep(7)
-    assert stub.names().count("t3_thread_list") >= lists + 2 and len(stub.args("t3_thread_read")) == reads
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 2)
+    assert len(stub.args("t3_thread_read")) == reads
     assert all(a.get("projectId") for a in stub.args("t3_thread_list"))
     stub.mode = "slow"
     stub.say("slow, please", "t-2")
@@ -660,15 +863,17 @@ def test_a_turn_settled_before_the_next_list_stays_closed(bridge):
     """check-1 defect 1: the settle covers the run it ended, so its unseen run id does not open the chat again."""
     stub = bridge.stub()
     cid = idle_chat(bridge, stub)
-    time.sleep(1)  # the page has gone
+    time.sleep(3 * TEST_GONE)  # the page has gone
     stub.say("quick one", done=True)
     stub.settle("t-1")
     becomes(bridge, cid, "closed")
-    time.sleep(2 * t3.LIST_POLL + 1)
+    lists = stub.names().count("t3_thread_list")
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 2)
     assert status_of(bridge, cid) == "closed"
     page = Watch(bridge, cid)  # check-2 defect 1: reading that settled turn's history leaves it closed
     evs = page.until(finished(2))
-    time.sleep(t3.LIST_POLL + 1)
+    lists = stub.names().count("t3_thread_list")
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 2)
     page.close()
     assert bubbles(evs)[-2:] == [("user", "quick one"), ("assistant", "Turn 2: Next is org/demo#7.")]
     assert status_of(bridge, cid) == "closed"
@@ -692,7 +897,7 @@ def test_a_thread_past_the_first_list_page_is_still_followed(bridge):
     """check-1 defect 3: newer threads push a tracked one onto page two; the next cycle reads that page."""
     stub = bridge.stub()
     cid = idle_chat(bridge, stub)
-    time.sleep(1)  # the page has gone
+    time.sleep(3 * TEST_GONE)  # the page has gone
     stub.list_page = 2
     for n in range(2, 6):  # four newer threads, launched in T3 Code itself
         stub.threads[f"t-{n}"] = dict(stub.threads["t-1"], items=[], turns=0, settled=False, settledAt=None)
@@ -718,12 +923,14 @@ def test_close_settles_the_t3_thread_or_fails_and_a_message_reopens_it(bridge):
     stub.fail_organize = False
     assert bridge.call("POST", path, {})[0] == 202 and status_of(bridge, first) == "closed"
     assert stub.args("t3_thread_organize")[-1] == {"environmentId": ENV, "threadId": "t-1", "action": "settle"}
-    time.sleep(t3.LIST_POLL + 1)  # the settle T3 Code now lists keeps it closed
+    lists = stub.names().count("t3_thread_list")
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 2)  # the settle T3 Code now lists keeps it closed
     assert status_of(bridge, first) == "closed"
     assert bridge.call("POST", f"/api/chats/{first}/messages", {"text": "once more"})[0] == 202
     evs = bridge.chat_events(first, finished(2))
     assert said(evs).endswith("once moreTurn 2: Next is org/demo#7.")
-    time.sleep(t3.LIST_POLL + 1)  # the old settle does not close it again
+    lists = stub.names().count("t3_thread_list")
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 2)  # the old settle does not close it again
     assert status_of(bridge, first) == "idle"
     stub.mode = "slow"
     assert bridge.call("POST", f"/api/chats/{second}/messages", {"text": "slow, please"})[0] == 202
@@ -732,10 +939,7 @@ def test_close_settles_the_t3_thread_or_fails_and_a_message_reopens_it(bridge):
     assert status_of(bridge, second) == "running" and not stub.args("t3_thread_interrupt")
     stub.mode = "401"  # list polls refused, echoing the token
     refused = stub.refused
-    deadline = time.time() + 10
-    while stub.refused < refused + 2:
-        assert time.time() < deadline
-        time.sleep(0.1)
+    wait_until(lambda: stub.refused >= refused + 2)
     stub.mode = "reply"
     stub.settle("t-1")
     becomes(bridge, first, "closed")
@@ -769,12 +973,9 @@ def test_idle_read_errors_stay_quiet_and_a_failed_t3_code_turn_ends_in_run_error
     cid = idle_chat(bridge, stub)
     page = Watch(bridge, cid)
     stub.mode = "401"
-    deadline = time.time() + 10
-    while stub.refused < 2:  # two idle reads refused, echoing the token
-        assert time.time() < deadline
-        time.sleep(0.1)
+    wait_until(lambda: stub.refused >= 2)  # two idle reads refused, echoing the token
     stub.mode = "reply"
-    time.sleep(0.5)
+    time.sleep(2 * TEST_IDLE_POLL)
     assert "RUN_ERROR" not in types(page.events) and TOKEN not in json.dumps(page.events)
     stub.say("fail turn")
     evs = page.until(lambda evs: "RUN_ERROR" in types(evs))
@@ -823,7 +1024,7 @@ def wait_for_chat(bridge, cid, predicate=None, timeout=10):
         last = found
         if found is not None and (predicate is None or predicate(found)):
             return found
-        time.sleep(0.15)
+        time.sleep(0.03)
     raise AssertionError((cid, last))
 
 
@@ -991,7 +1192,8 @@ def test_idle_discovered_threads_stay_read_free_while_paused_surfaces_in_inbox(b
 
     assert counts("t-idle-1")[0] == 0 and counts("t-idle-1")[1] <= 1
     assert counts("t-idle-2")[0] == 0 and counts("t-idle-2")[1] <= 1
-    time.sleep(10)
+    lists = stub.names().count("t3_thread_list")
+    wait_until(lambda: stub.names().count("t3_thread_list") >= lists + 3)
     bridge.call("GET", "/api/state")
     bridge.call("GET", "/api/inbox?everyone=1")
     assert counts("t-idle-1")[0] == 0 and counts("t-idle-1")[1] <= 1
@@ -1190,7 +1392,7 @@ def test_transient_t3_outage_returns_502_not_404_on_chat_events(bridge):
                 self.wfile.write(r.read())
 
     proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     try:
         bridge.start("--t3-url", f"http://127.0.0.1:{proxy.server_port}/mcp")
         cid = t3.chat_id("t-survivor")

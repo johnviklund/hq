@@ -291,10 +291,11 @@ def test_multi_session_click_priority_and_header_links(chats, tmp_path, monkeypa
         chats.start("--t3-url", stub.url)
         cid1, cid2, cid3, cid4 = (hq_t3.chat_id(f"t-case-{i}") for i in range(1, 5))
         # Wait until T3 poller discovers all 4 threads and reads the waiting approval on #13.
-        wait_until(
-            lambda: any(c["id"] == cid3 and c["status"] == "waiting" for c in chats.call("GET", "/api/state")[1]["chats"]),
-            timeout=10.0,
-        )
+        def ready():
+            by_id = {c["id"]: c for c in chats.call("GET", "/api/state")[1]["chats"]}
+            return {cid1, cid2, cid3, cid4} <= set(by_id) and by_id[cid3]["status"] == "waiting"
+
+        wait_until(ready, timeout=10.0)
 
         act = {i["id"]: i for i in chats.call("GET", "/api/activity")[1]["items"]}
         assert act["org/demo#11"]["primary_session"]["id"] == cid1
