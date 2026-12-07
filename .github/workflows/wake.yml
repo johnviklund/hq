@@ -1,0 +1,52 @@
+name: wake
+# Scheduled and event-driven `hq wake --reclaim-only`: reclaims expired unattended leases across
+# hq.yml repos, cancels follow-ups on closed or gated issues, and checks host heartbeat health.
+# Needs the secret HQ_WAKE_TOKEN: a token that reads every hq.yml repo and updates their issue
+# labels and comments. Without it the job skips cleanly.
+# Never uses pull_request_target and pins checkout to the default branch so no PR code runs.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  pull_request:
+    types: [opened, closed, reopened, ready_for_review]
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+concurrency:
+  group: hq-wake
+  cancel-in-progress: false
+jobs:
+  wake:
+    if: >-
+      github.event_name == 'schedule'
+      || github.event_name == 'workflow_dispatch'
+      || (
+        github.event.sender.type != 'Bot'
+        && !endsWith(github.actor, '[bot]')
+        && github.actor != (vars.HQ_WAKE_ACTOR || 'github-actions[bot]')
+        && (github.event_name != 'issues'
+            || github.event.issue.title != 'hq-wake-heartbeat')
+        && (github.event_name != 'pull_request'
+            || (github.event.pull_request.head.repo.full_name == github.repository
+                && !github.event.pull_request.draft))
+      )
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.HQ_WAKE_TOKEN }}
+    steps:
+      - name: Skip without HQ_WAKE_TOKEN
+        if: env.GH_TOKEN == ''
+        run: echo "HQ_WAKE_TOKEN is not set; skipping hq wake"
+      - uses: actions/checkout@v4
+        if: env.GH_TOKEN != ''
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Reclaim expired leases and check heartbeat
+        if: env.GH_TOKEN != ''
+        run: |
+          pip install --quiet pyyaml
+          python3 cli/hq.py wake --reclaim-only
