@@ -890,3 +890,52 @@ def test_draft_pr_refused_on_due_followup_and_live_recheck(tmp_path):
     assert (2, "draft_pr") in refused
     fu_body = w.read_gh_state()["repos"]["org/demo"]["comments"][0]["body"]
     assert wake.parse_marker_comment(fu_body, "followup")["state"] == "pending"
+
+
+# ---------------------------------------------------------------- check-2 defect regressions
+
+def test_unfiltered_wake_blocks_launch_when_any_repo_unreadable(tmp_path):
+    """Check-2 defect 1: an unreadable connected repo leaves factory capacity unknown and blocks host launch."""
+    w = WakeEnv(tmp_path, ["org/demo", "org/other"])
+    now = dt.datetime(2026, 12, 7, 22, 0, 0, tzinfo=dt.timezone.utc)
+    st = w.read_gh_state()
+    st["fail_repos"] = ["org/other"]
+    st["repos"]["org/demo"]["issues"] = [make_issue(1, "Ready in demo", ["ready-for-agent"])]
+    w.write_gh_state(st)
+
+    res = w.run("wake", "--force", "--now", now.isoformat(), "--json")
+    assert res.returncode != 0
+    out = json.loads(res.stdout)
+    assert out["claimed"] is None
+    assert any(s["reason"] == "capacity_unknown" for s in out["skipped"])
+    assert any("org/other" in e for e in out["errors"])
+    assert w.conductor_calls() == []
+
+
+def test_concurrent_at_capacity_wakes_create_one_heartbeat_issue(tmp_path):
+    """Check-2 defect 2: simultaneous at-capacity wakes share a single hq-wake-heartbeat issue and comment."""
+    w = WakeEnv(tmp_path, ["org/demo"])
+    now = dt.datetime(2026, 12, 7, 22, 0, 0, tzinfo=dt.timezone.utc)
+    future = (now + dt.timedelta(minutes=20)).isoformat()
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [make_issue(1, "Already running", ["in-progress"])]
+    st["repos"]["org/demo"]["comments"] = [
+        make_comment(10, "org/demo", 1, wake.format_lease_comment({
+            "v": 1, "state": "active", "reclaims": 0, "expires_at": future,
+        })),
+    ]
+    w.write_gh_state(st)
+
+    procs = [w.popen("wake", "--force", "--now", now.isoformat(), "--json") for _ in range(3)]
+    outputs = []
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=15)
+        assert proc.returncode == 0, stderr + stdout
+        outputs.append(json.loads(stdout))
+
+    assert [o["status"] for o in outputs] == ["at_capacity", "at_capacity", "at_capacity"]
+    after = w.read_gh_state()["repos"]["org/demo"]
+    hb_issues = [i for i in after["issues"] if i["title"] == wake.HEARTBEAT_TITLE]
+    assert len(hb_issues) == 1 and hb_issues[0]["state"] == "closed"
+    hb_comments = [c for c in after["comments"] if wake.parse_marker_comment(c["body"], "heartbeat")]
+    assert len(hb_comments) == 1
