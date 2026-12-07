@@ -130,7 +130,10 @@ conductor adapt to these interfaces and can change as much as needed.
   the wait points, the check cap, and the skill each step uses, such as `verify` for check.
 - `config.json`: seats with model, vendor and effort, and named fallbacks. Lookup order is
   `--config FILE` or `$JFLOW_CONFIG`, then the repo's `.jflow/config.json`, then the skill's own
-  defaults. hq writes one per connected repo from the instance's YAML. A standalone repo's own file
+  defaults. When an instance has `roster.yml`, `hq conduct`, `hq web` run launch and `hq context`
+  generate each repo's full runtime config directly from `roster.yml` and `hq.yml` and pass it
+  through `JFLOW_CONFIG` or `--config`, overriding any stale `.jflow/config.json`. `hq seats sync`
+  remains an optional fallback sync for standalone `jflow` runs, and a standalone repo's own file
   holds its model list.
 
 ### 2. Next step out: built
@@ -365,8 +368,8 @@ trial in the committed ledger `scores/trials.jsonl`, one JSON line per state, th
 - **Pinned, deterministic routing.** A hash of the trial id, the repo and the issue number routes
   one in three eligible `jflow`-lane runs to the challenger. `hq conduct` and hq web's run launch
   pin the arm in the run's `<worktree-git-dir>/jflow/<N>/` and pass conductor a `JFLOW_CONFIG`
-  with that builder at the lane's effort and the check seat unchanged, plus `--lane` and
-  `--selection-policy`. Reruns keep the pin even after the trial closes. `jflow-plus-review`, other
+  built on the repo's full roster config with that builder at the lane's effort and the check seat
+  unchanged, plus `--lane` and `--selection-policy`. Reruns keep the pin even after the trial closes. `jflow-plus-review`, other
   lanes and zero-human-merge issues stay on the incumbent; the lane comes from `--lane`, the
   issue's `- **Run:**` line or `default_lane`. `hq trials route` shows the arm without running.
 - **Fixed horizon with vetoes.** Each trial runs for 20 challenger runs against 40 incumbent runs,
@@ -532,7 +535,7 @@ kept in each repo:      work files and code, AGENTS.md and steering docs, repo m
 | Conductor | The one agent the human talks to, and the factory's foreman. It ranks the queue across repos, takes the next issue, picks the lane, drives each run to done, sends decisions up and writes a daily brief. It never builds | the `conductor` skill and the hq CLI, in any harness | `hq context` and `hq conduct` drive any connected repo from the instance (#117) |
 | Roles | builder, checker, designer, researcher, conductor: what the job is and which skill does it | defined once in hq `agents/` | `agents/` (#85) |
 | Harnesses | Claude Code, Codex, Antigravity, Copilot CLI, and resident or webhook agents: how a session starts and wakes | hq `harnesses/`, one file each | `harnesses/` (#85) |
-| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `roster.yml` and `hq seats sync` (#85) |
+| Seats | A role filled by a harness, a model and an effort | the instance defaults, and a repo's override with a reason for each change | `roster.yml` via `JFLOW_CONFIG`, plus optional `hq seats sync` (#85, #238) |
 | Tools and keys | MCP servers, the repo's `verify-*` skill, secret names | instance and repo config. Values stay in GitHub secrets or the machine's keychain | ad hoc |
 | Board and feed | Everything active across repos, synced from labels and PR state | a GitHub Project Kanban (`hq board`) over each repo's open issues | `.github/workflows/board.yml`, and `hq feed` lists every repo's active issues, pull requests and jflow runs in the terminal (#78) |
 | Queue | Only what needs a specific human, with the evidence to decide | Kanban filtered by assignee and `needs-human`, plus PR review requests | the board's Escalated column, and `hq queue` lists what waits on one person (#78) |
@@ -675,9 +678,10 @@ its private repos never reach another factory. Each factory indexes its connecte
 with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.
 
-jflow reads the brain through `hq brain recall`, its knowledge provider. `hq seats sync` names it in
-each connected repo's `.jflow/config.json` when `hq.yml` sets `brain`, `env_paths: true` or
-`upstream_brains`. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
+jflow reads the brain through `hq brain recall`, its knowledge provider. `hq`'s generated
+`JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain`, `env_paths: true`
+or `upstream_brains`, and `JFLOW_CONFIG` sets `knowledge` to `null` without a brain so stale repo
+configs never leak. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
 request on stdin and returns sections from every layer. A spec also gets the person's active
 preferences first, from `wiki/people/<handle>.md`, and `hq.yml` `people` maps a GitHub login to that
 handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
@@ -920,8 +924,8 @@ waits for the access-control decision in `PRODUCT.md`:
   checked-out branch, never pushed, refused while they hold uncommitted edits or anything is
   staged; or a new branch pushed from the worktree with a pull request opened by `gh`, which leaves
   the checkout alone. Git is the only store: comments and hand formatting in an edited file are not
-  kept, a factory without `roster.yml` has read-only seats, and sibling repos wait for
-  `hq seats sync`.
+  kept, a factory without `roster.yml` has read-only seats, and `hq` runs read `roster.yml` directly
+  through `JFLOW_CONFIG` without syncing sibling repos.
 - Home's composer opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's `spec` seat from
   `roster.yml`, or from `.jflow/config.json` without a roster, as an ACP session in the factory's
