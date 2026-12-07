@@ -163,6 +163,8 @@ def handle(st):
                 if item["number"] == num:
                     if not any(l["name"] == extra_lbl for l in item["labels"]):
                         item["labels"].append({"name": extra_lbl})
+        if method == "GET" and flip_key in st.get("inject_pr_on_get", {}):
+            repo["pulls"].append(st["inject_pr_on_get"].pop(flip_key))
         for item in repo["issues"]:
             if item["number"] == num:
                 if method == "GET":
@@ -776,3 +778,115 @@ def test_check_all_validates_wake_config(tmp_path, wake_block, want_ok):
         assert res.returncode == 0 and "all check passed" in res.stdout, res.stdout + res.stderr
     else:
         assert res.returncode == 1 and "hq.yml:" in res.stdout, res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- check-1 defect regressions
+
+def test_repo_filter_respects_factory_wide_max_active(tmp_path):
+    """Defect 1: active lease in org/other caps --repo org/demo when max_active=1."""
+    w = WakeEnv(tmp_path, ["org/demo", "org/other"])
+    now = dt.datetime(2026, 12, 7, 22, 0, 0, tzinfo=dt.timezone.utc)
+    future = (now + dt.timedelta(minutes=20)).isoformat()
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [make_issue(1, "Ready in demo", ["ready-for-agent"])]
+    st["repos"]["org/other"]["issues"] = [make_issue(2, "Active in other", ["in-progress"])]
+    st["repos"]["org/other"]["comments"] = [
+        make_comment(20, "org/other", 2, wake.format_lease_comment({
+            "v": 1, "state": "active", "reclaims": 0, "expires_at": future,
+        })),
+    ]
+    w.write_gh_state(st)
+
+    res = w.run("wake", "--repo", "org/demo", "--force", "--now", now.isoformat(), "--json")
+    assert res.returncode == 0, res.stderr + res.stdout
+    out = json.loads(res.stdout)
+    assert out["status"] == "at_capacity"
+    assert out["claimed"] is None
+    assert w.conductor_calls() == []
+
+
+def test_concurrent_wakes_serialize_claim_and_heartbeat(tmp_path):
+    """Defect 2: simultaneous wakes serialize admission so only one claims #1 and creates one lease & heartbeat."""
+    w = WakeEnv(tmp_path, ["org/demo"])
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [make_issue(1, "Contended ready", ["ready-for-agent"])]
+    w.write_gh_state(st)
+
+    procs = [w.popen("wake", "--force", "--json", extra_env={"STUB_CONDUCTOR_SLEEP": "0.5"}) for _ in range(2)]
+    outputs = []
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=15)
+        assert proc.returncode == 0, stderr + stdout
+        outputs.append(json.loads(stdout))
+
+    statuses = sorted(o["status"] for o in outputs)
+    assert statuses == ["at_capacity", "ran"], outputs
+    assert len(w.conductor_calls()) == 1
+    after = w.read_gh_state()["repos"]["org/demo"]
+    lease_comments = [c for c in after["comments"] if wake.parse_marker_comment(c["body"], "lease")]
+    assert len(lease_comments) == 1
+    hb_issues = [i for i in after["issues"] if i["title"] == wake.HEARTBEAT_TITLE]
+    assert len(hb_issues) == 1
+
+
+def test_followup_dry_run_makes_zero_writes(tmp_path):
+    """Defect 3: `wake --dry-run followup set|cancel` and `followup set|cancel --dry-run` make zero GitHub writes."""
+    w = WakeEnv(tmp_path, ["org/demo"])
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [make_issue(1, "Needs followup", [])]
+    w.write_gh_state(st)
+
+    for args in (
+        ("wake", "--dry-run", "followup", "set", "org/demo#1", "--at", "+1h", "--json"),
+        ("wake", "followup", "set", "--dry-run", "org/demo#1", "--at", "+1h", "--json"),
+    ):
+        res = w.run(*args)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+        assert out["dry_run"] is True and out["planned"] is True and out["state"] == "pending"
+    assert w.read_gh_state().get("writes", []) == []
+
+    # Create one real followup, then verify cancel --dry-run leaves it pending with no new write.
+    assert w.run("wake", "followup", "set", "org/demo#1", "--at", "+1h", "--json").returncode == 0
+    writes_after_set = len(w.read_gh_state().get("writes", []))
+    cancel_dry = w.run("wake", "--dry-run", "followup", "cancel", "org/demo#1", "--json")
+    assert cancel_dry.returncode == 0, cancel_dry.stderr
+    assert json.loads(cancel_dry.stdout)["planned"] is True
+    assert len(w.read_gh_state().get("writes", [])) == writes_after_set
+    comment_body = w.read_gh_state()["repos"]["org/demo"]["comments"][0]["body"]
+    assert wake.parse_marker_comment(comment_body, "followup")["state"] == "pending"
+
+
+def test_draft_pr_refused_on_due_followup_and_live_recheck(tmp_path):
+    """Defect 4: linked draft PRs are refused on due follow-ups and when opened after the initial scan."""
+    w = WakeEnv(tmp_path, ["org/demo"])
+    now = dt.datetime(2026, 12, 7, 22, 0, 0, tzinfo=dt.timezone.utc)
+    past = (now - dt.timedelta(minutes=10)).isoformat()
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [
+        make_issue(1, "Due followup with draft PR", []),
+        make_issue(2, "Ready issue with late draft PR", ["ready-for-agent"]),
+    ]
+    st["repos"]["org/demo"]["pulls"] = [
+        make_pr(10, "Draft for #1", draft=True, ref="jflow/1", body="Closes #1"),
+    ]
+    st["repos"]["org/demo"]["comments"] = [
+        make_comment(100, "org/demo", 1, wake.format_followup_comment({
+            "v": 1, "state": "pending", "due_at": past, "reason": "check",
+        })),
+    ]
+    st["inject_pr_on_get"] = {
+        "org/demo#2": make_pr(11, "Late draft for #2", draft=True, ref="jflow/2", body="Closes #2"),
+    }
+    w.write_gh_state(st)
+
+    res = w.run("wake", "--force", "--now", now.isoformat(), "--json")
+    assert res.returncode == 0, res.stderr + res.stdout
+    out = json.loads(res.stdout)
+    assert out["claimed"] is None
+    assert w.conductor_calls() == []
+    refused = {(r["number"], r["reason"]) for r in out["refused"]}
+    assert (1, "draft_pr") in refused
+    assert (2, "draft_pr") in refused
+    fu_body = w.read_gh_state()["repos"]["org/demo"]["comments"][0]["body"]
+    assert wake.parse_marker_comment(fu_body, "followup")["state"] == "pending"
