@@ -138,7 +138,8 @@ def test_a_valid_save_is_one_local_commit_that_passes_check_all(fac, edits):
 def test_a_seat_edit_syncs_the_factorys_own_jflow_config_and_no_sibling(fac):
     sibling = (fac.parent / "demo" / ".jflow" / "config.json").read_text()
     result = config.save(hq, fac, roster_edit(fac, model="claude-sonnet-5-5"), "commit")
-    assert result["files"] == ["roster.yml", ".jflow/config.json"] and "hq seats sync" in result["reminder"]
+    assert result["files"] == ["roster.yml", ".jflow/config.json"] and "reminder" not in result
+    assert "hq seats sync" not in json.dumps(result)
     assert sorted(git(fac, "show", "--name-only", "--format=", "HEAD").split()) == [".jflow/config.json", "roster.yml"]
     assert json.loads((fac / ".jflow" / "config.json").read_text())["seats"]["build"]["model"] == "claude-sonnet-5-5"
     assert hq.check_root(fac, "all")[0] == [] and state(fac)[1] == ""
@@ -225,6 +226,7 @@ def test_a_pull_request_comes_from_a_temporary_worktree(fac):
     assert "claude-sonnet-5-5" in git(bare, "show", f"{ref}:roster.yml")
     [argv] = [json.loads(line) for line in (fac.parent.parent / "gh.jsonl").read_text().splitlines()]
     assert argv[:4] == ["pr", "create", "--head", ref] and argv[argv.index("--base") + 1] == "main"
+    assert "reminder" not in body and "hq seats sync" not in argv[argv.index("--body") + 1]
     assert git(fac, "branch", "--list", "hq-config/*") == ""
 
 
@@ -257,3 +259,49 @@ def test_a_renamed_factory_shows_its_new_name(fac):
     assert call("inst", {"edits": {"hq.yml": {"name": "renamed"}}})[0] == 200
     [f] = call.server.console.state()["factories"]
     assert (f["id"], f["name"]) == ("inst", "renamed")
+
+
+def test_web_run_launch_passes_roster_jflow_config(fac, monkeypatch):  # #238 row 4
+    tmp = fac.parent.parent
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp / "state"))
+    log = tmp / "conductor.jsonl"
+    stub = tmp / "conductor.py"
+    stub.write_text(
+        "import json, os, sys\n"
+        "cfg = os.environ.get('JFLOW_CONFIG')\n"
+        f"with open({str(log)!r}, 'a') as f:\n"
+        "    f.write(json.dumps({'path': cfg, 'config': json.load(open(cfg)) if cfg else None}) + '\\n')\n"
+    )
+    roster = yaml.safe_load((fac / "roster.yml").read_text())
+    roster["seats"]["build"].update(harness="antigravity", model="gemini-4-neon", vendor="google", effort="high")
+    (fac / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False))
+    demo = fac.parent / "demo"
+    stale = {"schema_version": 1, "seats": {"build": {"model": "claude-opus-5-5", "vendor": "anthropic",
+                                                      "effort": "medium", "fallback": None}}}
+    (demo / ".jflow" / "config.json").write_text(json.dumps(stale) + "\n")
+    git(demo, "add", ".jflow/config.json")
+    git(demo, "commit", "-qm", "stale config")
+
+    a = argparse.Namespace(root=str(fac), conductor=str(stub), config=None, jflow=None, chat_permissions=None)
+    c = hq_web.Console(hq, a, chat.discover(hq, fac.resolve(), [], []))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), hq_web.Handler)
+    server.console, server.allowed_hosts = c, set()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/threads", method="POST",
+                                     data=json.dumps({"target": "org/demo#7"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            assert r.status == 202
+        t = c.threads["org/demo#7"]
+        import time
+        deadline = time.time() + 15
+        while t.proc is not None and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        server.shutdown()
+        c.stop_all()
+    [entry] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert entry["config"]["seats"]["build"]["model"] == "gemini-4-neon"
+    assert json.loads((demo / ".jflow" / "config.json").read_text()) == stale

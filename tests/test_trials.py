@@ -306,8 +306,10 @@ def test_conduct_and_web_pin_the_arm_and_keep_risky_work_on_the_incumbent(fac, m
     assert seat(conduct(plain)) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
     started = hq.run_dir(hq.jflow_worktree(fac.parent / "demo", "org/demo", unmerged)[0], unmerged)
     started.mkdir(parents=True)
-    (started / "conductor.jsonl").write_text("{}\n")  # a run from before the trial keeps its builder
-    assert calls(tmp) and conduct(unmerged)["config"] is None
+    (started / "conductor.jsonl").write_text("{}\n")  # a run from before the trial gets no pin and uses roster.yml
+    pre_trial = conduct(unmerged)
+    assert "--selection-policy" not in pre_trial["argv"]
+    assert pre_trial["config"]["seats"]["build"]["model"] == "claude-opus-5-5"
     close(fac, t, "tie")
     assert seat(conduct(plain, "--answer", "yes")) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
     hq.append_trial(fac / hq.TRIALS_LOG, {**t, "trial_id": "t20261205-again"})  # a trial active again for the rest
@@ -445,3 +447,34 @@ def test_setup_save_queues_a_trial_and_quality_shows_it(fac):  # row 8
     shown = views.quality(hq, fac)["trials"]
     assert [r[:2] for r in shown["rows"]] == [["t20261206-next", "active"], [active["trial_id"], "tie"]]
     assert shown["rows"][0][5:7] == ["3 of 20", "4 of 40"]
+
+
+def test_trial_pin_keeps_precedence_and_carries_full_roster_config(fac):  # #238 row 3
+    tmp = fac.parent.parent
+    hq_yml = yaml.safe_load((fac / "hq.yml").read_text())
+    hq_yml["brain"] = "../no-brain-here"
+    (fac / "hq.yml").write_text(yaml.safe_dump(hq_yml, sort_keys=False))
+    set_pool(fac, GEMINI, commit=False)
+    hq.queue_trial(fac, "h1")
+    t = hq.active_trial(fac)
+    issue = challenger_issue(t["trial_id"])
+    assert not (fac.parent / "demo" / ".jflow").exists()
+
+    first = hq_run(fac, "conduct", f"org/demo#{issue}", "--conductor", tmp / "conductor.py")
+    assert first.returncode == 0, first.stderr
+    cfg1 = calls(tmp)[-1]["config"]
+    roster = hq.load_roster(fac)
+    assert cfg1["seats"]["build"]["model"] == "gemini-4-neon"
+    assert cfg1["seats"]["check"]["model"] == "gpt-6.1-sol"
+    assert cfg1["seats"]["spec"] == hq.jflow_seat(roster["seats"]["spec"])
+    assert cfg1["knowledge"] == hq.KNOWLEDGE
+    assert cfg1["different_vendors"] is True
+
+    # Edit roster.yml build seat mid-run; the pinned trial config must keep precedence on rerun.
+    roster["seats"]["build"]["model"] = "claude-sonnet-5-5"
+    (fac / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False))
+    second = hq_run(fac, "conduct", f"org/demo#{issue}", "--conductor", tmp / "conductor.py")
+    assert second.returncode == 0, second.stderr
+    cfg2 = calls(tmp)[-1]["config"]
+    assert cfg2 == cfg1
+    assert not (fac.parent / "demo" / ".jflow").exists()

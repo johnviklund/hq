@@ -28,7 +28,7 @@ export type Roster = {
   secrets?: string[]
 }
 type Edits = Partial<Record<"hq.yml" | "roster.yml", Record<string, unknown>>>
-type Saved = { mode: "commit" | "pr"; files: string[]; commit: string; branch?: string | null; url?: string; reminder?: string | null; warnings: string[] }
+type Saved = { mode: "commit" | "pr"; files: string[]; commit: string; branch?: string | null; url?: string; warnings: string[] }
 
 const UNSET = "__unset"
 const EFFORTS = ["low", "medium", "high", "xhigh"]
@@ -177,7 +177,6 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
           </AlertTitle>
           <AlertDescription>
             <p>Changed {saved.files.join(", ")}.</p>
-            {saved.reminder && <p data-testid="sync-reminder">{saved.reminder}</p>}
             {saved.warnings.map((w) => (
               <p key={w}>{w}</p>
             ))}
