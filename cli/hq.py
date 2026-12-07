@@ -2402,13 +2402,13 @@ def connected_repos(root: Path) -> list[str]:
     return load_instance(root).get("repos", [])
 
 
-def resolve_target(root: Path, target: str) -> tuple[str, int]:
+def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> tuple[str, int]:
     """`owner/name#N`, `name#N` or an issue URL → (owner/name of a connected repo, N)."""
     m = TARGET_RE.match(target.strip())
     if not m:
         raise HqError(f"can't parse target '{target}'; use owner/repo#N, repo#N or an issue URL")
     name, number = m.group(1) or m.group(3), int(m.group(2) or m.group(4))
-    return pick_repo(connected_repos(root), name, f"#{number}"), number
+    return pick_repo(connected_repos(root) if repos is None else repos, name, f"#{number}"), number
 
 
 def main_checkout(path: Path) -> Path:
@@ -5194,8 +5194,9 @@ def cmd_trials(a):
         if trial is None:
             raise HqError("no active trial: every run uses the incumbent build seat")
         out = []
+        repos = connected_repos(root)
         for target in a.targets:
-            repo, number = resolve_target(root, target)
+            repo, number = resolve_target(root, target, repos)
             out.append(route_trial(trial, repo, number, issue_facts(root, repo, number, a.lane, a.zero_human_merge)))
         if a.json:
             print(json.dumps(out, indent=2))

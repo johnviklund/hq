@@ -1253,13 +1253,21 @@ class T3Chat(chat.Chat):
                 found = self.poll(watcher=True)
             except T3Error as e:
                 if self.synced:
-                    self.end(False, str(e))
+                    if self.cancelling:
+                        self.interrupt()
+                        self.end(True, None)
+                    else:
+                        self.end(False, str(e))
                 found = None
             if self.synced and found:
                 thread = found[0]
                 if not self.active(thread):
-                    self.end(False, "the T3 Code turn failed; Open in T3 Code shows why"
-                             if thread.get("status") == "failed" else None)
+                    if self.cancelling:
+                        self.interrupt()
+                        self.end(True, None)
+                    else:
+                        self.end(False, "the T3 Code turn failed; Open in T3 Code shows why"
+                                 if thread.get("status") == "failed" else None)
             with self.cond:
                 self.due = time.monotonic() + (POLL if self.synced else IDLE_POLL)
 

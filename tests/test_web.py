@@ -79,13 +79,14 @@ if answer is not None:
     log("answer", point="approach", words=answer)
 log("start", **{"for": step})
 emit("step_start", step, cli="claude", model="m", effort="low")
+if os.environ.get("STUB_SLOW"):
+    with open(os.environ["STUB_SIGNALS"], "a") as out:
+        out.write(f"PID {os.getpid()}\n")
 emit("tool_start", step, tool_id="t1", title=f"Read {number}", kind="read")
 gate = os.environ.get("STUB_GATE")
 while gate and os.path.exists(gate):
     time.sleep(0.05)
 if os.environ.get("STUB_SLOW"):
-    with open(os.environ["STUB_SIGNALS"], "a") as out:
-        out.write(f"PID {os.getpid()}\n")
     time.sleep(60)
 time.sleep(float(os.environ.get("STUB_PAUSE", "0")))
 emit("tool_end", step, tool_id="t1", status="completed")
