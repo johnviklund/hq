@@ -1346,7 +1346,6 @@ def cmd_wake(h: ModuleType, a) -> None:
     errors: list[str] = []
     failed_repos: set[str] = set()
     open_by_repo: dict[str, list[dict]] = {}
-    capacity_unknown = False
 
     # Serialize admission, factory capacity check, live recheck, and lease claim on host wakes
     # so concurrent `hq wake` invocations cannot claim the same issue or exceed max_active.
@@ -1389,7 +1388,6 @@ def cmd_wake(h: ModuleType, a) -> None:
                     scanned = scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
                 except h.HqError as exc:
                     failed_repos.add(nwo)
-                    capacity_unknown = True
                     msg = h.redact(f"{nwo}: {exc}")
                     errors.append(msg)
                     print(f"hq wake: {msg}", file=sys.stderr)
@@ -1459,9 +1457,9 @@ def cmd_wake(h: ModuleType, a) -> None:
         if paused_before:
             wake_status = "paused"
             skipped.append({"action": "claim", "reason": "paused", "consecutive_failures": prev_failures})
-        elif capacity_unknown:
+        elif failed_repos:
             wake_status = "error"
-            skipped.append({"action": "claim", "reason": "capacity_unknown"})
+            skipped.append({"action": "claim", "reason": "capacity_unknown", "failed_repos": sorted(failed_repos)})
         elif factory_active >= int(cfg["max_active"]):
             wake_status = "at_capacity"
             skipped.append({"action": "claim", "reason": "at_capacity", "active": factory_active,
@@ -1560,9 +1558,8 @@ def cmd_wake(h: ModuleType, a) -> None:
             }
             if hb_repo and hb_repo not in failed_repos and not paused_before:
                 try:
-                    # Re-read heartbeat if another wake ran while conduct was active, so only one heartbeat issue exists.
-                    if pending_claim is not None:
-                        hb = read_heartbeat(h, hb_repo, None, trust, latest_local, cfg, now, gate_label)
+                    # Always re-read heartbeat inside the lock so concurrent wakes share one heartbeat issue.
+                    hb = read_heartbeat(h, hb_repo, None, trust, latest_local, cfg, now, gate_label)
                     hb = update_heartbeat_on_host_wake(h, hb_repo, hb, new_state, gate_label, clean)
                     new_state["heartbeat_issue"] = hb.get("issue_number")
                 except h.HqError as exc:
