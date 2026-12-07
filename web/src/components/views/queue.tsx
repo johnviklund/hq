@@ -1,9 +1,10 @@
 // Queue: a factory's ranked `hq feed`, grouped by board column, the board read right to left
-// so what needs a person comes first. Each row says what the item is and
-// what is happening on it, and offers the one action its column calls for; the rest sit in a menu.
+// so what needs a person comes first. Each issue shows one row with its unified stage, all linked sessions,
+// linked pull request and live worktree controls, and the one primary action its state calls for; the rest sit in a menu.
 import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
+import { PullRequestChip, SessionChip, StageBadge, WorktreeLinks } from "@/components/issue-links"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -17,18 +18,33 @@ import { Input } from "@/components/ui/input"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
+  openT3,
+  post,
   stopHeadline,
-  type ChatSummary,
+  threadPath,
+  type ChatBackend,
   type Factory,
   type FeedItem,
+  type IssueSession,
+  type PullRequestRef,
   type State,
-  type ThreadSummary,
   type ViewData,
 } from "@/lib/api"
+import {
+  chatToSession,
+  copyText,
+  resolveQueueStage,
+  sessionShortLabel,
+  sortIssueSessions,
+  STAGE_LABELS,
+  threadToSession,
+} from "@/lib/sessions"
 import { cn } from "@/lib/utils"
 import {
   CircleDotIcon,
+  CopyIcon,
   ExternalLinkIcon,
+  FolderGit2Icon,
   GitPullRequestIcon,
   InboxIcon,
   MessageSquareIcon,
@@ -61,6 +77,7 @@ const SESSION_LINE: Record<string, string> = {
   running: "Running in hq web",
   waiting: "Waiting for your answer in hq web",
   idle: "Session open in hq web",
+  closed: "Session closed",
   finished: "Finished in hq web",
   cancelled: "Cancelled in hq web",
   failed: "Failed in hq web",
@@ -70,15 +87,19 @@ const SESSION_LINE: Record<string, string> = {
 const ref = (i: FeedItem) => (i.kind === "issue" ? `${i.repo}#${i.number}` : `${i.repo} PR #${i.number}`)
 const pullUrl = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`
 
-type Session = { id: string; kind: "run" | "chat"; status: ThreadSummary["status"] | ChatSummary["status"] }
-
-/** The issue's session in hq web: its run thread first, else its newest spec session. */
-function sessionFor(state: State, factory: string, issue: string): Session | null {
+/** Every linked session on this issue: live `/api/state` sessions merged with server-supplied historical sessions,
+ * ordered by consistent click priority (waiting > running with run over chat > newest). */
+function sessionsFor(state: State, factory: string, item: FeedItem): IssueSession[] {
+  if (item.kind !== "issue") return []
+  const issue = ref(item)
+  const byId = new Map<string, IssueSession>()
+  for (const s of item.sessions ?? []) byId.set(s.id, s)
   const thread = state.threads.find((t) => t.id === issue && (t.factory ?? factory) === factory)
-  if (thread) return { id: thread.id, kind: "run", status: thread.status }
-  const chats = state.chats.filter((c) => c.issue === issue && c.factory === factory)
-  chats.sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))
-  return chats[0] ? { id: chats[0].id, kind: "chat", status: chats[0].status } : null
+  if (thread) byId.set(thread.id, threadToSession(thread))
+  for (const c of state.chats) {
+    if (c.issue === issue && c.factory === factory) byId.set(c.id, chatToSession(c))
+  }
+  return sortIssueSessions([...byId.values()])
 }
 
 /** The run in the repo's checkout, as `hq feed` reads it from `.jflow/` and conductor's log. */
@@ -196,10 +217,13 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
                       <QueueRow
                         key={ref(i)}
                         item={i}
+                        factoryId={factory.id}
+                        backend={state.chat_backend}
                         gate={g.column === gate}
-                        session={i.kind === "issue" ? sessionFor(state, factory.id, ref(i)) : null}
+                        sessions={sessionsFor(state, factory.id, i)}
                         busy={busy}
                         error={error?.key.startsWith(`${ref(i)}:`) ? error.message : null}
+                        onError={(message) => setError({ key: `${ref(i)}:worktree`, message })}
                         onOpen={actions.onOpen}
                         onAct={(key, fn) => act(key, fn)}
                         onStart={() => actions.onStart(ref(i), factory.id)}
@@ -262,20 +286,26 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
 
 function QueueRow({
   item: i,
+  factoryId,
+  backend,
   gate,
-  session,
+  sessions,
   busy,
   error,
+  onError,
   onOpen,
   onAct,
   onStart,
   onSpec,
 }: {
   item: FeedItem
+  factoryId: string
+  backend?: ChatBackend
   gate: boolean
-  session: Session | null
+  sessions: IssueSession[]
   busy: string | null
   error: string | null
+  onError: (msg: string) => void
   onOpen: (id: string) => void
   onAct: (key: string, fn: () => Promise<void>) => void
   onStart: () => Promise<void>
@@ -283,72 +313,125 @@ function QueueRow({
 }) {
   const r = ref(i)
   const issue = i.kind === "issue"
-  // A draft pull request is still being built; any other pull request, and an issue in Review, waits for review.
-  const review = (!issue && !i.draft) || i.column === "Review"
-  // One linked pull request opens itself; with several, the issue lists them all.
-  const reviewUrl = issue && i.pulls?.length === 1 ? pullUrl(i.repo, i.pulls[0]) : i.url
-  // A run thread is live until it ends; a spec chat only while a turn runs or waits, since it idles after every turn.
-  const live =
-    !!session &&
-    (session.kind === "run"
-      ? !["finished", "cancelled", "failed", "stale"].includes(session.status)
-      : ["new", "running", "waiting"].includes(session.status))
-  // Start run only where the board says the issue is ready or being built, and no hq web run is live on it; the
-  // toolbar's field stays the way to start any issue.
-  const canStart = issue && !gate && (i.column === "Ready" || i.column === "In Progress") && !live
-  // The one action the row's state calls for: a live session first, then the gate, a review, a run once the issue
-  // is ready and none is open in its checkout, else a spec to make it ready.
-  const primary = live
+  const primarySession = sessions[0] ?? null
+  const stage = resolveQueueStage(i, sessions, gate)
+  const prs: PullRequestRef[] =
+    i.pull_requests ??
+    (issue
+      ? (i.pulls ?? []).map((n) => ({
+          number: n,
+          url: pullUrl(i.repo, n),
+          state: "open",
+          draft: i.column !== "Review",
+          merged: false,
+        }))
+      : [])
+  const review = (!issue && !i.draft) || i.column === "Review" || prs.some((p) => p.state === "open" && !p.draft)
+  const reviewUrl = issue && prs.length === 1 ? prs[0].url : i.url
+  const hasWaitingOrRunning =
+    !!primarySession &&
+    (primarySession.status === "waiting" ||
+      primarySession.status === "running" ||
+      primarySession.status === "new" ||
+      primarySession.active)
+  const hasOpenChat = !!primarySession && primarySession.kind === "chat" && primarySession.status === "idle"
+  const hasRunningRun = sessions.some((s) => s.kind === "run" && (s.active || ["new", "running", "waiting"].includes(s.status)))
+  const canStart = issue && !gate && (i.column === "Ready" || i.column === "In Progress") && !hasRunningRun
+  // Primary CTA: waiting/running session first, then gate/review, then an open idle chat, then Start run or Spec.
+  const primary = hasWaitingOrRunning
     ? "open"
     : gate
       ? "decide"
       : review
         ? "review"
-        : !issue
-          ? null
-          : canStart && !i.run
-            ? "start"
-            : canStart
-              ? null
-              : "spec"
+        : hasOpenChat
+          ? "open"
+          : !issue
+            ? null
+            : canStart && !i.run
+              ? "start"
+              : canStart
+                ? null
+                : "spec"
+
+  const chipSessions = primary === "open" ? sessions.slice(1) : sessions
   const facts = [
     r,
-    issue && i.pulls?.length ? `PR ${i.pulls.map((n) => `#${n}`).join(", ")}` : null,
     !issue && i.draft ? "draft" : null,
     i.assignees?.length ? `assigned to ${i.assignees.join(", ")}` : null,
   ].filter(Boolean)
   const disabled = busy !== null
+  const worktree = issue ? i.worktree : null
+  const isT3 = backend?.backend === "t3"
+
+  const openWorktreeInT3 = async () => {
+    const tab = backend?.open_mode === "desktop" ? null : window.open("about:blank", "_blank")
+    if (tab) tab.opener = null
+    try {
+      const found = await post<{ url: string }>(`${threadPath(r)}/t3`, { factory: factoryId })
+      openT3(found.url, tab)
+    } catch (e) {
+      tab?.close()
+      onError((e as Error).message)
+    }
+  }
 
   return (
-    <li data-testid="item">
+    <li data-testid="item" data-issue={issue ? r : undefined}>
       <Item size="sm" className="items-start py-2.5">
-        <ItemMedia variant="icon" className={cn("mt-0.5", session?.status !== "waiting" && "text-muted-foreground")}>
-          {session ? <StatusIcon status={session.status} /> : issue ? <CircleDotIcon /> : <GitPullRequestIcon />}
+        <ItemMedia variant="icon" className={cn("mt-0.5", primarySession?.status !== "waiting" && "text-muted-foreground")}>
+          {primarySession ? <StatusIcon status={primarySession.status} /> : issue ? <CircleDotIcon /> : <GitPullRequestIcon />}
         </ItemMedia>
-        <ItemContent className="min-w-0 gap-0.5">
-          <ItemTitle className="w-full">
+        <ItemContent className="min-w-0 gap-1">
+          <ItemTitle className="w-full flex-wrap items-center gap-x-2 gap-y-0.5">
             {i.column === "Next" && i.order ? (
-              <span className="mr-1.5 text-muted-foreground tabular-nums" aria-label={`Order ${i.order}`}>
+              <span className="text-muted-foreground tabular-nums" aria-label={`Order ${i.order}`}>
                 {i.order}.
               </span>
             ) : null}
             <span className="line-clamp-2">{i.title}</span>
+            <StageBadge stage={stage} label={STAGE_LABELS[stage]} />
           </ItemTitle>
           <ItemDescription className="text-xs">{facts.join(" · ")}</ItemDescription>
-          {session && (
+          {primarySession && (
             <p
               className={cn(
                 "text-xs",
-                session.status === "waiting" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
+                primarySession.status === "waiting" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
               )}
             >
-              {SESSION_LINE[session.status] ?? session.status}
+              {primarySession.status === "waiting" && primarySession.question
+                ? primarySession.kind === "run"
+                  ? stopHeadline(primarySession.question)
+                  : primarySession.question
+                : primarySession.kind === "run" && primarySession.active && primarySession.step
+                  ? `Running ${primarySession.step} in hq web`
+                  : (SESSION_LINE[primarySession.status] ?? primarySession.status)}
             </p>
           )}
           {i.run && runLine(i.run) && (
             <p className="line-clamp-2 text-xs text-muted-foreground" title={i.run.reason ?? undefined}>
               {runLine(i.run)}
             </p>
+          )}
+          {issue && (chipSessions.length > 0 || prs.length > 0 || !!worktree) && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="row-links">
+              {chipSessions.map((s) => (
+                <SessionChip key={s.id} session={s} onOpen={onOpen} />
+              ))}
+              {prs.map((pr) => (
+                <PullRequestChip key={pr.number} pr={pr} />
+              ))}
+              {worktree && (
+                <WorktreeLinks
+                  issueId={r}
+                  factory={factoryId}
+                  worktree={worktree}
+                  backend={backend}
+                  onError={onError}
+                />
+              )}
+            </div>
           )}
           {error && (
             <p role="alert" className="text-xs text-destructive">
@@ -357,13 +440,14 @@ function QueueRow({
           )}
         </ItemContent>
         <ItemActions className="gap-1 self-start">
-          {primary === "open" && session && (
+          {primary === "open" && primarySession && (
             <Button
               size="sm"
-              variant={session.status === "waiting" ? "default" : "outline"}
-              onClick={() => onOpen(session.id)}
+              data-testid="queue-primary"
+              variant={primarySession.status === "waiting" ? "default" : "outline"}
+              onClick={() => onOpen(primarySession.id)}
             >
-              {session.status === "waiting" ? "Answer" : "Open session"}
+              {primarySession.status === "waiting" ? "Answer" : "Open session"}
               <span className="sr-only"> for {r}</span>
             </Button>
           )}
@@ -401,12 +485,14 @@ function QueueRow({
                 <MoreHorizontalIcon />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              {session && primary !== "open" && (
-                <DropdownMenuItem onSelect={() => onOpen(session.id)}>
-                  <MessageSquareIcon /> Open session
+            <DropdownMenuContent align="end" className="w-60">
+              {sessions.map((s) => (
+                <DropdownMenuItem key={s.id} onSelect={() => onOpen(s.id)}>
+                  {s.kind === "run" ? <TerminalIcon /> : <MessageSquareIcon />}
+                  <span className="truncate">{sessionShortLabel(s)}</span>
                 </DropdownMenuItem>
-              )}
+              ))}
+              {sessions.length > 0 && <DropdownMenuSeparator />}
               {canStart && primary !== "start" && (
                 <DropdownMenuItem disabled={disabled} onSelect={() => onAct(`${r}:start`, onStart)}>
                   <PlayIcon /> Continue run
@@ -417,6 +503,23 @@ function QueueRow({
                   <MessageSquareIcon /> Spec in session
                 </DropdownMenuItem>
               )}
+              {worktree && isT3 && (
+                <DropdownMenuItem onSelect={() => void openWorktreeInT3()}>
+                  <FolderGit2Icon /> Open worktree in T3 Code
+                </DropdownMenuItem>
+              )}
+              {worktree && (
+                <DropdownMenuItem onSelect={() => void copyText(worktree.path)}>
+                  <CopyIcon /> Copy worktree path
+                </DropdownMenuItem>
+              )}
+              {prs.map((pr) => (
+                <DropdownMenuItem key={`pr-${pr.number}`} asChild>
+                  <a href={pr.url} target="_blank" rel="noopener noreferrer">
+                    <GitPullRequestIcon /> Open PR #{pr.number} on GitHub
+                  </a>
+                </DropdownMenuItem>
+              ))}
               {issue && <DropdownMenuSeparator />}
               <DropdownMenuItem asChild>
                 <a href={i.url} target="_blank" rel="noreferrer">

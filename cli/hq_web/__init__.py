@@ -79,18 +79,34 @@ GONE = 0.5  # seconds an idle SSE stream waits before it checks the page is stil
 POLL = 0.5  # seconds between background polls of connected repos' conductor logs and locks
 KEEP_ALIVE = 15  # seconds between keep-alive comments on an idle SSE stream
 FEED_TTL = 60  # seconds the sidebar's issue list is cached; each refresh calls GitHub once per repo
+CLOSED_TTL = 600  # seconds closed/historical GitHub issue and PR metadata stays cached in memory
+CLOSED_MAX_PAGES = 50  # safety guard for paginated closed issue/PR scans (5,000 items per repo)
+STATE_TITLE_CHARS = 120  # max characters per sidebar title in /api/state issue_titles
+STATE_TITLE_BUDGET = 4096  # max UTF-8 JSON bytes for /api/state issue_titles so /api/state stays bounded
 DEAD_RUN = "conductor's log has no stop line for this run, and no conductor process is running."
 RECENT_CAP = 20  # max finished/stopped threads and max closed/stopped chats included in /api/state
 ACTIVITY_LIMIT = 50
 ACTIVITY_MAX_LIMIT = 200
-ACTIVITY_BUCKETS = {
-    "waiting": frozenset({"waiting"}),
-    "running": frozenset({"running", "new"}),
-    "open": frozenset({"idle"}),
-    "done": frozenset({"finished", "closed"}),
-    "stopped": frozenset({"cancelled", "failed", "stale"}),
+STAGE_LABELS = {
+    "spec": "Spec",
+    "building": "Building",
+    "checking": "Checking",
+    "waiting": "Waiting on you",
+    "review": "In review",
+    "merged": "Merged",
+    "closed": "Closed",
+    "stopped": "Stopped",
 }
-ACTIVITY_STATUSES = frozenset().union(*ACTIVITY_BUCKETS.values())
+ACTIVITY_STAGES = tuple(STAGE_LABELS)
+LEGACY_STAGE_BUCKETS = {
+    "waiting": frozenset({"waiting"}),
+    "running": frozenset({"building", "checking"}),
+    "open": frozenset({"spec"}),
+    "done": frozenset({"review", "merged", "closed"}),
+    "stopped": frozenset({"stopped"}),
+}
+JFLOW_HEAD_RE = re.compile(r"^jflow/(\d+)$")
+JFLOW_REF_PREFIX = "ref: refs/heads/jflow/"
 ISSUE_QUERY_RE = re.compile(r"^(?:[\w.-]+/[\w.-]+)?#\d+$")
 ACTIVITY_DOING = {
     "new": "Starting",
@@ -103,6 +119,7 @@ ACTIVITY_DOING = {
     "failed": "Failed",
     "stale": "Stopped without recording a stop",
 }
+ACTIVITY_STATUSES = frozenset(ACTIVITY_DOING)
 THREAD_ITEM_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)$")
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
@@ -220,6 +237,140 @@ def holder_key(holder: dict | None) -> tuple | None:
 
 class NotFound(Exception):
     """No such chat: 404."""
+
+
+def session_priority_key(session: dict) -> tuple:
+    """Sort key for sessions on one issue: waiting first (run over chat), then running (run over chat),
+    else whichever session moved last (updated_at descending)."""
+    status = str(session.get("status") or "")
+    active = bool(session.get("active"))
+    is_run = session.get("kind") == "run"
+    ts = _parse_ts(session.get("updated_at"))
+    sid = str(session.get("id") or "")
+    if status == "waiting":
+        return (0, 0 if is_run else 1, -ts, sid)
+    if status in ("running", "new") or active:
+        return (1, 0 if is_run else 1, -ts, sid)
+    return (2, -ts, 0 if status == "idle" else 1, 0 if is_run else 1, sid)
+
+
+def _pr_linked_numbers(h, pr: dict) -> list[int]:
+    """Every issue number a pull request references via Closes/Fixes/Resolves/Refs #N or head branch jflow/<N>."""
+    branch = JFLOW_HEAD_RE.fullmatch((pr.get("head") or {}).get("ref") or "")
+    nums = h.parse_linked_issues(pr.get("body") or "") + ([int(branch[1])] if branch else [])
+    return list(dict.fromkeys(nums))
+
+
+def _pr_summary(repo: str, pr: dict) -> dict:
+    num = int(pr["number"])
+    merged = bool(pr.get("merged_at") or pr.get("merged"))
+    state = "merged" if merged else str(pr.get("state") or "open")
+    return {
+        "number": num,
+        "url": str(pr.get("html_url") or f"https://github.com/{repo}/pull/{num}"),
+        "state": state,
+        "draft": bool(pr.get("draft")),
+        "merged": merged,
+    }
+
+
+def _pick_primary_pr(prs: list[dict]) -> dict | None:
+    """Primary pull request for an issue: open ready > open draft > merged > closed, newest number first."""
+    if not prs:
+        return None
+
+    def rank(p: dict) -> tuple:
+        if p["state"] == "open" and not p["draft"]:
+            tier = 0
+        elif p["state"] == "open" and p["draft"]:
+            tier = 1
+        elif p["merged"]:
+            tier = 2
+        else:
+            tier = 3
+        return (tier, -int(p["number"]))
+
+    return min(prs, key=rank)
+
+
+def resolve_chat_stage(chat_summary: dict) -> str:
+    """Unified stage key for an unlinked live or T3 chat."""
+    status = str(chat_summary.get("status") or "")
+    if status == "waiting":
+        return "waiting"
+    if status == "closed":
+        return "closed"
+    if status in ("cancelled", "failed"):
+        return "stopped"
+    return "spec"
+
+
+def resolve_issue_stage(
+    *,
+    run: dict | None,
+    chats: list[dict],
+    gh_issue: dict | None = None,
+    prs: list[dict] | None = None,
+    gate_label: str = "needs-human",
+    column: str | None = None,
+    gate_column: str | None = None,
+    checkout_run: dict | None = None,
+) -> str:
+    """Unified stage key for an issue across Activity and Queue:
+    spec, building, checking, waiting, review, merged, closed, or stopped."""
+    prs = prs or []
+    all_sessions = ([run] if run else []) + list(chats)
+    if any(s.get("status") == "waiting" for s in all_sessions):
+        return "waiting"
+    if run and (run.get("active") or run.get("status") in ("new", "running")):
+        step = str(run.get("step") or "").lower()
+        if step == "check":
+            return "checking"
+        if step == "spec":
+            return "spec"
+        return "building"
+    if any(c.get("active") or c.get("status") in ("new", "running") for c in chats):
+        return "spec"
+    if any(p.get("merged") for p in prs):
+        return "merged"
+    if gh_issue and gh_issue.get("state") == "closed":
+        return "closed"
+    labels = set(gh_issue.get("labels") or []) if gh_issue else set()
+    has_open_ready_pr = any(p.get("state") == "open" and not p.get("draft") for p in prs)
+    has_open_draft_pr = any(p.get("state") == "open" and p.get("draft") for p in prs)
+    if has_open_ready_pr or column == "Review" or "status:review" in labels:
+        return "review"
+    if (gate_column and column == gate_column) or gate_label in labels or "status:blocked" in labels:
+        return "waiting"
+    if has_open_draft_pr:
+        if checkout_run and str(checkout_run.get("stage") or "").lower() == "check":
+            return "checking"
+        return "building"
+    if run and run.get("status") in ("failed", "cancelled", "stale") and not any(
+        p.get("state") == "open" or p.get("merged") for p in prs
+    ):
+        return "stopped"
+    if checkout_run and checkout_run.get("stage"):
+        cstage = str(checkout_run["stage"]).lower()
+        if cstage == "check":
+            return "checking"
+        if cstage in ("build", "fix", "done"):
+            return "building"
+    if column == "In Progress" or bool({"in-progress", "status:doing"} & labels):
+        return "building"
+    if all_sessions:
+        primary = min(all_sessions, key=session_priority_key)
+        if primary.get("kind") == "chat" and primary.get("status") == "idle":
+            return "spec"
+        if run and run.get("status") == "finished":
+            return "review"
+        if primary.get("kind") == "chat":
+            st = primary.get("status")
+            if st == "closed":
+                return "spec" if (gh_issue and gh_issue.get("state") == "open") else "closed"
+            if st in ("cancelled", "failed"):
+                return "stopped"
+    return "spec"
 
 
 class Timeline:
@@ -419,7 +570,7 @@ class Timeline:
                    probe_sigs: tuple | None = None):
         """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
         before = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
-                  self.started_at, self.updated_at, self.run_id, self.log_count)
+                  self.started_at, self.updated_at, self.run_id, self.log_count, tuple(self.steps))
         self.replaying = True
         try:
             for i, line in enumerate(new, start=seen):
@@ -483,7 +634,7 @@ class Timeline:
         finally:
             self.replaying = False
         after = (self.status, self.question, self.wait_point, holder_key(self.ext_holder),
-                 self.started_at, self.updated_at, self.run_id, self.log_count)
+                 self.started_at, self.updated_at, self.run_id, self.log_count, tuple(self.steps))
         if after != before:
             self._changed()
 
@@ -497,6 +648,7 @@ class Timeline:
     def summary(self) -> dict:
         with self.cond:
             return {"id": self.id, "repo": self.repo, "number": self.number, "status": self.status,
+                    "step": self.steps[-1] if self.steps else None,
                     "question": self.question, "wait_point": self.wait_point,
                     "active": self.proc is not None or self.ext_holder is not None,
                     "factory": self.factory["id"] if self.factory else None, "started_at": self.started_at,
@@ -596,6 +748,7 @@ class Console:
         self.open_ver: dict[str, int] = {}
         self.built_from: dict[object, dict[str, int]] = {}
         self.cache_gen = 0
+        self.issue_titles: dict[str, str] = {}  # cached GitHub issue titles populated on demand (never by /api/state)
         self.common_dirs: dict[tuple[Path, str], Path] = {}
         self.log_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.inflight: dict[object, threading.Event] = {}
@@ -756,6 +909,43 @@ class Console:
     def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
         """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
         return {num: [x[0] for x in items] for num, items in self._issue_dir_entries(root, repo).items()}
+
+    def repo_worktrees(self, root: Path, repo: str) -> dict[int, str]:
+        """Live map of issue number -> worktree path on disk for real jflow/<N> linked worktrees of repo."""
+        common = self.common_dir(root, repo)
+        if common is None:
+            return {}
+        wt_base = common / "worktrees"
+        out: dict[int, str] = {}
+        try:
+            with os.scandir(wt_base) as it:
+                for entry in it:
+                    if not entry.is_dir():
+                        continue
+                    try:
+                        head = (Path(entry.path) / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+                    except OSError:
+                        continue
+                    if not head.startswith(JFLOW_REF_PREFIX):
+                        continue
+                    num_str = head[len(JFLOW_REF_PREFIX):]
+                    if not num_str.isdigit():
+                        continue
+                    try:
+                        raw_gd = (Path(entry.path) / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+                    except OSError:
+                        continue
+                    if not raw_gd:
+                        continue
+                    gd = Path(raw_gd)
+                    if not gd.is_absolute():
+                        gd = (Path(entry.path) / gd).resolve()
+                    wt_dir = gd.parent
+                    if wt_dir.is_dir() and gd.exists():
+                        out[int(num_str)] = str(wt_dir)
+        except OSError:
+            pass
+        return out
 
     @staticmethod
     def _probe_entries(entries: list[tuple[Path, str, str, str]]) -> tuple:
@@ -936,15 +1126,36 @@ class Console:
             else:
                 past_chats.append(s)
         past_chats.sort(key=lambda s: (_parse_ts(s["updated_at"]), s["id"]), reverse=True)
+        shown_threads = live_threads + past_threads[:RECENT_CAP]
+        shown_chats = open_chats + past_chats[:RECENT_CAP]
+        # Only active/waiting runs and open chats appear in Active sessions, so only their titles go into
+        # /api/state (never finished runs), bounded by STATE_TITLE_BUDGET bytes.
+        active_issues = {t["id"] for t in live_threads} | {c["issue"] for c in open_chats if c.get("issue")}
+        issue_titles: dict[str, str] = {}
+        used_bytes = 2  # "{}"
+        with self.cache_lock:
+            for k in sorted(active_issues):
+                raw_title = self.issue_titles.get(k)
+                if not raw_title:
+                    continue
+                clipped = raw_title if len(raw_title) <= STATE_TITLE_CHARS else raw_title[:STATE_TITLE_CHARS - 1] + "…"
+                entry_bytes = len(json.dumps(k, ensure_ascii=False).encode("utf-8")) + 1 + len(
+                    json.dumps(clipped, ensure_ascii=False).encode("utf-8")
+                ) + (1 if issue_titles else 0)
+                if used_bytes + entry_bytes > STATE_TITLE_BUDGET:
+                    break
+                issue_titles[k] = clipped
+                used_bytes += entry_bytes
         data = self.h.redact_data({
             "factories": factories,
             "repos": active_repos,
-            "threads": live_threads + past_threads[:RECENT_CAP],
-            "chats": open_chats + past_chats[:RECENT_CAP],
+            "threads": shown_threads,
+            "chats": shown_chats,
+            "issue_titles": issue_titles,
             "default_permissions": perms,
             "chat_backend": backend,
         })
-        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         etag = f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
         with self._state_lock:
             if self._state_ver == ver:
@@ -957,37 +1168,457 @@ class Console:
     def state(self) -> dict:
         return self.state_snapshot()[2]
 
-    def activity(self, *, q: str = "", factory: str = "", status: str = "",
-                 offset: int = 0, limit: int = ACTIVITY_LIMIT) -> dict:
-        """Paged sessions across all factories, ordered newest movement first, with server-side search,
-        factory/status filters, bucket counts matching factory and search, and redaction."""
+    def _remember_titles(self, repo: str, issues: list[dict]):
+        """Record GitHub issue titles into in-memory cache; bumps /api/state only if an active session's title changed."""
+        if not issues:
+            return
+        with self.lock:
+            active_issues = {
+                t.id for t in self.threads.values()
+                if t.has_run() and (t.proc is not None or t.ext_holder is not None or t.status in ("new", "running", "waiting"))
+            } | {
+                f"{c.issue[0]}#{c.issue[1]}" for c in self.chats.values()
+                if c.issue and not c.closed and c.status in ("new", "running", "waiting", "idle")
+            }
+        changed_active = False
+        with self.cache_lock:
+            for item in issues:
+                num = item.get("number")
+                title = item.get("title")
+                if isinstance(num, int) and isinstance(title, str) and title.strip():
+                    key = f"{repo}#{num}"
+                    clean = self.h.redact(title.strip())
+                    if self.issue_titles.get(key) != clean:
+                        self.issue_titles[key] = clean
+                        if key in active_issues:
+                            changed_active = True
+        if changed_active:
+            self.bump_state()
+
+    def _collect_sessions(self) -> tuple[list[dict], list[dict]]:
+        """Redacted summaries of every conductor run and every live, T3, or archived T3 chat."""
+        with self.lock:
+            all_threads = [t for t in self.threads.values() if t.has_run()]
+            all_chats = list(self.chats.values())
+            chat_ids = set(self.chats.keys())
+        runs = [self.h.redact_data(t.summary()) for t in all_threads]
+        chats = [self.h.redact_data(c.summary()) for c in all_chats]
+        if self.t3 is not None:
+            chats.extend(
+                self.h.redact_data(archived)
+                for archived in self.t3.archived_summaries()
+                if archived["id"] not in chat_ids
+            )
+        return runs, chats
+
+    def _issue_session_entry(self, kind: str, summary: dict) -> dict:
+        if kind == "run":
+            return {
+                "id": summary["id"],
+                "kind": "run",
+                "title": "Conductor run",
+                "status": summary["status"],
+                "step": summary.get("step"),
+                "active": bool(summary.get("active")),
+                "question": summary.get("question"),
+                "started_at": summary.get("started_at"),
+                "updated_at": summary.get("updated_at"),
+            }
+        return {
+            "id": summary["id"],
+            "kind": "chat",
+            "title": summary.get("title") or summary["id"],
+            "status": summary["status"],
+            "active": bool(summary.get("active")),
+            "question": summary.get("question"),
+            "backend": summary.get("backend"),
+            "t3": summary.get("t3"),
+            "started_at": summary.get("started_at"),
+            "updated_at": summary.get("updated_at"),
+        }
+
+    def issue_linked_sessions(self, issue_key: str) -> list[dict]:
+        """All conductor runs and live/T3/archived chats linked to `owner/repo#N`, sorted by click priority."""
+        runs, chats = self._collect_sessions()
+        sessions = [self._issue_session_entry("run", r) for r in runs if r["id"] == issue_key]
+        sessions.extend(self._issue_session_entry("chat", c) for c in chats if c.get("issue") == issue_key)
+        sessions.sort(key=session_priority_key)
+        return sessions
+
+    def _fetch_closed_repo(self, repo: str, needed: set[int]) -> dict:
+        """Batched GitHub read for closed issues and closed/merged PRs of one repo, paginating until all needed
+        issues are resolved or the endpoint ends (bounded by CLOSED_MAX_PAGES with truncation warnings)."""
+        h = self.h
+
+        def read_issues() -> tuple[dict[int, dict], bool, list[str]]:
+            by_num: dict[int, dict] = {}
+            seen_ids: set[int] = set()
+            exhausted = False
+            warns: list[str] = []
+            for page in range(1, CLOSED_MAX_PAGES + 1):
+                raw = h.gh("api", "-X", "GET", f"repos/{repo}/issues",
+                           "-f", "state=closed", "-f", "sort=updated", "-f", "direction=desc",
+                           "-f", "per_page=100", "-f", f"page={page}", parse_json=True)
+                rows = raw if isinstance(raw, list) else []
+                added_any = False
+                for item in rows:
+                    if not isinstance(item, dict) or not isinstance(item.get("number"), int):
+                        continue
+                    num = item["number"]
+                    if num not in seen_ids:
+                        seen_ids.add(num)
+                        added_any = True
+                    if "pull_request" not in item:
+                        by_num[num] = item
+                if len(rows) < 100 or (page > 1 and not added_any):
+                    exhausted = True
+                    break
+                if needed and needed <= set(by_num):
+                    break
+            still_missing = sorted(needed - set(by_num)) if not exhausted else []
+            for num in still_missing:
+                try:
+                    one = h.gh("api", f"repos/{repo}/issues/{num}", parse_json=True)
+                except h.HqError as e:
+                    if "404" not in str(e) and "Not Found" not in str(e):
+                        warns.append(h.redact(f"{repo}#{num}: {e}"))
+                    continue
+                if isinstance(one, dict) and "pull_request" not in one and isinstance(one.get("number"), int):
+                    by_num[one["number"]] = one
+            return by_num, exhausted, warns
+
+        def read_pulls() -> tuple[dict[int, list[dict]], bool, list[str]]:
+            by_issue: dict[int, list[dict]] = collections.defaultdict(list)
+            seen_prs: set[int] = set()
+            merged_issues: set[int] = set()
+            exhausted = False
+            warns: list[str] = []
+            for page in range(1, CLOSED_MAX_PAGES + 1):
+                raw = h.gh("api", "-X", "GET", f"repos/{repo}/pulls",
+                           "-f", "state=closed", "-f", "sort=updated", "-f", "direction=desc",
+                           "-f", "per_page=100", "-f", f"page={page}", parse_json=True)
+                rows = raw if isinstance(raw, list) else []
+                added_any = False
+                for pr in rows:
+                    if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
+                        continue
+                    pnum = pr["number"]
+                    if pnum not in seen_prs:
+                        seen_prs.add(pnum)
+                        added_any = True
+                    summary = _pr_summary(repo, pr)
+                    for n in _pr_linked_numbers(h, pr):
+                        by_issue[n].append(summary)
+                        if summary["merged"]:
+                            merged_issues.add(n)
+                if len(rows) < 100 or (page > 1 and not added_any):
+                    exhausted = True
+                    break
+                if needed and needed <= merged_issues:
+                    break
+            if not exhausted and (needed - merged_issues):
+                warns.append(f"{repo}: closed pull request history truncated after {CLOSED_MAX_PAGES * 100} PRs")
+            return dict(by_issue), exhausted, warns
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            issues_f = pool.submit(read_issues)
+            pulls_f = pool.submit(read_pulls)
+            issues_by_num, issues_exhausted, issue_warns = issues_f.result()
+            pulls_by_issue, pulls_exhausted, pull_warns = pulls_f.result()
+        self._remember_titles(repo, list(issues_by_num.values()))
+        return {
+            "issues": issues_by_num,
+            "pulls_by_issue": pulls_by_issue,
+            "issues_exhausted": issues_exhausted,
+            "pulls_exhausted": pulls_exhausted,
+            "fetched_issue_nums": set(issues_by_num) | set(needed),
+            "fetched_pull_nums": set(needed),
+            "warnings": issue_warns + pull_warns,
+        }
+
+    def closed_items(self, repo: str, needed: set[int], refresh: bool = False) -> tuple[float, dict]:
+        """In-memory cached closed issues and PRs for a repo; kept CLOSED_TTL seconds until Refresh or expiry."""
+        key = ("closed_items", repo)
+        while True:
+            ev = None
+            with self.cache_lock:
+                hit = self.cache.get(key)
+                gen = self.cache_gen
+                if (
+                    not refresh
+                    and hit is not None
+                    and time.time() - hit[0] <= CLOSED_TTL
+                    and (hit[1]["issues_exhausted"] or needed <= hit[1]["fetched_issue_nums"])
+                    and (hit[1]["pulls_exhausted"] or needed <= hit[1]["fetched_pull_nums"])
+                ):
+                    return hit
+                if not refresh:
+                    wait = self.inflight.get(key)
+                    if wait is None:
+                        ev = self.inflight[key] = threading.Event()
+                else:
+                    wait = None
+            if wait is not None:
+                wait.wait()
+                continue
+            try:
+                data = self._fetch_closed_repo(repo, needed)
+            except BaseException:
+                if ev is not None:
+                    with self.cache_lock:
+                        self.inflight.pop(key, None)
+                    ev.set()
+                raise
+            stored_at = time.time()
+            with self.cache_lock:
+                if self.cache_gen == gen:
+                    self.cache[key] = (stored_at, data)
+                if ev is not None:
+                    self.inflight.pop(key, None)
+            if ev is not None:
+                ev.set()
+            return stored_at, data
+
+    def activity_github(self, repos_needed: dict[str, set[int]], refresh: bool) -> tuple[dict[str, dict], list[str], float]:
+        """Load GitHub titles, issue states and PR states for Activity's issue repos, sharing the 60s open_items
+        cache and batching closed issues in memory. Failing repos fall back with redacted warnings."""
+        if not repos_needed:
+            return {}, [], time.time()
+
+        def one_repo(repo: str, needed: set[int]) -> tuple[dict[str, dict], str | None, float | None]:
+            times: list[float] = []
+            try:
+                open_issues, open_pulls = self.open_items(repo, refresh=refresh, times=times)
+            except Exception as e:  # noqa: BLE001 - GitHub failures fall back to owner/repo#N with a warning
+                return {}, self.h.redact(f"{repo}: {getattr(e, 'stderr', '') or e}".strip()), None
+            meta: dict[str, dict] = {}
+            open_by_num = {i["number"]: i for i in open_issues if isinstance(i.get("number"), int)}
+            open_prs_by_issue: dict[int, list[dict]] = collections.defaultdict(list)
+            for pr in open_pulls:
+                if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
+                    continue
+                summary = _pr_summary(repo, pr)
+                for n in _pr_linked_numbers(self.h, pr):
+                    open_prs_by_issue[n].append(summary)
+            for num in needed:
+                if num in open_by_num:
+                    iss = open_by_num[num]
+                    meta[f"{repo}#{num}"] = {
+                        "title": str(iss.get("title") or "").strip() or None,
+                        "state": "open",
+                        "labels": self.h.label_names(iss),
+                        "url": str(iss.get("html_url") or f"https://github.com/{repo}/issues/{num}"),
+                        "pull_requests": list(open_prs_by_issue.get(num, [])),
+                    }
+            missing = needed - set(open_by_num)
+            warning = None
+            if missing:
+                try:
+                    cts, closed = self.closed_items(repo, missing, refresh=refresh)
+                    times.append(cts)
+                except Exception as e:  # noqa: BLE001 - closed fetch failure keeps open items and warns
+                    warning = self.h.redact(f"{repo}: {getattr(e, 'stderr', '') or e}".strip())
+                else:
+                    closed_issues = closed["issues"]
+                    closed_prs = closed["pulls_by_issue"]
+                    if closed.get("warnings"):
+                        warning = "; ".join(closed["warnings"])
+                    for num in missing:
+                        iss = closed_issues.get(num)
+                        prs = list(open_prs_by_issue.get(num, [])) + list(closed_prs.get(num, []))
+                        # Deduplicate PRs by number in case one moved between fetches.
+                        dedup_prs = list({p["number"]: p for p in prs}.values())
+                        if iss is not None or dedup_prs:
+                            meta[f"{repo}#{num}"] = {
+                                "title": str(iss.get("title") or "").strip() or None if iss else None,
+                                "state": str(iss.get("state") or "closed") if iss else ("closed" if any(p["merged"] for p in dedup_prs) else None),
+                                "labels": self.h.label_names(iss) if iss else [],
+                                "url": str((iss or {}).get("html_url") or f"https://github.com/{repo}/issues/{num}"),
+                                "pull_requests": dedup_prs,
+                            }
+            return meta, warning, min(times) if times else None
+
+        items = list(repos_needed.items())
+        if len(items) <= 1:
+            results = [one_repo(r, nums) for r, nums in items]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+                results = list(pool.map(lambda pair: one_repo(pair[0], pair[1]), items))
+        merged: dict[str, dict] = {}
+        warnings: list[str] = []
+        times: list[float] = []
+        for m, warn, ts in results:
+            merged.update(m)
+            if warn:
+                warnings.append(warn)
+            if ts is not None:
+                times.append(ts)
+        return merged, warnings, min(times) if times else time.time()
+
+    def _factory_for_repo(self, fid: str | None, repo: str) -> dict | None:
+        if fid:
+            found = next((f for f in self.factories if f["id"] == fid), None)
+            if found is not None:
+                return found
+        for f in self.factories:
+            if repo in self._factory_meta(f)[1]["repos"]:
+                return f
+        return self.active
+
+    def activity(self, *, q: str = "", factory: str = "", stage: str = "", status: str = "",
+                 offset: int = 0, limit: int = ACTIVITY_LIMIT, refresh: bool = False) -> dict:
+        """Paged unified activity across all factories: one row per issue (collapsing conductor runs and linked
+        live/T3 sessions) plus unlinked chats, ordered newest movement first, with cached GitHub titles and PR
+        states, live worktree links, server-side search, factory/stage filters, stage counts, and redaction."""
         if offset < 0:
             raise BadRequest("offset must be 0 or greater")
         if limit < 1:
             raise BadRequest("limit must be 1 or greater")
         limit = min(limit, ACTIVITY_MAX_LIMIT)
+        stage_norm = stage.strip().lower()
         status_norm = status.strip().lower()
-        if status_norm and status_norm != "all" and status_norm not in ACTIVITY_BUCKETS and status_norm not in ACTIVITY_STATUSES:
+        if stage_norm and stage_norm != "all" and stage_norm not in STAGE_LABELS:
+            raise BadRequest(f"unknown stage filter {stage!r}")
+        if (
+            status_norm
+            and status_norm != "all"
+            and status_norm not in STAGE_LABELS
+            and status_norm not in LEGACY_STAGE_BUCKETS
+            and status_norm not in ACTIVITY_STATUSES
+        ):
             raise BadRequest(f"unknown status filter {status!r}")
         factory_norm = factory.strip()
         words = q.strip().lower()
-        with self.lock:
-            all_threads = [t for t in self.threads.values() if t.has_run()]
-            all_chats = list(self.chats.values())
-            chat_ids = set(self.chats.keys())
+
+        runs, chats = self._collect_sessions()
+        grouped_runs: dict[str, dict] = {}
+        grouped_chats: dict[str, list[dict]] = collections.defaultdict(list)
+        unlinked_chats: list[dict] = []
+        for r in runs:
+            grouped_runs[r["id"]] = r
+        for c in chats:
+            issue = c.get("issue")
+            if isinstance(issue, str) and "#" in issue:
+                grouped_chats[issue].append(c)
+            else:
+                unlinked_chats.append(c)
+
+        issue_keys = set(grouped_runs) | set(grouped_chats)
+        repos_needed: dict[str, set[int]] = collections.defaultdict(set)
+        issue_parts: dict[str, tuple[str, int]] = {}
+        for key in issue_keys:
+            repo, num_s = key.rsplit("#", 1)
+            if num_s.isdigit():
+                num = int(num_s)
+                issue_parts[key] = (repo, num)
+                repos_needed[repo].add(num)
+
+        gh_meta, warnings, read_at = self.activity_github(repos_needed, refresh=refresh)
+
+        worktrees_by_repo: dict[tuple[Path, str], dict[int, str]] = {}
+        gate_by_factory: dict[str, tuple[str, str]] = {}
+
+        def worktree_for(f: dict | None, repo: str, num: int) -> dict | None:
+            if f is None:
+                return None
+            wkey = (f["root"], repo)
+            if wkey not in worktrees_by_repo:
+                worktrees_by_repo[wkey] = self.repo_worktrees(f["root"], repo)
+            wt_path = worktrees_by_repo[wkey].get(num)
+            return {"path": wt_path} if wt_path else None
+
+        def gate_for(f: dict | None) -> tuple[str, str]:
+            if f is None:
+                return self.h.DEFAULT_GATE_LABEL, self.h.DEFAULT_GATE_COLUMN
+            fid = f["id"]
+            if fid not in gate_by_factory:
+                try:
+                    gate_by_factory[fid] = views.gate(self.h, f["root"])
+                except self.h.HqError:
+                    gate_by_factory[fid] = (self.h.DEFAULT_GATE_LABEL, self.h.DEFAULT_GATE_COLUMN)
+            return gate_by_factory[fid]
+
         items: list[dict] = []
-        for t in all_threads:
-            s = self.h.redact_data(t.summary())
-            items.append({"kind": "thread", "title": s["id"], **s})
-        for c in all_chats:
-            s = self.h.redact_data(c.summary())
-            items.append({"kind": "chat", **s})
-        if self.t3 is not None:
-            items.extend(
-                {"kind": "chat", **self.h.redact_data(archived)}
-                for archived in self.t3.archived_summaries()
-                if archived["id"] not in chat_ids
+        for key, (repo, num) in issue_parts.items():
+            run = grouped_runs.get(key)
+            ichats = grouped_chats.get(key, [])
+            run_entry = self._issue_session_entry("run", run) if run else None
+            chat_entries = [self._issue_session_entry("chat", c) for c in ichats]
+            sessions = ([run_entry] if run_entry else []) + chat_entries
+            sessions.sort(key=session_priority_key)
+            primary = sessions[0]
+            # Factory: prefer conductor run's factory, else newest chat's factory, else repo owner.
+            fid = (run.get("factory") if run else None) or next(
+                (c.get("factory") for c in sorted(ichats, key=lambda x: _parse_ts(x.get("updated_at")), reverse=True)
+                 if c.get("factory")),
+                None,
             )
+            fobj = self._factory_for_repo(fid, repo)
+            fid = fid or (fobj["id"] if fobj else None)
+            gate_label, gate_column = gate_for(fobj)
+            gh_info = gh_meta.get(key)
+            prs = list(gh_info["pull_requests"]) if gh_info else []
+            open_prs = [p for p in prs if p.get("state") == "open"]
+            primary_pr = _pick_primary_pr(prs)
+            board_column = (
+                self.h.board_fields(
+                    gh_info.get("labels") or [],
+                    gh_info.get("state") == "closed",
+                    bool(open_prs),
+                    bool(open_prs) and all(p.get("draft") for p in open_prs),
+                    gate_label,
+                    gate_column,
+                )["Status"]
+                if gh_info
+                else None
+            )
+            stage_key = resolve_issue_stage(
+                run=run_entry,
+                chats=chat_entries,
+                gh_issue=gh_info,
+                prs=prs,
+                gate_label=gate_label,
+                column=board_column,
+                gate_column=gate_column,
+            )
+            gh_title = self.h.redact(gh_info["title"]) if gh_info and gh_info.get("title") else None
+            started_vals = [s["started_at"] for s in sessions if s.get("started_at")]
+            updated_vals = [s["updated_at"] for s in sessions if s.get("updated_at")]
+            started_at = min(started_vals, key=_parse_ts) if started_vals else None
+            updated_at = max(updated_vals, key=_parse_ts) if updated_vals else None
+            items.append(self.h.redact_data({
+                "kind": "issue",
+                "id": key,
+                "repo": repo,
+                "number": num,
+                "issue": key,
+                "issue_url": (gh_info or {}).get("url") or f"https://github.com/{repo}/issues/{num}",
+                "factory": fid,
+                "title": gh_title or key,
+                "github_title": gh_title,
+                "stage": stage_key,
+                "stage_label": STAGE_LABELS[stage_key],
+                "status": primary["status"],
+                "question": primary.get("question"),
+                "active": any(s["active"] for s in sessions),
+                "primary_session": primary,
+                "sessions": sessions,
+                "pull_request": primary_pr,
+                "pull_requests": prs,
+                "worktree": worktree_for(fobj, repo, num),
+                "started_at": started_at,
+                "updated_at": updated_at,
+            }))
+
+        for c in unlinked_chats:
+            stage_key = resolve_chat_stage(c)
+            items.append({
+                "kind": "chat",
+                "stage": stage_key,
+                "stage_label": STAGE_LABELS[stage_key],
+                **c,
+            })
+
         items.sort(key=lambda item: (_parse_ts(item.get("updated_at")), item["id"]), reverse=True)
         total = len(items)
         issue_pat = (
@@ -1000,12 +1631,19 @@ class Console:
             if factory_norm and factory_norm != "all" and item.get("factory") != factory_norm:
                 continue
             if words:
+                session_bits = []
+                for s in item.get("sessions") or []:
+                    session_bits.append(str(s.get("title") or ""))
+                    session_bits.append(str(s.get("question") or ""))
                 haystack = " ".join((
                     str(item.get("id") or ""),
                     str(item.get("title") or ""),
                     str(item.get("question") or ""),
                     str(item.get("issue") or ""),
+                    str(item.get("stage_label") or ""),
+                    str(item.get("stage") or ""),
                     ACTIVITY_DOING.get(str(item.get("status") or ""), str(item.get("status") or "")),
+                    *session_bits,
                 )).lower()
                 if issue_pat is not None:
                     if not issue_pat.search(haystack):
@@ -1013,16 +1651,22 @@ class Console:
                 elif words not in haystack:
                     continue
             near.append(item)
+
         counts = {"all": len(near)}
-        for bucket_id, statuses in ACTIVITY_BUCKETS.items():
-            counts[bucket_id] = sum(1 for item in near if item["status"] in statuses)
-        if not status_norm or status_norm == "all":
+        for stage_id in ACTIVITY_STAGES:
+            counts[stage_id] = sum(1 for item in near if item["stage"] == stage_id)
+
+        filt = stage_norm or status_norm
+        if not filt or filt == "all":
             matched = near
-        elif status_norm in ACTIVITY_BUCKETS:
-            allowed = ACTIVITY_BUCKETS[status_norm]
-            matched = [item for item in near if item["status"] in allowed]
+        elif filt in STAGE_LABELS:
+            matched = [item for item in near if item["stage"] == filt]
+        elif filt in LEGACY_STAGE_BUCKETS:
+            allowed = LEGACY_STAGE_BUCKETS[filt]
+            matched = [item for item in near if item["stage"] in allowed]
         else:
-            matched = [item for item in near if item["status"] == status_norm]
+            matched = [item for item in near if item["status"] == filt]
+
         page = matched[offset:offset + limit]
         has_more = offset + len(page) < len(matched)
         return {
@@ -1034,6 +1678,8 @@ class Console:
             "has_more": has_more,
             "next_offset": offset + len(page) if has_more else None,
             "counts": counts,
+            "warnings": warnings,
+            "read_at": iso_utc(read_at),
         }
 
     def backend(self) -> dict:
@@ -1044,6 +1690,7 @@ class Console:
     def clear_cache(self):
         with self.cache_lock:
             self.cache.clear()
+            self.issue_titles.clear()
             self.built_from.clear()
             self.common_dirs.clear()
             self._issue_dir_cache.clear()
@@ -1110,6 +1757,8 @@ class Console:
         stale_ver = stale_deps.get(repo) if stale_deps else None
         ts, value = self.cached_entry(("open_items", repo), refresh, lambda: self.h.open_items(repo),
                                       stale_ver=stale_ver)
+        if isinstance(value, tuple) and value:
+            self._remember_titles(repo, value[0])
         if times is not None:
             times.append(ts)
         if deps is not None:
@@ -1239,7 +1888,65 @@ class Console:
 
             ts, full = self.cached_entry(("feed", fid), refresh,
                                          lambda sd=None: read_queue(False, sd), lambda: read_queue(True))
-            data = {**views.filter_queue(h, root, full, backlog), "read_at": iso_utc(ts)}
+            filtered = views.filter_queue(h, root, full, backlog)
+            # Enrich open issue items outside the 60s GitHub cache with live worktrees, linked PR details (from
+            # cached open_items, zero extra gh calls) and linked sessions across conductor runs and T3/live chats.
+            gate_label, gate_column = views.gate(h, root)
+            runs, chats = self._collect_sessions()
+            runs_by_issue = {r["id"]: r for r in runs if (r.get("factory") or fid) == fid}
+            chats_by_issue: dict[str, list[dict]] = collections.defaultdict(list)
+            for c in chats:
+                if c.get("factory") == fid and isinstance(c.get("issue"), str):
+                    chats_by_issue[c["issue"]].append(c)
+            worktrees_by_repo: dict[str, dict[int, str]] = {}
+            prs_by_repo: dict[str, dict[int, dict]] = {}
+            enriched_items = []
+            for item in filtered["items"]:
+                if item.get("kind") != "issue":
+                    enriched_items.append(item)
+                    continue
+                repo, num = item["repo"], item["number"]
+                key = f"{repo}#{num}"
+                if repo not in worktrees_by_repo:
+                    worktrees_by_repo[repo] = self.repo_worktrees(root, repo)
+                if repo not in prs_by_repo:
+                    with self.cache_lock:
+                        cached_open = self.cache.get(("open_items", repo))
+                    open_pulls = cached_open[1][1] if cached_open and isinstance(cached_open[1], tuple) else []
+                    prs_by_repo[repo] = {p["number"]: _pr_summary(repo, p) for p in open_pulls
+                                         if isinstance(p, dict) and isinstance(p.get("number"), int)}
+                pull_requests = [
+                    prs_by_repo[repo].get(n) or {
+                        "number": n, "url": f"https://github.com/{repo}/pull/{n}",
+                        "state": "open", "draft": item.get("column") != "Review", "merged": False,
+                    }
+                    for n in (item.get("pulls") or [])
+                ]
+                run = runs_by_issue.get(key)
+                ichats = chats_by_issue.get(key, [])
+                run_entry = self._issue_session_entry("run", run) if run else None
+                chat_entries = [self._issue_session_entry("chat", c) for c in ichats]
+                sessions = ([run_entry] if run_entry else []) + chat_entries
+                sessions.sort(key=session_priority_key)
+                stage_key = resolve_issue_stage(
+                    run=run_entry,
+                    chats=chat_entries,
+                    prs=pull_requests,
+                    gate_label=gate_label,
+                    column=item.get("column"),
+                    gate_column=gate_column,
+                    checkout_run=item.get("run"),
+                )
+                wt_path = worktrees_by_repo[repo].get(num)
+                enriched_items.append({
+                    **item,
+                    "stage": stage_key,
+                    "stage_label": STAGE_LABELS[stage_key],
+                    "pull_requests": pull_requests,
+                    "sessions": sessions,
+                    "worktree": {"path": wt_path} if wt_path else None,
+                })
+            data = {**filtered, "items": enriched_items, "read_at": iso_utc(ts)}
         else:
             data = getattr(views, name)(h, root)
         return h.redact_data({"factory": {"id": f["id"], "name": f["name"], "root": str(root)}, **data})
@@ -1531,9 +2238,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.activity(
                     q=(query.get("q") or [""])[0],
                     factory=(query.get("factory") or [""])[0],
+                    stage=(query.get("stage") or [""])[0],
                     status=(query.get("status") or [""])[0],
                     offset=offset,
                     limit=limit,
+                    refresh=query.get("refresh") == ["1"],
                 ))
             if path == "/api/issues":
                 return self.reply(200, c.issues())
@@ -1549,13 +2258,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))
             m = THREAD_ITEM_PATH.match(path)
             if m:
-                return self.reply(200, c.h.redact_data(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")).summary()))
+                key = f"{m[1]}#{m[2]}"
+                summary = c.sync_issue(*c.locate(key)).summary()
+                linked = [s for s in c.issue_linked_sessions(key) if s["id"] != key]
+                return self.reply(200, c.h.redact_data({**summary, "linked_sessions": linked}))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
                 return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")))
             m = CHAT_ITEM_PATH.match(path)
             if m:
-                return self.reply(200, c.h.redact_data(c.chat(m[1]).summary()))
+                summary = c.chat(m[1]).summary()
+                issue = summary.get("issue")
+                linked = [s for s in c.issue_linked_sessions(issue) if s["id"] != summary["id"]] if issue else []
+                return self.reply(200, c.h.redact_data({**summary, "linked_sessions": linked}))
             m = CHAT_PATH.match(path)
             if m and m[2] == "events":
                 return self.stream(c.chat(m[1]))
