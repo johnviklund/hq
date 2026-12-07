@@ -27,8 +27,6 @@ OWN_CONFIG = ".jflow/config.json"
 TRIALS = "scores/trials.jsonl"  # a save that leaves seats.build pool candidates queues the next trial here
 MODES = ("commit", "pr")
 SYNCED = ("roster.yml", "hq.yml")  # seats come from roster.yml, the knowledge provider from hq.yml
-SYNC_REMINDER = ("roster.yml or hq.yml changed: run `hq seats sync` to write the other connected repos' .jflow/config.json; "
-                 "hq web never edits their checkouts.")
 LOCKS: dict[str, threading.Lock] = {}  # one save at a time per factory root
 
 
@@ -169,8 +167,7 @@ def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
             errors = [f"hq check all cannot read the proposed config: {type(e).__name__}: {e}"]
         if errors:
             raise Invalid(errors)
-        result = {"mode": mode, "files": changed, "warnings": warnings,
-                  "reminder": SYNC_REMINDER if OWN_CONFIG in changed or "roster.yml" in texts else None}
+        result = {"mode": mode, "files": changed, "warnings": warnings}
         if mode == "commit":
             commit(h, root, tree, changed)
             result["commit"] = git(h, root, "rev-parse", "HEAD").stdout.strip()
@@ -213,8 +210,7 @@ def pull_request(h, root: Path, tree: Path, branch: str, changed: list[str]) -> 
     git(h, tree, "push", "--quiet", "origin", f"{branch}:refs/heads/{branch}")
     base = git(h, root, "branch", "--show-current").stdout.strip()
     title = message(changed).splitlines()[0]
-    body = (f"hq web changed {', '.join(changed)}. `hq check all` passed on this commit before it was pushed."
-            + (f"\n\n{SYNC_REMINDER}" if OWN_CONFIG in changed or "roster.yml" in changed else ""))
+    body = f"hq web changed {', '.join(changed)}. `hq check all` passed on this commit before it was pushed."
     try:
         out = subprocess.run(["gh", "pr", "create", "--head", branch, *(["--base", base] if base else []),
                               "--title", title, "--body", body], cwd=tree, capture_output=True, text=True)

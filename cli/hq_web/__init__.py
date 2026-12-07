@@ -657,7 +657,7 @@ class Timeline:
     def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None,
                log_path: Path | None = None):
         """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
-        exit code)` runs once it exits. `env` adds to the server's environment, as a trial's JFLOW_CONFIG does."""
+        exit code)` runs once it exits. `env` adds to the server's environment, as a trial's or roster's JFLOW_CONFIG does."""
         with self.cond:
             if self.proc is not None:
                 raise Busy(f"{self.id} is already running", extra={"id": self.id})
@@ -2151,6 +2151,7 @@ class Console:
 
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
+        roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
         worktree, _ = h.jflow_worktree(h.find_checkout(root, repo), repo, number)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
@@ -2160,8 +2161,8 @@ class Console:
                 args += [f"--{flag}", getattr(self.a, flag)]
         if answer is not None:
             args += ["--answer", answer.strip()]
-        # The run's trial arm, pinned in its worktree's git dir on the first launch and kept on every rerun.
-        extra, env = h.trial_launch(h.pin_trial(root, repo, number, worktree))
+        # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
+        _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
         args += extra
 
         def done(new, code):

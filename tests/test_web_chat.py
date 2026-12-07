@@ -26,7 +26,32 @@ if sys.argv[1] != "api" or len(path) != 5 or path[3] != "issues" or f"{path[1]}/
 print(json.dumps(issues[f"{path[1]}/{path[2]}#{path[4]}"]))
 """
 READY = {"state": "open", "labels": [{"name": "ready-for-agent"}]}
-SEAT = {"schema_version": 1, "seats": {"spec": {"model": "m-spec", "vendor": "anthropic", "effort": "high"}}}
+SEAT = {
+    "schema_version": 1,
+    "seats": {
+        "spec": {"role": "builder", "harness": "claude-code", "model": "m-spec", "vendor": "anthropic",
+                 "effort": "high", "fallback": None},
+        "build": {"role": "builder", "harness": "claude-code", "model": "m-spec", "vendor": "anthropic",
+                  "effort": "high", "fallback": None},
+        "check": {"role": "checker", "harness": "codex", "model": "m-check", "vendor": "openai",
+                  "effort": "high", "fallback": None},
+    },
+}
+
+
+def seed_roster(root: Path) -> None:
+    """Write SEAT plus matching minimal agents/ and harnesses/ so check_roster passes on conductor launches."""
+    (root / "agents").mkdir(exist_ok=True)
+    (root / "agents" / "builder.yml").write_text("job: Builds\nskill: jflow\nsteps: [spec, build, done]\n")
+    (root / "agents" / "checker.yml").write_text("job: Checks\nskill: jflow\nsteps: [check]\n")
+    (root / "harnesses").mkdir(exist_ok=True)
+    (root / "harnesses" / "claude-code.yml").write_text(
+        "name: Claude Code\nwake: [session]\ncommand: claude -p\nruns_on: local\npays_from: sub\n"
+        "models:\n  anthropic: [m-spec]\nsecrets: []\n")
+    (root / "harnesses" / "codex.yml").write_text(
+        "name: Codex\nwake: [session]\ncommand: codex exec\nruns_on: local\npays_from: sub\n"
+        "models:\n  openai: [m-check]\nsecrets: []\n")
+    (root / "roster.yml").write_text(yaml.safe_dump(SEAT))
 
 
 def factory(work: Path, name: str, repo: str) -> Path:
@@ -35,7 +60,7 @@ def factory(work: Path, name: str, repo: str) -> Path:
     root.mkdir(parents=True)
     (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": name, "gate_label": "needs-human",
                                                  "gate_column": "Escalated", "repos": [repo]}))
-    (root / "roster.yml").write_text(yaml.safe_dump(SEAT))
+    seed_roster(root)
     if not (work / repo.split("/")[1]).exists():
         target_repo(work / repo.split("/")[1], repo)
     return root
@@ -58,7 +83,7 @@ def chats(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     web.issues = lambda found: (tmp_path / "issues.json").write_text(json.dumps(found))
     web.issues({f"{repo}#{n}": READY for repo, n in [("org/two", 42), ("org/demo", 12), ("org/demo", 7)]})
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    (web.root / "roster.yml").write_text(yaml.safe_dump(SEAT))
+    seed_roster(web.root)
     web.two = factory(web.root.parent, "two", "org/two")
     web.acp = lambda: [json.loads(line) for line in (tmp_path / "acp.jsonl").read_text().splitlines()] \
         if (tmp_path / "acp.jsonl").exists() else []

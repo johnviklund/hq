@@ -221,8 +221,24 @@ def factory(root: Path, name: str, repo: str, purpose: str):
     (root / "hq.yml").write_text(f"schema_version: 1\nname: {name}\ngate_label: needs-human\ngate_column: Escalated\n"
                                  f"repos:\n- {repo}\nlanes:\n  jflow:\n    description: code changes\n"
                                  "    steps: [spec, build, check, done]\ndefault_lane: jflow\n")
-    (root / "roster.yml").write_text("schema_version: 1\nseats:\n  spec:\n    model: m-spec\n    vendor: anthropic\n"
-                                     "    effort: high\n")
+    (root / "agents").mkdir()
+    (root / "agents" / "builder.yml").write_text("job: Builds\nskill: jflow\nsteps: [spec, build, done]\n")
+    (root / "agents" / "checker.yml").write_text("job: Checks\nskill: jflow\nsteps: [check]\n")
+    (root / "harnesses").mkdir()
+    (root / "harnesses" / "claude-code.yml").write_text(
+        "name: Claude Code\nwake: [session]\ncommand: claude -p\nruns_on: local\npays_from: sub\n"
+        "models:\n  anthropic: [m-spec]\nsecrets: []\n")
+    (root / "harnesses" / "codex.yml").write_text(
+        "name: Codex\nwake: [session]\ncommand: codex exec\nruns_on: local\npays_from: sub\n"
+        "models:\n  openai: [m-check]\nsecrets: []\n")
+    (root / "roster.yml").write_text(
+        "schema_version: 1\nseats:\n"
+        "  spec:\n    role: builder\n    harness: claude-code\n    model: m-spec\n    vendor: anthropic\n"
+        "    effort: high\n    fallback: null\n"
+        "  build:\n    role: builder\n    harness: claude-code\n    model: m-spec\n    vendor: anthropic\n"
+        "    effort: high\n    fallback: null\n"
+        "  check:\n    role: checker\n    harness: codex\n    model: m-check\n    vendor: openai\n"
+        "    effort: high\n    fallback: null\n")
     (root / "AGENTS.md").write_text(f"# {name}\n")
     (root / "PRODUCT.md").write_text(f"# {name}\n\n{purpose}\n")
     (root / "scores").mkdir()
