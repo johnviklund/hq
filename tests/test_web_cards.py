@@ -1,5 +1,6 @@
 """hq web: A2UI v1.0 cards for conductor's stops (#160)."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -143,7 +144,12 @@ def test_details_from_github_comments(tmp_path, monkeypatch):
 
 
 def test_offline_github_leaves_the_card_from_stop_text(tmp_path, monkeypatch):
-    monkeypatch.setenv("GH_HOST", "github.invalid")
+    offline_bin = tmp_path / "offline-bin"
+    offline_bin.mkdir()
+    (offline_bin / "gh").write_text("#!/bin/sh\necho 'gh: offline stub' >&2\nexit 1\n")
+    (offline_bin / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{offline_bin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("GH_HOST", raising=False)
     monkeypatch.setenv("GH_TOKEN", "")
     assert cards.details("org/demo", 5, tmp_path) is None
 
