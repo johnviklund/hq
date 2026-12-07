@@ -28,7 +28,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useTheme, type Theme } from "@/lib/theme"
-import { VIEW_LABELS, VIEWS, type ChatSummary, type Factory, type ThreadSummary, type ViewName } from "@/lib/api"
+import { VIEW_LABELS, VIEWS, type ChatSummary, type Factory, type IssueSession, type ThreadSummary, type ViewName } from "@/lib/api"
+import { chatToSession, parseTs, sortIssueSessions, threadToSession } from "@/lib/sessions"
 import {
   ActivityIcon,
   ChevronRightIcon,
@@ -77,6 +78,7 @@ type Props = React.ComponentProps<typeof Sidebar> & {
   threads: ThreadSummary[]
   chats: ChatSummary[]
   factories: Factory[]
+  issueTitles?: Record<string, string>
   inboxCount: number
   selected: string | null
   onOpen: (id: string) => void
@@ -93,23 +95,88 @@ const NAV = [
 // Waiting for your answer first, then running, then open sessions with a conductor.
 const RANK: Record<string, number> = { waiting: 0, running: 1, new: 1 }
 
-export function AppSidebar({ threads, chats, factories, inboxCount, selected, onOpen, onClose, ...props }: Props) {
+type ActiveRow = {
+  key: string
+  id: string
+  sessionIds: string[]
+  title: string
+  subtitle: string | null
+  status: ThreadSummary["status"] | ChatSummary["status"]
+  factory: string | null
+  canClose: boolean
+  updatedAt: string | null
+}
+
+export function AppSidebar({ threads, chats, factories, issueTitles, inboxCount, selected, onOpen, onClose, ...props }: Props) {
   // Home is the new session: open it and put the cursor in its composer.
   const newSession = () => {
     onOpen("new")
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Your message']")?.focus())
   }
   const name = (id: string | null) => factories.find((f) => f.id === id)?.name ?? id ?? ""
-  // Active sessions: sessions on an issue going or waiting for an answer, and open sessions with a conductor. A closed
-  // session leaves the list; Activity keeps it.
-  const active = [
-    ...threads
-      .filter((t) => t.active || t.status === "waiting")
-      .map((t) => ({ id: t.id, title: t.id, status: t.status, factory: t.factory, chat: false })),
-    ...chats
-      .filter((c) => c.status !== "cancelled" && c.status !== "failed" && c.status !== "closed")
-      .map((c) => ({ id: c.id, title: c.title, status: c.status, factory: c.factory as string | null, chat: true })),
-  ].sort((a, b) => (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2))
+  // Active sessions: collapse active runs and open linked chats for the same owner/repo#N into one row using
+  // the same click priority (waiting > running with run over chat > newest). Unlinked chats stay separate, and
+  // Close stays available when an idle chat is the issue's sole active session.
+  const byIssue = new Map<string, { factory: string | null; sessions: IssueSession[] }>()
+  const unlinked: ActiveRow[] = []
+  for (const t of threads) {
+    if (!t.active && t.status !== "waiting") continue
+    const group = byIssue.get(t.id) ?? { factory: t.factory, sessions: [] }
+    if (!group.factory && t.factory) group.factory = t.factory
+    group.sessions.push(threadToSession(t))
+    byIssue.set(t.id, group)
+  }
+  for (const c of chats) {
+    if (c.status === "cancelled" || c.status === "failed" || c.status === "closed") continue
+    if (c.issue) {
+      const group = byIssue.get(c.issue) ?? { factory: c.factory, sessions: [] }
+      if (!group.factory && c.factory) group.factory = c.factory
+      group.sessions.push(chatToSession(c))
+      byIssue.set(c.issue, group)
+    } else {
+      unlinked.push({
+        key: c.id,
+        id: c.id,
+        sessionIds: [c.id],
+        title: c.title,
+        subtitle: null,
+        status: c.status,
+        factory: c.factory as string | null,
+        canClose: c.status === "idle",
+        updatedAt: c.updated_at ?? null,
+      })
+    }
+  }
+  const active: ActiveRow[] = [...unlinked]
+  for (const [issueKey, group] of byIssue.entries()) {
+    const ordered = sortIssueSessions(group.sessions)
+    const primary = ordered[0]
+    const knownTitle = issueTitles?.[issueKey]
+    const title = knownTitle || (ordered.length === 1 && primary.kind === "chat" ? primary.title : issueKey)
+    const subtitle = title !== issueKey ? issueKey : null
+    const newestAt = ordered.reduce<string | null>(
+      (best, s) => (parseTs(s.updated_at) > parseTs(best) ? (s.updated_at ?? null) : best),
+      null,
+    )
+    active.push({
+      key: issueKey,
+      id: primary.id,
+      sessionIds: ordered.map((s) => s.id),
+      title,
+      subtitle,
+      status: primary.status,
+      factory: group.factory,
+      canClose: ordered.length === 1 && primary.kind === "chat" && primary.status === "idle",
+      updatedAt: newestAt,
+    })
+  }
+  active.sort((a, b) => {
+    const rankDiff = (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2)
+    if (rankDiff !== 0) return rankDiff
+    const tsDiff = parseTs(b.updatedAt) - parseTs(a.updatedAt)
+    if (tsDiff !== 0) return tsDiff
+    return a.key.localeCompare(b.key)
+  })
   const many = factories.length > 1
 
   return (
@@ -166,17 +233,21 @@ export function AppSidebar({ threads, chats, factories, inboxCount, selected, on
               <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">No active sessions</p>
             )}
             {active.map((x) => (
-              <SidebarMenuItem key={x.id}>
+              <SidebarMenuItem key={x.key}>
                 <SidebarMenuButton
-                  tooltip={[x.title, many && name(x.factory), x.status].filter(Boolean).join(" · ")}
-                  isActive={x.id === selected}
+                  tooltip={[x.title, x.subtitle, many && name(x.factory), x.status].filter(Boolean).join(" · ")}
+                  isActive={!!selected && x.sessionIds.includes(selected)}
+                  className={x.subtitle ? "h-auto items-start py-1.5" : undefined}
                   onClick={() => onOpen(x.id)}
                 >
                   <StatusIcon status={x.status} />
-                  <span className="min-w-0 flex-1 truncate">{x.title}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate">{x.title}</div>
+                    {x.subtitle && <div className="truncate text-[11px] leading-tight text-muted-foreground">{x.subtitle}</div>}
+                  </div>
                   {many && <span className="shrink-0 text-xs text-muted-foreground">{name(x.factory)}</span>}
                 </SidebarMenuButton>
-                {x.chat && x.status === "idle" && (
+                {x.canClose && (
                   <SidebarMenuAction showOnHover title="Close session" aria-label={`Close ${x.title}`} data-testid="close-session" onClick={() => onClose(x.id)}>
                     <XIcon />
                   </SidebarMenuAction>

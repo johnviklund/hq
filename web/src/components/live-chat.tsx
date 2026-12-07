@@ -8,9 +8,9 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode } from "@/lib/api"
+import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode, type ThreadSummary } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react"
+import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, TerminalIcon, XIcon } from "lucide-react"
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   ask: "Ask each time",
@@ -157,6 +157,7 @@ export function LiveChat({
   factory,
   factories,
   backend,
+  linkedRun,
   onStatus,
   onOpen,
   onPermissionsChange,
@@ -167,6 +168,7 @@ export function LiveChat({
   factory?: Factory
   factories?: Factory[]
   backend?: ChatBackend
+  linkedRun?: ThreadSummary
   onStatus: () => void
   onOpen: (id: string) => void
   onPermissionsChange: (mode: PermissionMode) => void
@@ -178,9 +180,10 @@ export function LiveChat({
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, timeline.connected, onStatus])
-  // Closed sessions outside /api/state's recent cap load their header metadata directly from GET /api/chats/<id>.
+  // Load header metadata and linked_sessions directly from GET /api/chats/<id> so sessions outside /api/state's
+  // recent cap still show real metadata and header links to a linked conductor run.
   React.useEffect(() => {
-    if (summary || timeline.notFound) return
+    if (timeline.notFound) return
     const abort = new AbortController()
     fetch(chatPath(id), { cache: "no-store", signal: abort.signal })
       .then((res) => (res.ok ? (res.json() as Promise<ChatSummary>) : null))
@@ -189,8 +192,10 @@ export function LiveChat({
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [id, summary, timeline.status, timeline.connected, timeline.notFound])
+  }, [id, summary?.issue, timeline.status, timeline.connected, timeline.notFound])
   const effective = summary ?? fetched ?? undefined
+  const fetchedRun = fetched?.linked_sessions?.find((s) => s.kind === "run")
+  const linkedRunId = linkedRun?.id ?? fetchedRun?.id ?? null
   const effectiveFactory = factory ?? factories?.find((f) => f.id === effective?.factory)
   const [error, setError] = React.useState<string | null>(closeError ?? null)
   React.useEffect(() => {
@@ -253,6 +258,18 @@ export function LiveChat({
           <>
             <SessionStatus status={closed && !timeline.running ? "closed" : timeline.status} running={timeline.running} />
             <div className="flex shrink-0 items-center gap-2">
+              {linkedRunId && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="switch-session"
+                  aria-label="Open conductor run"
+                  title={`Open conductor run ${linkedRunId}`}
+                  onClick={() => onOpen(linkedRunId)}
+                >
+                  <TerminalIcon /> <span className="hidden sm:inline">Conductor run</span>
+                </Button>
+              )}
               {effective?.t3?.url && (
                 <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" title={effective.t3.url} onClick={() => openT3(effective.t3!.url!)}>
                   <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>

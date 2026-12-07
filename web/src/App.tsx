@@ -15,7 +15,8 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type IssueSession, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { chatToSession, sortIssueSessions } from "@/lib/sessions"
 import { notifyWaitingSession } from "@/lib/notifications"
 import { useJSON } from "@/components/views/page"
 import { CircleDotIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon, SquareIcon } from "lucide-react"
@@ -66,9 +67,10 @@ function Thread({
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, onStatus])
-  // Finished runs outside /api/state's recent cap fetch their summary directly for accurate factory metadata.
+  // Fetch thread summary + linked_sessions directly so older runs outside /api/state's cap get factory metadata
+  // and any linked live/T3 session (including settled/capped chats) appears in the header switcher.
   React.useEffect(() => {
-    if (summary || timeline.notFound) return
+    if (timeline.notFound) return
     const abort = new AbortController()
     fetch(threadPath(id), { cache: "no-store", signal: abort.signal })
       .then((res) => (res.ok ? (res.json() as Promise<ThreadSummary>) : null))
@@ -77,7 +79,15 @@ function Thread({
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [id, summary, timeline.notFound])
+  }, [id, timeline.status, timeline.notFound])
+  const linkedChat: IssueSession | undefined = React.useMemo(() => {
+    const byId = new Map<string, IssueSession>()
+    for (const s of fetched?.linked_sessions ?? []) {
+      if (s.kind === "chat") byId.set(s.id, s)
+    }
+    if (existingChat) byId.set(existingChat.id, chatToSession(existingChat))
+    return sortIssueSessions([...byId.values()])[0]
+  }, [existingChat, fetched?.linked_sessions])
   const effectiveFactory = summary?.factory ?? fetched?.factory ?? factory
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<"start" | "spec" | null>(null)
@@ -138,6 +148,18 @@ function Thread({
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {timeline.connected && !timeline.notFound && linkedChat && (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="switch-session"
+              aria-label="Open live session"
+              title={linkedChat.title}
+              onClick={() => onOpen(linkedChat.id)}
+            >
+              <MessageSquareIcon /> <span className="hidden sm:inline">Live session</span>
+            </Button>
+          )}
           {timeline.connected && !timeline.notFound && backend?.backend === "t3" && (
             <Button variant="outline" size="sm" data-testid="open-in-t3" aria-label="Open in T3 Code" onClick={openInT3}>
               <ExternalLinkIcon /> <span className="hidden sm:inline">Open in T3 Code</span>
@@ -230,9 +252,9 @@ export default function App() {
         if (res.status === 304) return
         if (!res.ok) return
         const etag = res.headers.get("ETag")
-        if (etag) stateEtag.current = etag
         const next = (await res.json()) as State
         if (seq !== loadSeq.current) return
+        if (etag) stateEtag.current = etag
         const waiting = [
           ...waitingThreads(next).map((t) => ({ id: t.id, title: `${t.id} needs you`, body: stopHeadline(t.question) })),
           ...waitingChats(next).map((c) => ({ id: c.id, title: `${c.title} needs you`, body: c.question || "Waiting for your answer" })),
@@ -316,16 +338,23 @@ export default function App() {
   const factory = state.factories.find((f) => f.id === viewFactory)
   const selectedIssue = selected && selected.includes("#") ? selected : null
   const issueChats = selectedIssue
-    ? [...state.chats.filter((c) => c.issue === selectedIssue)].sort((a, b) => {
-        const openDiff = Number(a.status === "closed") - Number(b.status === "closed")
-        return openDiff || (b.updated_at ?? "").localeCompare(a.updated_at ?? "")
-      })
+    ? sortIssueSessions(state.chats.filter((c) => c.issue === selectedIssue).map(chatToSession))
     : []
+  const primaryIssueChat = issueChats[0] ? state.chats.find((c) => c.id === issueChats[0].id) : undefined
   const selectedThread = selectedIssue ? state.threads.find((t) => t.id === selectedIssue) : undefined
+  const linkedChatRun = chat?.issue ? state.threads.find((t) => t.id === chat.issue) : undefined
   const issueFactory = selectedIssue
     ? (selectedThread?.factory ??
         state.factories.find((f) => f.repos.includes(selectedIssue.split("#")[0]))?.id)
     : undefined
+  const issueTitles = React.useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const item of mineInbox.data?.items ?? []) {
+      if (item.kind === "issue" && item.title) map[`${item.repo}#${item.number}`] = item.title
+    }
+    if (state.issue_titles) Object.assign(map, state.issue_titles)
+    return map
+  }, [mineInbox.data?.items, state.issue_titles])
 
   return (
     <TooltipProvider>
@@ -335,6 +364,7 @@ export default function App() {
           threads={state.threads}
           chats={state.chats}
           factories={state.factories}
+          issueTitles={issueTitles}
           inboxCount={inboxCount}
           selected={selected}
           onOpen={select}
@@ -359,6 +389,7 @@ export default function App() {
               factory={state.factories.find((f) => f.id === chat?.factory)}
               factories={state.factories}
               backend={state.chat_backend}
+              linkedRun={linkedChatRun}
               onStatus={load}
               onOpen={select}
               onPermissionsChange={setPermissions}
@@ -381,7 +412,7 @@ export default function App() {
               summary={selectedThread}
               factory={issueFactory}
               backend={state.chat_backend}
-              existingChat={issueChats[0]}
+              existingChat={primaryIssueChat}
               onStatus={load}
               onStart={startIn}
               onSpec={specChat}
