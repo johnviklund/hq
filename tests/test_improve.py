@@ -10,6 +10,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
+from conftest import copy_roster
 
 REPO = Path(__file__).resolve().parent.parent
 BRAIN_PY = next((p for p in (Path(os.environ.get("HQ_BRAIN_SCRIPT") or "/nonexistent"),
@@ -111,8 +112,9 @@ def fac(tmp_path, monkeypatch):
         "brain": "../brain", "upstream_brains": ["../up"], "default_lane": "jflow",
         "lanes": {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"}},
         "repos": ["org/inst", "org/j-skills", "org/brain"]}, sort_keys=False))
-    for name in ("roster.yml", "agents", "harnesses", "benchmarks", "prices.yml"):
+    for name in ("agents", "harnesses", "benchmarks", "prices.yml"):
         (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
+    copy_roster(REPO / "roster.yml", root / "roster.yml")
     (root / "PRODUCT.md").write_text("# inst product\n")
     (root / ".gitignore").write_text(".hq/\n")
     (root / ".jflow").mkdir()
