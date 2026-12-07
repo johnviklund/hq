@@ -140,8 +140,8 @@ hq --root /path/to/new-factory check all
 When working inside an `hq` instance repo, do not change directory into a target repo to start work:
 
 1. Run `hq repos` to list connected `owner/name` repositories.
-2. Run `hq context <repo>#<N>` to resolve the repo's checkout, issue URL, `jflow.py --repo` path, and both repos' steering docs.
-3. Run `jflow spec <issue-url>` passing `--repo <checkout>` to every `jflow.py` call.
+2. Run `hq context <repo>#<N>` to resolve the repo's checkout, issue URL, `jflow.py --repo` path, generated `jflow_config` path when `roster.yml` exists, and both repos' steering docs.
+3. Run `jflow spec <issue-url>` passing `--repo <checkout>` and, when `jflow_config` is present, `--config <jflow_config>` to every `jflow.py` call.
 4. Run `hq conduct <repo>#<N> < /dev/null` in the background to execute build, check, fix, and done in an isolated `jflow/<N>` worktree.
 5. If conductor exits with code 2, report its stop message to the human. After they reply, rerun `hq conduct <repo>#<N> --answer "<reply>" < /dev/null`.
 
@@ -161,7 +161,7 @@ hq repos                                             # list connected repos from
 hq instance [--repo PATH] [--json]                   # find the instance that owns a repo
 hq context <repo>#<N>                                # print checkout, issue URL, and steering docs
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
-hq seats sync [--check]                              # write each connected repo's .jflow/config.json from roster.yml
+hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
 hq feed [--all] [--repo R] [--json]                  # active issues, pull requests and jflow runs, by column
 hq queue [--person LOGIN | --all] [--json]           # what waits on you: escalated, Review and ready PRs
@@ -184,7 +184,7 @@ Any harness that can read an issue or spec and push a branch can fill a seat. Bu
 - **Interactive and headless CLIs:** Claude Code, Codex, GitHub Copilot CLI, and Antigravity.
 - **Resident and webhook agents:** optional scheduled or chat-triggered agents for continuous research, triage, or notifications.
 
-Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. `hq seats sync` writes each connected repo's `.jflow/config.json` from `roster.yml`, with `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads. An optional `prices.yml` holds dated USD prices per million tokens for each model; `hq scores`, `docs/scorecard.md` and hq web Quality use it at read time to show each run's active agent minutes and API-equivalent cost, `unknown` where a step lacks usage or a model lacks a price, and `hq check all` validates it.
+Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. When `roster.yml` exists, `hq conduct`, `hq web` and `hq context` generate each connected repo's runtime `JFLOW_CONFIG` directly from `roster.yml` and `hq.yml` without syncing sibling repos, adding `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq check seats` keeps the instance's own `.jflow/config.json` in sync, and `hq seats sync` stays available as an optional fallback for standalone `jflow` runs. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads. An optional `prices.yml` holds dated USD prices per million tokens for each model; `hq scores`, `docs/scorecard.md` and hq web Quality use it at read time to show each run's active agent minutes and API-equivalent cost, `unknown` where a step lacks usage or a model lacks a price, and `hq check all` validates it.
 
 ## Running tests
 

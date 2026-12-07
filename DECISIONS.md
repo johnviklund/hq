@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-07 — `hq` runs read `roster.yml` directly through `JFLOW_CONFIG`
+- **By:** John, in the spec for #238
+- **What:** When an instance has `roster.yml`, `hq conduct` and `hq web` run launch generate a full runtime jflow config from `roster.yml` and `hq.yml` inside `<worktree-git-dir>/jflow/<N>/` and pass it through `JFLOW_CONFIG`, overriding any stale `.jflow/config.json` or inherited `JFLOW_CONFIG`. `hq context` writes the same config outside any tracked git tree and outputs `jflow_config` for `jflow spec --repo --config`. Pinned builder challenger trials keep precedence for `build` and `check` across reruns while building on the repo's full roster config. `hq web` drops the `hq seats sync` reminder from save responses, Setup alerts and pull request bodies. `hq check seats` still guards the instance's own `.jflow/config.json`, and `hq seats sync` stays available as an optional fallback for standalone `jflow` runs.
+- **Why:** Changing a seat in `roster.yml` previously required running `hq seats sync` and committing `.jflow/config.json` in every connected repo. Any skipped repo silently ran the old seat, as happened across four repos after PR #237.
+- **See:** Updates [2026-11-28 — One roster sets every connected repo's jflow seats](#2026-11-28--one-roster-sets-every-connected-repos-jflow-seats).
+
 ## 2026-12-05 — The check-seat replay gate is coarse: at most 5 fewer defects, at most 2 clean-run false alarms
 - **By:** John, in the spec for #200
 - **What:** a check seat passes on one full replay when all 19 groups are graded, the 3 clean runs raise at most 2 false alarms between them, and it finds at most 5 fewer of the 36 seed defects than the incumbent, and at least 1 when the incumbent found any. The 30-percent cost trade-off is gone; `hq benchmark` still prints check minutes and tokens. `benchmarks/incumbent.json` stays on `results/2026-11-08`. The manual replay for a j-skills `check.md` edit now applies only to edits that change checker behavior: checking steps, verdict rules, defect criteria or what a checker reads.

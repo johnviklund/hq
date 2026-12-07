@@ -1153,6 +1153,66 @@ def jflow_config(roster: dict, repo: str, root: Path) -> dict:
     return config
 
 
+def load_valid_roster(root: Path) -> dict | None:
+    """Validated roster.yml when the instance has one, else None. Raises HqError when roster.yml is invalid."""
+    path = root / "roster.yml"
+    if not path.exists() and not path.is_symlink():
+        return None
+    errors, _ = check_roster(root)
+    if errors:
+        raise HqError("roster.yml is not valid; fix it first (`hq check seats`):\n" + "\n".join(errors))
+    return load_roster(root)
+
+
+def resolve_other_vendor(other: dict, check_vendor: str, different: bool, seats: dict, merged: dict,
+                         roster: dict) -> dict:
+    """Keep `other` unless different_vendors is true and it collides with check_vendor; then pick a valid alternate."""
+    if not different or other["vendor"] != check_vendor:
+        return other
+    candidates = (roster.get("other_vendor"), seats.get("build"), seats.get("spec"),
+                  merged.get("check"), merged.get("build"), merged.get("done"),
+                  roster["seats"].get("check"), roster["seats"].get("build"),
+                  roster["seats"].get("spec"), roster["seats"].get("done"))
+    for item in candidates:
+        cur = item
+        while isinstance(cur, dict):
+            seat = jflow_seat(cur) if all(k in cur for k in ("model", "vendor", "effort")) else None
+            if seat is None:
+                break
+            if seat["vendor"] != check_vendor:
+                return seat
+            cur = cur.get("fallback")
+    return other
+
+
+def runtime_jflow_config(roster: dict, repo: str, root: Path) -> dict:
+    """Full jflow config for a runtime JFLOW_CONFIG file: sets every key jflow.py merges from .jflow/config.json so
+    stale repo values never leak through."""
+    base = jflow_config(roster, repo, root)
+    merged = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
+    seats = base["seats"]
+    build = seats["build"]
+    full_seats = {
+        "spec": seats["spec"],
+        "build": build,
+        "check": seats["check"],
+        "fix": build,
+        "live": build,
+        "accept": build,
+        "done": seats.get("done", build),
+    }
+    different = base.get("different_vendors", True)
+    other = resolve_other_vendor(base.get("other_vendor", build), full_seats["check"]["vendor"], different, full_seats,
+                                 merged, roster)
+    return {
+        "schema_version": 1,
+        "seats": full_seats,
+        "different_vendors": different,
+        "other_vendor": other,
+        "knowledge": base.get("knowledge"),
+    }
+
+
 def config_matches(path: Path, want: dict) -> bool:
     """Whether the file holds `want`, compared as JSON so a hand-formatted file that says the same counts."""
     try:
@@ -2519,10 +2579,20 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
                   f"repos, or point at one with `git config hq.root <path>` or HQ_ROOT")
 
 
+def state_home() -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state) / "hq"
+
+
 def worktree_home() -> Path:
     """Where hq puts run worktrees: outside every repo, so no parent folder's AGENTS.md reaches the run."""
-    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(state) / "hq" / "worktrees"
+    return state_home() / "worktrees"
+
+
+def write_runtime_config(path: Path, config: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
@@ -2559,13 +2629,19 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
 
 def target_context(root: Path, target: str) -> dict:
     repo, number = resolve_target(root, target)
+    roster = load_valid_roster(root)
     checkout = find_checkout(root, repo)
     worktree, _ = jflow_worktree(checkout, repo, number, create=False)
+    jflow_cfg = None
+    if roster is not None:
+        tag = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12]
+        path = state_home() / "configs" / tag / f"{repo.lower()}.json"
+        jflow_cfg = str(write_runtime_config(path, runtime_jflow_config(roster, repo, root)))
     def docs(base):
         return {name: str(base / name) if (base / name).is_file() else None for name in STEERING_DOCS}
     return {"repo": repo, "issue": number, "issue_url": f"https://github.com/{repo}/issues/{number}",
-            "checkout": str(checkout), "jflow_repo": str(checkout), "branch": f"jflow/{number}",
-            "worktree": str(worktree), "instance": str(root.resolve()),
+            "checkout": str(checkout), "jflow_repo": str(checkout), "jflow_config": jflow_cfg,
+            "branch": f"jflow/{number}", "worktree": str(worktree), "instance": str(root.resolve()),
             "docs": {"instance": docs(root.resolve()), "target": docs(checkout)}}
 
 
@@ -2596,8 +2672,8 @@ def cmd_context(a):
     if a.json:
         print(json.dumps(ctx, indent=2))
         return
-    for key in ("repo", "issue_url", "checkout", "jflow_repo", "branch", "worktree"):
-        print(f"{key}: {ctx[key]}")
+    for key in ("repo", "issue_url", "checkout", "jflow_repo", "jflow_config", "branch", "worktree"):
+        print(f"{key}: {ctx[key] or '(none)'}")
     for side in ("instance", "target"):
         for name, path in ctx["docs"][side].items():
             print(f"{side} {name}: {path or '(none)'}")
@@ -2609,6 +2685,7 @@ def cmd_conduct(a):
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
+    roster = load_valid_roster(root)
     conductor = find_conductor(a.conductor)
     worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
     clog = conductor_log(worktree, number)
@@ -2618,8 +2695,7 @@ def cmd_conduct(a):
     for flag in ("config", "jflow", "answer"):
         if getattr(a, flag) is not None:
             args += [f"--{flag}", getattr(a, flag)]
-    pin = pin_trial(root, repo, number, worktree, a.lane, a.zero_human_merge)
-    extra, env = trial_launch(pin)
+    pin, extra, env = conduct_launch(root, repo, number, worktree, a.lane, a.zero_human_merge, roster=roster)
     args += extra
     if pin:
         print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
@@ -4533,6 +4609,7 @@ TRIAL_LANE = "jflow"  # the only lane a challenger runs in
 ZERO_HUMAN_MERGE = "zero-human-merge"
 TRIAL_PIN = "trial.json"  # in <worktree-git-dir>/jflow/<N>/: the run's arm, kept across reruns
 TRIAL_CONFIG = "trial-config.json"  # beside it: the jflow config conductor gets through JFLOW_CONFIG
+ROSTER_CONFIG = "roster-config.json"  # beside it: generated from roster.yml and hq.yml for non-trial runs
 POOL_KEYS = ("harness", "model", "vendor")
 RUN_LINE_RE = re.compile(r"(?im)^\s*[-*]\s+\*\*Run:\*\*\s*`?([\w-]+)")
 # Proof-row strata: a run whose row count is unknown counts with the small ones.
@@ -4784,17 +4861,55 @@ def recorded_seat(record: dict, live: dict) -> dict:
             "fallback": jflow_seat(fallback)}
 
 
-def trial_config(root: Path, trial: dict, arm: str, eligible: bool) -> dict:
-    """The jflow config one run gets: the check seat and, when eligible, the arm's builder as the trial recorded
-    them, with the incumbent behind a challenger as its fallback. A run off the trial builds with roster.yml's seat."""
-    seats = load_roster(root)["seats"]
-    build = jflow_seat(seats["build"])
+def trial_config(root: Path, repo: str, trial: dict, arm: str, eligible: bool) -> dict:
+    """The jflow config one run gets: the repo's full roster runtime config with the check seat and, when eligible,
+    the arm's builder as the trial recorded them, with the incumbent behind a challenger as its fallback. A run off
+    the trial keeps the repo's roster build seat."""
+    roster = load_roster(root)
+    config = runtime_jflow_config(roster, repo, root)
+    merged = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
+    build = config["seats"]["build"]
     if eligible:
-        build = recorded_seat(trial["incumbent"], seats["build"])
+        build = recorded_seat(trial["incumbent"], merged["build"])
         if arm == "challenger":
             c = trial["challenger"]
             build = {"model": c["model"], "vendor": c["vendor"], "effort": c["effort"], "fallback": build}
-    return {"schema_version": 1, "seats": {"build": build, "check": recorded_seat(trial["checker"], seats["check"])}}
+    check = recorded_seat(trial["checker"], merged["check"])
+    config["seats"].update({"build": build, "check": check, "fix": build, "live": build, "accept": build})
+    if "done" not in merged:
+        config["seats"]["done"] = build
+    config["other_vendor"] = resolve_other_vendor(
+        config["other_vendor"], check["vendor"], config["different_vendors"], config["seats"], merged, roster)
+    return config
+
+
+def complete_trial_config(root: Path, repo: str, existing: dict) -> dict:
+    """Fill roster fields missing from an existing pinned trial-config.json while preserving its pinned seats."""
+    roster = load_roster(root)
+    base = runtime_jflow_config(roster, repo, root)
+    merged = {**roster["seats"], **roster_repo(roster, repo).get("seats", {})}
+    cur_seats = existing.get("seats") if isinstance(existing.get("seats"), dict) else {}
+    build = cur_seats.get("build", base["seats"]["build"])
+    check = cur_seats.get("check", base["seats"]["check"])
+    seats = {
+        "spec": cur_seats.get("spec", base["seats"]["spec"]),
+        "build": build,
+        "check": check,
+        "fix": cur_seats.get("fix", build),
+        "live": cur_seats.get("live", build),
+        "accept": cur_seats.get("accept", build),
+        "done": cur_seats.get("done", base["seats"]["done"] if "done" in merged else build),
+    }
+    different = existing["different_vendors"] if "different_vendors" in existing else base["different_vendors"]
+    other = existing["other_vendor"] if "other_vendor" in existing else base["other_vendor"]
+    other = resolve_other_vendor(other, check["vendor"], different, seats, merged, roster)
+    return {
+        "schema_version": 1,
+        "seats": seats,
+        "different_vendors": different,
+        "other_vendor": other,
+        "knowledge": existing["knowledge"] if "knowledge" in existing else base["knowledge"],
+    }
 
 
 def run_dir(worktree: Path, number: int) -> Path:
@@ -4811,17 +4926,21 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     if pin.is_file():
         try:
             data = json.loads(pin.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and (folder / TRIAL_CONFIG).is_file():
-                return dict(data, config_path=str(folder / TRIAL_CONFIG))
+            cfg_path = folder / TRIAL_CONFIG
+            if isinstance(data, dict) and cfg_path.is_file():
+                existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    completed = complete_trial_config(root, repo, existing)
+                    if completed != existing:
+                        write_runtime_config(cfg_path, completed)
+                return dict(data, config_path=str(cfg_path))
         except ValueError:
             pass
     trial = active_trial(root)
     if trial is None or (folder / "conductor.jsonl").exists():
         return None
     data = route_trial(trial, repo, number, issue_facts(root, repo, number, lane, zero_human_merge))
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / TRIAL_CONFIG).write_text(json.dumps(trial_config(root, trial, data["arm"], data["eligible"]), indent=2) + "\n",
-                                       encoding="utf-8")
+    write_runtime_config(folder / TRIAL_CONFIG, trial_config(root, repo, trial, data["arm"], data["eligible"]))
     pin.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return dict(data, config_path=str(folder / TRIAL_CONFIG))
 
@@ -4832,6 +4951,21 @@ def trial_launch(pin: dict | None) -> tuple[list[str], dict]:
         return [], {}
     return (["--lane", pin["lane"], "--selection-policy", pin["selection_policy"]],
             {"JFLOW_CONFIG": pin["config_path"]})
+
+
+def conduct_launch(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
+                   zero_human_merge: bool = False, roster: dict | None = None) -> tuple[dict | None, list[str], dict]:
+    """(trial_pin, extra_args, env) for launching conductor on repo#number in worktree.
+    A pinned builder trial keeps precedence; otherwise an instance with roster.yml writes a fresh runtime config
+    in the worktree's jflow folder and passes it through JFLOW_CONFIG."""
+    if roster is None:
+        return None, [], {}
+    pin = pin_trial(root, repo, number, worktree, lane, zero_human_merge)
+    extra, env = trial_launch(pin)
+    if pin is None:
+        path = write_runtime_config(run_dir(worktree, number) / ROSTER_CONFIG, runtime_jflow_config(roster, repo, root))
+        env = {"JFLOW_CONFIG": str(path)}
+    return pin, extra, env
 
 
 def read_decisions(root: Path) -> list[dict]:

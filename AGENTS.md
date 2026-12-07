@@ -19,9 +19,11 @@ no pull requests.
 Spec and run an issue in any connected repo from a session here, without changing directory:
 
 1. `hq context <repo>#<N>` (or `owner/repo#N`, or the issue URL) prints the repo's checkout, the
-   issue URL, the `jflow.py --repo` target and both repos' `AGENTS.md`, `PRODUCT.md`, `DESIGN.md`
-   and `DECISIONS.md`. Read the target's docs as well as this repo's before the spec.
-2. Run `jflow spec <issue URL>`, passing `--repo <jflow_repo>` to every `jflow.py` call.
+   issue URL, the `jflow.py --repo` target, the `jflow_config` path when `roster.yml` exists, and
+   both repos' `AGENTS.md`, `PRODUCT.md`, `DESIGN.md` and `DECISIONS.md`. Read the target's docs as
+   well as this repo's before the spec.
+2. Run `jflow spec <issue URL>`, passing `--repo <jflow_repo>` to every `jflow.py` call, plus
+   `--config <jflow_config>` when `jflow_config` is not `(none)`.
 3. `hq conduct <repo>#<N>` runs conductor in the run's own worktree on branch `jflow/<N>`, and
    never touches the checkout's branch or edits. Rerun it with `--answer "<reply>"` after a stop
    (exit 2); it reuses the worktree and returns conductor's exit code. Start it in the background

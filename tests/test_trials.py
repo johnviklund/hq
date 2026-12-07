@@ -306,8 +306,10 @@ def test_conduct_and_web_pin_the_arm_and_keep_risky_work_on_the_incumbent(fac, m
     assert seat(conduct(plain)) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
     started = hq.run_dir(hq.jflow_worktree(fac.parent / "demo", "org/demo", unmerged)[0], unmerged)
     started.mkdir(parents=True)
-    (started / "conductor.jsonl").write_text("{}\n")  # a run from before the trial keeps its builder
-    assert calls(tmp) and conduct(unmerged)["config"] is None
+    (started / "conductor.jsonl").write_text("{}\n")  # a run from before the trial gets no pin and uses roster.yml
+    pre_trial = conduct(unmerged)
+    assert "--selection-policy" not in pre_trial["argv"]
+    assert pre_trial["config"]["seats"]["build"]["model"] == "claude-opus-5-5"
     close(fac, t, "tie")
     assert seat(conduct(plain, "--answer", "yes")) == ("jflow", "challenger", "gemini-4-neon", "medium", "gpt-6.1-sol")
     hq.append_trial(fac / hq.TRIALS_LOG, {**t, "trial_id": "t20261205-again"})  # a trial active again for the rest
@@ -445,3 +447,94 @@ def test_setup_save_queues_a_trial_and_quality_shows_it(fac):  # row 8
     shown = views.quality(hq, fac)["trials"]
     assert [r[:2] for r in shown["rows"]] == [["t20261206-next", "active"], [active["trial_id"], "tie"]]
     assert shown["rows"][0][5:7] == ["3 of 20", "4 of 40"]
+
+
+def test_trial_pin_keeps_precedence_and_carries_full_roster_config(fac):  # #238 row 3
+    tmp = fac.parent.parent
+    hq_yml = yaml.safe_load((fac / "hq.yml").read_text())
+    hq_yml["brain"] = "../no-brain-here"
+    (fac / "hq.yml").write_text(yaml.safe_dump(hq_yml, sort_keys=False))
+    set_pool(fac, GEMINI, commit=False)
+    hq.queue_trial(fac, "h1")
+    t = hq.active_trial(fac)
+    issue = challenger_issue(t["trial_id"])
+    assert not (fac.parent / "demo" / ".jflow").exists()
+
+    first = hq_run(fac, "conduct", f"org/demo#{issue}", "--conductor", tmp / "conductor.py")
+    assert first.returncode == 0, first.stderr
+    cfg1 = calls(tmp)[-1]["config"]
+    roster = hq.load_roster(fac)
+    assert cfg1["seats"]["build"]["model"] == "gemini-4-neon"
+    assert cfg1["seats"]["check"]["model"] == "gpt-6.1-sol"
+    assert cfg1["seats"]["spec"] == hq.jflow_seat(roster["seats"]["spec"])
+    assert cfg1["knowledge"] == hq.KNOWLEDGE
+    assert cfg1["different_vendors"] is True
+
+    # Edit roster.yml build seat mid-run; the pinned trial config must keep precedence on rerun.
+    roster["seats"]["build"]["model"] = "claude-sonnet-5-5"
+    (fac / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False))
+    second = hq_run(fac, "conduct", f"org/demo#{issue}", "--conductor", tmp / "conductor.py")
+    assert second.returncode == 0, second.stderr
+    cfg2 = calls(tmp)[-1]["config"]
+    assert cfg2 == cfg1
+    assert not (fac.parent / "demo" / ".jflow").exists()
+
+
+def test_legacy_trial_pin_fills_missing_roster_fields_on_resume(fac):  # #238 check-1 defect 1
+    tmp = fac.parent.parent
+    hq_yml = yaml.safe_load((fac / "hq.yml").read_text())
+    hq_yml["brain"] = "../no-brain-here"
+    (fac / "hq.yml").write_text(yaml.safe_dump(hq_yml, sort_keys=False))
+    issue = 41
+    worktree, _ = hq.jflow_worktree(fac.parent / "demo", "org/demo", issue)
+    folder = hq.run_dir(worktree, issue)
+    folder.mkdir(parents=True, exist_ok=True)
+    pinned_build = {"model": "gemini-4-neon", "vendor": "google", "effort": "medium", "fallback": None}
+    pinned_check = {"model": "gpt-6.1-sol", "vendor": "openai", "effort": "high", "fallback": None}
+    (folder / hq.TRIAL_PIN).write_text(json.dumps({
+        "trial_id": "t-legacy", "repo": "org/demo", "number": issue, "lane": "jflow",
+        "arm": "challenger", "selection_policy": "challenger", "eligible": True, "reason": "legacy",
+    }) + "\n")
+    (folder / hq.TRIAL_CONFIG).write_text(json.dumps({
+        "schema_version": 1, "seats": {"build": pinned_build, "check": pinned_check},
+    }) + "\n")
+
+    res = hq_run(fac, "conduct", f"org/demo#{issue}", "--conductor", tmp / "conductor.py")
+    assert res.returncode == 0, res.stderr
+    cfg = calls(tmp)[-1]["config"]
+    assert cfg["seats"]["build"] == pinned_build and cfg["seats"]["check"] == pinned_check
+    assert cfg["seats"]["spec"]["model"] == "gemini-4-neon"
+    assert cfg["knowledge"] == hq.KNOWLEDGE and cfg["different_vendors"] is True
+
+
+def test_trial_config_picks_non_colliding_other_vendor_for_repo_overrides(fac, monkeypatch):  # #238 check-1 defect 2
+    tmp = fac.parent.parent
+    roster = yaml.safe_load((fac / "roster.yml").read_text())
+    roster["seats"]["spec"] = {"role": "builder", "harness": "codex", "model": "gpt-6.1-sol", "vendor": "openai",
+                               "effort": "high", "fallback": None}
+    roster["seats"]["build"]["pool"] = [GEMINI]
+    roster["repos"] = {"org/demo": {"seats": {
+        "build": {"role": "builder", "harness": "codex", "model": "gpt-6.1-sol", "vendor": "openai",
+                  "effort": "high", "fallback": None, "reason": "demo builds on openai"},
+        "check": {"role": "checker", "harness": "claude-code", "model": "claude-opus-5-5", "vendor": "anthropic",
+                  "effort": "high", "fallback": None, "reason": "demo checks on anthropic"},
+    }}}
+    (fac / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False))
+    assert hq.check_roster(fac)[0] == []
+    hq.queue_trial(fac, "h1")
+    monkeypatch.setenv("STUB_ISSUES", json.dumps({"52": {"body": "- **Run:** jflow-plus-review\n", "labels": []}}))
+
+    res = hq_run(fac, "conduct", "org/demo#52", "--conductor", tmp / "conductor.py")
+    assert res.returncode == 0, res.stderr
+    cfg = calls(tmp)[-1]["config"]
+    assert cfg["seats"]["check"]["vendor"] == "openai" and cfg["different_vendors"] is True
+    assert cfg["other_vendor"]["vendor"] == "anthropic"
+    jflow = next((p for p in (Path.home() / ".gemini" / "config" / "skills" / "jflow" / "scripts" / "jflow.py",
+                              Path.home() / ".claude" / "skills" / "jflow" / "scripts" / "jflow.py")
+                  if p.is_file()), None)
+    if jflow:
+        worktree = hq.jflow_worktree(fac.parent / "demo", "org/demo", 52, create=False)[0]
+        cfg_path = hq.run_dir(worktree, 52) / hq.TRIAL_CONFIG
+        seat = subprocess.run([sys.executable, str(jflow), "seat", "check", "--repo", str(worktree),
+                               "--config", str(cfg_path)], capture_output=True, text=True)
+        assert seat.returncode == 0 and json.loads(seat.stdout)["vendor"] == "anthropic", seat.stderr
