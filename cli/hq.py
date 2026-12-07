@@ -33,6 +33,7 @@ from urllib.request import Request, urlopen
 
 import yaml
 
+import wake
 import web_parity
 
 EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
@@ -278,6 +279,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors += check_upstream_brains(data["upstream_brains"])
     if "people" in data:
         errors += check_people(data["people"])
+    if "wake" in data:
+        errors += wake.check_wake(data["wake"])
     repos = data.get("repos", [])
     if not isinstance(repos, list):
         errors.append("hq.yml: repos must be a list of owner/name")
@@ -2710,6 +2713,10 @@ def cmd_conduct(a):
                    "hq conduct")
     raise SystemExit(code)
 
+
+
+def cmd_wake(a):
+    wake.cmd_wake(sys.modules[__name__], a)
 
 
 def cmd_web(a):
@@ -6087,6 +6094,48 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--zero-human-merge", action="store_true", help="the issues merge with no human")
     tp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_trials)
+
+    sp = sub.add_parser("wake", help="reclaim expired leases, manage follow-ups, and launch the next due issue")
+    sp.add_argument("--repo", help="only this connected repo: owner/name or a short name only one repo has")
+    sp.add_argument("--force", action="store_true", help="run even when wake.enabled is false or launches are paused")
+    sp.add_argument("--dry-run", action="store_true", help="preview planned actions with zero writes or launches")
+    sp.add_argument("--reclaim-only", action="store_true",
+                    help="only reclaim expired leases, cancel invalid follow-ups, and check heartbeat health")
+    sp.add_argument("--lease-minutes", type=int, help="override hq.yml wake.lease_minutes (default 30)")
+    sp.add_argument("--renew-seconds", type=float, help="override lease renewal interval in seconds (default lease/3)")
+    sp.add_argument("--conductor", help="path to conductor.py (passed to hq conduct)")
+    sp.add_argument("--config", help="passed to conductor")
+    sp.add_argument("--jflow", help="passed to conductor")
+    sp.add_argument("--now", metavar="TIME", help="ISO time to evaluate leases, follow-ups and heartbeat as of")
+    sp.add_argument("--json", action="store_true")
+    gate_flags(sp)
+    wsub = sp.add_subparsers(dest="wake_cmd")
+
+    ws = wsub.add_parser("status", help="read-only summary of local wake state, leases, follow-ups and heartbeat")
+    ws.add_argument("--repo", default=argparse.SUPPRESS, help="only this connected repo")
+    ws.add_argument("--now", default=argparse.SUPPRESS, metavar="TIME", help="ISO time to evaluate as of")
+    ws.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    ws.add_argument("--gate-label", default=argparse.SUPPRESS)
+    ws.add_argument("--gate-column", default=argparse.SUPPRESS)
+
+    wf = wsub.add_parser("followup", help="set, list or cancel time-based follow-up wakeups on issues")
+    wfsub = wf.add_subparsers(dest="followup_cmd", required=True)
+    wfs = wfsub.add_parser("set", help="schedule or update an in-place follow-up wakeup on an issue")
+    wfs.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
+    wfs.add_argument("--at", required=True, metavar="TIME", help="ISO 8601 timestamp or +<N>m/+<N>h/+<N>d")
+    wfs.add_argument("--reason", default="", help="why this issue should wake then")
+    wfs.add_argument("--now", default=argparse.SUPPRESS, metavar="TIME")
+    wfs.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    wfl = wfsub.add_parser("list", help="list follow-up wakeups across connected repos")
+    wfl.add_argument("--repo", default=argparse.SUPPRESS, help="only this connected repo")
+    wfl.add_argument("--now", default=argparse.SUPPRESS, metavar="TIME")
+    wfl.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    wfc = wfsub.add_parser("cancel", help="cancel an issue's follow-up wakeup in place")
+    wfc.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
+    wfc.add_argument("--reason", default="", help="why the follow-up was cancelled")
+    wfc.add_argument("--now", default=argparse.SUPPRESS, metavar="TIME")
+    wfc.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    sp.set_defaults(fn=cmd_wake)
 
     sp = sub.add_parser("web", help="serve a page on 127.0.0.1 to start, watch, cancel and answer conductor runs "
                                     "across the connected repos")
