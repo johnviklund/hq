@@ -466,13 +466,15 @@ def _commit_web_gitignore(repo_dir: Path, gitignore: str) -> None:
     subprocess.run(["git", "-C", str(repo_dir), "commit", "-qm", "add web gitignore"], check=True)
 
 
-def test_jflow_worktree_links_web_node_modules_regression_235(ws):  # #262 rows 1, 2, 7; #235 regression
+def test_jflow_worktree_links_web_node_modules_regression_235(ws):  # #262 rows 1, 2, 7; #235 & check-1#1 regression
     app_cfg = json.loads((REPO / "web" / "tsconfig.app.json").read_text(encoding="utf-8"))
     node_cfg = json.loads((REPO / "web" / "tsconfig.node.json").read_text(encoding="utf-8"))
+    pkg_cfg = json.loads((REPO / "web" / "package.json").read_text(encoding="utf-8"))
     app_info = app_cfg["compilerOptions"]["tsBuildInfoFile"]
     node_info = node_cfg["compilerOptions"]["tsBuildInfoFile"]
     assert app_info == "./.tmp/tsconfig.app.tsbuildinfo"
     assert node_info == "./.tmp/tsconfig.node.tsbuildinfo"
+    assert "--configLoader runner" in pkg_cfg["scripts"]["build"]
 
     checkout = target_repo(ws / "work" / "hq", "johnviklund/hq")
     _commit_web_gitignore(checkout, (REPO / "web" / ".gitignore").read_text(encoding="utf-8"))
