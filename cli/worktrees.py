@@ -14,10 +14,16 @@ from typing import TYPE_CHECKING
 
 import wake
 
+try:
+    import fcntl
+except ImportError:  # non-POSIX fallback
+    fcntl = None
+
 if TYPE_CHECKING:
     from types import ModuleType
 
 JFLOW_BRANCH_RE = re.compile(r"^refs/heads/jflow/(\d+)$")
+CONDUCT_LOCKS_DIR = "jflow-locks"
 
 
 # ---------------------------------------------------------------- git helpers
@@ -121,7 +127,93 @@ def _git_path(cwd: Path, flag: str) -> Path | None:
 
 # ---------------------------------------------------------------- safety guards
 
-def _has_live_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
+def _conduct_lock_path(common_dir: Path, number: int) -> Path:
+    return common_dir / CONDUCT_LOCKS_DIR / f"{number}.lock"
+
+
+def acquire_conduct_lock(checkout: Path, number: int) -> int | None:
+    """Take a shared flock on `<common-git-dir>/jflow-locks/<number>.lock` to protect an active target from pruning."""
+    if fcntl is None:
+        return None
+    common_dir = _git_path(checkout, "--git-common-dir")
+    if common_dir is None:
+        return None
+    path = _conduct_lock_path(common_dir, number)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def release_conduct_lock(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def hold_conduct_lock(checkout: Path, number: int):
+    """Hold a shared conduct lock for `number` across worktree creation, pruning, and conductor execution."""
+    fd = acquire_conduct_lock(checkout, number)
+    try:
+        yield
+    finally:
+        release_conduct_lock(fd)
+
+
+def _is_conduct_lock_held(common_dir: Path, number: int) -> bool:
+    if fcntl is None:
+        return False
+    path = _conduct_lock_path(common_dir, number)
+    if not path.is_file():
+        return False
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _try_prune_lock(common_dir: Path, number: int):
+    """Acquire a non-blocking exclusive lock on `<common-git-dir>/jflow-locks/<number>.lock` before mutating."""
+    if fcntl is None:
+        yield True
+        return
+    path = _conduct_lock_path(common_dir, number)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    acquired = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError:
+            acquired = False
+        yield acquired
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _has_live_conductor_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
     candidates = [common_dir / "jflow" / str(number) / "conductor.lock"]
     if wt_git_dir is not None:
         candidates.insert(0, wt_git_dir / "jflow" / str(number) / "conductor.lock")
@@ -134,6 +226,10 @@ def _has_live_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bo
         if wake._is_flock_held(path):
             return True
     return False
+
+
+def _has_live_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
+    return _has_live_conductor_lock(wt_git_dir, common_dir, number) or _is_conduct_lock_held(common_dir, number)
 
 
 def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
@@ -568,50 +664,54 @@ def prune_worktrees(
             })
             continue
 
-        # Re-check conductor.lock right before mutating disk state.
-        if _has_live_lock(wt_git_dir, common_dir, number):
-            skipped.append(_skip_record(nwo, item, "conductor_lock_active", "conductor.lock holds a live flock"))
-            continue
+        # Serialize against concurrent `hq conduct` / `hq web` / prune on this issue before mutating disk state.
+        with _try_prune_lock(common_dir, number) as locked:
+            if not locked or _has_live_conductor_lock(wt_git_dir, common_dir, number):
+                skipped.append(_skip_record(nwo, item, "conductor_lock_active", "conductor.lock holds a live flock"))
+                continue
+            if not wt.is_dir():
+                skipped.append(_skip_record(nwo, item, "missing_worktree", "worktree directory does not exist on disk"))
+                continue
 
-        archived_lines = 0
-        archive_path: str | None = None
-        if has_src_log and src_log is not None:
-            try:
-                if src_log.resolve() != dst_log.resolve():
-                    archived_lines = archive_conductor_log(src_log, dst_log)
-                archive_path = str(dst_log)
-            except OSError as exc:
+            archived_lines = 0
+            archive_path: str | None = None
+            if has_src_log and src_log is not None:
+                try:
+                    if src_log.resolve() != dst_log.resolve():
+                        archived_lines = archive_conductor_log(src_log, dst_log)
+                    archive_path = str(dst_log)
+                except OSError as exc:
+                    errors.append(_error_record(
+                        nwo, item, "archive_failed", h.redact(f"failed to archive conductor.jsonl to {dst_log}: {exc}"),
+                    ))
+                    continue
+
+            rm_proc = _git(checkout, "worktree", "remove", str(wt))
+            if rm_proc.returncode != 0:
                 errors.append(_error_record(
-                    nwo, item, "archive_failed", h.redact(f"failed to archive conductor.jsonl to {dst_log}: {exc}"),
+                    nwo, item, "remove_worktree_failed",
+                    h.redact((rm_proc.stderr or rm_proc.stdout).strip() or "git worktree remove failed"),
                 ))
                 continue
 
-        rm_proc = _git(checkout, "worktree", "remove", str(wt))
-        if rm_proc.returncode != 0:
-            errors.append(_error_record(
-                nwo, item, "remove_worktree_failed",
-                h.redact((rm_proc.stderr or rm_proc.stdout).strip() or "git worktree remove failed"),
-            ))
-            continue
+            br_proc = _git(checkout, "branch", "-D", branch)
+            if br_proc.returncode != 0:
+                errors.append(_error_record(
+                    nwo, item, "delete_branch_failed",
+                    h.redact((br_proc.stderr or br_proc.stdout).strip() or f"git branch -D {branch} failed"),
+                ))
+                continue
 
-        br_proc = _git(checkout, "branch", "-D", branch)
-        if br_proc.returncode != 0:
-            errors.append(_error_record(
-                nwo, item, "delete_branch_failed",
-                h.redact((br_proc.stderr or br_proc.stdout).strip() or f"git branch -D {branch} failed"),
-            ))
-            continue
-
-        pruned.append({
-            "repo": nwo,
-            "number": number,
-            "branch": branch,
-            "worktree": str(wt),
-            "head": item["head"],
-            "merged_via": cand["merged_via"],
-            "archive": archive_path,
-            "archived_lines": archived_lines,
-        })
+            pruned.append({
+                "repo": nwo,
+                "number": number,
+                "branch": branch,
+                "worktree": str(wt),
+                "head": item["head"],
+                "merged_via": cand["merged_via"],
+                "archive": archive_path,
+                "archived_lines": archived_lines,
+            })
 
     return h.redact_data({
         "dry_run": dry_run,
