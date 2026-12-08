@@ -452,3 +452,118 @@ def test_invalid_roster_fails_fast_and_missing_roster_falls_back(ws):  # #238 ro
     assert bad_run.returncode == 1 and "roster.yml" in bad_run.stderr
     assert len(stub_calls(ws)) == before_calls
     assert not (ws / "state" / "hq" / "worktrees" / "org" / "demo" / "8").exists()
+
+
+def _git_status(path: Path) -> str:
+    return subprocess.run(["git", "-C", str(path), "status", "--porcelain=v1"],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def _commit_web_gitignore(repo_dir: Path, gitignore: str) -> None:
+    (repo_dir / "web").mkdir(exist_ok=True)
+    (repo_dir / "web" / ".gitignore").write_text(gitignore, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_dir), "add", "web/.gitignore"], check=True)
+    subprocess.run(["git", "-C", str(repo_dir), "commit", "-qm", "add web gitignore"], check=True)
+
+
+def test_jflow_worktree_links_web_node_modules_regression_235(ws):  # #262 rows 1, 2, 7; #235 regression
+    app_cfg = json.loads((REPO / "web" / "tsconfig.app.json").read_text(encoding="utf-8"))
+    node_cfg = json.loads((REPO / "web" / "tsconfig.node.json").read_text(encoding="utf-8"))
+    app_info = app_cfg["compilerOptions"]["tsBuildInfoFile"]
+    node_info = node_cfg["compilerOptions"]["tsBuildInfoFile"]
+    assert app_info == "./.tmp/tsconfig.app.tsbuildinfo"
+    assert node_info == "./.tmp/tsconfig.node.tsbuildinfo"
+
+    checkout = target_repo(ws / "work" / "hq", "johnviklund/hq")
+    _commit_web_gitignore(checkout, (REPO / "web" / ".gitignore").read_text(encoding="utf-8"))
+    (checkout / "web" / "node_modules" / "pkg").mkdir(parents=True)
+    (checkout / "web" / "node_modules" / "pkg" / "index.js").write_text("export default 1;\n", encoding="utf-8")
+    assert _git_status(checkout) == ""
+
+    wt, created = hq.jflow_worktree(checkout, "johnviklund/hq", 235)
+    target = wt / "web" / "node_modules"
+    assert created is True
+    assert target.is_symlink() and target.readlink() == checkout / "web" / "node_modules"
+    assert (target / "pkg" / "index.js").is_file()
+    assert _git_status(wt) == ""
+
+    for root in (wt, checkout):
+        for rel in (app_info, node_info):
+            info = root / "web" / rel
+            info.parent.mkdir(parents=True, exist_ok=True)
+            info.write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True)
+    assert _git_status(wt) == ""
+    assert _git_status(checkout) == ""
+
+
+def test_jflow_worktree_respects_git_check_ignore(ws):  # #262 row 3
+    slash = target_repo(ws / "work" / "slash", "org/slash")
+    _commit_web_gitignore(slash, "node_modules/\n")
+    (slash / "web" / "node_modules").mkdir()
+    wt_slash, _ = hq.jflow_worktree(slash, "org/slash", 11)
+    slash_nm = wt_slash / "web" / "node_modules"
+    assert not slash_nm.exists() and not slash_nm.is_symlink()
+    assert _git_status(wt_slash) == ""
+
+    plain = target_repo(ws / "work" / "plain", "org/plain")
+    _commit_web_gitignore(plain, "node_modules\n")
+    (plain / "web" / "node_modules").mkdir()
+    wt_plain, _ = hq.jflow_worktree(plain, "org/plain", 12)
+    plain_nm = wt_plain / "web" / "node_modules"
+    assert plain_nm.is_symlink() and plain_nm.readlink() == plain / "web" / "node_modules"
+    subprocess.run(["git", "-C", str(wt_plain), "add", "-A"], check=True)
+    assert _git_status(wt_plain) == ""
+
+
+def test_jflow_worktree_reuse_existing_entries_and_create_false(ws):  # #262 row 4
+    checkout = target_repo(ws / "work" / "web", "org/web")
+    _commit_web_gitignore(checkout, "node_modules\n")
+    (checkout / "web" / "node_modules").mkdir()
+
+    dest20, created20 = hq.jflow_worktree(checkout, "org/web", 20, create=False)
+    assert created20 is False and not dest20.exists()
+
+    pre = ws / "pre"
+    for num in (21, 22, 23):
+        subprocess.run(["git", "-C", str(checkout), "worktree", "add", "-q", "-b", f"jflow/{num}",
+                        str(pre / str(num)), "main"], check=True)
+
+    wt21_ro, created21_ro = hq.jflow_worktree(checkout, "org/web", 21, create=False)
+    assert created21_ro is False and wt21_ro == pre / "21"
+    assert not (wt21_ro / "web" / "node_modules").exists() and not (wt21_ro / "web" / "node_modules").is_symlink()
+
+    wt21, created21 = hq.jflow_worktree(checkout, "org/web", 21, create=True)
+    assert created21 is False and wt21 == pre / "21"
+    assert (wt21 / "web" / "node_modules").is_symlink()
+    assert (wt21 / "web" / "node_modules").readlink() == checkout / "web" / "node_modules"
+
+    real_dir = pre / "22" / "web" / "node_modules"
+    real_dir.mkdir()
+    (real_dir / "keep.txt").write_text("local\n", encoding="utf-8")
+    wt22, created22 = hq.jflow_worktree(checkout, "org/web", 22, create=True)
+    assert created22 is False and wt22 == pre / "22"
+    assert not real_dir.is_symlink() and (real_dir / "keep.txt").read_text(encoding="utf-8") == "local\n"
+
+    broken = pre / "23" / "web" / "node_modules"
+    broken_target = ws / "missing-target"
+    broken.symlink_to(broken_target)
+    wt23, created23 = hq.jflow_worktree(checkout, "org/web", 23, create=True)
+    assert created23 is False and wt23 == pre / "23"
+    assert broken.is_symlink() and broken.readlink() == broken_target
+
+
+def test_jflow_worktree_skips_non_web_and_missing_node_modules(ws):  # #262 row 6
+    non_web = target_repo(ws / "work" / "noweb", "org/noweb")
+    no_nm = target_repo(ws / "work" / "nonm", "org/nonm")
+    _commit_web_gitignore(no_nm, "node_modules\n")
+
+    for checkout, repo in ((non_web, "org/noweb"), (no_nm, "org/nonm")):
+        subprocess.run(["git", "-C", str(checkout), "switch", "-qc", "feature"], check=True)
+        (checkout / "local.txt").write_text("mine\n", encoding="utf-8")
+        wt, created = hq.jflow_worktree(checkout, repo, 41)
+        assert created is True and branch(wt) == "jflow/41"
+        assert _git_status(wt) == ""
+        nm = wt / "web" / "node_modules"
+        assert not nm.exists() and not nm.is_symlink()
+        assert branch(checkout) == "feature" and (checkout / "local.txt").read_text(encoding="utf-8") == "mine\n"
