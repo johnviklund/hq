@@ -469,3 +469,65 @@ def test_automation_write_scoping_origin_and_secret_redaction(env_web):
     env_web.write_seed({"login": "tester", "fail_commands": {"workflow disable": f"HTTP 403 bad creds {TOKEN}"}})
     code, err = env_web.call("POST", "/api/factories/inst/workflows", {"file": "wake.yml", "action": "disable"})
     assert code == 400 and "***" in err["error"] and TOKEN not in err["error"]
+
+
+def test_reopened_proposal_pr_and_issue_show_live_open_state(env_web):
+    """Regression for check-1#1: rejected PRs and closed issues reopened on GitHub show live open state and accept actions."""
+    props = [
+        {"v": 1, "id": "improve/pool-merged", "at": "2026-12-06T10:00:00+00:00", "key": "pool: m0", "category": "pool",
+         "kind": "pr", "repo": "org/inst", "url": "https://github.com/org/inst/pull/20",
+         "title": "already merged PR", "state": "merged", "evidence": ["merged"]},
+        {"v": 1, "id": "improve/pool-reopened", "at": "2026-12-07T10:00:00+00:00", "key": "pool: m1", "category": "pool",
+         "kind": "pr", "repo": "org/inst", "url": "https://github.com/org/inst/pull/21",
+         "title": "reopened proposal PR", "state": "rejected", "evidence": ["reopened"]},
+        {"v": 1, "id": "issue:https://github.com/org/inst/issues/22", "at": "2026-12-07T11:00:00+00:00",
+         "key": "research: reopened", "category": "issue", "kind": "issue", "repo": "org/inst",
+         "url": "https://github.com/org/inst/issues/22", "title": "reopened proposal issue",
+         "state": "closed", "evidence": ["reopened"]},
+    ]
+    (env_web.root / "scores" / "improvements.jsonl").write_text("".join(json.dumps(r) + "\n" for r in props))
+    env_web.write_seed({
+        "login": "tester",
+        "pulls": {"org/inst": [
+            {"number": 21, "title": "reopened proposal PR", "state": "open", "draft": True, "merged": False},
+        ]},
+        "issues": {"org/inst": [
+            {"number": 22, "title": "reopened proposal issue", "state": "open"},
+        ]},
+    })
+
+    code, data = env_web.call("GET", "/api/factories/inst/improvement?refresh=1")
+    assert code == 200
+    by_num = {p["number"]: p for p in data["proposals"]["items"]}
+    assert by_num[20]["live_state"] == "merged"
+    assert by_num[21]["live_state"] == "open" and by_num[21]["draft"] is True
+    assert by_num[22]["live_state"] == "open"
+
+    # Reopened proposals accept write actions cleanly.
+    assert env_web.call("POST", "/api/factories/inst/proposals",
+                        {"repo": "org/inst", "number": 21, "kind": "pr", "action": "ready"})[0] == 200
+    assert env_web.call("POST", "/api/factories/inst/proposals",
+                        {"repo": "org/inst", "number": 22, "kind": "issue", "action": "close",
+                         "reason": "re-closing after check"})[0] == 200
+
+
+def test_workflow_network_failure_returns_read_only_and_drops_cache(env_web):
+    """Regression for check-1#2: network error on workflow write flags read_only and invalidates cached workflow state."""
+    env_web.write_seed({
+        "login": "tester",
+        "workflows": {"org/inst": [
+            {"id": 1, "name": "Wake", "path": ".github/workflows/wake.yml", "state": "active"},
+        ]},
+    })
+    code, initial = env_web.call("GET", "/api/factories/inst/settings")
+    assert code == 200 and initial["workflows_meta"]["writable"] is True
+
+    # GitHub becomes unreachable after Settings loads.
+    env_web.write_seed({"login": "tester", "fail": "Post https://api.github.com: dial tcp: connection refused"})
+    code, err = env_web.call("POST", "/api/factories/inst/workflows", {"file": "wake.yml", "action": "disable"})
+    assert code == 400 and err.get("read_only") is True and "connection refused" in err["error"]
+
+    # Reloading Settings without ?refresh=1 re-checks GitHub and stays read-only.
+    code, reloaded = env_web.call("GET", "/api/factories/inst/settings")
+    assert code == 200 and reloaded["workflows_meta"]["writable"] is False
+    assert "connection refused" in (reloaded["workflows_meta"]["warning"] or "")

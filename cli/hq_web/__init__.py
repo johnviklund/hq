@@ -2172,7 +2172,10 @@ class Console:
         try:
             h.gh("workflow", action, file, "--repo", repo)
         except h.HqError as exc:
-            raise h.HqError(views.redact_gh_error(h, str(exc))) from None
+            self._drop_cache_prefix(("workflows_gh", fid))
+            err = h.HqError(views.redact_gh_error(h, str(exc)))
+            err.extra = {"read_only": True}
+            raise err from None
         self._drop_cache_prefix(("workflows_gh", fid))
         return h.redact_data({"ok": True, "action": action, "file": file, "repo": repo})
 
@@ -2585,7 +2588,8 @@ class Handler(BaseHTTPRequestHandler):
         except NotFound as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
         except (BadRequest, c.h.HqError) as e:
-            return self.reply(400, {"error": c.h.redact(str(e))})
+            extra = getattr(e, "extra", None) or {}
+            return self.reply(400, {"error": c.h.redact(str(e)), **extra})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})
