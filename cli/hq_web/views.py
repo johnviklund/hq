@@ -9,16 +9,59 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
+import subprocess
 from pathlib import Path
 from statistics import median
 
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
 LESSON_CHARS = 4000  # a lesson page's text shown in the view; the page itself stays in the brain
 DECISIONS_SHOWN = 500
+DREAM_SHOWN = 30
 HEALTH_DAYS = 30  # Quality compares the last this-many days of runs with the same span before them
 RUN_FIELDS = ("repo", "slug", "status", "start_at", "healthy", "health_reason", "builder_model", "builder_effort",
               "checker_model", "checker_effort", "sessions", "checks", "fix_rounds", "defects", "first_check_clean",
               "hours_spec_to_end", "corrections", "escaped", "sweep", "active_minutes", "cost")
+GH_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/(pull|issues)/(\d+)/?$")
+GH_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+
+
+def redact_gh_error(h, text: str) -> str:
+    """Mask GitHub tokens and other secrets in `gh` errors as `***`."""
+    masked = GH_TOKEN_RE.sub("***", text)
+    return h.SECRET_RE.sub("***", masked)
+
+
+def parse_github_url(url: str) -> tuple[str, str, int] | None:
+    """(owner/repo, 'pr'|'issue', number) from a GitHub pull or issue URL, or None."""
+    m = GH_URL_RE.match(str(url or "").strip())
+    if not m:
+        return None
+    return m.group(1), ("pr" if m.group(2) == "pull" else "issue"), int(m.group(3))
+
+
+def factory_github_repo(h, root: Path) -> str | None:
+    """The factory checkout's own GitHub origin as owner/repo, or None when it has no GitHub origin."""
+    if not (root / ".git").exists():
+        return None
+    remote = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
+                            capture_output=True, text=True).stdout.strip()
+    m = h.ORIGIN_RE.search(remote)
+    if not m:
+        return None
+    found = m.group(1)
+    for repo in h.connected_repos(root):
+        if repo.casefold() == found.casefold():
+            return repo
+    return found
+
+
+def brain_github_repo(h, root: Path) -> str | None:
+    """The factory's configured hq-brain checkout's GitHub origin as owner/repo, or None."""
+    brain = h.configured_brain(root)
+    if not brain:
+        return None
+    return factory_github_repo(h, Path(brain))
 
 
 def gate(h, root: Path) -> tuple[str, str]:
@@ -226,6 +269,108 @@ def setup(h, root: Path) -> dict:
 
 # ---------------------------------------------------------------- Improvement
 
+def proposals(h, root: Path) -> dict:
+    """`improve-agent` proposals from scores/improvements.jsonl enriched with live GitHub state; never writes to disk."""
+    lines = h.read_improvements(root)
+    if not lines:
+        return {"items": [], "errors": [],
+                "missing": "No improve-agent proposals in `scores/improvements.jsonl` yet. "
+                           "Run `hq improve --open-prs` to propose one."}
+    ledger = h.improvement_states(lines)
+    items, errors = [], []
+    for r in ledger:
+        parsed = parse_github_url(r.get("url", ""))
+        number = parsed[2] if parsed else None
+        live_state = r["state"]
+        draft: bool | None = None
+        live_title = r["title"]
+        updated_at = r.get("at")
+        stale = False
+        if r["state"] == "open" and number is not None:
+            endpoint = f"repos/{r['repo']}/{'pulls' if r['kind'] == 'pr' else 'issues'}/{number}"
+            try:
+                gh_item = h.gh("api", endpoint, parse_json=True)
+            except (h.HqError, ValueError) as exc:
+                errors.append(redact_gh_error(h, f"{r['repo']}#{number}: {exc}"))
+                stale = True
+            else:
+                if isinstance(gh_item, dict):
+                    gh_state = str(gh_item.get("state") or "").lower()
+                    if r["kind"] == "pr":
+                        if gh_state == "open":
+                            live_state = "open"
+                            draft = bool(gh_item.get("draft"))
+                        elif gh_item.get("merged") or gh_item.get("merged_at"):
+                            live_state = "merged"
+                            draft = False
+                        elif gh_state == "closed":
+                            live_state = "rejected"
+                            draft = False
+                    elif gh_state in ("open", "closed"):
+                        live_state = gh_state
+                    if gh_item.get("title"):
+                        live_title = str(gh_item["title"])
+                    if gh_item.get("updated_at"):
+                        updated_at = str(gh_item["updated_at"])
+        items.append({
+            "id": r["id"],
+            "at": r["at"],
+            "updated_at": updated_at,
+            "key": r["key"],
+            "category": r["category"],
+            "kind": r["kind"],
+            "repo": r["repo"],
+            "number": number,
+            "url": r["url"],
+            "title": live_title,
+            "ledger_state": r["state"],
+            "live_state": live_state,
+            "draft": draft,
+            "stale": stale,
+            "evidence": list(r.get("evidence") or []),
+        })
+    items.sort(key=lambda x: (x["live_state"] == "open", str(x.get("at") or "")), reverse=True)
+    return {"items": items, "errors": errors}
+
+
+def dreaming(h, root: Path) -> dict:
+    """Open and recent `dream/*` pull requests from the factory brain's GitHub repo."""
+    brain = h.configured_brain(root)
+    if not brain:
+        return {"repo": None, "items": [], "errors": [],
+                "missing": "No hq-brain configured for this factory, so there are no dreaming pull requests to show."}
+    repo = brain_github_repo(h, root)
+    if not repo:
+        return {"repo": None, "items": [], "errors": [],
+                "missing": "The configured hq-brain checkout has no GitHub origin remote."}
+    try:
+        pulls = h.gh_paged(f"repos/{repo}/pulls", "state=all", "per_page=100")
+    except (h.HqError, ValueError) as exc:
+        return {"repo": repo, "items": [], "errors": [redact_gh_error(h, f"{repo}: {exc}")]}
+    items = []
+    for pr in pulls:
+        if not isinstance(pr, dict):
+            continue
+        branch = str((pr.get("head") or {}).get("ref") or "")
+        if not branch.startswith("dream/"):
+            continue
+        raw_state = str(pr.get("state") or "").lower()
+        state = "open" if raw_state == "open" else ("merged" if pr.get("merged_at") else "closed")
+        items.append({
+            "repo": repo,
+            "number": int(pr["number"]),
+            "title": str(pr.get("title") or f"PR #{pr['number']}"),
+            "url": str(pr.get("html_url") or f"https://github.com/{repo}/pull/{pr['number']}"),
+            "branch": branch,
+            "state": state,
+            "draft": bool(pr.get("draft")) if state == "open" else False,
+            "created_at": pr.get("created_at"),
+            "updated_at": pr.get("updated_at"),
+        })
+    items.sort(key=lambda x: (x["state"] == "open", str(x.get("updated_at") or x.get("created_at") or "")), reverse=True)
+    return {"repo": repo, "items": items[:DREAM_SHOWN], "errors": []}
+
+
 def lessons(h, root: Path) -> dict:
     """The brain's wiki/lessons pages, from the brain `hq brain` finds for this factory: a factory without
     `env_paths: true` reads only its hq.yml `brain`, never $HQ_BRAIN or ../hq-brain."""
@@ -273,8 +418,13 @@ def decisions(h, root: Path) -> dict:
     return {"records": records[:DECISIONS_SHOWN], "total": len(records)}
 
 
-def improvement(h, root: Path) -> dict:
-    return {"lessons": lessons(h, root), "decisions": decisions(h, root)}
+def improvement(h, root: Path, *, proposals_data: dict | None = None, dreaming_data: dict | None = None) -> dict:
+    return {
+        "proposals": proposals_data if proposals_data is not None else proposals(h, root),
+        "dreaming": dreaming_data if dreaming_data is not None else dreaming(h, root),
+        "lessons": lessons(h, root),
+        "decisions": decisions(h, root),
+    }
 
 
 # ---------------------------------------------------------------- Settings
@@ -287,8 +437,31 @@ def triggers(on) -> list[str]:
     return []
 
 
-def workflows(h, root: Path) -> list[dict]:
+def workflows_github(h, root: Path) -> dict:
+    """Live GitHub Actions workflow state for the factory's GitHub origin, or a read-only warning."""
+    repo = factory_github_repo(h, root)
+    if not repo:
+        return {"repo": None, "states": {}, "writable": False,
+                "warning": "This factory has no GitHub origin remote, so workflow controls are read-only."}
+    try:
+        rows = h.gh("workflow", "list", "--repo", repo, "--all", "--json", "id,name,path,state", parse_json=True)
+    except (h.HqError, ValueError) as exc:
+        return {"repo": repo, "states": {}, "writable": False,
+                "warning": redact_gh_error(h, f"Could not read GitHub workflows for {repo}: {exc}")}
+    states: dict[str, str] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        wf_path = str(row.get("path") or "")
+        name = Path(wf_path).name if wf_path else ""
+        if name:
+            states[name] = str(row.get("state") or "")
+    return {"repo": repo, "states": states, "writable": True, "warning": None}
+
+
+def workflows(h, root: Path, *, gh_states: dict[str, str] | None = None) -> list[dict]:
     out = []
+    states = gh_states or {}
     folder = root / ".github" / "workflows"
     for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -298,9 +471,95 @@ def workflows(h, root: Path) -> list[dict]:
             data = None
         data = data if isinstance(data, dict) else {}
         # YAML 1.1 reads a bare `on:` key as true.
-        out.append({"file": path.name, "name": data.get("name"), "triggers": triggers(data.get("on", data.get(True))),
-                    "yaml": text})
+        trig = triggers(data.get("on", data.get(True)))
+        gh_state = states.get(path.name)
+        enabled = True if gh_state == "active" else (
+            False if isinstance(gh_state, str) and gh_state.startswith("disabled") else None
+        )
+        out.append({
+            "file": path.name,
+            "name": data.get("name"),
+            "triggers": trig,
+            "can_dispatch": "workflow_dispatch" in trig,
+            "github_state": gh_state,
+            "enabled": enabled,
+            "yaml": text,
+        })
     return out
+
+
+def wake_config(h, root: Path) -> dict:
+    """Raw hq.yml `wake` map beside engine defaults from cli/wake.py."""
+    cfg = h.load_instance(root)
+    raw = cfg.get("wake")
+    return {
+        "values": raw if isinstance(raw, dict) else {},
+        "defaults": dict(h.wake.WAKE_DEFAULTS),
+    }
+
+
+def wake_status(h, root: Path) -> dict:
+    """Live `hq wake` status built through cli/wake.py helpers; read-only and degrades cleanly offline."""
+    raw_cfg = h.load_instance(root).get("wake")
+    cfg = dict(h.wake.WAKE_DEFAULTS)
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+    repos = h.connected_repos(root)
+    gate_label, gate_column = gate(h, root)
+    now = h.utc_now()
+    trust = h.wake.TrustCache(h)
+    local_state = h.wake.read_local_state(root)
+
+    leases: list[dict] = []
+    followups: list[dict] = []
+    errors: list[str] = []
+    open_by_repo: dict[str, list[dict]] = {}
+
+    for nwo in repos:
+        try:
+            scanned = h.wake.scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
+        except (h.HqError, ValueError) as exc:
+            errors.append(redact_gh_error(h, f"{nwo}: {exc}"))
+            continue
+        open_by_repo[nwo] = scanned["issues"]
+        leases.extend({k: v for k, v in lease.items() if k != "payload"} for lease in scanned["leases"])
+        followups.extend({
+            "repo": fu["repo"],
+            "number": fu["number"],
+            "title": fu.get("title") or "",
+            "state": fu["state"],
+            "due_at": fu["due_at"],
+            "due": fu["due"],
+            "reason": fu["reason"],
+            "issue_state": fu["issue_state"],
+        } for fu in scanned["followups"])
+
+    hb_repo = h.wake.instance_repo(h, root, repos)
+    try:
+        hb = h.wake.read_heartbeat(h, hb_repo, open_by_repo.get(hb_repo) if hb_repo else None,
+                                   trust, local_state, cfg, now, gate_label)
+    except (h.HqError, ValueError) as exc:
+        msg = redact_gh_error(h, f"{hb_repo}: {exc}")
+        errors.append(msg)
+        hb = {
+            "repo": hb_repo,
+            "issue_number": None,
+            "last_wake_at": local_state.get("last_wake_at"),
+            "age_minutes": None,
+            "consecutive_failures": int(local_state.get("consecutive_failures") or 0),
+            "paused": bool(local_state.get("paused")),
+            "overdue": False,
+            "status": "unreadable",
+            "error": msg,
+        }
+    hb_out = {k: v for k, v in hb.items() if k != "comment_payload"}
+    return {
+        "enabled": bool(cfg.get("enabled")),
+        "heartbeat": hb_out,
+        "leases": leases,
+        "followups": followups,
+        "errors": errors,
+    }
 
 
 def checkout(h, root: Path, repo: str) -> dict:
@@ -368,13 +627,27 @@ def people(h, cfg: dict, know: dict) -> list[dict]:
     return out
 
 
-def settings(h, root: Path) -> dict:
+def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None) -> dict:
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
     know = knowledge(h, root)
-    return {"repos": [checkout(h, root, repo) for repo in h.connected_repos(root)], "switches": switches,
-            "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
-            "people": people(h, cfg, know), "knowledge": know, "workflows": workflows(h, root)}
+    wf_gh = workflows_live if workflows_live is not None else workflows_github(h, root)
+    w_status = wake_live if wake_live is not None else wake_status(h, root)
+    return {
+        "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
+        "switches": switches,
+        "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
+        "people": people(h, cfg, know),
+        "knowledge": know,
+        "wake": wake_config(h, root),
+        "wake_status": w_status,
+        "workflows": workflows(h, root, gh_states=wf_gh.get("states")),
+        "workflows_meta": {
+            "repo": wf_gh.get("repo"),
+            "writable": bool(wf_gh.get("writable")),
+            "warning": wf_gh.get("warning"),
+        },
+    }
 
 
 # ---------------------------------------------------------------- Overview and Queue
