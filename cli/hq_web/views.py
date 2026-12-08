@@ -286,7 +286,7 @@ def proposals(h, root: Path) -> dict:
         live_title = r["title"]
         updated_at = r.get("at")
         stale = False
-        if r["state"] == "open" and number is not None:
+        if r["state"] != "merged" and number is not None:
             endpoint = f"repos/{r['repo']}/{'pulls' if r['kind'] == 'pr' else 'issues'}/{number}"
             try:
                 gh_item = h.gh("api", endpoint, parse_json=True)

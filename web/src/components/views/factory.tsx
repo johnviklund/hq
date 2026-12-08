@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Switch } from "@/components/ui/switch"
-import { post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
+import { ApiError, post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, PlayIcon } from "lucide-react"
 import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type WakeConfig, type WakeStatus } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
@@ -221,7 +221,7 @@ function SettingsView({
     } catch (e) {
       const msg = (e as Error).message
       setWfError(msg)
-      if (/403|permission|forbidden|not accessible|unauthorized/i.test(msg)) {
+      if (!(e instanceof ApiError) || e.data.read_only === true || e.status >= 500) {
         setReadOnlyFallback(true)
       }
     } finally {
