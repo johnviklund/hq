@@ -892,18 +892,30 @@ waits for the access-control decision in `PRODUCT.md`:
     and `benchmarks/`. Retrieval splits finished runs by
     whether `jflow.py recall` returned knowledge, with each state's corrections per change, first
     check clean share and median fix rounds.
-  - Improvement is one page from the factory's own brain's `wiki/lessons/` and `scores/decisions.jsonl`.
-    Each lesson shows its title, summary, date and whether it was promoted into a skill, and opens to its
-    rendered text. Then the decisions, grouped by day: the time, the linked issue, Approved or the option
-    answered, and the full reason.
+  - Improvement is one page with no tabs in action order: Proposals, Dreaming, Lessons, and Decisions.
+    Proposals reads `scores/improvements.jsonl` read-only with live GitHub state (cached 60 seconds
+    with Refresh), offering Mark ready when draft, Merge, and Reject with a required reason on open
+    pull requests and Close with a required reason on open issues; rejections and closures log to
+    `scores/decisions.jsonl`. Dreaming lists open and recent `dream/*` pull requests from the
+    factory brain's GitHub repo with the same pull request actions, degrading cleanly when no brain
+    repo is configured or GitHub is unreachable. Lessons reads `wiki/lessons/` from the factory's
+    own brain, showing each lesson's title, summary, date and skill promotion status, and opening to
+    its rendered text. Decisions lists `scores/decisions.jsonl` grouped by day: the time, the linked
+    issue or pull request, Approved, Rejected, Closed or the option answered, and the full reason.
   - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
     was), and `upstream_brains`, each with its resolved checkout or why `hq brain` skips it, the host's
     brain names offered as suggestions. People follows: each `people` login with its brain person
     handle, editable in place, and the brain layers whose `wiki/people/<handle>.md` holds that
-    person's preferences, or a note that none does. Each row shows its key and what it does.
-    Workflow files follow, to read.
+    person's preferences, or a note that none does. Scheduled wake edits `hq.yml` `wake` (`enabled`
+    and its five positive-integer limits) beside a compact live `hq wake` status block read through
+    `cli/wake.py` helpers and cached for 60 seconds with Refresh, showing heartbeat state, last wake
+    time, consecutive failures, active leases and pending follow-ups. Each row shows its key and
+    what it does. Workflows follows: each `.github/workflows` file with its live GitHub enabled or
+    disabled state, an enable/disable toggle through GitHub's workflow API, and Run now when it
+    declares `workflow_dispatch`, falling back to read-only with a redacted warning when the factory
+    has no GitHub origin, GitHub is unreachable, or the token lacks permission.
 - The views read the factory's files, git, GitHub and `.hq/scores.db` through the same functions as
   the CLI, and write nothing: a missing index or benchmark shows the command that makes it. GitHub
   reads are cached for 60 seconds: expired reads wait for fresh data while sharing one fetch across
@@ -912,7 +924,7 @@ waits for the access-control decision in `PRODUCT.md`:
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches, `repos`, `upstream_brains` and `people`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos`, `upstream_brains`, `people` and `wake`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
