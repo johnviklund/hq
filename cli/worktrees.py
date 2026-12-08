@@ -474,6 +474,81 @@ def _open_t3_worktrees(
     return True, protected, None
 
 
+def _check_merged(
+    h: ModuleType,
+    nwo: str,
+    checkout: Path,
+    branch: str,
+    head_oid: str,
+    remote_default: str | None,
+    local_default: str | None,
+    gh_failed_repos: dict[str, str],
+    warnings: list[str],
+) -> tuple[str | None, tuple[str, str] | None]:
+    default_ref = remote_default if remote_default is not None else local_default
+    if default_ref and _is_ancestor(checkout, head_oid, default_ref):
+        return "git_ancestor", None
+    merged_via, skip = _check_github_merged(h, nwo, branch, head_oid, gh_failed_repos, warnings)
+    if merged_via is not None:
+        return merged_via, None
+    reason, detail = skip or ("unmerged", "branch is not merged")
+    if (
+        reason == "unmerged"
+        and remote_default is not None
+        and local_default is not None
+        and _is_ancestor(checkout, head_oid, local_default)
+    ):
+        reason = "unpushed_commits"
+        detail = f"HEAD {head_oid[:12]} is in local {local_default} but not pushed to {remote_default}"
+    return None, (reason, detail)
+
+
+def _check_worktree_clean(
+    wt: Path,
+    common_dir: Path,
+    number: int,
+    branch: str,
+    *,
+    check_conduct_lock: bool,
+) -> tuple[Path | None, str | None, tuple[str, str] | None]:
+    """Verify worktree exists, is unlocked, clean, and still on `branch`.
+
+    Returns `(wt_git_dir, head_oid, skip)` where `skip` is `(reason, detail)` when unsafe.
+    """
+    if not wt.is_dir():
+        return None, None, ("missing_worktree", "worktree directory does not exist on disk")
+
+    wt_git_dir = _git_path(wt, "--git-dir")
+    if wt_git_dir is None:
+        return None, None, ("git_status_failed", "could not resolve worktree git dir")
+
+    locked = _has_live_lock(wt_git_dir, common_dir, number) if check_conduct_lock else \
+        _has_live_conductor_lock(wt_git_dir, common_dir, number)
+    if locked:
+        return wt_git_dir, None, ("conductor_lock_active", "conductor.lock holds a live flock")
+
+    if _has_unsynced_outbox(wt_git_dir, common_dir, number):
+        return wt_git_dir, None, ("unsynced_outbox", "outbox.jsonl has unsynced writes")
+
+    status = _worktree_status(wt)
+    if status is None:
+        return wt_git_dir, None, ("git_status_failed", "git status failed in worktree")
+    has_dirty, has_untracked = status
+    if has_dirty:
+        return wt_git_dir, None, ("dirty", "worktree has modified tracked files")
+    if has_untracked:
+        return wt_git_dir, None, ("untracked_files", "worktree has untracked files")
+
+    sym = _git(wt, "symbolic-ref", "--quiet", "HEAD")
+    if sym.returncode != 0 or sym.stdout.strip() != f"refs/heads/{branch}":
+        return wt_git_dir, None, ("unmerged", f"worktree is no longer checked out on {branch}")
+
+    head_proc = _git(wt, "rev-parse", "HEAD")
+    head_oid = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    if not head_oid:
+        return wt_git_dir, None, ("unmerged", "could not resolve worktree HEAD commit")
+    return wt_git_dir, head_oid, None
+
 # ---------------------------------------------------------------- pruning engine
 
 def _skip_record(repo: str, item: dict, reason: str, detail: str) -> dict:
@@ -542,61 +617,22 @@ def prune_worktrees(
             if (nwo, number) in excluded:
                 continue
             wt: Path = item["worktree"]
-            if not wt.is_dir():
-                skipped.append(_skip_record(nwo, item, "missing_worktree", "worktree directory does not exist on disk"))
-                continue
-
-            wt_git_dir = _git_path(wt, "--git-dir")
-            if wt_git_dir is None:
-                skipped.append(_skip_record(nwo, item, "git_status_failed", "could not resolve worktree git dir"))
-                continue
-            if _has_live_lock(wt_git_dir, common_dir, number):
-                skipped.append(_skip_record(nwo, item, "conductor_lock_active", "conductor.lock holds a live flock"))
-                continue
-
-            if _has_unsynced_outbox(wt_git_dir, common_dir, number):
-                skipped.append(_skip_record(nwo, item, "unsynced_outbox", "outbox.jsonl has unsynced writes"))
-                continue
-
-            status = _worktree_status(wt)
-            if status is None:
-                skipped.append(_skip_record(nwo, item, "git_status_failed", "git status failed in worktree"))
-                continue
-            has_dirty, has_untracked = status
-            if has_dirty:
-                skipped.append(_skip_record(nwo, item, "dirty", "worktree has modified tracked files"))
-                continue
-            if has_untracked:
-                skipped.append(_skip_record(nwo, item, "untracked_files", "worktree has untracked files"))
-                continue
-
-            head_proc = _git(wt, "rev-parse", "HEAD")
-            head_oid = head_proc.stdout.strip() if head_proc.returncode == 0 else item.get("head", "")
-            if not head_oid:
-                skipped.append(_skip_record(nwo, item, "unmerged", "could not resolve worktree HEAD commit"))
+            wt_git_dir, head_oid, skip = _check_worktree_clean(
+                wt, common_dir, number, item["branch"], check_conduct_lock=True,
+            )
+            if skip is not None or head_oid is None:
+                reason, detail = skip or ("unmerged", "worktree check failed")
+                skipped.append(_skip_record(nwo, item, reason, detail))
                 continue
             item = {**item, "head": head_oid}
 
-            merged_via: str | None = None
-            default_ref = remote_default if remote_default is not None else local_default
-            if default_ref and _is_ancestor(checkout, head_oid, default_ref):
-                merged_via = "git_ancestor"
-            else:
-                merged_via, skip = _check_github_merged(
-                    h, nwo, item["branch"], head_oid, gh_failed_repos, warnings,
-                )
-                if merged_via is None:
-                    reason, detail = skip or ("unmerged", "branch is not merged")
-                    if (
-                        reason == "unmerged"
-                        and remote_default is not None
-                        and local_default is not None
-                        and _is_ancestor(checkout, head_oid, local_default)
-                    ):
-                        reason = "unpushed_commits"
-                        detail = f"HEAD {head_oid[:12]} is in local {local_default} but not pushed to {remote_default}"
-                    skipped.append(_skip_record(nwo, item, reason, detail))
-                    continue
+            merged_via, skip = _check_merged(
+                h, nwo, checkout, item["branch"], head_oid, remote_default, local_default, gh_failed_repos, warnings,
+            )
+            if merged_via is None:
+                reason, detail = skip or ("unmerged", "branch is not merged")
+                skipped.append(_skip_record(nwo, item, reason, detail))
+                continue
 
             candidates.append({
                 "repo": nwo,
@@ -647,11 +683,10 @@ def prune_worktrees(
         number: int = item["number"]
         branch: str = item["branch"]
         wt: Path = item["worktree"]
-        src_log = (wt_git_dir / "jflow" / str(number) / "conductor.jsonl") if wt_git_dir is not None else None
         dst_log = common_dir / "jflow" / str(number) / "conductor.jsonl"
-        has_src_log = bool(src_log is not None and src_log.is_file())
 
         if dry_run:
+            src_log = (wt_git_dir / "jflow" / str(number) / "conductor.jsonl") if wt_git_dir is not None else None
             planned.append({
                 "repo": nwo,
                 "number": number,
@@ -659,26 +694,45 @@ def prune_worktrees(
                 "worktree": str(wt),
                 "head": item["head"],
                 "merged_via": cand["merged_via"],
-                "archive": str(dst_log) if has_src_log else None,
+                "archive": str(dst_log) if (src_log is not None and src_log.is_file()) else None,
                 "planned": True,
             })
             continue
 
-        # Serialize against concurrent `hq conduct` / `hq web` / prune on this issue before mutating disk state.
+        # Serialize against concurrent `hq conduct` / `hq web` / prune and revalidate everything under the lock.
         with _try_prune_lock(common_dir, number) as locked:
-            if not locked or _has_live_conductor_lock(wt_git_dir, common_dir, number):
+            if not locked:
                 skipped.append(_skip_record(nwo, item, "conductor_lock_active", "conductor.lock holds a live flock"))
                 continue
-            if not wt.is_dir():
-                skipped.append(_skip_record(nwo, item, "missing_worktree", "worktree directory does not exist on disk"))
+
+            fresh_git_dir, current_head, skip = _check_worktree_clean(
+                wt, common_dir, number, branch, check_conduct_lock=False,
+            )
+            if skip is not None or current_head is None or fresh_git_dir is None:
+                reason, detail = skip or ("unmerged", "worktree changed before removal")
+                skipped.append(_skip_record(nwo, item, reason, detail))
                 continue
 
+            merged_via = cand["merged_via"]
+            if current_head != item["head"] or merged_via == "git_ancestor":
+                fresh_remote, fresh_local = _default_branch_refs(checkout)
+                item = {**item, "head": current_head}
+                merged_via, skip = _check_merged(
+                    h, nwo, checkout, branch, current_head, fresh_remote, fresh_local, gh_failed_repos, warnings,
+                )
+                if merged_via is None:
+                    reason, detail = skip or ("unmerged", "branch changed before removal")
+                    skipped.append(_skip_record(nwo, item, reason, detail))
+                    continue
+
+            # Recompute conductor.jsonl presence under the lock so newly written logs are always archived.
+            fresh_src_log = fresh_git_dir / "jflow" / str(number) / "conductor.jsonl"
             archived_lines = 0
             archive_path: str | None = None
-            if has_src_log and src_log is not None:
+            if fresh_src_log.is_file():
                 try:
-                    if src_log.resolve() != dst_log.resolve():
-                        archived_lines = archive_conductor_log(src_log, dst_log)
+                    if fresh_src_log.resolve() != dst_log.resolve():
+                        archived_lines = archive_conductor_log(fresh_src_log, dst_log)
                     archive_path = str(dst_log)
                 except OSError as exc:
                     errors.append(_error_record(
@@ -691,6 +745,14 @@ def prune_worktrees(
                 errors.append(_error_record(
                     nwo, item, "remove_worktree_failed",
                     h.redact((rm_proc.stderr or rm_proc.stdout).strip() or "git worktree remove failed"),
+                ))
+                continue
+
+            ref_proc = _git(checkout, "rev-parse", "--verify", f"refs/heads/{branch}")
+            if ref_proc.returncode != 0 or ref_proc.stdout.strip() != current_head:
+                errors.append(_error_record(
+                    nwo, item, "delete_branch_failed",
+                    f"branch {branch} changed from {current_head[:12]} before deletion; kept ref intact",
                 ))
                 continue
 
@@ -708,7 +770,7 @@ def prune_worktrees(
                 "branch": branch,
                 "worktree": str(wt),
                 "head": item["head"],
-                "merged_via": cand["merged_via"],
+                "merged_via": merged_via,
                 "archive": archive_path,
                 "archived_lines": archived_lines,
             })
