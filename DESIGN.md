@@ -18,7 +18,11 @@ Three parts, each with one job, configured as versioned, deterministic code:
   Code, Codex, Copilot CLI or Antigravity, and handles linked git worktrees. From the
   instance, `hq context <repo>#<N>` finds a connected repo's checkout and steering docs, and
   `hq conduct <repo>#<N>` runs conductor in an isolated `jflow/<N>` worktree, so one session
-  reaches every connected repo (#117).
+  reaches every connected repo (#117). `hq worktrees prune` archives each finished worktree's
+  `conductor.jsonl` into `<common-git-dir>/jflow/<N>/conductor.jsonl`, removes clean merged
+  `jflow/<N>` worktrees, and deletes their local branch refs while skipping dirty, unpushed,
+  locked, unsynced-outbox, or open T3 Code thread worktrees; `hq conduct` and `hq wake` run it
+  automatically as a best-effort pass (#257).
 - **hq** is the factory engine and definition. As a versioned engine it provides deterministic CLI
   rules for routing, lanes, Kanban board sync, PR proof receipts, scores and replays. Each
   **instance repo** holds only its own purpose, connected repos, harnesses, seats, scorers and data

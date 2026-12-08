@@ -1527,6 +1527,13 @@ def cmd_wake(h: ModuleType, a) -> None:
             print(f"hq wake: {msg}", file=sys.stderr)
         wake_status = "error" if conduct_failed else "ran"
 
+    # Best-effort cleanup of clean merged jflow/<N> worktrees across connected repos.
+    if not dry_run:
+        import worktrees
+
+        exclude = {(claimed["repo"], claimed["number"])} if claimed else None
+        worktrees.prune_best_effort(h, root, chosen, exclude=exclude, prefix="hq wake")
+
     # Step 6: Update local .hq/wake-state.json and GitHub heartbeat issue (unless --dry-run).
     clean = not errors and not conduct_failed and not paused_before
     if not dry_run:
