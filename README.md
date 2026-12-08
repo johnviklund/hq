@@ -161,6 +161,7 @@ hq repos                                             # list connected repos from
 hq instance [--repo PATH] [--json]                   # find the instance that owns a repo
 hq context <repo>#<N>                                # print checkout, issue URL, and steering docs
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
+hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
 hq feed [--all] [--repo R] [--json]                  # active issues, pull requests and jflow runs, by column
