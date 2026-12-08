@@ -11,10 +11,6 @@ allow:
     key: kind
     category: permanent
     reason: A retired key that `hq check all` only rejects.
-  - schema: hq.yml
-    key: wake
-    category: deferred
-    reason: "Scheduled wake controls for hq web are tracked in #177."
   - schema: roster.yml
     key: schema_version
     category: permanent

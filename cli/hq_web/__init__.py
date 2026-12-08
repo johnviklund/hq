@@ -124,6 +124,7 @@ THREAD_ITEM_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)$")
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
 CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
+FACTORY_ACTION_PATH = re.compile(r"^/api/factories/([\w-]+)/(proposals|dreaming|workflows)$")
 CHAT_ITEM_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|close|permission|permissions|start)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
@@ -1947,9 +1948,236 @@ class Console:
                     "worktree": {"path": wt_path} if wt_path else None,
                 })
             data = {**filtered, "items": enriched_items, "read_at": iso_utc(ts)}
+        elif name == "improvement":
+            sig = _stat_sig(root / h.IMPROVE_LOG)
+            ts, gh_data = self.cached_entry(
+                ("improvement_gh", fid, sig),
+                refresh,
+                lambda: {"proposals": views.proposals(h, root), "dreaming": views.dreaming(h, root)},
+            )
+            data = {
+                **views.improvement(h, root, proposals_data=gh_data["proposals"], dreaming_data=gh_data["dreaming"]),
+                "read_at": iso_utc(ts),
+            }
+        elif name == "settings":
+            wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(h, root))
+            wf_ts, wf_live = self.cached_entry(("workflows_gh", fid), refresh, lambda: views.workflows_github(h, root))
+            data = {
+                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live),
+                "read_at": iso_utc(min(wake_ts, wf_ts)),
+                "wake_read_at": iso_utc(wake_ts),
+                "workflows_read_at": iso_utc(wf_ts),
+            }
         else:
             data = getattr(views, name)(h, root)
         return h.redact_data({"factory": {"id": f["id"], "name": f["name"], "root": str(root)}, **data})
+
+    def _drop_cache_prefix(self, prefix: tuple):
+        with self.cache_lock:
+            for key in [k for k in self.cache if isinstance(k, tuple) and k[:len(prefix)] == prefix]:
+                self.cache.pop(key, None)
+                self.built_from.pop(key, None)
+
+    def _actor(self) -> str:
+        with self.cache_lock:
+            hit = self.cache.get("login")
+        if hit and isinstance(hit[1], str) and hit[1]:
+            return hit[1]
+        return os.environ.get("USER") or os.environ.get("USERNAME") or ""
+
+    def _factory_allowed_repos(self, root: Path) -> set[str]:
+        allowed = {r.casefold() for r in self.h.connected_repos(root)}
+        for extra in (views.factory_github_repo(self.h, root), views.brain_github_repo(self.h, root)):
+            if extra:
+                allowed.add(extra.casefold())
+        return allowed
+
+    def proposal_action(self, fid: str, body: dict) -> dict:
+        """Act on an `improve-agent` proposal PR or issue in this factory's ledger without modifying improvements.jsonl."""
+        f = next((x for x in self.factories if x["id"] == fid), None)
+        if f is None:
+            raise NotFound(f"no local factory {fid}")
+        h, root = self.h, f["root"]
+        action = str(body.get("action") or "").strip().lower()
+        repo = str(body.get("repo") or "").strip()
+        kind = str(body.get("kind") or "").strip().lower()
+        pid = str(body.get("id") or "").strip()
+        raw_num = body.get("number")
+        number = raw_num if isinstance(raw_num, int) and not isinstance(raw_num, bool) and raw_num > 0 else None
+        reason = str(body.get("reason") or "").strip()
+        if raw_num is not None and number is None:
+            raise BadRequest("number must be a positive integer")
+        if action in ("reject", "close") and not reason:
+            raise BadRequest("write a reason first")
+
+        ledger = h.improvement_states(h.read_improvements(root))
+        match = None
+        match_num = None
+        for r in ledger:
+            parsed = views.parse_github_url(r.get("url", ""))
+            if not parsed:
+                continue
+            url_repo, url_kind, url_num = parsed
+            if url_repo.casefold() != r["repo"].casefold() or url_kind != r["kind"]:
+                continue
+            if pid:
+                if r["id"] != pid:
+                    continue
+                if repo and repo.casefold() != r["repo"].casefold():
+                    continue
+                if number is not None and number != url_num:
+                    continue
+                if kind and kind != r["kind"]:
+                    continue
+                match, match_num = r, url_num
+                break
+            if repo and number is not None and repo.casefold() == r["repo"].casefold() and number == url_num \
+                    and (not kind or kind == r["kind"]):
+                match, match_num = r, url_num
+                break
+        if match is None or match_num is None:
+            raise NotFound("no matching proposal in this factory")
+        if match["repo"].casefold() not in self._factory_allowed_repos(root):
+            raise NotFound(f"{match['repo']} is outside this factory")
+        if match["kind"] == "pr":
+            if action not in ("ready", "merge", "reject"):
+                raise BadRequest("PR proposal action must be ready, merge, or reject")
+        elif action != "close":
+            raise BadRequest("issue proposal action must be close")
+
+        try:
+            if action == "ready":
+                h.gh("pr", "ready", str(match_num), "--repo", match["repo"])
+            elif action == "merge":
+                h.gh("pr", "merge", str(match_num), "--repo", match["repo"], "--merge")
+            elif action == "reject":
+                h.gh("pr", "close", str(match_num), "--repo", match["repo"], "--comment", reason)
+            else:
+                h.gh("issue", "close", str(match_num), "--repo", match["repo"], "--comment", reason)
+        except h.HqError as exc:
+            raise h.HqError(views.redact_gh_error(h, str(exc))) from None
+
+        if action in ("reject", "close"):
+            rec = h.decision_record(
+                match["repo"], f"#{match_num}", "proposal", action, reason, self._actor(),
+                {"url": match["url"], "kind": match["kind"], "category": match["category"], "title": match["title"]},
+                "hq web",
+            )
+            h.log_decisions(root / h.DECISIONS_LOG, [rec])
+        self._drop_cache_prefix(("improvement_gh", fid))
+        return h.redact_data({"ok": True, "action": action, "repo": match["repo"], "number": match_num,
+                              "kind": match["kind"]})
+
+    def dreaming_action(self, fid: str, body: dict) -> dict:
+        """Act on a `dream/*` pull request in this factory's configured hq-brain repo."""
+        f = next((x for x in self.factories if x["id"] == fid), None)
+        if f is None:
+            raise NotFound(f"no local factory {fid}")
+        h, root = self.h, f["root"]
+        action = str(body.get("action") or "").strip().lower()
+        repo = str(body.get("repo") or "").strip()
+        raw_num = body.get("number")
+        reason = str(body.get("reason") or "").strip()
+        if action not in ("ready", "merge", "reject"):
+            raise BadRequest("dreaming PR action must be ready, merge, or reject")
+        if not isinstance(raw_num, int) or isinstance(raw_num, bool) or raw_num < 1:
+            raise BadRequest("number must be a positive integer")
+        if action == "reject" and not reason:
+            raise BadRequest("write a reason first")
+        brain_repo = views.brain_github_repo(h, root)
+        if not brain_repo:
+            raise NotFound("this factory has no configured brain repo")
+        if repo and repo.casefold() != brain_repo.casefold():
+            raise NotFound(f"{repo} is not this factory's brain repo")
+
+        # Verify the PR belongs to brain_repo and is a dream/* PR before any write call.
+        pr_info = None
+        with self.cache_lock:
+            for key, (_, val) in self.cache.items():
+                if isinstance(key, tuple) and key[:2] == ("improvement_gh", fid) and isinstance(val, dict):
+                    for item in (val.get("dreaming") or {}).get("items") or []:
+                        if item.get("number") == raw_num and str(item.get("repo") or "").casefold() == brain_repo.casefold():
+                            pr_info = item
+                            break
+        if pr_info is None:
+            try:
+                live = h.gh("api", f"repos/{brain_repo}/pulls/{raw_num}", parse_json=True)
+            except h.HqError as exc:
+                msg = views.redact_gh_error(h, str(exc))
+                if "404" in msg or "Not Found" in msg or "no offline answer" in msg:
+                    raise NotFound(f"no dream/* pull request #{raw_num} in {brain_repo}") from None
+                raise h.HqError(msg) from None
+            if not isinstance(live, dict):
+                raise NotFound(f"no dream/* pull request #{raw_num} in {brain_repo}")
+            branch = str((live.get("head") or {}).get("ref") or "")
+            if not branch.startswith("dream/"):
+                raise NotFound(f"{brain_repo}#{raw_num} is not a dream/* pull request")
+            pr_info = {
+                "branch": branch,
+                "url": str(live.get("html_url") or f"https://github.com/{brain_repo}/pull/{raw_num}"),
+                "title": str(live.get("title") or f"PR #{raw_num}"),
+            }
+        elif not str(pr_info.get("branch") or "").startswith("dream/"):
+            raise NotFound(f"{brain_repo}#{raw_num} is not a dream/* pull request")
+
+        try:
+            if action == "ready":
+                h.gh("pr", "ready", str(raw_num), "--repo", brain_repo)
+            elif action == "merge":
+                h.gh("pr", "merge", str(raw_num), "--repo", brain_repo, "--merge")
+            else:
+                h.gh("pr", "close", str(raw_num), "--repo", brain_repo, "--comment", reason)
+        except h.HqError as exc:
+            raise h.HqError(views.redact_gh_error(h, str(exc))) from None
+
+        if action == "reject":
+            rec = h.decision_record(
+                brain_repo, f"#{raw_num}", "dreaming", "reject", reason, self._actor(),
+                {"url": pr_info["url"], "kind": "pr", "branch": pr_info["branch"], "title": pr_info["title"]},
+                "hq web",
+            )
+            h.log_decisions(root / h.DECISIONS_LOG, [rec])
+        self._drop_cache_prefix(("improvement_gh", fid))
+        return h.redact_data({"ok": True, "action": action, "repo": brain_repo, "number": raw_num})
+
+    def workflow_action(self, fid: str, body: dict) -> dict:
+        """Enable, disable, or dispatch a workflow file inside this factory's .github/workflows/ folder."""
+        f = next((x for x in self.factories if x["id"] == fid), None)
+        if f is None:
+            raise NotFound(f"no local factory {fid}")
+        h, root = self.h, f["root"]
+        action = str(body.get("action") or "").strip().lower()
+        file = body.get("file")
+        if action not in ("enable", "disable", "run"):
+            raise BadRequest("workflow action must be enable, disable, or run")
+        if not isinstance(file, str) or not file or "/" in file or "\\" in file or file in (".", ".."):
+            raise BadRequest("workflow file must name a file inside .github/workflows/")
+        wf_dir = (root / ".github" / "workflows").resolve()
+        candidate = (wf_dir / file).resolve()
+        if candidate.parent != wf_dir or not candidate.is_file() or candidate.suffix not in (".yml", ".yaml"):
+            raise NotFound(f"no workflow file {file} in .github/workflows/")
+        if action == "run":
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+            try:
+                parsed = h.yaml.safe_load(text)
+            except h.yaml.YAMLError:
+                parsed = None
+            parsed = parsed if isinstance(parsed, dict) else {}
+            trig = views.triggers(parsed.get("on", parsed.get(True)))
+            if "workflow_dispatch" not in trig:
+                raise BadRequest(f"{file} does not declare workflow_dispatch")
+        repo = views.factory_github_repo(h, root)
+        if not repo:
+            raise BadRequest("this factory has no GitHub origin remote")
+        try:
+            h.gh("workflow", action, file, "--repo", repo)
+        except h.HqError as exc:
+            self._drop_cache_prefix(("workflows_gh", fid))
+            err = h.HqError(views.redact_gh_error(h, str(exc)))
+            err.extra = {"read_only": True}
+            raise err from None
+        self._drop_cache_prefix(("workflows_gh", fid))
+        return h.redact_data({"ok": True, "action": action, "file": file, "repo": repo})
 
     def save_config(self, fid: str, edits, mode: str) -> dict:
         """Edit a factory's hq.yml or roster.yml through `hq check all` and git (config.py)."""
@@ -2305,6 +2533,14 @@ class Handler(BaseHTTPRequestHandler):
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
+            m_action = FACTORY_ACTION_PATH.match(path)
+            if m_action:
+                fid, kind = m_action[1], m_action[2]
+                if kind == "proposals":
+                    return self.reply(200, c.proposal_action(fid, body))
+                if kind == "dreaming":
+                    return self.reply(200, c.dreaming_action(fid, body))
+                return self.reply(200, c.workflow_action(fid, body))
             if path == "/api/settings/permissions":
                 return self.reply(200, c.set_default_permissions(str(body.get("mode") or "")))
             if path == "/api/t3/login":
@@ -2350,9 +2586,10 @@ class Handler(BaseHTTPRequestHandler):
             extra = getattr(e, "extra", None) or {}
             return self.reply(409, {"error": c.h.redact(str(e)), **extra})
         except NotFound as e:
-            return self.reply(404, {"error": str(e)})
-        except c.h.HqError as e:
-            return self.reply(400, {"error": c.h.redact(str(e))})
+            return self.reply(404, {"error": c.h.redact(str(e))})
+        except (BadRequest, c.h.HqError) as e:
+            extra = getattr(e, "extra", None) or {}
+            return self.reply(400, {"error": c.h.redact(str(e)), **extra})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})

@@ -1,8 +1,11 @@
-"""A stand-in for the gh CLI, first on the PATH `control up` gives `hq web`: it answers the `gh api` reads hq web makes
-from the seed file $VERIFY_HQ_GH_SEED and logs every call to $VERIFY_HQ_GH_LOG. It never reaches GitHub.
+"""A stand-in for the gh CLI, first on the PATH `control up` gives `hq web`: it answers the `gh api`, `gh pr`,
+`gh issue`, and `gh workflow` calls hq web makes from the seed file $VERIFY_HQ_GH_SEED and logs every call to
+$VERIFY_HQ_GH_LOG. It never reaches GitHub.
 
-Seed: {"login": "tester", "issues": {"owner/repo": [issue, ...]}}, each issue as GitHub's REST API returns it.
-A scenario may rewrite the seed while the server runs, to make an issue ready mid-chat."""
+Seed: {"login": "tester", "issues": {"owner/repo": [issue, ...]}, "pulls": {...}, "comments": {...}, "workflows": {...}}.
+A scenario may rewrite the seed while the server runs, to change state mid-session."""
+from __future__ import annotations
+
 import json
 import os
 import sys
@@ -12,8 +15,98 @@ VALUED = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "-H", "--heade
 args = sys.argv[1:]
 with open(os.environ["VERIFY_HQ_GH_LOG"], "a") as out:
     out.write(json.dumps(args) + "\n")
-if not args or args[0] != "api":
-    sys.exit(f"gh stub: only `gh api` is served offline, not `gh {' '.join(args[:2])}`")
+if not args:
+    sys.exit("gh stub: missing command")
+with open(os.environ["VERIFY_HQ_GH_SEED"]) as f:
+    seed = json.load(f)
+
+
+def save_seed():
+    with open(os.environ["VERIFY_HQ_GH_SEED"], "w") as out:
+        json.dump(seed, out, indent=1)
+
+
+def flag_value(flag: str) -> str | None:
+    for i, a in enumerate(args):
+        if a == flag and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def answer(value):
+    print(json.dumps([value] if "--slurp" in args else value))
+    sys.exit(0)
+
+
+fail_all = seed.get("fail")
+if fail_all:
+    sys.exit(str(fail_all))
+fail_cmds = seed.get("fail_commands") or {}
+cmd_key = " ".join(args[:2]) if len(args) >= 2 else args[0]
+if cmd_key in fail_cmds:
+    sys.exit(str(fail_cmds[cmd_key]))
+if args[0] in fail_cmds:
+    sys.exit(str(fail_cmds[args[0]]))
+
+if args[0] == "pr" and len(args) >= 3:
+    sub, target = args[1], args[2]
+    repo = flag_value("--repo") or flag_value("-R")
+    pulls = seed.setdefault("pulls", {}).setdefault(repo or "", [])
+    pr = next((p for p in pulls if str(p.get("number")) == str(target)), None)
+    if sub == "ready":
+        if pr is not None:
+            pr["draft"] = False
+            save_seed()
+        sys.exit(0)
+    if sub == "merge":
+        if pr is not None:
+            pr["state"] = "closed"
+            pr["draft"] = False
+            pr["merged"] = True
+            pr["merged_at"] = "2026-12-08T12:00:00Z"
+            save_seed()
+        sys.exit(0)
+    if sub == "close":
+        if pr is not None:
+            pr["state"] = "closed"
+            pr["draft"] = False
+            pr["merged"] = False
+            save_seed()
+        sys.exit(0)
+    sys.exit(f"gh stub: unsupported pr subcommand {sub}")
+
+if args[0] == "issue" and len(args) >= 3:
+    sub, target = args[1], args[2]
+    repo = flag_value("--repo") or flag_value("-R")
+    issues = seed.setdefault("issues", {}).setdefault(repo or "", [])
+    issue = next((i for i in issues if str(i.get("number")) == str(target)), None)
+    if sub == "close":
+        if issue is not None:
+            issue["state"] = "closed"
+            save_seed()
+        sys.exit(0)
+    sys.exit(f"gh stub: unsupported issue subcommand {sub}")
+
+if args[0] == "workflow" and len(args) >= 2:
+    sub = args[1]
+    repo = flag_value("--repo") or flag_value("-R")
+    workflows = seed.setdefault("workflows", {}).setdefault(repo or "", [])
+    if sub == "list":
+        answer(workflows)
+    if sub in ("enable", "disable") and len(args) >= 3:
+        wf_file = args[2]
+        for wf in workflows:
+            if wf.get("path", "").endswith(f"/{wf_file}") or wf.get("path") == wf_file:
+                wf["state"] = "active" if sub == "enable" else "disabled_manually"
+        save_seed()
+        sys.exit(0)
+    if sub == "run" and len(args) >= 3:
+        sys.exit(0)
+    sys.exit(f"gh stub: unsupported workflow subcommand {sub}")
+
+if args[0] != "api":
+    sys.exit(f"gh stub: only `gh api`, `gh pr`, `gh issue`, and `gh workflow` are served offline, not `gh {' '.join(args[:2])}`")
+
 path, fields, rest = None, {}, iter(args[1:])
 for a in rest:
     if a in VALUED:
@@ -24,35 +117,36 @@ for a in rest:
         path = a
 path, _, query = (path or "").partition("?")
 fields.update(parse_qsl(query))
-with open(os.environ["VERIFY_HQ_GH_SEED"]) as f:
-    seed = json.load(f)
 parts = path.strip("/").split("/")
-
-
-def answer(value):
-    print(json.dumps([value] if "--slurp" in args else value))
-    sys.exit(0)
-
 
 if parts == ["user"]:
     answer({"login": seed.get("login", "tester")})
 if len(parts) >= 3 and parts[0] == "repos":
     repo, tail = f"{parts[1]}/{parts[2]}", parts[3:]
     issues = seed.get("issues", {}).get(repo, [])
+    pulls = seed.get("pulls", {}).get(repo, [])
+    comments = seed.get("comments", {}).get(repo, [])
     if tail == ["issues"]:
         state = fields.get("state", "open")
         answer([i for i in issues if state == "all" or i.get("state", "open") == state])
     if tail == ["pulls"]:
         state = fields.get("state", "open")
-        pulls = seed.get("pulls", {}).get(repo, [])
         answer([p for p in pulls if state == "all" or p.get("state", "open") == state])
-    if tail == ["issues", "comments"] or (len(tail) == 3 and tail[0] == "issues" and tail[2] == "comments"):
-        answer([])
+    if tail == ["issues", "comments"]:
+        answer(comments)
+    if len(tail) == 3 and tail[0] == "issues" and tail[2] == "comments":
+        num = tail[1]
+        answer([c for c in comments if str(c.get("issue_url", "")).rsplit("/", 1)[-1] == num])
     if len(tail) == 2 and tail[0] == "issues" and tail[1].isdigit():
         found = next((i for i in issues if i["number"] == int(tail[1])), None)
         if found:
             answer(found)
         sys.exit("gh: Not Found (HTTP 404)")
+    if len(tail) == 2 and tail[0] == "pulls" and tail[1].isdigit():
+        found = next((p for p in pulls if p["number"] == int(tail[1])), None)
+        if found:
+            answer(found)
+        sys.exit("gh: Not Found (HTTP 404)")
     if tail[:1] == ["collaborators"]:
-        answer({"permission": "read"})
+        answer({"permission": seed.get("permission", "read")})
 sys.exit(f"gh stub: no offline answer for {path}")
