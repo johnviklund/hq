@@ -24,6 +24,19 @@ if TYPE_CHECKING:
 
 JFLOW_BRANCH_RE = re.compile(r"^refs/heads/jflow/(\d+)$")
 CONDUCT_LOCKS_DIR = "jflow-locks"
+DEFAULT_START_REFS = frozenset({
+    "HEAD",
+    "main",
+    "master",
+    "refs/heads/main",
+    "refs/heads/master",
+    "origin/HEAD",
+    "origin/main",
+    "origin/master",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+})
 
 
 # ---------------------------------------------------------------- git helpers
@@ -474,6 +487,28 @@ def _open_t3_worktrees(
     return True, protected, None
 
 
+def _is_unstarted_branch(checkout: Path, branch: str, default_ref: str | None) -> bool:
+    """True when `branch` was created from a default branch ref and has never had a commit made on it."""
+    proc = _git(checkout, "log", "-g", "--format=%gs", f"refs/heads/{branch}")
+    if proc.returncode != 0:
+        return False
+    entries = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if len(entries) != 1:
+        return False
+    prefix = "branch: Created from "
+    if not entries[0].startswith(prefix):
+        return False
+    start = entries[0][len(prefix):].strip()
+    valid_starts = set(DEFAULT_START_REFS)
+    if default_ref:
+        valid_starts.add(default_ref)
+        if default_ref.startswith("refs/remotes/"):
+            valid_starts.add(default_ref[len("refs/remotes/"):])
+        elif default_ref.startswith("refs/heads/"):
+            valid_starts.add(default_ref[len("refs/heads/"):])
+    return start in valid_starts
+
+
 def _check_merged(
     h: ModuleType,
     nwo: str,
@@ -486,8 +521,11 @@ def _check_merged(
     warnings: list[str],
 ) -> tuple[str | None, tuple[str, str] | None]:
     default_ref = remote_default if remote_default is not None else local_default
-    if default_ref and _is_ancestor(checkout, head_oid, default_ref):
+    unstarted = _is_unstarted_branch(checkout, branch, default_ref)
+    if default_ref and not unstarted and _is_ancestor(checkout, head_oid, default_ref):
         return "git_ancestor", None
+    if unstarted:
+        return None, ("unmerged", f"branch {branch} has no commits past its base branch")
     merged_via, skip = _check_github_merged(h, nwo, branch, head_oid, gh_failed_repos, warnings)
     if merged_via is not None:
         return merged_via, None
