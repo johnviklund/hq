@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>0ce0bf8</code>, 2026-12-06.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>fce91a9</code>, 2026-12-07.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -441,7 +441,10 @@ conductor adapt to these interfaces and can change as much as needed.</p>
   the wait points, the check cap, and the skill each step uses, such as <code>verify</code> for check.</li>
 <li><code>config.json</code>: seats with model, vendor and effort, and named fallbacks. Lookup order is
   <code>--config FILE</code> or <code>$JFLOW_CONFIG</code>, then the repo's <code>.jflow/config.json</code>, then the skill's own
-  defaults. hq writes one per connected repo from the instance's YAML. A standalone repo's own file
+  defaults. When an instance has <code>roster.yml</code>, <code>hq conduct</code>, <code>hq web</code> run launch and <code>hq context</code>
+  generate each repo's full runtime config directly from <code>roster.yml</code> and <code>hq.yml</code> and pass it
+  through <code>JFLOW_CONFIG</code> or <code>--config</code>, overriding any stale <code>.jflow/config.json</code>. <code>hq seats sync</code>
+  remains an optional fallback sync for standalone <code>jflow</code> runs, and a standalone repo's own file
   holds its model list.</li>
 </ul>
 <h3 id="2-next-step-out-built">2. Next step out: built</h3>
@@ -723,8 +726,8 @@ trial in the committed ledger <code>scores/trials.jsonl</code>, one JSON line pe
 <li><strong>Pinned, deterministic routing.</strong> A hash of the trial id, the repo and the issue number routes
   one in three eligible <code>jflow</code>-lane runs to the challenger. <code>hq conduct</code> and hq web's run launch
   pin the arm in the run's <code>&lt;worktree-git-dir&gt;/jflow/&lt;N&gt;/</code> and pass conductor a <code>JFLOW_CONFIG</code>
-  with that builder at the lane's effort and the check seat unchanged, plus <code>--lane</code> and
-  <code>--selection-policy</code>. Reruns keep the pin even after the trial closes. <code>jflow-plus-review</code>, other
+  built on the repo's full roster config with that builder at the lane's effort and the check seat
+  unchanged, plus <code>--lane</code> and <code>--selection-policy</code>. Reruns keep the pin even after the trial closes. <code>jflow-plus-review</code>, other
   lanes and zero-human-merge issues stay on the incumbent; the lane comes from <code>--lane</code>, the
   issue's <code>- **Run:**</code> line or <code>default_lane</code>. <code>hq trials route</code> shows the arm without running.</li>
 <li><strong>Fixed horizon with vetoes.</strong> Each trial runs for 20 challenger runs against 40 incumbent runs,
@@ -974,7 +977,7 @@ and self-improvement PRs drawn from scorer failures. Each person has one inbox a
 <td>Seats</td>
 <td>A role filled by a harness, a model and an effort</td>
 <td>the instance defaults, and a repo's override with a reason for each change</td>
-<td><code>roster.yml</code> and <code>hq seats sync</code> (#85)</td>
+<td><code>roster.yml</code> via <code>JFLOW_CONFIG</code>, plus optional <code>hq seats sync</code> (#85, #238)</td>
 </tr>
 <tr>
 <td>Tools and keys</td>
@@ -1204,9 +1207,10 @@ searches, so hq copies an upstream brain's <code>raw/</code>, <code>wiki/</code>
 its private repos never reach another factory. Each factory indexes its connected repos in its own <code>~/.cache/hq/repos/</code> folder, never shared
 with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.</p>
-<p>jflow reads the brain through <code>hq brain recall</code>, its knowledge provider. <code>hq seats sync</code> names it in
-each connected repo's <code>.jflow/config.json</code> when <code>hq.yml</code> sets <code>brain</code>, <code>env_paths: true</code> or
-<code>upstream_brains</code>. The rule reads <code>hq.yml</code> alone, so CI needs no brain on disk. Recall takes one JSON
+<p>jflow reads the brain through <code>hq brain recall</code>, its knowledge provider. <code>hq</code>'s generated
+<code>JFLOW_CONFIG</code> and optional <code>hq seats sync</code> name it when <code>hq.yml</code> sets <code>brain</code>, <code>env_paths: true</code>
+or <code>upstream_brains</code>, and <code>JFLOW_CONFIG</code> sets <code>knowledge</code> to <code>null</code> without a brain so stale repo
+configs never leak. The rule reads <code>hq.yml</code> alone, so CI needs no brain on disk. Recall takes one JSON
 request on stdin and returns sections from every layer. A spec also gets the person's active
 preferences first, from <code>wiki/people/&lt;handle&gt;.md</code>, and <code>hq.yml</code> <code>people</code> maps a GitHub login to that
 handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
@@ -1360,9 +1364,12 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   binding its factory until conductor runs, so two requests in two factories start one process and
   the second gets HTTP 409.</li>
 <li>The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
-  Home, Inbox and Activity, which span every factory; a short list of active sessions, meaning runs
-  going or waiting and open live chats, with a button for a new one; one folder per factory; and
-  Settings at its foot. The page opens on Home: the session composer, then Needs you (sessions
+  Home, Inbox and Activity, which span every factory; a short list of Active sessions, collapsing
+  active runs and open linked chats for the same <code>owner/repo#N</code> into one row that shows the issue
+  title when known, keeps unlinked chats separate, and keeps Close when an idle chat is the issue's
+  sole active session, with a button for a new one; one folder per factory; and Settings at its
+  foot. When an issue has both a conductor run and a live session, each session's header offers a
+  link to open the other. The page opens on Home: the session composer, then Needs you (sessions
   waiting for an answer and the <code>hq queue</code> items for the logged-in GitHub user) and recent sessions.</li>
 <li>Inbox is a triage split view over every factory: waiting sessions to answer (both waiting
   conductor runs and waiting live chats blocked on an ACP permission card or T3 Code approval),
@@ -1373,11 +1380,23 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   <code>/api/state</code> and <code>Mine</code> GitHub items from <code>/api/inbox</code>: the sidebar's Inbox badge and
   <code>document.title</code> (<code>(N) hq web</code>, or <code>hq web</code> at 0) always show the <code>Mine</code> count, and switching
   Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
-  stays listed. Activity reads paged <code>GET /api/activity</code> over every session across all factories,
-  newest movement first and grouped by day, with server-side search, factory and status bucket
-  filters, and bucket counts. Opening an older run or closed chat outside <code>/api/state</code>'s 20-item
-  recent cap loads its metadata from <code>GET /api/threads/&lt;owner&gt;/&lt;repo&gt;/&lt;N&gt;</code> or <code>GET /api/chats/&lt;id&gt;</code>
-  alongside SSE history replay. Settings
+  stays listed. Activity reads paged <code>GET /api/activity</code> across all factories, collapsing every
+  conductor run and linked live or T3 session for the same <code>owner/repo#N</code> into one row while
+  keeping unlinked chats separate, ordered newest movement first and grouped by day, with
+  server-side search, factory and unified stage filters (<code>Spec</code>, <code>Building</code>, <code>Checking</code>, <code>Waiting on
+  you</code>, <code>In review</code>, <code>Merged</code>, <code>Closed</code> and <code>Stopped</code>), stage counts and a Refresh button.
+  <code>/api/activity</code> loads GitHub issue titles and pull request states in server memory, sharing the
+  60-second <code>open_items</code> cache for open issues and batching closed or historical issues until
+  Refresh or expiry, falling back to <code>owner/repo#N</code> with a warning when GitHub fails, while
+  <code>/api/state</code> makes zero GitHub calls. Clicking an issue row in Activity, its primary session
+  button in Queue, or its Active sessions row opens a <code>waiting</code> session first, then a <code>running</code>
+  session with the conductor run over chat when both run, else whichever session moved last. Each
+  issue row in Activity and Queue links to its other sessions, its GitHub pull request when one
+  exists, and its <code>jflow/&lt;N&gt;</code> worktree while present on disk (opening in T3 Code via
+  <code>POST /api/threads/&lt;owner&gt;/&lt;repo&gt;/&lt;N&gt;/t3</code> when configured and offering copy-path in every mode).
+  Opening an older run or closed chat outside <code>/api/state</code>'s 20-item recent cap loads its metadata
+  and linked sessions from <code>GET /api/threads/&lt;owner&gt;/&lt;repo&gt;/&lt;N&gt;</code> or <code>GET /api/chats/&lt;id&gt;</code> alongside
+  SSE history replay. Settings
   uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
   <code>factories.yml</code> at once; the opt-in Browser notifications switch stored in browser <code>localStorage</code>
   under <code>hq-notifications</code>, which notifies when a session enters <code>waiting</code> in a hidden tab and
@@ -1393,10 +1412,12 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     <code>/api/inbox</code>), its live sessions (omitting waiting live chats), then one line each for
     Queue, Health and Setup, each leading into its view.</li>
 <li>Queue is the factory's ranked <code>hq feed</code> grouped by board column, the board read right to left
-    so what needs a person comes first, with a Backlog toggle. Each row shows its hq web session
-    and its checkout's run, and one action for its state: Answer or Open session, Decide or Review
-    on GitHub, Start run on a Ready or In Progress issue with no open run, else Spec in session. A
-    menu holds the rest, and a field starts any issue.</li>
+    so what needs a person comes first, with a Backlog toggle. Linked pull requests stay folded into
+    their issue, and each issue row shows its unified stage, its checkout's run, every linked
+    session, its pull request and worktree links when present, and one primary action for its state:
+    Answer or Open session, Decide or Review on GitHub, Start run on a Ready or In Progress issue
+    with no open run, else Spec in session. Its More menu lists every linked session, worktree
+    actions, pull requests and GitHub links, and a field starts any issue.</li>
 <li>Setup reads as the factory's pipeline on one page: lanes, each step's seat with its fallbacks,
     the build seat's challenger pool, per-repo seats, the vendor rule, tools and secret names, then roles and harnesses. It reads
     <code>roster.yml</code>, <code>agents/</code>, <code>harnesses/</code> or <code>.jflow/config.json</code>, and the lanes.</li>
@@ -1439,8 +1460,8 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   checked-out branch, never pushed, refused while they hold uncommitted edits or anything is
   staged; or a new branch pushed from the worktree with a pull request opened by <code>gh</code>, which leaves
   the checkout alone. Git is the only store: comments and hand formatting in an edited file are not
-  kept, a factory without <code>roster.yml</code> has read-only seats, and sibling repos wait for
-  <code>hq seats sync</code>.</li>
+  kept, a factory without <code>roster.yml</code> has read-only seats, and <code>hq</code> runs read <code>roster.yml</code> directly
+  through <code>JFLOW_CONFIG</code> without syncing sibling repos.</li>
 <li>Home's composer opens a live chat with a factory's conductor. A shadcn switcher picks the factory before
   the first message, which binds the chat to it. The server runs that factory's <code>spec</code> seat from
   <code>roster.yml</code>, or from <code>.jflow/config.json</code> without a roster, as an ACP session in the factory's
