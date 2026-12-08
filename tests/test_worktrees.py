@@ -617,13 +617,16 @@ def test_concurrent_conduct_protects_targets_and_prunes_merged_once(factory):
 
 
 def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
-    """Defect check-2#1 regression: state written during T3 wait must be revalidated under the prune lock."""
+    """Defect check-2#1 regression: state written during T3 wait must be revalidated under the prune lock,
+    and an unstarted branch with zero commits past base is never pruned as merged."""
     inst, demo, state_home = factory["inst"], factory["demo"], factory["state_home"]
 
-    # #12 starts clean at origin/main, then gets an unpushed commit during T3 wait -> must be skipped.
-    # #13 starts clean merged with no conductor.jsonl, then gets a conductor.jsonl during T3 wait -> must be archived.
-    wt12, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 12)
+    # #12 starts merged, then gets an unpushed commit during T3 wait -> must be skipped.
+    # #13 starts merged with no conductor.jsonl, then gets a conductor.jsonl during T3 wait -> must be archived.
+    # #15 is an unstarted branch created at origin/main with 0 commits -> must be skipped as unmerged.
+    wt12, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 12, commit_file="f12.txt", merge_to_origin=True)
     wt13, jdir13, _ = _add_jflow_worktree(demo, state_home, "org/demo", 13, commit_file="f13.txt", merge_to_origin=True)
+    wt15, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 15)
     new_log_line = _conductor_line("stop", "2026-12-08T20:30:00+00:00", exit=0, reason="late log")
 
     conductor = factory["tmp"] / "commit_conductor.py"
@@ -659,8 +662,9 @@ def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
         assert res.returncode == 0, res.stderr
         data = json.loads(res.stdout)
         assert [item["number"] for item in data["pruned"]] == [13]
-        assert [(item["number"], item["reason"]) for item in data["skipped"]] == [(12, "unmerged")]
+        assert {(item["number"], item["reason"]) for item in data["skipped"]} == {(12, "unmerged"), (15, "unmerged")}
         assert wt12.is_dir() and (wt12 / "valuable.txt").is_file() and "jflow/12" in _branches(demo)
+        assert wt15.is_dir() and "jflow/15" in _branches(demo)
         assert not wt13.exists() and "jflow/13" not in _branches(demo)
         archived13 = _common_dir(demo) / "jflow" / "13" / "conductor.jsonl"
         assert archived13.is_file()
