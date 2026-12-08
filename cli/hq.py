@@ -2599,6 +2599,19 @@ def write_runtime_config(path: Path, config: dict) -> Path:
     return path
 
 
+def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
+    """Symlink `<checkout>/web/node_modules` into `<worktree>/web/node_modules` when safe and git-ignored."""
+    source = checkout.resolve() / "web" / "node_modules"
+    web_dir = worktree / "web"
+    target = web_dir / "node_modules"
+    if not source.is_dir() or not web_dir.is_dir() or target.exists() or target.is_symlink():
+        return
+    ignored = subprocess.run(["git", "-C", str(worktree), "check-ignore", "-q", "web/node_modules"],
+                             capture_output=True)
+    if ignored.returncode == 0:
+        target.symlink_to(source, target_is_directory=True)
+
+
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
     """(path, created) of the linked worktree on branch jflow/N. Reuses the one git already has; else
     adds one from the local or origin jflow/N branch, or a new branch from the default branch.
@@ -2613,7 +2626,10 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
             if i == 0 and create:
                 raise HqError(f"{branch} is checked out in the main checkout {entry['worktree']}; "
                               "switch that checkout to another branch so hq can run it in a worktree")
-            return Path(entry["worktree"]), False
+            wt = Path(entry["worktree"])
+            if create:
+                _link_web_node_modules(checkout, wt)
+            return wt, False
     dest = worktree_home() / repo / str(number)
     if not create:
         return dest, False
@@ -2628,6 +2644,7 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
     else:
         start = next(r for r in ("refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "HEAD") if has(r))
         git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start)
+    _link_web_node_modules(checkout, dest)
     return dest, True
 
 

@@ -671,3 +671,36 @@ def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
         assert [json.loads(line) for line in archived13.read_text(encoding="utf-8").splitlines() if line.strip()] == [new_log_line]
     finally:
         stub.close()
+
+
+def test_prune_removes_merged_worktree_with_symlinked_web_node_modules(factory):
+    """Proof row 5 (#262): pruning a merged worktree with symlinked web/node_modules unlinks it cleanly."""
+    inst, demo = factory["inst"], factory["demo"]
+    (demo / "web").mkdir()
+    (demo / "web" / ".gitignore").write_text("node_modules\n", encoding="utf-8")
+    _git(demo, "add", "web/.gitignore")
+    _git(demo, "commit", "-qm", "add web gitignore")
+    _git(demo, "push", "-q", "origin", "main")
+
+    sentinel = demo / "web" / "node_modules" / "sentinel.txt"
+    sentinel.parent.mkdir()
+    sentinel.write_text("keep-me\n", encoding="utf-8")
+
+    wt31, created = hq.jflow_worktree(demo, "org/demo", 31)
+    assert created is True
+    nm = wt31 / "web" / "node_modules"
+    assert nm.is_symlink() and nm.readlink() == demo / "web" / "node_modules"
+
+    (wt31 / "work.txt").write_text("done\n", encoding="utf-8")
+    _git(wt31, "add", "work.txt")
+    _git(wt31, "commit", "-qm", "Work for #31")
+    _git(demo, "merge", "--ff-only", "-q", "jflow/31")
+    _git(demo, "push", "-q", "origin", "main")
+
+    res = hq.worktrees.prune_worktrees(hq, inst, ["org/demo"], skip_t3=True)
+    assert [item["number"] for item in res["pruned"]] == [31]
+    assert res["skipped"] == []
+    assert res["errors"] == []
+    assert not wt31.exists()
+    assert "jflow/31" not in _branches(demo)
+    assert sentinel.read_text(encoding="utf-8") == "keep-me\n"
