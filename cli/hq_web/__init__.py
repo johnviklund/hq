@@ -387,6 +387,7 @@ class Timeline:
         self.stopped_holder: tuple | None = None  # lock holder that already wrote its stop line before exiting
         self.log_count = 0  # conductor lines from conductor.jsonl already reflected in `events`
         self._file_seen: dict[tuple[str, int, int], int] = {}  # conductor lines applied per (dir, dev, ino)
+        self._seen_line_keys: set[str] = set()  # canonical JSON of applied lines, so archived logs do not replay
         self.run_id, self.steps, self.tools = None, [], []
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
@@ -537,15 +538,26 @@ class Timeline:
                     return
                 seen = self.log_count
                 seen_files = dict(self._file_seen)
+                seen_keys = set(self._seen_line_keys)
                 watched = self.viewers > 0
             chunks, holder, log_mtime_ns = read_fn()
             new: list[dict] = []
             next_seen = dict(seen_files)
             for fkey, file_lines in chunks:
-                prev = seen_files.get(fkey, 0)
-                if len(file_lines) > prev:
-                    new.extend(file_lines[prev:])
-                next_seen[fkey] = max(prev, len(file_lines))
+                prev = seen_files.get(fkey)
+                if prev is not None:
+                    if len(file_lines) > prev:
+                        for line in file_lines[prev:]:
+                            seen_keys.add(json.dumps(line, sort_keys=True, separators=(",", ":")))
+                            new.append(line)
+                    next_seen[fkey] = max(prev, len(file_lines))
+                else:
+                    for line in file_lines:
+                        lkey = json.dumps(line, sort_keys=True, separators=(",", ":"))
+                        if lkey not in seen_keys:
+                            seen_keys.add(lkey)
+                            new.append(line)
+                    next_seen[fkey] = len(file_lines)
             details, stop_at = None, None
             # Only enrich eagerly when a page is actively streaming this thread (AG-UI forbids events after RUN_FINISHED);
             # unwatched threads enrich lazily in Handler.stream() when opened, avoiding git/gh subprocesses during polling.
@@ -561,6 +573,7 @@ class Timeline:
                 if self.proc is not None or self.starting or self.log_count != seen:
                     return
                 self._file_seen = next_seen
+                self._seen_line_keys = seen_keys
                 self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
                                 log_mtime_ns=log_mtime_ns, probe_sigs=probe_sigs)
         finally:
@@ -575,6 +588,7 @@ class Timeline:
         self.replaying = True
         try:
             for i, line in enumerate(new, start=seen):
+                self._seen_line_keys.add(json.dumps(line, sort_keys=True, separators=(",", ":")))
                 kind = line.get("event")
                 if isinstance(line.get("at"), str):
                     self.started_at = self.started_at or line["at"]
