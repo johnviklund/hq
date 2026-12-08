@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { ArrowRightIcon, CheckIcon, GitCommitHorizontalIcon, GitPullRequestIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react"
-import { Warnings } from "./page"
+import { ReadAt, RefreshButton, Warnings } from "./page"
 
 /** A builder challenger in seats.build.pool: the trial gives it the jflow lane's effort, so it names none. */
 export type PoolEntry = { harness?: string; model?: string; vendor?: string }
@@ -192,6 +192,63 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
 
 const TEXT_SWITCHES = ["name", "gate_label", "gate_column"] as const
 const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
+const WAKE_INT_FIELDS = [
+  { key: "lease_minutes", label: "Lease minutes", help: "How long a wake lease holds an active issue before reclaim." },
+  { key: "max_active", label: "Max active", help: "Maximum concurrent active leases across this factory." },
+  { key: "max_reclaims", label: "Max reclaims", help: "Reclaim attempts before wake escalates an issue." },
+  { key: "missed_after_minutes", label: "Missed after minutes", help: "Minutes without a wake before heartbeat turns overdue." },
+  { key: "max_consecutive_failures", label: "Max consecutive failures", help: "Failed wakes in a row before wake pauses itself." },
+] as const
+type WakeIntKey = (typeof WAKE_INT_FIELDS)[number]["key"]
+
+export type WakeConfig = {
+  values: Record<string, unknown>
+  defaults: {
+    enabled: boolean
+    lease_minutes: number
+    max_active: number
+    max_reclaims: number
+    missed_after_minutes: number
+    max_consecutive_failures: number
+  }
+}
+export type WakeLease = {
+  repo: string
+  number: number
+  title?: string
+  holder?: string | null
+  expires_at?: string | null
+  reclaims: number
+  expired: boolean
+  locked: boolean
+}
+export type WakeFollowup = {
+  repo: string
+  number: number
+  title?: string
+  state: string
+  due_at?: string | null
+  due: boolean
+  reason?: string
+  issue_state?: string | null
+}
+export type WakeStatus = {
+  enabled: boolean
+  heartbeat: {
+    repo?: string | null
+    issue_number?: number | null
+    last_wake_at?: string | null
+    age_minutes?: number | null
+    consecutive_failures: number
+    paused?: boolean
+    overdue?: boolean
+    status: string
+    error?: string | null
+  }
+  leases: WakeLease[]
+  followups: WakeFollowup[]
+  errors: string[]
+}
 
 /** A connected repo and where hq found its checkout. */
 export type RepoCheckout = { repo: string; checkout: string | null; error: string | null }
@@ -282,13 +339,147 @@ function Toggle({ id, value, initial, onChange, describedBy, testid }: {
   )
 }
 
+function formatWakeTime(iso?: string | null): string {
+  if (!iso) return "Never"
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+}
+
+function WakeStatusCard({
+  status,
+  readAt,
+  refreshing,
+  onRefresh,
+}: {
+  status: WakeStatus
+  readAt?: string | null
+  refreshing: boolean
+  onRefresh: () => void
+}) {
+  const hb = status.heartbeat
+  const badgeVariant =
+    hb.status === "healthy"
+      ? "secondary"
+      : hb.status === "paused" || hb.status === "overdue" || hb.status === "unreadable"
+        ? "destructive"
+        : "outline"
+  return (
+    <aside className="space-y-3 rounded-lg border bg-muted/20 p-4" data-testid="wake-status" aria-label="Live wake status">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">Live wake status</h3>
+        <Badge variant={badgeVariant} data-testid="wake-heartbeat-badge">
+          {hb.status ? hb.status[0].toUpperCase() + hb.status.slice(1) : hb.status}
+        </Badge>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ReadAt at={readAt} />
+        <RefreshButton loading={refreshing} onClick={onRefresh} />
+      </div>
+      <dl className="space-y-2 text-xs">
+        <div className="flex items-baseline justify-between gap-2">
+          <dt className="text-muted-foreground">Heartbeat</dt>
+          <dd className="text-right font-medium">
+            {hb.repo && hb.issue_number ? (
+              <a
+                href={`https://github.com/${hb.repo}/issues/${hb.issue_number}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono underline-offset-4 hover:underline"
+              >
+                {hb.repo.split("/").pop()}#{hb.issue_number}
+              </a>
+            ) : (
+              <span className="capitalize">{hb.status}</span>
+            )}
+          </dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <dt className="text-muted-foreground">Last wake</dt>
+          <dd className="text-right tabular-nums" title={hb.last_wake_at ?? undefined} data-testid="wake-last-wake">
+            {formatWakeTime(hb.last_wake_at)}
+          </dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <dt className="text-muted-foreground">Consecutive failures</dt>
+          <dd className="text-right font-medium tabular-nums" data-testid="wake-failures">
+            {hb.consecutive_failures ?? 0}
+          </dd>
+        </div>
+        <div className="space-y-1 border-t pt-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <dt className="text-muted-foreground">Active leases</dt>
+            <dd className="font-medium tabular-nums" data-testid="wake-leases-count">
+              {status.leases.length}
+            </dd>
+          </div>
+          {status.leases.length > 0 && (
+            <ul className="space-y-1">
+              {status.leases.map((l) => (
+                <li key={`${l.repo}#${l.number}`} className="flex flex-wrap items-center justify-between gap-1 text-[11px]" data-testid="wake-lease">
+                  <a
+                    href={`https://github.com/${l.repo}/issues/${l.number}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono underline-offset-4 hover:underline"
+                  >
+                    {l.repo.split("/").pop()}#{l.number}
+                  </a>
+                  <span className="text-muted-foreground">
+                    {l.expired ? "expired" : "active"}
+                    {l.reclaims > 0 ? ` · ${l.reclaims} reclaims` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="space-y-1 border-t pt-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <dt className="text-muted-foreground">Pending follow-ups</dt>
+            <dd className="font-medium tabular-nums" data-testid="wake-followups-count">
+              {status.followups.length}
+            </dd>
+          </div>
+          {status.followups.length > 0 && (
+            <ul className="space-y-1">
+              {status.followups.map((fu) => (
+                <li key={`${fu.repo}#${fu.number}`} className="space-y-0.5 text-[11px]" data-testid="wake-followup">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <a
+                      href={`https://github.com/${fu.repo}/issues/${fu.number}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono underline-offset-4 hover:underline"
+                    >
+                      {fu.repo.split("/").pop()}#{fu.number}
+                    </a>
+                    <span className="text-muted-foreground">{fu.due ? "due" : "pending"}</span>
+                  </div>
+                  {fu.reason && <p className="truncate text-muted-foreground" title={fu.reason}>{fu.reason}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </dl>
+      {status.errors.length > 0 && <Warnings title="Could not read live wake status" items={status.errors} />}
+    </aside>
+  )
+}
+
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, upstream, people, knowledge, state }: {
+export function SettingsForm({ switches, repos, upstream, people, knowledge, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
   switches: Record<string, unknown>
   repos: RepoCheckout[]
   upstream: string[]
   people: Person[]
   knowledge: Knowledge
+  wake: WakeConfig
+  wakeStatus: WakeStatus
+  wakeReadAt?: string | null
+  refreshing: boolean
+  onRefresh: () => void
   state: SaveState
 }) {
   const initial = React.useMemo(
@@ -298,11 +489,18 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, sta
         ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, bool(switches[k])])),
         brain: switches.brain === undefined || switches.brain === null ? "" : String(switches.brain),
       } as Record<string, string | undefined>,
+      wakeEnabled: bool(wake.values.enabled),
+      wakeInts: Object.fromEntries(
+        WAKE_INT_FIELDS.map(({ key }) => [
+          key,
+          wake.values[key] === undefined || wake.values[key] === null ? "" : String(wake.values[key]),
+        ]),
+      ) as Record<WakeIntKey, string>,
       repos: repos.map((r) => r.repo),
       upstream,
       people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, upstream, people],
+    [switches, repos, upstream, people, wake],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
@@ -312,19 +510,31 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, sta
   const ids = React.useId()
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
+  const setWakeEnabled = (value: string | undefined) => setForm((f) => ({ ...f, wakeEnabled: value }))
+  const setWakeInt = (k: WakeIntKey, value: string) =>
+    setForm((f) => ({ ...f, wakeInts: { ...f.wakeInts, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
   const setUpstream = (u: string[]) => setForm((f) => ({ ...f, upstream: u }))
   const setPeople = (p: [string, string][]) => setForm((f) => ({ ...f, people: p }))
-  const edits = (): Edits => ({
-    "hq.yml": {
-      ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
-      ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, unbool(v[k])])),
-      brain: v.brain?.trim() ? v.brain.trim() : null,
-      repos: form.repos,
-      upstream_brains: form.upstream.length ? form.upstream : null,
-      people: form.people.length ? Object.fromEntries(form.people) : null,
-    },
-  })
+  const edits = (): Edits => {
+    const wakeMap: Record<string, unknown> = {}
+    if (form.wakeEnabled !== undefined) wakeMap.enabled = form.wakeEnabled === "true"
+    for (const { key } of WAKE_INT_FIELDS) {
+      const raw = form.wakeInts[key].trim()
+      if (raw !== "") wakeMap[key] = /^-?\d+$/.test(raw) ? Number.parseInt(raw, 10) : raw
+    }
+    return {
+      "hq.yml": {
+        ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
+        ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, unbool(v[k])])),
+        brain: v.brain?.trim() ? v.brain.trim() : null,
+        repos: form.repos,
+        upstream_brains: form.upstream.length ? form.upstream : null,
+        people: form.people.length ? Object.fromEntries(form.people) : null,
+        wake: Object.keys(wakeMap).length ? wakeMap : null,
+      },
+    }
+  }
   const changed = JSON.stringify(form) !== JSON.stringify(initial)
   const dirty = (k: string) => v[k] !== initial.values[k]
   // A control's description: its help line, and Unsaved while it differs from the file.
@@ -746,6 +956,72 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, sta
           </form>
         </li>
       </Group>
+
+      <section className="space-y-2" aria-labelledby={`${ids}-wake-heading`}>
+        <div className="space-y-0.5">
+          <h2 id={`${ids}-wake-heading`} className="text-base font-semibold">
+            Scheduled wake
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Unattended <code className="font-mono text-xs">hq wake</code> settings in{" "}
+            <code className="font-mono text-xs">hq.yml</code> <code className="font-mono text-xs">wake</code>, beside
+            the live heartbeat and leases from GitHub.
+          </p>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start">
+          <ul className="divide-y rounded-lg border">
+            <Setting
+              label="Wake enabled"
+              yamlKey="wake.enabled"
+              help={
+                <>
+                  Allows scheduled <code className="font-mono">hq wake</code> runs to claim ready issues and process
+                  follow-ups.
+                </>
+              }
+              changed={form.wakeEnabled !== initial.wakeEnabled}
+              htmlFor={`${ids}-wake-enabled`}
+            >
+              <Toggle
+                id={`${ids}-wake-enabled`}
+                value={form.wakeEnabled}
+                initial={initial.wakeEnabled}
+                onChange={setWakeEnabled}
+                describedBy={`${ids}-wake-enabled-help`}
+                testid="switch-wake-enabled"
+              />
+            </Setting>
+            {WAKE_INT_FIELDS.map(({ key, label, help }) => {
+              const fieldId = `${ids}-wake-${key}`
+              const defVal = wake.defaults[key]
+              const isDirty = form.wakeInts[key] !== initial.wakeInts[key]
+              return (
+                <Setting
+                  key={key}
+                  label={label}
+                  yamlKey={`wake.${key}`}
+                  help={`${help} Default: ${defVal}.`}
+                  changed={isDirty}
+                  htmlFor={fieldId}
+                >
+                  <Input
+                    id={fieldId}
+                    inputMode="numeric"
+                    className="h-8 text-sm tabular-nums"
+                    value={form.wakeInts[key]}
+                    placeholder={String(defVal)}
+                    aria-label={label}
+                    aria-describedby={`${fieldId}-help`}
+                    data-testid={`input-wake-${key}`}
+                    onChange={(e) => setWakeInt(key, e.target.value)}
+                  />
+                </Setting>
+              )
+            })}
+          </ul>
+          <WakeStatusCard status={wakeStatus} readAt={wakeReadAt} refreshing={refreshing} onRefresh={onRefresh} />
+        </div>
+      </section>
 
       <SaveBar what="hq.yml" changed={changed} state={state} edits={edits} />
     </div>

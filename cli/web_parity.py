@@ -58,10 +58,13 @@ VIEW_PAGES = {
     "health_numbers": (VIEWS_DIR + "quality.tsx",), "benchmarks": (VIEWS_DIR + "quality.tsx",),
     "quality": (VIEWS_DIR + "quality.tsx",), "trials": (VIEWS_DIR + "quality.tsx",),
     "improvement": (VIEWS_DIR + "improvement.tsx",), "lessons": (VIEWS_DIR + "improvement.tsx",),
-    "decisions": (VIEWS_DIR + "improvement.tsx",),
+    "decisions": (VIEWS_DIR + "improvement.tsx",), "proposals": (VIEWS_DIR + "improvement.tsx",),
+    "dreaming": (VIEWS_DIR + "improvement.tsx",), "parse_github_url": (VIEWS_DIR + "improvement.tsx",),
+    "brain_github_repo": (VIEWS_DIR + "improvement.tsx",), "redact_gh_error": (VIEWS_DIR + "improvement.tsx", VIEWS_DIR + "factory.tsx"),
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
     "settings": SETUP, "people": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
-    "checkout": SETUP, "host_brains": (GLOBAL,),
+    "checkout": SETUP, "host_brains": (GLOBAL,), "wake_config": SETUP, "wake_status": SETUP,
+    "workflows_github": SETUP, "factory_github_repo": SETUP,
 }
 
 

@@ -2,16 +2,20 @@
 // /api/factories/<id>/<view>, which reads the factory's own files, git, GitHub and .hq/scores.db and writes nothing.
 // Settings and Setup also edit hq.yml and roster.yml through config-forms.tsx, which saves only through git.
 
+import * as React from "react"
+
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
-import { ChevronRightIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat } from "./config-forms"
+import { Switch } from "@/components/ui/switch"
+import { post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
+import { ChevronRightIcon, PlayIcon } from "lucide-react"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type WakeConfig, type WakeStatus } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
 import { QualityView, type Benchmarks, type Scorecard, type Trials } from "./quality"
-import { Empty, Loaded, Page, Section, useJSON, Warnings, type JSONState } from "./page"
+import { Empty, Loaded, Page, ReadAt, RefreshButton, Section, useJSON, Warnings, type JSONState } from "./page"
 
 type Missing = { missing?: string; error?: string }
 
@@ -27,13 +31,28 @@ type Agents = Missing & {
   roster?: Roster
 }
 type Lanes = { source: string; default_lane: string | null; lanes: Record<string, { description?: string; steps?: string[]; effort?: string }> }
+type WorkflowItem = {
+  file: string
+  name: string | null
+  triggers: string[]
+  can_dispatch: boolean
+  github_state: string | null
+  enabled: boolean | null
+  yaml: string
+}
 type Settings = {
   repos: RepoCheckout[]
   switches: Record<string, unknown>
   upstream_brains: string[]
   people: Person[]
   knowledge: Knowledge
-  workflows: { file: string; name: string | null; triggers: string[]; yaml: string }[]
+  wake: WakeConfig
+  wake_status: WakeStatus
+  workflows: WorkflowItem[]
+  workflows_meta: { repo: string | null; writable: boolean; warning: string | null }
+  read_at?: string | null
+  wake_read_at?: string | null
+  workflows_read_at?: string | null
 }
 
 
@@ -163,8 +182,53 @@ function SetupView({ data, factory, onSaved }: { data: { agents: Agents; lanes: 
   )
 }
 
-function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } & Saving) {
+function SettingsView({
+  data,
+  factory,
+  loading,
+  onReload,
+  onSaved,
+}: {
+  data: ViewData<Settings>
+  loading: boolean
+  onReload: (refresh?: boolean) => Promise<void>
+} & Saving) {
   const state = useSave(factory.id, onSaved)
+  const [wfBusy, setWfBusy] = React.useState<string | null>(null)
+  const [wfError, setWfError] = React.useState<string | null>(null)
+  const [wfNotice, setWfNotice] = React.useState<string | null>(null)
+  const [readOnlyFallback, setReadOnlyFallback] = React.useState(false)
+
+  React.useEffect(() => {
+    setReadOnlyFallback(false)
+    setWfError(null)
+  }, [data.workflows_meta.writable, data.workflows_meta.warning, data.workflows_read_at])
+
+  const writable = data.workflows_meta.writable && !readOnlyFallback
+  const wfWarnings = [data.workflows_meta.warning, wfError].filter((x): x is string => Boolean(x))
+
+  const runWorkflowAction = async (file: string, action: "enable" | "disable" | "run") => {
+    setWfBusy(`${file}:${action}`)
+    setWfError(null)
+    setWfNotice(null)
+    try {
+      await post(`/api/factories/${factory.id}/workflows`, { file, action })
+      if (action === "run") {
+        setWfNotice(`Dispatched ${file}.`)
+      } else {
+        await onReload(false)
+      }
+    } catch (e) {
+      const msg = (e as Error).message
+      setWfError(msg)
+      if (/403|permission|forbidden|not accessible|unauthorized/i.test(msg)) {
+        setReadOnlyFallback(true)
+      }
+    } finally {
+      setWfBusy(null)
+    }
+  }
+
   return (
     <div className="space-y-10 pb-10">
       <p className="text-sm text-muted-foreground">
@@ -173,46 +237,116 @@ function SettingsView({ data, factory, onSaved }: { data: ViewData<Settings> } &
         nothing is written if the check fails.
       </p>
       <SettingsForm
-        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.people, data.knowledge])}:${state.round}`}
+        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.people, data.knowledge, data.wake])}:${state.round}`}
         switches={data.switches}
         repos={data.repos}
         upstream={data.upstream_brains}
         people={data.people}
         knowledge={data.knowledge}
+        wake={data.wake}
+        wakeStatus={data.wake_status}
+        wakeReadAt={data.wake_read_at ?? data.read_at}
+        refreshing={loading}
+        onRefresh={() => void onReload(true)}
         state={state}
       />
-      <section className="space-y-2" aria-labelledby="workflows-heading">
-        <div className="space-y-0.5">
-          <h2 id="workflows-heading" className="text-base font-semibold">
-            Workflows
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            The GitHub Actions in this factory's <code className="font-mono text-xs">.github/workflows</code>, to read.
-          </p>
+      <section className="space-y-3" aria-labelledby="workflows-heading" data-testid="workflows-section">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 id="workflows-heading" className="text-base font-semibold">
+              Workflows
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              The GitHub Actions in this factory's <code className="font-mono text-xs">.github/workflows</code>
+              {data.workflows_meta.repo ? (
+                <>
+                  {" "}
+                  for <span className="font-mono text-xs">{data.workflows_meta.repo}</span>.
+                </>
+              ) : (
+                ", to read."
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <ReadAt at={data.workflows_read_at ?? data.read_at} />
+            <RefreshButton loading={loading} onClick={() => void onReload(true)} />
+          </div>
         </div>
+        {wfWarnings.length > 0 && (
+          <Warnings
+            title={writable ? "Workflow action failed" : "Workflow controls are read-only"}
+            items={wfWarnings}
+          />
+        )}
+        {wfNotice && (
+          <p className="text-xs text-muted-foreground" role="status" data-testid="workflow-notice">
+            {wfNotice}
+          </p>
+        )}
         {data.workflows.length ? (
           <ul className="divide-y rounded-lg border">
-            {data.workflows.map((w) => (
-              <li key={w.file}>
-                <Collapsible className="group/wf" data-testid="workflow">
-                  <CollapsibleTrigger className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 text-left text-sm">
-                    <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/wf:rotate-90" />
-                    <span className="font-medium">{w.name ?? w.file}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{w.file}</span>
-                    <span className="flex flex-wrap gap-1 sm:ml-auto">
-                      {w.triggers.map((t) => (
-                        <Badge key={t} variant="outline">
-                          {t}
-                        </Badge>
-                      ))}
-                    </span>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent>
-                    <pre className="overflow-x-auto border-t bg-muted/30 px-4 py-3 font-mono text-xs">{w.yaml}</pre>
-                  </CollapsibleContent>
-                </Collapsible>
-              </li>
-            ))}
+            {data.workflows.map((w) => {
+              const toggling = wfBusy === `${w.file}:enable` || wfBusy === `${w.file}:disable`
+              const running = wfBusy === `${w.file}:run`
+              return (
+                <li key={w.file} data-testid="workflow" data-workflow-file={w.file}>
+                  <Collapsible className="group/wf">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-sm">
+                      <CollapsibleTrigger className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left">
+                        <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/wf:rotate-90" />
+                        <span className="font-medium">{w.name ?? w.file}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{w.file}</span>
+                        <span className="flex flex-wrap gap-1">
+                          {w.triggers.map((t) => (
+                            <Badge key={t} variant="outline">
+                              {t}
+                            </Badge>
+                          ))}
+                          {w.enabled === true && (
+                            <Badge variant="secondary" data-testid={`workflow-state-${w.file}`}>
+                              Enabled
+                            </Badge>
+                          )}
+                          {w.enabled === false && (
+                            <Badge variant="outline" data-testid={`workflow-state-${w.file}`}>
+                              Disabled
+                            </Badge>
+                          )}
+                        </span>
+                      </CollapsibleTrigger>
+                      {writable && (w.enabled !== null || w.can_dispatch) && (
+                        <div className="flex shrink-0 items-center gap-2">
+                          {w.enabled !== null && (
+                            <Switch
+                              aria-label={`Enable ${w.file}`}
+                              checked={w.enabled}
+                              disabled={wfBusy !== null}
+                              data-testid={`workflow-toggle-${w.file}`}
+                              onCheckedChange={(next) => void runWorkflowAction(w.file, next ? "enable" : "disable")}
+                            />
+                          )}
+                          {w.can_dispatch && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={wfBusy !== null || toggling}
+                              data-testid={`workflow-run-${w.file}`}
+                              onClick={() => void runWorkflowAction(w.file, "run")}
+                            >
+                              <PlayIcon /> {running ? "Running…" : "Run now"}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <CollapsibleContent>
+                      <pre className="overflow-x-auto border-t bg-muted/30 px-4 py-3 font-mono text-xs">{w.yaml}</pre>
+                    </CollapsibleContent>
+                  </Collapsible>
+                </li>
+              )
+            })}
           </ul>
         ) : (
           <p className="text-sm text-muted-foreground">No files in .github/workflows.</p>
@@ -235,9 +369,9 @@ function Loader({ factory, view }: { factory: Factory; view: Exclude<ViewName, "
         ) : view === "quality" ? (
           <QualityView scorecard={data.scorecard} benchmarks={data.benchmarks} trials={data.trials} />
         ) : view === "improvement" ? (
-          <ImprovementView data={data} />
+          <ImprovementView data={data} factoryId={factory.id} loading={state.loading} onReload={state.reload} />
         ) : (
-          <SettingsView data={data} {...saving} />
+          <SettingsView data={data} loading={state.loading} onReload={state.reload} {...saving} />
         )
       }
     </Loaded>
@@ -258,7 +392,7 @@ export function FactoryView({
   actions: QueueActions
 }) {
   return (
-    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "settings" || view === "improvement" ? "max-w-3xl" : view === "setup" || view === "queue" ? "max-w-4xl" : undefined}>
+    <Page trail={[factory.name, VIEW_LABELS[view]]} width={view === "overview" || view === "improvement" ? "max-w-3xl" : view === "setup" || view === "queue" || view === "settings" ? "max-w-4xl" : undefined}>
       {view === "overview" ? (
         <OverviewView key={factory.id} factory={factory} state={state} inbox={inbox} onOpen={actions.onOpen} />
       ) : view === "queue" ? (
