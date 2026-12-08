@@ -289,7 +289,7 @@ class Stub:
                     pull_request: dict | None = None, items: list[dict] | None = None, turns: int = 0,
                     run: str | None = None, script: list | None = None, runtime_mode: str = "full-access",
                     model_selection: dict | None = None, created_at: str | None = None,
-                    updated_at: str | None = None) -> str:
+                    updated_at: str | None = None, worktree_path: str | None = None) -> str:
         with self.lock:
             tid = thread_id or f"t-{len(self.threads) + 1}"
             ts = _now_iso()
@@ -301,6 +301,7 @@ class Stub:
                 "settledAt": settled_at or (ts if settled else None),
                 "issues": list(issues or []), "pullRequest": pull_request, "runtimeMode": runtime_mode,
                 "modelSelection": model_selection, "createdAt": created_at or ts, "updatedAt": updated_at or ts,
+                "worktreePath": worktree_path,
             }
             return tid
 
@@ -317,6 +318,7 @@ class Stub:
             run=body.get("activeRunId"), script=body.get("script"),
             runtime_mode=str(body.get("runtimeMode") or "full-access"),
             created_at=body.get("createdAt"), updated_at=body.get("updatedAt"),
+            worktree_path=body.get("worktreePath"),
         )
         return {"projectId": pid, "threadId": tid}
 
@@ -339,12 +341,13 @@ class Stub:
         with self.lock:
             tid = f"t-{len(self.threads) + 1}"
             ts = _now_iso()
+            ws = args.get("workspaceStrategy") if isinstance(args.get("workspaceStrategy"), dict) else {}
             self.threads[tid] = {
                 "projectId": args.get("projectId"), "parentThreadId": args.get("parentThreadId"),
                 "title": args.get("title") or tid, "items": [], "status": "idle", "run": None, "script": [],
                 "turns": 0, "pending": 0, "settled": False, "settledAt": None, "issues": [], "pullRequest": None,
                 "runtimeMode": args.get("runtimeMode") or "full-access", "modelSelection": args.get("modelSelection"),
-                "createdAt": ts, "updatedAt": ts,
+                "createdAt": ts, "updatedAt": ts, "worktreePath": ws.get("worktreePath"),
             }
         return {"thread": {"threadId": tid, "link": f"[x](t3-thread://v2/{ENV}/{tid})"}}
 
@@ -411,6 +414,8 @@ class Stub:
         }
         if t.get("pullRequest"):
             out["pullRequest"] = t["pullRequest"]
+        if t.get("worktreePath"):
+            out["worktreePath"] = t["worktreePath"]
         return out
 
     def t3_thread_list(self, args):

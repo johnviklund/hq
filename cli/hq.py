@@ -35,6 +35,7 @@ import yaml
 
 import wake
 import web_parity
+import worktrees
 
 EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
 UI_FILE_RE = re.compile(r"\.(tsx|jsx|vue|svelte|astro|css|scss|html)$|^public/")
@@ -2691,6 +2692,7 @@ def cmd_conduct(a):
     roster = load_valid_roster(root)
     conductor = find_conductor(a.conductor)
     worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
+    worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
     clog = conductor_log(worktree, number)
     seen = len(read_jsonl(clog)) if clog.is_file() else 0
     print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
@@ -2717,6 +2719,10 @@ def cmd_conduct(a):
 
 def cmd_wake(a):
     wake.cmd_wake(sys.modules[__name__], a)
+
+
+def cmd_worktrees(a):
+    worktrees.cmd_worktrees(sys.modules[__name__], a)
 
 
 def cmd_web(a):
@@ -6138,6 +6144,15 @@ def build_parser() -> argparse.ArgumentParser:
     wfc.add_argument("--now", default=argparse.SUPPRESS, metavar="TIME")
     wfc.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     sp.set_defaults(fn=cmd_wake)
+
+    sp = sub.add_parser("worktrees", help="manage linked jflow/<N> worktrees across connected repos")
+    wsub = sp.add_subparsers(dest="worktrees_cmd", required=True)
+    wp = wsub.add_parser("prune", help="archive conductor.jsonl and remove clean merged jflow/<N> worktrees")
+    wp.add_argument("--dry-run", action="store_true", help="report planned removals and skip reasons without changing disk")
+    wp.add_argument("--json", action="store_true")
+    wp.add_argument("--repo", help="only this connected repo: owner/name or a short name only one repo has")
+    wp.add_argument("--skip-t3", action="store_true", help="skip checking T3 Code for unsettled threads")
+    sp.set_defaults(fn=cmd_worktrees)
 
     sp = sub.add_parser("web", help="serve a page on 127.0.0.1 to start, watch, cancel and answer conductor runs "
                                     "across the connected repos")
