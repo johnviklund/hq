@@ -614,3 +614,56 @@ def test_concurrent_conduct_protects_targets_and_prunes_merged_once(factory):
         assert not wt10.exists() and "jflow/10" not in _branches(demo)
     finally:
         stub.close()
+
+
+def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
+    """Defect check-2#1 regression: state written during T3 wait must be revalidated under the prune lock."""
+    inst, demo, state_home = factory["inst"], factory["demo"], factory["state_home"]
+
+    # #12 starts clean at origin/main, then gets an unpushed commit during T3 wait -> must be skipped.
+    # #13 starts clean merged with no conductor.jsonl, then gets a conductor.jsonl during T3 wait -> must be archived.
+    wt12, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 12)
+    wt13, jdir13, _ = _add_jflow_worktree(demo, state_home, "org/demo", 13, commit_file="f13.txt", merge_to_origin=True)
+    new_log_line = _conductor_line("stop", "2026-12-08T20:30:00+00:00", exit=0, reason="late log")
+
+    conductor = factory["tmp"] / "commit_conductor.py"
+    conductor.write_text(
+        "import subprocess, sys\n"
+        "from pathlib import Path\n"
+        "repo = Path(sys.argv[sys.argv.index('--repo') + 1])\n"
+        "(repo / 'valuable.txt').write_text('finished work, not pushed\\n')\n"
+        "subprocess.run(['git', '-C', str(repo), 'add', 'valuable.txt'], check=True)\n"
+        "subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'Unpushed work'], check=True)\n",
+        encoding="utf-8",
+    )
+
+    token = "t3tok-revalidate"
+    stub = Stub(token)
+    orig_list = stub.t3_thread_list
+
+    def mutate_during_t3(args):
+        with hq.worktrees.hold_conduct_lock(demo, 13):
+            res = _run_hq(inst, "conduct", "demo#12", "--conductor", str(conductor))
+            assert res.returncode == 0, res.stderr
+            jdir13.mkdir(parents=True, exist_ok=True)
+            (jdir13 / "conductor.jsonl").write_text(json.dumps(new_log_line) + "\n", encoding="utf-8")
+        return orig_list(args)
+
+    stub.t3_thread_list = mutate_during_t3
+    stub.seed_project(str(demo.resolve()), "demo")
+    try:
+        res = _run_hq(
+            inst, "worktrees", "prune", "--json",
+            extra_env={"HQ_T3_URL": stub.url, "HQ_T3_TOKEN": token},
+        )
+        assert res.returncode == 0, res.stderr
+        data = json.loads(res.stdout)
+        assert [item["number"] for item in data["pruned"]] == [13]
+        assert [(item["number"], item["reason"]) for item in data["skipped"]] == [(12, "unmerged")]
+        assert wt12.is_dir() and (wt12 / "valuable.txt").is_file() and "jflow/12" in _branches(demo)
+        assert not wt13.exists() and "jflow/13" not in _branches(demo)
+        archived13 = _common_dir(demo) / "jflow" / "13" / "conductor.jsonl"
+        assert archived13.is_file()
+        assert [json.loads(line) for line in archived13.read_text(encoding="utf-8").splitlines() if line.strip()] == [new_log_line]
+    finally:
+        stub.close()
