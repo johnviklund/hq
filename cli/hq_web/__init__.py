@@ -2395,24 +2395,33 @@ class Console:
         h = self.h
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
-        worktree, _ = h.jflow_worktree(h.find_checkout(root, repo), repo, number)
-        args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
-                "--events", "json"]
-        for flag in ("config", "jflow"):
-            if getattr(self.a, flag):
-                args += [f"--{flag}", getattr(self.a, flag)]
-        if answer is not None:
-            args += ["--answer", answer.strip()]
-        # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
-        _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
-        args += extra
-
-        def done(new, code):
+        checkout = h.find_checkout(root, repo)
+        lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
+        try:
+            worktree, _ = h.jflow_worktree(checkout, repo, number)
+            args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
+                    "--events", "json"]
+            for flag in ("config", "jflow"):
+                if getattr(self.a, flag):
+                    args += [f"--{flag}", getattr(self.a, flag)]
             if answer is not None:
-                h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
-        clog = h.conductor_log(worktree, number)
-        t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
-                 log_path=clog)
+                args += ["--answer", answer.strip()]
+            # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
+            _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
+            args += extra
+
+            def done(new, code):
+                try:
+                    if answer is not None:
+                        h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
+                finally:
+                    h.worktrees.release_conduct_lock(lock_fd)
+            clog = h.conductor_log(worktree, number)
+            t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
+                     log_path=clog)
+        except BaseException:
+            h.worktrees.release_conduct_lock(lock_fd)
+            raise
 
     def stop_all(self):
         self.stopping.set()

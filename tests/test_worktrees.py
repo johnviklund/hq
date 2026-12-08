@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fcntl
 import json
 import os
@@ -575,3 +576,41 @@ def test_conduct_and_wake_auto_prune_best_effort(factory, monkeypatch):
     assert res.returncode == 2, res.stderr
     assert "warning" in res.stderr.lower()
     assert wt14.is_dir() and "jflow/14" in _branches(demo)
+
+
+def test_concurrent_conduct_protects_targets_and_prunes_merged_once(factory):
+    """Defect check-1#1 regression: concurrent `hq conduct` runs must protect each target from the other's prune pass."""
+    inst, demo, state_home = factory["inst"], factory["demo"], factory["state_home"]
+    conductor = factory["tmp"] / "stub_conductor.py"
+    conductor.write_text(STUB_CONDUCTOR, encoding="utf-8")
+
+    # Seed clean merged #10 plus clean initial worktrees #12 and #13 at origin/main.
+    wt10, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 10, commit_file="f10.txt", merge_to_origin=True)
+    wt12, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 12)
+    wt13, _, _ = _add_jflow_worktree(demo, state_home, "org/demo", 13)
+
+    token = "t3tok-concurrent"
+    stub = Stub(token)
+    barrier = threading.Barrier(2)
+    orig_list = stub.t3_thread_list
+
+    def synced_list(args):
+        barrier.wait(timeout=15)
+        return orig_list(args)
+
+    stub.t3_thread_list = synced_list
+    stub.seed_project(str(demo.resolve()), "demo")
+    try:
+        env = {"HQ_T3_URL": stub.url, "HQ_T3_TOKEN": token}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futs = [
+                pool.submit(_run_hq, inst, "conduct", f"demo#{n}", "--conductor", str(conductor), extra_env=env)
+                for n in (12, 13)
+            ]
+            results = [f.result(timeout=30) for f in futs]
+        assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
+        assert wt12.is_dir() and (wt12 / "stub-work.txt").is_file()
+        assert wt13.is_dir() and (wt13 / "stub-work.txt").is_file()
+        assert not wt10.exists() and "jflow/10" not in _branches(demo)
+    finally:
+        stub.close()

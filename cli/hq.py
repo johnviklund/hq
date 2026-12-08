@@ -2691,28 +2691,30 @@ def cmd_conduct(a):
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
     roster = load_valid_roster(root)
     conductor = find_conductor(a.conductor)
-    worktree, created = jflow_worktree(find_checkout(root, repo), repo, number)
-    worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
-    clog = conductor_log(worktree, number)
-    seen = len(read_jsonl(clog)) if clog.is_file() else 0
-    print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
-    args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
-    for flag in ("config", "jflow", "answer"):
-        if getattr(a, flag) is not None:
-            args += [f"--{flag}", getattr(a, flag)]
-    pin, extra, env = conduct_launch(root, repo, number, worktree, a.lane, a.zero_human_merge, roster=roster)
-    args += extra
-    if pin:
-        print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
-    # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first.
-    error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root))
-    if error:
-        print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
-    sys.stdout.flush()
-    code = subprocess.run(args, env={**os.environ, **env} if env else None).returncode
-    if a.answer is not None:
-        log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
-                   "hq conduct")
+    checkout = find_checkout(root, repo)
+    with worktrees.hold_conduct_lock(checkout, number):
+        worktree, created = jflow_worktree(checkout, repo, number)
+        worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
+        clog = conductor_log(worktree, number)
+        seen = len(read_jsonl(clog)) if clog.is_file() else 0
+        print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
+        args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
+        for flag in ("config", "jflow", "answer"):
+            if getattr(a, flag) is not None:
+                args += [f"--{flag}", getattr(a, flag)]
+        pin, extra, env = conduct_launch(root, repo, number, worktree, a.lane, a.zero_human_merge, roster=roster)
+        args += extra
+        if pin:
+            print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
+        # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first.
+        error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root))
+        if error:
+            print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
+        sys.stdout.flush()
+        code = subprocess.run(args, env={**os.environ, **env} if env else None).returncode
+        if a.answer is not None:
+            log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
+                       "hq conduct")
     raise SystemExit(code)
 
 
