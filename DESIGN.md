@@ -799,19 +799,27 @@ waits for the access-control decision in `PRODUCT.md`:
   wheel, so an installed `hq` needs no Node.
 - Each issue is one AG-UI thread. The server runs `conductor.py --events json` in the issue's
   `jflow/<N>` worktree, as `hq conduct` does, and streams its steps and tool calls as AG-UI events
-  over SSE. Cancel sends conductor SIGTERM. An answer reruns conductor with `--answer` and is
-  logged to `scores/decisions.jsonl`; any answer but yes needs a reason.
+  over SSE. `hq conduct` also runs `conductor.py --events json` and writes redacted live step and
+  tool events to an ephemeral `conductor-events.jsonl` file inside `<worktree-git-dir>/jflow/<N>/`,
+  tagged with the child's PID and `T3CODE_THREAD_ID` when set, while forwarding plain stdout from
+  custom `--conductor` stubs. It removes `conductor-events.jsonl` on normal exit, `SIGINT` and
+  `SIGTERM`, and replaces any leftover file when a later run starts. Cancel sends conductor
+  SIGTERM. An answer reruns conductor with `--answer` and is logged to `scores/decisions.jsonl`;
+  any answer but yes needs a reason.
 - The server keeps runs it started in memory and polls each connected repo's `conductor.jsonl` and
   `conductor.lock` every 0.5 s using cached worktree directory scans and stat signatures so idle
   finished runs incur no `open` or `flock` syscalls, while runs started or resumed outside `hq web`
-  update live in Active sessions, Inbox and open SSE streams without a restart. `GET /api/state`
-  serves from a bounded in-memory snapshot with HTTP `ETag` and `If-None-Match` (`304 Not Modified`,
-  0 body bytes while idle), returning every active, waiting and open session plus at most the 20
-  newest finished or stopped threads and 20 newest closed or stopped chats. While another process
-  holds `conductor.lock`, Start run and Answer return HTTP 409 and Cancel sends `SIGTERM` to the
-  lock's `pid` alone. A run whose conductor dies without writing a `stop` line closes with
-  `RUN_ERROR` and status `stale`, labelled Stopped in the UI, and stopping the server stops only
-  runs it started.
+  update live in Active sessions, Inbox and open SSE streams without a restart. While an external
+  run holds `conductor.lock`, the server tails its `conductor-events.jsonl` for matching PID events
+  and redacts all SSE payloads so live steps, tool calls and tool results stream into
+  `#owner/repo/N` without reload; once `conductor.lock` drops, leftover event files are ignored.
+  `GET /api/state` serves from a bounded in-memory snapshot with HTTP `ETag` and `If-None-Match`
+  (`304 Not Modified`, 0 body bytes while idle), returning every active, waiting and open session
+  plus at most the 20 newest finished or stopped threads and 20 newest closed or stopped chats.
+  While another process holds `conductor.lock`, Start run and Answer return HTTP 409 and Cancel
+  sends `SIGTERM` to the lock's `pid` alone. A run whose conductor dies without writing a `stop`
+  line closes with `RUN_ERROR` and status `stale`, labelled Stopped in the UI, and stopping the
+  server stops only runs it started.
 - Each conductor stop is an A2UI v1.0 card, sent as an AG-UI `ACTIVITY_SNAPSHOT` with
   `activityType` `a2ui-surface`. The 4 wait points, the 4 human blockers and the missing spec each
   get a card, and a finished run gets a read-only check-results card. Cards use only the Basic
@@ -1057,7 +1065,12 @@ waits for the access-control decision in `PRODUCT.md`:
   group, Home's Needs you and its factory Overview's Needs you, and counts in the Inbox badge and tab
   title. A message and Start run get 409, and Cancel interrupts the thread. An idle read that fails
   shows nothing; a failed T3 turn ends in `RUN_ERROR`. Stopping hq web interrupts only turns hq web
-  started, so T3-started turns keep running and rediscover after restart.
+  started, so T3-started turns keep running and rediscover after restart. While an external
+  `hq conduct` run is active for a T3-backed chat, `#chat/<id>` renders its live `build`, `check`,
+  `fix` and `done` steps and tool calls inline inside the reading column by streaming the matched
+  issue thread's SSE events. Matching checks `T3CODE_THREAD_ID` first and falls back to the chat's
+  linked `owner/repo#N` issue, and the block settles with no active spinners when the run stops,
+  finishes or drops its lock.
 - **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn. On later clicks and after an `hq web` restart, it

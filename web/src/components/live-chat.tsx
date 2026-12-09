@@ -1,16 +1,17 @@
 // Sessions with a local factory's conductor: the composer every session shares, and an open session.
 import * as React from "react"
 
-import { Chat, SessionNotFound, useTimeline } from "@/components/chat"
+import { Chat, SessionNotFound, StepCard, useTimeline } from "@/components/chat"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, type ChatBackend, type ChatSummary, type Factory, type PermissionMode, type ThreadSummary } from "@/lib/api"
+import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, STATUS_WORD, stopHeadline, threadPath, type ChatBackend, type ChatSummary, type Factory, type PermissionMode, type ThreadSummary } from "@/lib/api"
+import type { Item } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
-import { ArrowUpIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, TerminalIcon, XIcon } from "lucide-react"
+import { ArrowUpIcon, CheckIcon, CircleAlertIcon, CircleXIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, TerminalIcon, XIcon } from "lucide-react"
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   ask: "Ask each time",
@@ -149,6 +150,88 @@ function Header({ children }: { children: React.ReactNode }) {
   )
 }
 
+/** Live steps and tool calls from an external `hq conduct` run executing for this T3-backed chat. */
+function LiveConductorProgress({
+  runId,
+  onOpen,
+  onStatus,
+}: {
+  runId: string
+  onOpen: (id: string) => void
+  onStatus: () => void
+}) {
+  const runTimeline = useTimeline(threadPath(runId))
+  React.useEffect(() => {
+    onStatus()
+  }, [runTimeline.status, onStatus])
+  const latestSteps = React.useMemo(() => {
+    let start = 0
+    for (let i = runTimeline.items.length - 1; i >= 0; i--) {
+      if (runTimeline.items[i].kind === "run") {
+        start = i + 1
+        break
+      }
+    }
+    return runTimeline.items
+      .slice(start)
+      .filter((item): item is Extract<Item, { kind: "step" }> => item.kind === "step")
+  }, [runTimeline.items])
+  if (runTimeline.notFound) return null
+  const statusWord = STATUS_WORD[runTimeline.status] ?? runTimeline.status
+  const waitingHint = !runTimeline.running && runTimeline.status === "waiting" ? stopHeadline(runTimeline.question) : ""
+  return (
+    <section
+      aria-label={`Conductor progress for ${runId}`}
+      data-testid="live-conductor-progress"
+      data-run-id={runId}
+      data-status={runTimeline.status}
+      className="rounded-lg border bg-card/60 px-3 py-2.5 text-sm"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {runTimeline.running ? (
+          <LoaderIcon aria-hidden className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+        ) : runTimeline.status === "finished" ? (
+          <CheckIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : runTimeline.status === "waiting" ? (
+          <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-amber-600" />
+        ) : runTimeline.status === "failed" ? (
+          <CircleXIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
+        ) : (
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+        )}
+        <span className="font-medium">Conductor</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{runId}</span>
+        <span data-testid="live-conductor-status" className="text-xs text-muted-foreground">
+          · {statusWord}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="ml-auto h-6 px-2 text-xs"
+          onClick={() => onOpen(runId)}
+        >
+          <TerminalIcon className="size-3" /> Open run
+        </Button>
+      </div>
+      {latestSteps.length > 0 ? (
+        <div className="mt-2 space-y-2">
+          {latestSteps.map((step) => (
+            <StepCard key={step.id} item={step} />
+          ))}
+        </div>
+      ) : runTimeline.running ? (
+        <p className="mt-2 text-xs text-muted-foreground">Starting conductor step…</p>
+      ) : null}
+      {waitingHint && (
+        <p className="mt-2 truncate text-xs text-muted-foreground" title={waitingHint}>
+          {waitingHint}
+        </p>
+      )}
+    </section>
+  )
+}
+
 /** An open session: its timeline, model info, live permission switcher, Cancel while a turn runs, Close between turns,
  * and the next message, which opens a closed session again. */
 export function LiveChat({
@@ -156,6 +239,7 @@ export function LiveChat({
   summary,
   factory,
   factories,
+  threads,
   backend,
   linkedRun,
   onStatus,
@@ -167,6 +251,7 @@ export function LiveChat({
   summary?: ChatSummary
   factory?: Factory
   factories?: Factory[]
+  threads?: ThreadSummary[]
   backend?: ChatBackend
   linkedRun?: ThreadSummary
   onStatus: () => void
@@ -194,8 +279,27 @@ export function LiveChat({
     return () => abort.abort()
   }, [id, summary?.issue, timeline.status, timeline.connected, timeline.notFound])
   const effective = summary ?? fetched ?? undefined
+  const t3ThreadId = effective?.t3?.threadId ?? null
+  const matchedLiveRun = React.useMemo(() => {
+    if (effective?.backend !== "t3") return null
+    const all = threads ?? []
+    if (t3ThreadId) {
+      const byThread = all.find((t) => t.active && t.t3_thread_id === t3ThreadId)
+      if (byThread) return byThread
+    }
+    if (effective.issue) {
+      const byIssue = all.find((t) => t.active && t.id === effective.issue)
+      if (byIssue) return byIssue
+    }
+    if (fetched?.conductor_run?.active) return fetched.conductor_run
+    return null
+  }, [effective?.backend, effective?.issue, t3ThreadId, threads, fetched?.conductor_run])
+  const [pinnedRunId, setPinnedRunId] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (matchedLiveRun?.id) setPinnedRunId(matchedLiveRun.id)
+  }, [matchedLiveRun?.id])
   const fetchedRun = fetched?.linked_sessions?.find((s) => s.kind === "run")
-  const linkedRunId = linkedRun?.id ?? fetchedRun?.id ?? null
+  const linkedRunId = linkedRun?.id ?? fetchedRun?.id ?? pinnedRunId ?? null
   const effectiveFactory = factory ?? factories?.find((f) => f.id === effective?.factory)
   const [error, setError] = React.useState<string | null>(closeError ?? null)
   React.useEffect(() => {
@@ -292,7 +396,12 @@ export function LiveChat({
       {timeline.notFound ? (
         <SessionNotFound kind="chat" backend={backend} onOpen={onOpen} />
       ) : (
-        <Chat scope={{ chat: id }} timeline={timeline} empty={effective ? "Starting the conductor…" : "Loading the session…"}>
+        <Chat
+          scope={{ chat: id }}
+          timeline={timeline}
+          empty={effective ? "Starting the conductor…" : "Loading the session…"}
+          inlineFooter={pinnedRunId ? <LiveConductorProgress runId={pinnedRunId} onOpen={onOpen} onStatus={onStatus} /> : undefined}
+        >
           <SessionComposer
             className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"
             disabled={timeline.running || !effective}

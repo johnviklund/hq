@@ -1415,3 +1415,73 @@ def test_transient_t3_outage_returns_502_not_404_on_chat_events(bridge):
     finally:
         proxy.shutdown()
         proxy.server_close()
+
+
+def test_t3_chat_matches_live_external_conduct_by_thread_id_and_issue_fallback(bridge, tmp_path):  # #227 rows 1 & 2
+    from test_web import STUB as CONDUCTOR_STUB
+    from test_web_chat import seed_roster
+
+    seed_roster(bridge.root)
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    conductor = tmp_path / "conductor-stub.py"
+    conductor.write_text(CONDUCTOR_STUB, encoding="utf-8")
+
+    # 1) Unlinked T3 chat matches external hq conduct via T3CODE_THREAD_ID.
+    code, unlinked = bridge.call("POST", "/api/chats", {"text": "run demo 10"})
+    assert code == 201 and unlinked["issue"] is None
+    bridge.chat_events(unlinked["id"], finished(1))
+    tid1 = unlinked["t3"]["threadId"]
+
+    gate10 = tmp_path / "gate-10"
+    gate10.write_text("hold")
+    ext10 = subprocess.Popen(
+        [sys.executable, str(HQ), "conduct", "org/demo#10", "--conductor", str(conductor)],
+        cwd=bridge.root, env={**os.environ, "STUB_GATE": str(gate10), "T3CODE_THREAD_ID": tid1},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    gate7 = tmp_path / "gate-7"
+    ext7 = None
+    ext10b = None
+    try:
+        wait_until(lambda: any(
+            t["id"] == "org/demo#10" and t["active"] and t.get("t3_thread_id") == tid1
+            for t in bridge.call("GET", "/api/state")[1]["threads"]
+        ))
+        code, detail = bridge.call("GET", f"/api/chats/{unlinked['id']}")
+        assert code == 200 and detail["conductor_run"]["id"] == "org/demo#10" and detail["conductor_run"]["active"]
+        gate10.unlink()
+        assert ext10.wait(10) == 2
+        wait_until(lambda: bridge.call("GET", f"/api/chats/{unlinked['id']}")[1]["conductor_run"] is None)
+
+        # 2) Linked T3 chat falls back to owner/repo#N, and prefers T3CODE_THREAD_ID when both are active.
+        code, linked = bridge.call("POST", "/api/chats", {"issue": "org/demo#7"})
+        assert code == 201 and linked["issue"] == "org/demo#7"
+        bridge.chat_events(linked["id"], finished(1))
+        tid2 = linked["t3"]["threadId"]
+
+        gate7.write_text("hold")
+        ext7 = subprocess.Popen(
+            [sys.executable, str(HQ), "conduct", "org/demo#7", "--conductor", str(conductor)],
+            cwd=bridge.root, env={**os.environ, "STUB_GATE": str(gate7)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        wait_until(lambda: (bridge.call("GET", f"/api/chats/{linked['id']}")[1].get("conductor_run") or {}).get("id") == "org/demo#7")
+
+        gate10.write_text("hold")
+        ext10b = subprocess.Popen(
+            [sys.executable, str(HQ), "conduct", "org/demo#10", "--answer", "yes", "--conductor", str(conductor)],
+            cwd=bridge.root, env={**os.environ, "STUB_GATE": str(gate10), "T3CODE_THREAD_ID": tid2},
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        wait_until(lambda: (bridge.call("GET", f"/api/chats/{linked['id']}")[1].get("conductor_run") or {}).get("id") == "org/demo#10")
+        gate10.unlink()
+        gate7.unlink()
+        assert ext10b.wait(10) == 0 and ext7.wait(10) == 2
+    finally:
+        gate10.unlink(missing_ok=True)
+        gate7.unlink(missing_ok=True)
+        for proc in (ext10, ext7, ext10b):
+            if proc and proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
