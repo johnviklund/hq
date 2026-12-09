@@ -89,7 +89,7 @@ while gate and os.path.exists(gate):
 if os.environ.get("STUB_SLOW"):
     time.sleep(60)
 time.sleep(float(os.environ.get("STUB_PAUSE", "0")))
-emit("tool_end", step, tool_id="t1", status="completed")
+emit("tool_end", step, tool_id="t1", status=os.environ.get("STUB_TOOL_STATUS") or "completed")
 emit("step_end", step, code=0)
 log("end", exit=0, **{"for": step})
 if answer is None:
@@ -793,3 +793,46 @@ def test_sigkilled_external_conduct_stops_live_progress_and_next_run_overwrites(
             if proc and proc.poll() is None:
                 proc.kill()
                 proc.wait(5)
+
+
+def test_external_conduct_preserves_failed_tool_result_after_fast_exit(web, tmp_path):  # #227 check-1#1
+    web.start()
+    gate = tmp_path / "ext-12.gate"
+    gate.write_text("hold")
+    ext = start_external(
+        web, tmp_path, "org/demo#12",
+        env={"STUB_GATE": str(gate), "STUB_SPEC": "1", "STUB_TOOL_STATUS": "failed"},
+    )
+    try:
+        evs: list[dict] = []
+        done = threading.Event()
+
+        def read_sse():
+            req = urllib.request.Request(f"{web.url}/api/threads/org/demo/12/events")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                for raw in r:
+                    if raw.startswith(b"data: "):
+                        evs.append(json.loads(raw[6:]))
+                        if evs[-1]["type"] == "RUN_FINISHED":
+                            done.set()
+                            return
+
+        reader = threading.Thread(target=read_sse, daemon=True)
+        reader.start()
+        wait_until(lambda: any(e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 12" for e in evs))
+        ev_file = wait_until(lambda: find_state_file(web.checkout, 12, "conductor-events.jsonl"))
+
+        gate.unlink()
+        assert ext.wait(10) == 2
+        assert not ev_file.exists()
+        assert done.wait(10), evs
+        reader.join(5)
+        results = [e["content"] for e in evs if e["type"] == "TOOL_CALL_RESULT"]
+        assert results == ["failed"], evs
+        assert [e["stepName"] for e in evs if e["type"] == "STEP_STARTED"] == ["build"]
+        assert evs[-1]["type"] == "RUN_FINISHED" and evs[-1]["result"]["status"] == "waiting"
+    finally:
+        gate.unlink(missing_ok=True)
+        if ext.poll() is None:
+            ext.kill()
+            ext.wait(5)

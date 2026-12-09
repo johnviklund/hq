@@ -402,12 +402,18 @@ class Timeline:
         self.on_change = None  # optional callback notified when summary-visible state changes
         self.redact_data = None  # optional redactor applied to live conductor events
         self._last_probe_sigs: tuple | None = None  # last (dir, jsonl_sig, lock_sig) applied cleanly with no live lock
-        self._ext_events_key: tuple[str, int, int] | None = None  # (path, dev, ino) of tailed conductor-events.jsonl
-        self._ext_events_seen = 0  # lines already applied from _ext_events_key
+        self._ext_events_fd: int | None = None  # open read-only fd on conductor-events.jsonl to survive unlink on exit
+        self._ext_events_key: tuple[str, int, int] | None = None  # (path, dev, ino) of _ext_events_fd
+        self._ext_events_pid: int | None = None  # conductor pid matching _ext_events_fd
+        self._ext_events_buf = b""  # incomplete trailing line buffered between reads of _ext_events_fd
+        self._ext_events_count = 0  # live events applied for the current external run
         self._ext_t3_thread_id: str | None = None  # T3CODE_THREAD_ID reported by the active external run
         self._ext_step_from_log: str | None = None  # step opened from conductor.jsonl before live events arrived
         if lines or holder is not None:
             self._apply_log([line for line in (lines or []) if line.get("step") == "conductor"], holder, initial=True)
+
+    def __del__(self):
+        self._close_ext_fd()
 
     def _changed(self):
         cb = self.on_change
@@ -530,20 +536,128 @@ class Timeline:
         else:  # tool_update, permission, cancel and anything newer: the page shows what it knows
             self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
 
-    def _clear_ext_events(self):
+    def _close_ext_fd(self):
+        fd = getattr(self, "_ext_events_fd", None)
+        self._ext_events_fd = None
         self._ext_events_key = None
-        self._ext_events_seen = 0
+        self._ext_events_pid = None
+        self._ext_events_buf = b""
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def _clear_ext_state(self):
+        self._ext_events_count = 0
         self._ext_t3_thread_id = None
         self._ext_step_from_log = None
 
-    def _apply_live_events(self, live_key: tuple[str, int, int] | None, live_events: list[dict]):
-        """Apply new redacted lines from an external run's ephemeral conductor-events.jsonl; caller holds `cond`."""
-        if not live_events:
+    def _clear_ext_events(self):
+        self._close_ext_fd()
+        self._clear_ext_state()
+
+    def _read_ext_fd(self, *, eof: bool) -> list[dict]:
+        """Drain newly written complete JSON event lines from the open live-events fd."""
+        fd = self._ext_events_fd
+        if fd is None:
+            return []
+        chunks: list[bytes] = []
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        if not chunks and not (eof and self._ext_events_buf):
+            return []
+        raw_bytes = self._ext_events_buf + b"".join(chunks)
+        lines = raw_bytes.splitlines(keepends=True)
+        if lines and not lines[-1].endswith(b"\n") and not eof:
+            self._ext_events_buf = lines.pop()
+        else:
+            self._ext_events_buf = b""
+        out: list[dict] = []
+        expected_pid = self._ext_events_pid
+        for raw in lines:
+            stripped = raw.decode("utf-8", errors="replace").strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or not isinstance(obj.get("event"), str):
+                continue
+            if expected_pid is not None and isinstance(obj.get("pid"), int) and obj["pid"] != expected_pid:
+                continue
+            out.append(self.redact_data(obj) if self.redact_data is not None else obj)
+        return out
+
+    def _wait_for_unlink(self):
+        """Wait briefly when conductor just wrote a stop line so `hq conduct` finishes flushing before EOF drain."""
+        if self._ext_events_key is None:
             return
-        if live_key != self._ext_events_key or len(live_events) < self._ext_events_seen:
-            self._ext_events_key = live_key
-            self._ext_events_seen = 0
-        for ev in live_events[self._ext_events_seen:]:
+        old_path, old_dev, old_ino = self._ext_events_key
+        deadline = time.monotonic() + 0.1
+        while time.monotonic() < deadline:
+            try:
+                st = os.stat(old_path)
+            except OSError:
+                break
+            if (st.st_dev, st.st_ino) != (old_dev, old_ino):
+                break
+            time.sleep(0.01)
+
+    def _drain_ext_events(
+        self, live_path: Path | None, live_pid: int | None, *, has_stop: bool = False, stop_is_last: bool = False,
+    ) -> tuple[list[dict], list[dict]]:
+        """Return (prev_events, curr_events) drained from conductor-events.jsonl via a persistent read fd.
+        Keeping the fd open across polls lets hq web drain final tool_end/step_end lines even after `hq conduct`
+        unlinks the file on exit."""
+        prev_events: list[dict] = []
+        if live_path is None:
+            if self._ext_events_fd is not None:
+                if has_stop:
+                    self._wait_for_unlink()
+                prev_events = self._read_ext_fd(eof=True)
+                self._close_ext_fd()
+            return prev_events, []
+
+        try:
+            st = os.stat(live_path)
+        except OSError:
+            if self._ext_events_fd is not None:
+                prev_events = self._read_ext_fd(eof=True)
+                self._close_ext_fd()
+            return prev_events, []
+
+        ekey = (str(live_path), st.st_dev, st.st_ino)
+        if self._ext_events_fd is None or self._ext_events_key != ekey:
+            if self._ext_events_fd is not None:
+                prev_events = self._read_ext_fd(eof=True)
+                self._close_ext_fd()
+            try:
+                fd = os.open(live_path, os.O_RDONLY | os.O_CLOEXEC)
+                fst = os.fstat(fd)
+            except OSError:
+                return prev_events, []
+            self._ext_events_fd = fd
+            self._ext_events_key = (str(live_path), fst.st_dev, fst.st_ino)
+            self._ext_events_pid = live_pid
+            self._ext_events_buf = b""
+        elif live_pid is not None and self._ext_events_pid is None:
+            self._ext_events_pid = live_pid
+        if stop_is_last and self._ext_events_key == ekey:
+            self._wait_for_unlink()
+            return prev_events, self._read_ext_fd(eof=True)
+        return prev_events, self._read_ext_fd(eof=False)
+
+    def _apply_live_events(self, events: list[dict]):
+        """Apply newly drained redacted lines from an external run's ephemeral conductor-events.jsonl; caller holds `cond`."""
+        if not events:
+            return
+        for ev in events:
             tid = ev.get("t3_thread_id")
             if isinstance(tid, str) and tid.strip():
                 self._ext_t3_thread_id = tid.strip()
@@ -560,7 +674,7 @@ class Timeline:
             else:
                 self._ext_step_from_log = None
                 self.conductor_event(ev)
-        self._ext_events_seen = len(live_events)
+        self._ext_events_count += len(events)
 
     def viewer(self, delta: int):
         """A page starts (1) or stops (-1) streaming this thread."""
@@ -579,7 +693,7 @@ class Timeline:
                 seen_files = dict(self._file_seen)
                 seen_keys = set(self._seen_line_keys)
                 watched = self.viewers > 0
-            chunks, holder, log_mtime_ns, live_key, live_events = read_fn()
+            chunks, holder, log_mtime_ns, live_path, live_pid = read_fn()
             new: list[dict] = []
             next_seen = dict(seen_files)
             for fkey, file_lines in chunks:
@@ -597,6 +711,11 @@ class Timeline:
                             seen_keys.add(lkey)
                             new.append(line)
                     next_seen[fkey] = len(file_lines)
+            has_stop = any(line.get("event") == "stop" for line in new)
+            stop_is_last = bool(new) and new[-1].get("event") == "stop"
+            prev_events, curr_events = self._drain_ext_events(
+                live_path, live_pid, has_stop=has_stop, stop_is_last=stop_is_last,
+            )
             details, stop_at = None, None
             # Only enrich eagerly when a page is actively streaming this thread (AG-UI forbids events after RUN_FINISHED);
             # unwatched threads enrich lazily in Handler.stream() when opened, avoiding git/gh subprocesses during polling.
@@ -615,18 +734,19 @@ class Timeline:
                 self._seen_line_keys = seen_keys
                 self._apply_log(new, holder, seen=seen, initial=initial, details=details, stop_at=stop_at,
                                 log_mtime_ns=log_mtime_ns, probe_sigs=probe_sigs,
-                                live_key=live_key, live_events=live_events)
+                                prev_events=prev_events, curr_events=curr_events)
         finally:
             self.sync_lock.release()
 
     def _apply_log(self, new: list[dict], holder: dict | None, *, seen: int = 0, initial: bool = False,
                    details: dict | None = None, stop_at: int | None = None, log_mtime_ns: int = 0,
                    probe_sigs: tuple | None = None,
-                   live_key: tuple[str, int, int] | None = None, live_events: list[dict] | None = None):
+                   prev_events: list[dict] | None = None, curr_events: list[dict] | None = None):
         """Apply new conductor.jsonl lines and reconcile the live conductor.lock holder; caller holds `cond`."""
         before = (self.status, self.question, self.wait_point, holder_key(self.ext_holder), self._ext_t3_thread_id,
                   self.started_at, self.updated_at, self.run_id, self.log_count, tuple(self.steps))
-        live_list = list(live_events or ())
+        prev_list = list(prev_events or ())
+        curr_list = list(curr_events or ())
         prev_hkey = holder_key(self.ext_holder)
         hkey = holder_key(holder)
         exiting = (
@@ -638,12 +758,17 @@ class Timeline:
                  else (holder.get("mtime_ns") or 0) < log_mtime_ns)
         )
         stop_indices = [idx for idx, line in enumerate(new) if line.get("event") == "stop"]
+        first_stop_idx = stop_indices[0] if stop_indices else -1
         last_stop_idx = stop_indices[-1] if stop_indices else -1
         prev_stop_idx = stop_indices[-2] if len(stop_indices) >= 2 else -1
         will_be_live = holder is not None and not exiting and (
             hkey != self.stopped_holder or (bool(new) and last_stop_idx < len(new) - 1)
         )
-        has_live_stream = will_be_live and bool(live_list)
+        was_live_stream = self.run_id is not None and (self._ext_events_count > 0 or bool(prev_list))
+        closing_first_run = was_live_stream and first_stop_idx >= 0
+        has_live_stream = will_be_live and (
+            bool(curr_list) or (self._ext_events_count > 0 and not stop_indices)
+        )
         self.replaying = True
         try:
             for offset, line in enumerate(new):
@@ -661,10 +786,15 @@ class Timeline:
                     self.start_run(f"log-{i}")
                 defer_to_live = (
                     (offset > last_stop_idx and has_live_stream)
-                    or (exiting and bool(live_list) and prev_stop_idx < offset < last_stop_idx)
+                    or (closing_first_run and offset < first_stop_idx)
+                    or (exiting and bool(curr_list) and prev_stop_idx < offset < last_stop_idx)
                 )
-                if exiting and offset == last_stop_idx and live_list:
-                    self._apply_live_events(live_key, live_list)
+                if closing_first_run and offset == first_stop_idx and prev_list:
+                    self._apply_live_events(prev_list)
+                    prev_list = []
+                if exiting and offset == last_stop_idx and curr_list:
+                    self._apply_live_events(curr_list)
+                    curr_list = []
                 if kind == "start":
                     if not defer_to_live:
                         step_name = str(line.get("for") or "step")
@@ -679,7 +809,7 @@ class Timeline:
                 elif kind == "stop":
                     self.finish(int(line.get("exit") or 0), str(line.get("reason") or ""),
                                 details if i == stop_at else None)
-                    self._clear_ext_events()
+                    self._clear_ext_state()
                 else:
                     self.push(event("CUSTOM", name=f"conductor.{kind}", value=line))
             self.log_count = seen + len(new)
@@ -695,10 +825,12 @@ class Timeline:
                     self.started_at = self.started_at or at
                     self.updated_at = at
                     self.start_run(f"ext-{self.log_count}-{uuid.uuid4().hex[:8]}")
-                if live_list:
-                    self._apply_live_events(live_key, live_list)
+                if curr_list:
+                    self._apply_live_events(curr_list)
             else:
                 self.ext_holder = None
+                if prev_list and self.run_id is not None:
+                    self._apply_live_events(prev_list)
                 self._clear_ext_events()
                 if self.run_id is not None:
                     if not initial:
@@ -834,7 +966,6 @@ class Console:
         self.issue_titles: dict[str, str] = {}  # cached GitHub issue titles populated on demand (never by /api/state)
         self.common_dirs: dict[tuple[Path, str], Path] = {}
         self.log_cache: dict[Path, tuple[tuple, list[dict]]] = {}
-        self.events_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.inflight: dict[object, threading.Event] = {}
         self.active = next(f for f in factories if f["active"])
         self.root = self.active["root"]
@@ -1053,47 +1184,10 @@ class Console:
             self.log_cache[path] = (sig, lines)
         return lines, st.st_mtime_ns, fkey
 
-    def _read_conductor_events(self, path: Path, holder_pid: int | None) -> tuple[tuple[str, int, int] | None, list[dict]]:
-        """Redacted live events from one ephemeral conductor-events.jsonl matching holder_pid, cached by stat sig."""
-        try:
-            st = path.stat()
-        except OSError:
-            return None, []
-        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-        ekey = (str(path), st.st_dev, st.st_ino)
-        with self.cache_lock:
-            hit = self.events_cache.get(path)
-        if hit is not None and hit[0] == sig:
-            raw_lines = hit[1]
-        else:
-            raw_lines = []
-            try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    for raw in f:
-                        stripped = raw.strip()
-                        if not stripped:
-                            continue
-                        try:
-                            obj = json.loads(stripped)
-                        except ValueError:
-                            continue
-                        if isinstance(obj, dict) and isinstance(obj.get("event"), str):
-                            raw_lines.append(self.h.redact_data(obj))
-            except OSError:
-                return None, []
-            with self.cache_lock:
-                self.events_cache[path] = (sig, raw_lines)
-        if holder_pid is not None:
-            filtered = [ev for ev in raw_lines
-                        if not (isinstance(ev.get("pid"), int) and ev["pid"] != holder_pid)]
-        else:
-            filtered = list(raw_lines)
-        return ekey, filtered
-
     def read_issue_state(
         self, root: Path, repo: str, number: int, dirs: list[Path] | None = None,
-    ) -> tuple[list[tuple[tuple[str, int, int], list[dict]]], dict | None, int, tuple[str, int, int] | None, list[dict]]:
-        """Chronological (file_key, lines) chunks, live conductor.lock holder, latest log mtime_ns, and live events."""
+    ) -> tuple[list[tuple[tuple[str, int, int], list[dict]]], dict | None, int, Path | None, int | None]:
+        """Chronological (file_key, lines) chunks, live conductor.lock holder, latest log mtime_ns, and live events path."""
         paths = dirs if dirs is not None else self.issue_dirs(root, repo).get(number, [])
         chunks: list[tuple[float, int, str, tuple[str, int, int], list[dict]]] = []
         holder: dict | None = None
@@ -1110,13 +1204,11 @@ class Console:
                 holder = read_lock(d / "conductor.lock")
         if len(chunks) > 1:
             chunks.sort(key=lambda c: (c[0], c[1], c[2]))
-        live_key, live_events = None, []
+        live_path, live_pid = None, None
         if holder is not None and isinstance(holder.get("path"), Path):
-            live_key, live_events = self._read_conductor_events(
-                holder["path"].parent / self.h.CONDUCTOR_EVENTS,
-                holder.get("pid"),
-            )
-        return [(fkey, more) for _, _, _, fkey, more in chunks], holder, log_mtime_ns, live_key, live_events
+            live_path = holder["path"].parent / self.h.CONDUCTOR_EVENTS
+            live_pid = holder.get("pid")
+        return [(fkey, more) for _, _, _, fkey, more in chunks], holder, log_mtime_ns, live_path, live_pid
 
     def issue_holder(self, root: Path, repo: str, number: int) -> dict | None:
         """The live conductor.lock holder for an issue, checked right now, or None."""
@@ -1192,18 +1284,18 @@ class Console:
                         continue
                     dirs = [x[0] for x in entries]
                     probe_sigs = self._probe_entries(entries)
-                    chunks, holder, log_mtime_ns, live_key, live_events = self.read_issue_state(f_root, repo, number, dirs)
+                    chunks, holder, log_mtime_ns, live_path, live_pid = self.read_issue_state(f_root, repo, number, dirs)
                     if not any(more for _, more in chunks) and holder is None:
                         continue
                     t = self.thread(f, repo, number)
                     known_threads[key] = t
-                    t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lk=live_key, le=live_events: (ch, hd, mt, lk, le),
+                    t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
         with self.lock:
             threads = list(self.threads.values())
         for t in threads:
             if t.id not in seen and t.ext_holder is not None:
-                t.sync(lambda: ([], None, 0, None, []), initial=initial, wait=wait)
+                t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
         return [t for t in threads if t.has_run()]
 
     def start_poller(self):
@@ -2559,8 +2651,11 @@ class Console:
     def stop_all(self):
         self.stopping.set()
         with self.lock:
-            procs = [t.proc for t in self.threads.values() if t.proc is not None]
+            threads = list(self.threads.values())
+            procs = [t.proc for t in threads if t.proc is not None]
             chats = list(self.chats.values())
+        for t in threads:
+            t._close_ext_fd()
         for proc in procs:
             proc.send_signal(signal.SIGTERM)
         if self.t3:
