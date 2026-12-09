@@ -388,6 +388,7 @@ export default function App() {
               summary={chat}
               factory={state.factories.find((f) => f.id === chat?.factory)}
               factories={state.factories}
+              threads={state.threads}
               backend={state.chat_backend}
               linkedRun={linkedChatRun}
               onStatus={load}

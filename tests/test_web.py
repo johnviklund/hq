@@ -82,14 +82,14 @@ emit("step_start", step, cli="claude", model="m", effort="low")
 if os.environ.get("STUB_SLOW"):
     with open(os.environ["STUB_SIGNALS"], "a") as out:
         out.write(f"PID {os.getpid()}\n")
-emit("tool_start", step, tool_id="t1", title=f"Read {number}", kind="read")
+emit("tool_start", step, tool_id="t1", title=os.environ.get("STUB_TOOL_TITLE") or f"Read {number}", kind="read")
 gate = os.environ.get("STUB_GATE")
 while gate and os.path.exists(gate):
     time.sleep(0.05)
 if os.environ.get("STUB_SLOW"):
     time.sleep(60)
 time.sleep(float(os.environ.get("STUB_PAUSE", "0")))
-emit("tool_end", step, tool_id="t1", status="completed")
+emit("tool_end", step, tool_id="t1", status=os.environ.get("STUB_TOOL_STATUS") or "completed")
 emit("step_end", step, code=0)
 log("end", exit=0, **{"for": step})
 if answer is None:
@@ -692,3 +692,147 @@ def test_already_running_409_returns_canonical_id_and_wrong_factory_does_not(web
 
     code, body = web.call("POST", "/api/threads", {"target": "org/demo#91", "factory": "two"})
     assert code == 409 and "id" not in body and "already running" not in body["error"], body
+
+
+def test_external_conduct_streams_live_tools_and_redacts_sse(web, tmp_path):  # #227 rows 3 & 6
+    web.start()
+    secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
+    gate = tmp_path / "ext-10.gate"
+    gate.write_text("hold")
+    ext = start_external(
+        web, tmp_path, "org/demo#10",
+        env={"STUB_GATE": str(gate), "STUB_SPEC": "1", "STUB_TOOL_TITLE": f"Read 10 {secret}"},
+    )
+    try:
+        evs: list[dict] = []
+        done = threading.Event()
+
+        def read_sse():
+            req = urllib.request.Request(f"{web.url}/api/threads/org/demo/10/events")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                for raw in r:
+                    if raw.startswith(b"data: "):
+                        evs.append(json.loads(raw[6:]))
+                        if evs[-1]["type"] == "RUN_FINISHED":
+                            done.set()
+                            return
+
+        reader = threading.Thread(target=read_sse, daemon=True)
+        reader.start()
+        wait_until(lambda: any(e["type"] == "TOOL_CALL_START" for e in evs))
+        assert [e["stepName"] for e in evs if e["type"] == "STEP_STARTED"] == ["build"]
+        tool_starts = [e for e in evs if e["type"] == "TOOL_CALL_START"]
+        assert len(tool_starts) == 1 and tool_starts[0]["toolCallName"] == "Read 10 [redacted]"
+        assert secret not in json.dumps(evs)
+        ev_file = find_state_file(web.checkout, 10, "conductor-events.jsonl")
+        assert ev_file is not None and secret not in ev_file.read_text(encoding="utf-8")
+
+        gate.unlink()
+        assert ext.wait(10) == 2
+        assert done.wait(10), evs
+        reader.join(5)
+        assert [e["stepName"] for e in evs if e["type"] == "STEP_STARTED"] == ["build"]
+        assert any(e["type"] == "TOOL_CALL_END" for e in evs)
+        assert any(e["type"] == "ACTIVITY_SNAPSHOT" for e in evs)
+        assert evs[-1]["type"] == "RUN_FINISHED" and evs[-1]["result"]["status"] == "waiting"
+        assert not ev_file.exists()
+    finally:
+        gate.unlink(missing_ok=True)
+        if ext.poll() is None:
+            ext.kill()
+            ext.wait(5)
+
+
+def test_sigkilled_external_conduct_stops_live_progress_and_next_run_overwrites(web, tmp_path):  # #227 row 5
+    web.start()
+    gate1 = tmp_path / "ext-91-a.gate"
+    gate2 = tmp_path / "ext-91-b.gate"
+    gate1.write_text("hold")
+    ext1 = start_external(web, tmp_path, "org/demo#91", env={"STUB_GATE": str(gate1)})
+    ext2 = None
+    try:
+        evs = web.events("org/demo#91", lambda xs: any(
+            e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 91" for e in xs
+        ))
+        assert any(e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 91" for e in evs)
+        lock = wait_until(lambda: find_state_file(web.checkout, 91, "conductor.lock"))
+        ev_file = wait_until(lambda: find_state_file(web.checkout, 91, "conductor-events.jsonl"))
+        first_ino = ev_file.stat().st_ino
+        child_pid = json.loads(lock.read_text(encoding="utf-8"))["pid"]
+
+        # SIGKILL both hq conduct and its child so the ephemeral file stays behind on disk.
+        os.kill(ext1.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
+        ext1.wait(5)
+        assert ev_file.is_file()
+
+        stale = wait_until(lambda: next(
+            (t for t in web.call("GET", "/api/state")[1]["threads"]
+             if t["id"] == "org/demo#91" and t["status"] == "stale" and not t["active"]), None))
+        assert stale["status"] == "stale"
+        after_kill = web.events("org/demo#91", lambda xs: any(e["type"] == "RUN_ERROR" for e in xs))
+        assert types(after_kill).count("TOOL_CALL_START") == types(after_kill).count("TOOL_CALL_END")
+        assert after_kill[-1]["type"] == "RUN_ERROR" and after_kill[-1]["metadata"]["status"] == "stale"
+
+        # Next run replaces the leftover file on a new inode and streams live again.
+        gate2.write_text("hold")
+        ext2 = start_external(web, tmp_path, "org/demo#91", env={"STUB_GATE": str(gate2)})
+        wait_until(lambda: ev_file.is_file() and ev_file.stat().st_ino != first_ino)
+        live_again = web.events("org/demo#91", lambda xs: sum(
+            e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 91" for e in xs
+        ) >= 2)
+        assert sum(e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 91" for e in live_again) == 2
+        gate2.unlink()
+        assert ext2.wait(10) == 2
+        assert not ev_file.exists()
+    finally:
+        gate1.unlink(missing_ok=True)
+        gate2.unlink(missing_ok=True)
+        for proc in (ext1, ext2):
+            if proc and proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
+
+
+def test_external_conduct_preserves_failed_tool_result_after_fast_exit(web, tmp_path):  # #227 check-1#1
+    web.start()
+    gate = tmp_path / "ext-12.gate"
+    gate.write_text("hold")
+    ext = start_external(
+        web, tmp_path, "org/demo#12",
+        env={"STUB_GATE": str(gate), "STUB_SPEC": "1", "STUB_TOOL_STATUS": "failed"},
+    )
+    try:
+        evs: list[dict] = []
+        done = threading.Event()
+
+        def read_sse():
+            req = urllib.request.Request(f"{web.url}/api/threads/org/demo/12/events")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                for raw in r:
+                    if raw.startswith(b"data: "):
+                        evs.append(json.loads(raw[6:]))
+                        if evs[-1]["type"] == "RUN_FINISHED":
+                            done.set()
+                            return
+
+        reader = threading.Thread(target=read_sse, daemon=True)
+        reader.start()
+        wait_until(lambda: any(e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "Read 12" for e in evs))
+        ev_file = wait_until(lambda: find_state_file(web.checkout, 12, "conductor-events.jsonl"))
+
+        gate.unlink()
+        assert ext.wait(10) == 2
+        assert not ev_file.exists()
+        assert done.wait(10), evs
+        reader.join(5)
+        results = [e["content"] for e in evs if e["type"] == "TOOL_CALL_RESULT"]
+        assert results == ["failed"], evs
+        assert [e["stepName"] for e in evs if e["type"] == "STEP_STARTED"] == ["build"]
+        assert evs[-1]["type"] == "RUN_FINISHED" and evs[-1]["result"]["status"] == "waiting"
+    finally:
+        gate.unlink(missing_ok=True)
+        if ext.poll() is None:
+            ext.kill()
+            ext.wait(5)

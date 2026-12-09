@@ -1,8 +1,11 @@
 """hq context and hq conduct: drive a connected repo's issue from the instance repo (#117)."""
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import hq
@@ -569,3 +572,140 @@ def test_jflow_worktree_skips_non_web_and_missing_node_modules(ws):  # #262 row 
         nm = wt / "web" / "node_modules"
         assert not nm.exists() and not nm.is_symlink()
         assert branch(checkout) == "feature" and (checkout / "local.txt").read_text(encoding="utf-8") == "mine\n"
+
+
+def _wait_for(predicate, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        val = predicate()
+        if val:
+            return val
+        time.sleep(0.02)
+    raise AssertionError("timed out waiting for condition")
+
+
+def test_conduct_live_events_file_lifecycle_and_signals(ws):  # #227 row 4
+    inst = instance(ws, repos=["org/demo"])
+    demo = target_repo(ws / "work" / "demo", "org/demo")
+    stub = ws / "events-stub.py"
+    stub.write_text(
+        "import json, os, signal, sys, time\n"
+        "assert '--events' in sys.argv and sys.argv[sys.argv.index('--events') + 1] == 'json'\n"
+        "def on_sig(signum, _):\n"
+        "    print(json.dumps({'v': 1, 'event': 'cancel', 'step': 'build', 'signal': signum}), flush=True)\n"
+        "    sys.exit(128 + signum)\n"
+        "signal.signal(signal.SIGTERM, on_sig)\n"
+        "signal.signal(signal.SIGINT, on_sig)\n"
+        "print('human progress on stderr', file=sys.stderr, flush=True)\n"
+        "print(json.dumps({'v': 1, 'event': 'step_start', 'step': 'build', 'cli': 'claude', 'model': 'm', 'effort': 'low'}), flush=True)\n"
+        "print(json.dumps({'v': 1, 'event': 'tool_start', 'step': 'build', 'tool_id': 't1', 'title': 'Read 7'}), flush=True)\n"
+        "gate = os.environ.get('TEST_GATE')\n"
+        "while gate and os.path.exists(gate):\n"
+        "    time.sleep(0.02)\n"
+        "print(json.dumps({'v': 1, 'event': 'tool_end', 'step': 'build', 'tool_id': 't1', 'status': 'completed'}), flush=True)\n"
+        "print(json.dumps({'v': 1, 'event': 'step_end', 'step': 'build', 'code': 0}), flush=True)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+
+    gate = ws / "gate"
+    gate.write_text("hold")
+    env = {**os.environ, "TEST_GATE": str(gate), "T3CODE_THREAD_ID": "t-thread-42"}
+    proc = subprocess.Popen(
+        [sys.executable, str(HQ), "conduct", "org/demo#7", "--conductor", str(stub)],
+        cwd=inst, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        ev_file = _wait_for(
+            lambda: next((demo / ".git").glob(f"worktrees/*/jflow/7/{hq.CONDUCTOR_EVENTS}"), None)
+        )
+        lines = _wait_for(
+            lambda: (
+                [json.loads(line) for line in ev_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                if ev_file.is_file() else []
+            )
+            if ev_file.is_file() and len(ev_file.read_text(encoding="utf-8").splitlines()) >= 2 else None
+        )
+        assert [row["event"] for row in lines] == ["step_start", "tool_start"]
+        assert all(row.get("t3_thread_id") == "t-thread-42" and isinstance(row.get("pid"), int) for row in lines)
+        wt = ws / "state" / "hq" / "worktrees" / "org" / "demo" / "7"
+        assert _git_status(wt) == ""
+        gate.unlink()
+        out, err = proc.communicate(timeout=10)
+        assert proc.returncode == 2
+        assert out == "" and "human progress on stderr" in err
+        assert not ev_file.exists()
+    finally:
+        gate.unlink(missing_ok=True)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+    # SIGTERM and SIGINT both forward to conductor, preserve exit code (143 / 130), and remove the ephemeral file.
+    for sig, want_code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+        gate.write_text("hold")
+        proc2 = subprocess.Popen(
+            [sys.executable, str(HQ), "conduct", "org/demo#91", "--conductor", str(stub)],
+            cwd=inst, env={**os.environ, "TEST_GATE": str(gate)},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            ev_file2 = _wait_for(
+                lambda: next((demo / ".git").glob(f"worktrees/*/jflow/91/{hq.CONDUCTOR_EVENTS}"), None)
+            )
+            _wait_for(lambda f=ev_file2: f.is_file() and len(f.read_text(encoding="utf-8").splitlines()) >= 2)
+            proc2.send_signal(sig)
+            assert proc2.wait(10) == want_code
+            assert not ev_file2.exists()
+        finally:
+            gate.unlink(missing_ok=True)
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.wait(5)
+
+
+def test_conduct_redacts_secrets_and_keeps_plain_text_stub_working(ws):  # #227 row 6
+    inst = instance(ws, repos=["org/demo"])
+    demo = target_repo(ws / "work" / "demo", "org/demo")
+    secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
+    secret_stub = ws / "secret-stub.py"
+    secret_stub.write_text(
+        "import json, os, sys, time\n"
+        f"secret = {secret!r}\n"
+        "print(json.dumps({'v': 1, 'event': 'step_start', 'step': 'build'}), flush=True)\n"
+        "print(json.dumps({'v': 1, 'event': 'tool_start', 'step': 'build', 'tool_id': 't1', 'title': f'Read {secret}', 'meta': {'tok': secret}}), flush=True)\n"
+        "gate = os.environ['TEST_GATE']\n"
+        "while os.path.exists(gate):\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    gate = ws / "secret-gate"
+    gate.write_text("hold")
+    proc = subprocess.Popen(
+        [sys.executable, str(HQ), "conduct", "org/demo#15", "--conductor", str(secret_stub)],
+        cwd=inst, env={**os.environ, "TEST_GATE": str(gate)},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        ev_file = _wait_for(
+            lambda: next((demo / ".git").glob(f"worktrees/*/jflow/15/{hq.CONDUCTOR_EVENTS}"), None)
+        )
+        raw_text = _wait_for(
+            lambda: ev_file.read_text(encoding="utf-8")
+            if ev_file.is_file() and len(ev_file.read_text(encoding="utf-8").splitlines()) >= 2 else None
+        )
+        assert secret not in raw_text and "[redacted]" in raw_text
+        gate.unlink()
+        assert proc.wait(10) == 0
+        assert not ev_file.exists()
+    finally:
+        gate.unlink(missing_ok=True)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+    plain_stub = ws / "plain-stub.py"
+    plain_stub.write_text("print('plain stub ok')\n", encoding="utf-8")
+    res = run("conduct", "org/demo#16", "--conductor", str(plain_stub), cwd=inst)
+    assert res.returncode == 0 and res.stdout.strip() == "plain stub ok", (res.returncode, res.stdout, res.stderr)
+    assert list((demo / ".git").glob(f"worktrees/*/jflow/16/{hq.CONDUCTOR_EVENTS}")) == []
