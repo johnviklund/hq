@@ -41,6 +41,8 @@ export type ThreadSummary = {
   /** When the session started and last moved, UTC ISO 8601; null when its log has no times. */
   started_at?: string | null
   updated_at?: string | null
+  /** T3 Code thread id reported by an active external `hq conduct` run, when T3CODE_THREAD_ID was set. */
+  t3_thread_id?: string | null
   /** Other sessions linked to the same issue, returned by GET /api/threads/<owner>/<repo>/<N>. */
   linked_sessions?: IssueSession[]
 }
@@ -99,6 +101,8 @@ export type ChatSummary = {
   t3?: { threadId: string | null; url: string | null }
   started_at?: string
   updated_at?: string
+  /** Active external conductor run matched by T3CODE_THREAD_ID or linked issue, returned by GET /api/chats/<id>. */
+  conductor_run?: ThreadSummary | null
   /** Other sessions linked to the same issue, returned by GET /api/chats/<id>. */
   linked_sessions?: IssueSession[]
 }
