@@ -320,7 +320,7 @@ def test_gate_owners(tmp_path, owners, event, actor, body, label, action, reply_
     assert out["action"] == action and all(p in (out["reply"] or "") for p in reply_parts), out
 
 
-@pytest.mark.parametrize("owners, codeowners, want_rc, want_text", [  # #75 row 7
+@pytest.mark.parametrize("owners, codeowners, want_rc, want_text", [  # #75 row 7 + check-1#1
     (["alice"], "/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n", 1, "hq.yml"),
     (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @mallory\n/.github/ @alice\n", 1, "routing.yml"),
     (["alice"], None, 1, "CODEOWNERS"),
@@ -328,10 +328,15 @@ def test_gate_owners(tmp_path, owners, event, actor, body, label, action, reply_
     (None, None, 0, "all check passed"),
     (["alice"], "/hq.yml @org/team\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n", 1, "hq.yml"),
     (["alice"], "* @alice\n/roster.yml @mallory\n", 1, "roster.yml"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n"
+     "/.github/workflows/ci.yml @bob\n", 1, ".github/workflows/ci.yml"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/CODEOWNERS @alice\n"
+     "/.github/workflows/needs-human.yml @alice\n", 1, ".github/"),
 ], ids=["missing-hq", "non-owner-routing", "no-codeowners", "full-coverage", "no-owners-no-codeowners",
-        "team-handle-rejected", "last-rule-wins"])
+        "team-handle-rejected", "last-rule-wins", "github-workflow-override", "github-probes-only"])
 def test_check_all_codeowners(tmp_path, owners, codeowners, want_rc, want_text):
     dest = init(tmp_path)
+    (dest / ".github" / "workflows" / "ci.yml").write_text("name: ci\n")
     if owners is not None:
         cfg = yaml.safe_load((dest / "hq.yml").read_text())
         (dest / "hq.yml").write_text(yaml.safe_dump({**cfg, "owners": owners}, sort_keys=False))
