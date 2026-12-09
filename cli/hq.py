@@ -334,7 +334,7 @@ CODEOWNERS_GUARDED = (
     ("hq.yml", ("hq.yml",)),
     ("roster.yml", ("roster.yml",)),
     ("routing.yml", ("routing.yml",)),
-    (".github/", (".github/CODEOWNERS", ".github/workflows/needs-human.yml")),
+    (".github/", (".github/__hq_probe__", ".github/workflows/__hq_probe__.yml")),
 )
 CODEOWNERS_GLOB = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 
@@ -376,8 +376,13 @@ def check_codeowners(root: Path) -> list[str]:
         parts = line.split()
         rules.append((parts[0], parts[1:]))
     allowed = {o.casefold() for o in owners}
+    targets = list(CODEOWNERS_GUARDED)
+    gh_dir = root / ".github"
+    if gh_dir.is_dir():
+        targets.extend((rel, (rel,)) for rel in sorted(p.relative_to(root).as_posix()
+                                                       for p in gh_dir.rglob("*") if p.is_file()))
     errors = []
-    for label, probes in CODEOWNERS_GUARDED:
+    for label, probes in targets:
         seen_err = set()
         for rel in probes:
             matched = None
