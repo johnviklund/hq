@@ -150,6 +150,30 @@ function ToolLine({ name, status }: { name: string; status: string }) {
   )
 }
 
+export function StepCard({ item }: { item: Extract<Item, { kind: "step" }> }) {
+  return (
+    <div data-kind="step" data-step={item.name} className="rounded-lg border bg-card px-3 py-2 text-sm">
+      <div className="flex items-center gap-2">
+        {item.done ? <DoneMark failed={failedCount(item.tools)} className="size-4" /> : <LoaderIcon className="size-4 animate-spin" />}
+        <span className="font-medium">{item.name}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{item.detail}</span>
+        {failedCount(item.tools) > 0 && (
+          <span className="ml-auto shrink-0 text-xs font-medium text-destructive">{failedCount(item.tools)} failed</span>
+        )}
+      </div>
+      {item.tools.length > 0 && (
+        <ul className="mt-2 space-y-1 border-l pl-3">
+          {item.tools.map((tool) => (
+            <li key={tool.id} data-kind="tool" className="flex items-center gap-2 text-xs">
+              <ToolLine name={tool.name} status={tool.status} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function Entry({ scope, item }: { scope: Scope; item: Item }) {
   switch (item.kind) {
     case "card":
@@ -180,27 +204,7 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
         </div>
       )
     case "step":
-      return (
-        <div data-kind="step" data-step={item.name} className="rounded-lg border bg-card px-3 py-2 text-sm">
-          <div className="flex items-center gap-2">
-            {item.done ? <DoneMark failed={failedCount(item.tools)} className="size-4" /> : <LoaderIcon className="size-4 animate-spin" />}
-            <span className="font-medium">{item.name}</span>
-            <span className="min-w-0 truncate text-xs text-muted-foreground">{item.detail}</span>
-            {failedCount(item.tools) > 0 && (
-              <span className="ml-auto shrink-0 text-xs font-medium text-destructive">{failedCount(item.tools)} failed</span>
-            )}
-          </div>
-          {item.tools.length > 0 && (
-            <ul className="mt-2 space-y-1 border-l pl-3">
-              {item.tools.map((tool) => (
-                <li key={tool.id} data-kind="tool" className="flex items-center gap-2 text-xs">
-                  <ToolLine name={tool.name} status={tool.status} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )
+      return <StepCard item={item} />
   }
 }
 
@@ -339,7 +343,19 @@ function RunningIndicator({ timeline }: { timeline: Timeline }) {
   )
 }
 
-export function Chat({ scope, timeline, empty, children }: { scope: Scope; timeline: Timeline; empty: string; children: React.ReactNode }) {
+export function Chat({
+  scope,
+  timeline,
+  empty,
+  inlineFooter,
+  children,
+}: {
+  scope: Scope
+  timeline: Timeline
+  empty: string
+  inlineFooter?: React.ReactNode
+  children: React.ReactNode
+}) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const pinnedRef = React.useRef(true)
@@ -388,7 +404,7 @@ export function Chat({ scope, timeline, empty, children }: { scope: Scope; timel
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges] [scrollbar-color:var(--border)_transparent] [scrollbar-width:thin]" data-testid="timeline">
         <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pt-4 pb-6 md:px-4 md:pt-6">
-          {timeline.items.length === 0 && !timeline.running && <p className="text-sm text-muted-foreground">{empty}</p>}
+          {timeline.items.length === 0 && !timeline.running && !inlineFooter && <p className="text-sm text-muted-foreground">{empty}</p>}
           {segments.map((seg) =>
             seg.kind === "activity" ? (
               <ActivityGroup key={`act-${seg.id}`} scope={scope} items={seg.items} />
@@ -396,6 +412,7 @@ export function Chat({ scope, timeline, empty, children }: { scope: Scope; timel
               <Entry key={`${seg.item.kind}-${seg.item.id}`} scope={scope} item={seg.item} />
             ),
           )}
+          {inlineFooter}
           <RunningIndicator timeline={timeline} />
         </div>
       </div>

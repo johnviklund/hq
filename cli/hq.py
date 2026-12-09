@@ -21,6 +21,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -2700,6 +2701,68 @@ def cmd_context(a):
             print(f"{side} {name}: {path or '(none)'}")
 
 
+CONDUCTOR_EVENTS = "conductor-events.jsonl"
+
+
+def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_path: Path) -> int:
+    """Run conductor with `--events json`, writing redacted live events to `events_path` and deleting it on exit."""
+    raw_tid = (os.environ.get("T3CODE_THREAD_ID") or "").strip()
+    t3_thread_id = redact(raw_tid) if raw_tid else None
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+    prev_handlers: dict[int, object] = {}
+
+    def forward(signum, _frame):
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.send_signal(signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(ValueError, OSError):
+            prev_handlers[sig] = signal.signal(sig, forward)
+
+    events_file = None
+    events_id: tuple[int, int] | None = None
+    try:
+        with contextlib.ExitStack() as stack:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                parsed = None
+                stripped = raw.strip()
+                if stripped.startswith("{"):
+                    with contextlib.suppress(ValueError):
+                        obj = json.loads(stripped)
+                        if isinstance(obj, dict) and isinstance(obj.get("event"), str):
+                            parsed = obj
+                if parsed is None:
+                    sys.stdout.write(raw)
+                    sys.stdout.flush()
+                    continue
+                if events_file is None:
+                    events_path.parent.mkdir(parents=True, exist_ok=True)
+                    with contextlib.suppress(OSError):
+                        events_path.unlink()
+                    events_file = stack.enter_context(open(events_path, "w", encoding="utf-8"))
+                    st = os.fstat(events_file.fileno())
+                    events_id = (st.st_dev, st.st_ino)
+                record = redact_data(parsed)
+                record["pid"] = proc.pid
+                if t3_thread_id:
+                    record["t3_thread_id"] = t3_thread_id
+                events_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+                events_file.flush()
+            rc = proc.wait()
+    finally:
+        if events_id is not None:
+            with contextlib.suppress(OSError):
+                st = os.stat(events_path)
+                if (st.st_dev, st.st_ino) == events_id:
+                    events_path.unlink()
+        for sig, prev in prev_handlers.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, prev)
+    return (128 + (-rc)) if rc < 0 else rc
+
+
 def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
@@ -2715,7 +2778,8 @@ def cmd_conduct(a):
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
-        args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree)]
+        args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
+                "--events", "json"]
         for flag in ("config", "jflow", "answer"):
             if getattr(a, flag) is not None:
                 args += [f"--{flag}", getattr(a, flag)]
@@ -2728,7 +2792,7 @@ def cmd_conduct(a):
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         sys.stdout.flush()
-        code = subprocess.run(args, env={**os.environ, **env} if env else None).returncode
+        code = _run_conductor_events(args, {**os.environ, **env} if env else None, clog.parent / CONDUCTOR_EVENTS)
         if a.answer is not None:
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")
