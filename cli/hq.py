@@ -2739,10 +2739,20 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
                     continue
                 if events_file is None:
                     events_path.parent.mkdir(parents=True, exist_ok=True)
-                    with contextlib.suppress(OSError):
-                        events_path.unlink()
-                    events_file = stack.enter_context(open(events_path, "w", encoding="utf-8"))
-                    st = os.fstat(events_file.fileno())
+                    # Replace atomically via a temp file so any leftover file holds its inode until the new
+                    # file is allocated, preventing inode reuse on filesystems such as ext4.
+                    events_file = stack.enter_context(tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", dir=events_path.parent,
+                        prefix=f".{events_path.name}.", suffix=".tmp", delete=False,
+                    ))
+                    tmp_path = Path(events_file.name)
+                    try:
+                        st = os.fstat(events_file.fileno())
+                        os.replace(tmp_path, events_path)
+                    except BaseException:
+                        with contextlib.suppress(OSError):
+                            tmp_path.unlink()
+                        raise
                     events_id = (st.st_dev, st.st_ino)
                 record = redact_data(parsed)
                 record["pid"] = proc.pid
