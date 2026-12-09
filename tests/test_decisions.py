@@ -139,3 +139,23 @@ def test_secrets_are_redacted_and_check_all_rejects_bad_lines(inst, tmp_path, ca
 def test_judge_scores_skip_the_decision_log(inst, tmp_path, capsys):  # row 6
     assert gate(tmp_path, "/approve ok", "--log", str(inst / hq.DECISIONS_LOG)) == 0
     assert list(hq.judge_rows(inst)) == [] and "decisions" not in capsys.readouterr().err
+
+
+def test_decisions_sync_logs_every_named_owner_and_old_replies(inst, monkeypatch):  # #75 row 6
+    (inst / "hq.yml").write_text((inst / "hq.yml").read_text() + "owners: [alice, bob]\n")
+    bot = "github-actions[bot]"
+    comments = [
+        comment(1, 10, "bob", "/approve ship it", "2026-01-01T00:00:00Z"),
+        comment(2, 10, bot, "Approved by @bob: ship it. The gated action may run now.", "2026-01-01T00:00:01Z"),
+        comment(3, 11, "carol", "/approve me too", "2026-01-01T00:00:02Z"),
+        comment(4, 11, bot, "Only @alice or @bob can `/approve`. Nothing changed.", "2026-01-01T00:00:03Z"),
+        comment(5, 12, "alice", "/approve legacy", "2026-01-01T00:00:04Z"),
+        comment(6, 12, bot, "Approved by @alice: legacy.", "2026-01-01T00:00:05Z"),
+    ]
+    monkeypatch.setattr(hq, "gh_paged", lambda *a: comments)
+    assert hq.main(["decisions", "sync", "alice/demo"]) == 0
+    records = lines(inst / hq.DECISIONS_LOG)
+    assert [(r["actor"], r["target"], r["decision"], r["reason"]) for r in records] == [
+        ("bob", "#10", "approve", "ship it"),
+        ("alice", "#12", "approve", "legacy"),
+    ]
