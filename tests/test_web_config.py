@@ -189,6 +189,25 @@ def test_removing_every_person_drops_people_from_hq_yml(fac):
     assert hq_web.views.settings(hq, fac)["people"] == []
 
 
+def test_owners_save_rejects_bad_login_and_clears_when_removed(fac):  # #75 row 10
+    (fac / ".github").mkdir(exist_ok=True)
+    (fac / ".github" / "CODEOWNERS").write_text(
+        "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n")
+    git(fac, "add", ".github/CODEOWNERS")
+    git(fac, "commit", "-qm", "codeowners")
+    call = serve(fac)
+    code, body = call("inst", {"edits": {"hq.yml": {"owners": ["alice", "bob"]}}, "mode": "commit"})
+    assert code == 200 and body["files"] == ["hq.yml"], body
+    assert hq_web.views.settings(hq, fac)["owners"] == ["alice", "bob"]
+    before = state(fac)
+    code, body = call("inst", {"edits": {"hq.yml": {"owners": ["alice", "not a login!"]}}, "mode": "commit"})
+    assert code == 400 and any("owners" in e for e in body["errors"]), body
+    assert state(fac) == before
+    code, body = call("inst", {"edits": {"hq.yml": {"owners": None}}, "mode": "commit"})
+    assert code == 200 and "owners" not in yaml.safe_load(git(fac, "show", "HEAD:hq.yml"))
+    assert hq_web.views.settings(hq, fac)["owners"] == []
+
+
 def test_a_factory_without_roster_yml_cannot_get_one(fac):
     git(fac, "rm", "-q", "roster.yml")
     git(fac, "commit", "-qm", "seats from .jflow/config.json only")

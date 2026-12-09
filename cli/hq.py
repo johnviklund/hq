@@ -279,6 +279,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors.append("hq.yml: brain must be non-empty text")
     if "upstream_brains" in data:
         errors += check_upstream_brains(data["upstream_brains"])
+    if "owners" in data:
+        errors += check_owners(data["owners"])
     if "people" in data:
         errors += check_people(data["people"])
     if "wake" in data:
@@ -300,6 +302,106 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
 
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}")  # brain.py's wiki/people/<handle>.md names
+
+
+def check_owners(value) -> list[str]:
+    """Errors in hq.yml `owners`, a non-empty list of GitHub logins allowed to approve gated work."""
+    if not isinstance(value, list) or not value:
+        return ["hq.yml: owners must be a non-empty list of GitHub logins"]
+    errors, seen = [], set()
+    for entry in value:
+        if not isinstance(entry, str) or not LOGIN_RE.fullmatch(entry) or SECRET_RE.search(entry):
+            errors.append(f"hq.yml: owners entry {redact(str(entry))!r}: must be a GitHub login")
+        elif entry.casefold() in seen:
+            errors.append(f"hq.yml: owners lists {entry!r} twice")
+        else:
+            seen.add(entry.casefold())
+    return errors
+
+
+def instance_owners(root: Path | None) -> list[str]:
+    """Configured human owners from hq.yml, or [] when unset."""
+    owners = load_instance(root).get("owners")
+    if owners is None:
+        return []
+    errors = check_owners(owners)
+    if errors:
+        raise HqError("\n".join(errors))
+    return list(owners)
+
+
+CODEOWNERS_GUARDED = (
+    ("hq.yml", ("hq.yml",)),
+    ("roster.yml", ("roster.yml",)),
+    ("routing.yml", ("routing.yml",)),
+    (".github/", (".github/__hq_probe__", ".github/workflows/__hq_probe__.yml")),
+)
+CODEOWNERS_GLOB = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+
+
+def codeowners_matches(pattern: str, rel: str) -> bool:
+    """Simple gitignore-style match for CODEOWNERS rules (last match wins; no @org/team expansion)."""
+    dir_only, pat = pattern.endswith("/"), pattern.rstrip("/")
+    if not pat:
+        return False
+    anchored = pat.startswith("/") or "/" in pat
+    rx = re.compile("^" + re.sub(r"\*\*/|\*\*|\*|\?|.",
+                                 lambda m: CODEOWNERS_GLOB.get(m[0], re.escape(m[0])), pat.lstrip("/")) + "$")
+    parts = rel.split("/")
+    if dir_only:
+        return any(rx.fullmatch("/".join(parts[:i])) for i in range(1, len(parts))) if anchored \
+            else any(rx.fullmatch(seg) for seg in parts[:-1])
+    return bool(rx.fullmatch(rel if anchored else parts[-1]))
+
+
+def check_codeowners(root: Path) -> list[str]:
+    """When hq.yml sets owners, .github/CODEOWNERS must give hq.yml, roster.yml, routing.yml and .github/
+    to logins in owners."""
+    owners = load_instance(root).get("owners")
+    if owners is None or check_owners(owners):
+        return []
+    path = root / ".github" / "CODEOWNERS"
+    if not path.is_file():
+        return [".github/CODEOWNERS: missing; when hq.yml sets owners, .github/CODEOWNERS must cover "
+                "hq.yml, roster.yml, routing.yml and .github/"]
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as e:
+        return [f".github/CODEOWNERS: cannot read: {str(e).splitlines()[0]}"]
+    rules = []
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        rules.append((parts[0], parts[1:]))
+    allowed = {o.casefold() for o in owners}
+    targets = list(CODEOWNERS_GUARDED)
+    gh_dir = root / ".github"
+    if gh_dir.is_dir():
+        targets.extend((rel, (rel,)) for rel in sorted(p.relative_to(root).as_posix()
+                                                       for p in gh_dir.rglob("*") if p.is_file()))
+    errors = []
+    for label, probes in targets:
+        seen_err = set()
+        for rel in probes:
+            matched = None
+            for pattern, rule_owners in rules:
+                if codeowners_matches(pattern, rel):
+                    matched = rule_owners
+            if not matched:
+                err = f".github/CODEOWNERS: {label} has no owner (must be owned by logins in hq.yml owners)"
+                if err not in seen_err:
+                    seen_err.add(err)
+                    errors.append(err)
+                continue
+            for tok in matched:
+                if not tok.startswith("@") or "/" in tok or tok[1:].casefold() not in allowed:
+                    err = f".github/CODEOWNERS: {label} names {redact(tok)!r}, which is not in hq.yml owners"
+                    if err not in seen_err:
+                        seen_err.add(err)
+                        errors.append(err)
+    return errors
 
 
 def check_people(value) -> list[str]:
@@ -1959,20 +2061,25 @@ WORKFLOW_BOTS = {"github-actions[bot]"}
 
 
 def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str = "", label: str = "",
-                gate_label: str = DEFAULT_GATE_LABEL) -> dict:
-    """Decide what the gate workflow does. Only the owner approves, rejects or removes the gate label.
+                gate_label: str = DEFAULT_GATE_LABEL, owners: list[str] | None = None) -> dict:
+    """Decide what the gate workflow does. Only an owner approves, rejects or removes the gate label.
 
     event: "comment" (a new issue/PR comment) or "unlabeled" (a label was removed).
     Returns {"action", "add", "remove", "reply"}; action is approve, reject, refuse, restore or none.
     """
     none = {"action": "none", "add": [], "remove": [], "reply": None}
-    is_owner = actor.lower() == owner.lower()
+    owner_list = list(owners) if owners else [owner]
+    matched = next((o for o in owner_list if o.lower() == actor.lower()), None)
+    is_owner = matched is not None
+    mentions = [f"@{o}" for o in owner_list]
+    who = mentions[0] if len(mentions) == 1 else f"{', '.join(mentions[:-1])} or {mentions[-1]}"
+    pings = ", ".join(mentions)
     if event == "unlabeled":
         if label != gate_label or is_owner or actor in WORKFLOW_BOTS:
             return none
         return {"action": "restore", "add": [gate_label], "remove": [],
-                "reply": f"@{actor} removed `{gate_label}`. Only @{owner} can do that, so it's back. "
-                         f"@{owner}: comment `/approve` or `/reject <reason>`."}
+                "reply": f"@{actor} removed `{gate_label}`. Only {who} can do that, so it's back. "
+                         f"{pings}: comment `/approve` or `/reject <reason>`."}
     if event != "comment":
         raise HqError(f"unknown gate event '{event}'")
     m = GATE_CMD_RE.match(body.strip())
@@ -1981,7 +2088,7 @@ def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str
     cmd, reason = m.group(1).lower(), m.group(2).strip()
     if not is_owner:
         return {"action": "refuse", "add": [], "remove": [],
-                "reply": f"Only @{owner} can `/{cmd}`. Nothing changed."}
+                "reply": f"Only {who} can `/{cmd}`. Nothing changed."}
     if gate_label not in labels:
         return {**none, "reply": f"There's no `{gate_label}` label here, so there's nothing to {cmd}."}
     if cmd == "reject" and not reason:
@@ -1989,9 +2096,9 @@ def gate_action(event: str, actor: str, owner: str, labels: list[str], body: str
                 "reply": f"Say why: comment `/reject <reason>`. `{gate_label}` stays and nothing changed."}
     if cmd == "approve":
         return {"action": "approve", "add": [], "remove": [gate_label],
-                "reply": f"Approved by @{owner}" + (f": {reason}" if reason else "") + ". The gated action may run now."}
+                "reply": f"Approved by @{matched}" + (f": {reason}" if reason else "") + ". The gated action may run now."}
     return {"action": "reject", "add": ["status:blocked"], "remove": [],
-            "reply": f"Rejected by @{owner}" + (f": {reason}" if reason else "") + f". `{gate_label}` stays, so the "
+            "reply": f"Rejected by @{matched}" + (f": {reason}" if reason else "") + f". `{gate_label}` stays, so the "
                      "action can't run. Revise it and ask again, and record a learning."}
 
 
@@ -2138,10 +2245,10 @@ def file_decisions(checkout: Path, repo: str) -> list[dict]:
     return records
 
 
-def github_decisions(nwo: str) -> list[dict]:
+def github_decisions(nwo: str, owners: list[str] | None = None) -> list[dict]:
     """Applied owner /approve and /reject comments, and writers' jflow notes and accepted lines, on a repo's
     issues and pull requests."""
-    owner = nwo.split("/")[0].lower()
+    allowed = {o.lower() for o in owners} if owners else {nwo.split("/")[0].lower()}
     comments = sorted(gh_paged(f"repos/{nwo}/issues/comments", "per_page=100"),
                       key=lambda c: (c["created_at"], c["id"]))
     by_issue, trust = defaultdict(list), {}
@@ -2161,10 +2268,10 @@ def github_decisions(nwo: str) -> list[dict]:
 
     # The gate workflow answers each /approve or /reject once, after it. A reply (compared lowercased) goes to the
     # newest unanswered command its words fit: a command with no reply (before the gate existed, or a failed run) keeps none.
-    def answers(reply, cmd, reason):
+    def answers(reply, actor, cmd, reason):
         said = f": {reason}" if reason else ""
-        return {"approved": cmd == "approve" and (reply + " ").startswith(f"approved by @{owner}{said}. "),
-                "rejected": cmd == "reject" and (reply + " ").startswith(f"rejected by @{owner}{said}. "),
+        return {"approved": cmd == "approve" and (reply + " ").startswith(f"approved by @{actor}{said}. "),
+                "rejected": cmd == "reject" and (reply + " ").startswith(f"rejected by @{actor}{said}. "),
                 "only": f"`/{cmd}`" in reply, "there's": reply.endswith(f"nothing to {cmd}."),
                 "say": cmd == "reject" and not reason}.get(reply.split(" ", 1)[0], False)
 
@@ -2181,7 +2288,8 @@ def github_decisions(nwo: str) -> list[dict]:
                     if not re.match(r"(approved|rejected) by @", body.lower()):
                         refused.add(fits[-1][0])
             elif m:
-                pending.append((d["id"], m[1].lower(), m[2].strip().lower()))
+                pending.append((d["id"], ((d.get("user") or {}).get("login") or "").lower(),
+                                m[1].lower(), m[2].strip().lower()))
 
     records = []
     for c in comments:
@@ -2190,7 +2298,7 @@ def github_decisions(nwo: str) -> list[dict]:
         m = GATE_CMD_RE.match(body.strip())
         if m:
             cmd, reason = m[1].lower(), m[2].strip()
-            if login.lower() != owner or (cmd == "reject" and not reason) or c["id"] in refused:
+            if login.lower() not in allowed or (cmd == "reject" and not reason) or c["id"] in refused:
                 continue
             records.append(decision_record(nwo, f"#{number}", "gate", cmd, reason, login,
                                            {"line": body.strip().splitlines()[0]}, c.get("html_url") or base,
@@ -2210,16 +2318,17 @@ def github_decisions(nwo: str) -> list[dict]:
 def decision_targets(root: Path, targets: list[str]):
     """(label, collect) per target: a path reads its .jflow/ files; owner/name reads the repo's GitHub comments
     and, when it has a local checkout, its .jflow/ files too."""
+    owners = instance_owners(root)
     for target in targets or connected_repos(root):
         if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
-            def collect(nwo=target):
+            def collect(nwo=target, owners=owners):
                 checkout = root if git_origin(root) == nwo.casefold() else None
                 if not checkout:
                     try:
                         checkout = find_checkout(root, nwo)
                     except HqError:  # a repo with no local checkout still has its GitHub decisions read
                         checkout = None
-                return [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo)]
+                return [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo, owners)]
         else:
             def collect(target=target):
                 path = Path(target).expanduser().resolve()
@@ -2972,6 +3081,7 @@ def check_root(root: Path, what: str) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     if what == "all" and (root / "hq.yml").exists():
         errors += check_instance(root, lanes=True)
+        errors += check_codeowners(root)
     if what == "all":
         try:
             named_brains()  # the machine's factories.yml `brains`, when there is one
@@ -6079,13 +6189,11 @@ def cmd_improve(a):
 def cmd_gate(a):
     labels = [label for label in (a.labels or "").split(",") if label]
     body = read_text_arg(a.body_file) if a.event == "comment" else ""
-    result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0])
+    root = optional_root(a.root)
+    owners = instance_owners(root) or [a.owner]
+    result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0], owners=owners)
     log = Path(a.log) if a.log else None
-    if not log and a.apply:  # inside an instance repo; the sparse needs-human.yml checkout has no hq.yml
-        try:
-            root = optional_root(a.root)
-        except HqError:
-            root = None
+    if not log and a.apply:  # inside an instance repo
         log = root / DECISIONS_LOG if root and (root / "hq.yml").is_file() else None
     record = None
     if log and result["action"] in ("approve", "reject"):
@@ -6493,7 +6601,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
     sp.add_argument("--event", required=True, choices=["comment", "unlabeled"])
     sp.add_argument("--actor", required=True, help="GitHub login that commented or removed the label")
-    sp.add_argument("--owner", required=True, help="the only login allowed to approve")
+    sp.add_argument("--owner", required=True, help="fallback login allowed to approve when hq.yml has no owners")
     sp.add_argument("--labels", help="comma-separated labels currently on the issue or PR")
     sp.add_argument("--label", help="the label that was removed (unlabeled)")
     sp.add_argument("--body-file", default="-", help="comment body file, or - for stdin (comment)")

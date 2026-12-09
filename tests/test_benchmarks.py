@@ -50,6 +50,8 @@ def root(tmp_path):
         shutil.copytree(REPO / directory, tmp_path / directory)
     for filename in ("hq.yml", "DECISIONS.md"):
         shutil.copy(REPO / filename, tmp_path / filename)
+    (tmp_path / ".github").mkdir()
+    shutil.copy(REPO / ".github" / "CODEOWNERS", tmp_path / ".github" / "CODEOWNERS")
     return tmp_path
 
 

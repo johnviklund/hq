@@ -637,6 +637,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
         "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
         "switches": switches,
         "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
+        "owners": [str(o) for o in cfg["owners"]] if isinstance(cfg.get("owners"), list) else [],
         "people": people(h, cfg, know),
         "knowledge": know,
         "wake": wake_config(h, root),

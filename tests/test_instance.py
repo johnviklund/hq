@@ -94,7 +94,8 @@ def test_gate_settings(tmp_path, where, flags, label, column):
         cwd = init(tmp_path)
     board = run("board", "--labels", f"status:review,{label}", *flags, cwd=cwd)
     assert json.loads(board.stdout)["Status"] == column, board.stderr
-    gate = subprocess.run([sys.executable, str(HQ), "gate", "--event", "comment", "--actor", "me", "--owner", "me",
+    actor = "johnviklund" if where == "repo" else "me"
+    gate = subprocess.run([sys.executable, str(HQ), "gate", "--event", "comment", "--actor", actor, "--owner", actor,
                            "--labels", label, *flags], input="/approve", capture_output=True, text=True, cwd=cwd,
                           env={k: v for k, v in os.environ.items() if k != "HQ_ROOT"})
     assert json.loads(gate.stdout)["remove"] == [label], gate.stderr
@@ -254,12 +255,109 @@ def test_review_parse_needs_no_instance(tmp_path):
     assert result.returncode == 0 and json.loads(result.stdout)[0]["verdict"] == "PASS"
 
 
-def test_gate_workflow_passes_this_repos_gate():
+def test_gate_workflow_passes_this_repos_gate(tmp_path):  # #75 row 5
     text = (REPO / ".github/workflows/needs-human.yml").read_text()
     assert "--gate-label needs-human --gate-column Escalated" in text
     workflow = yaml.safe_load(text)
     assert "pull_request" in workflow[True] and "pull_request_target" not in workflow[True]
-    assert workflow["jobs"]["gate"]["steps"][0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    steps = workflow["jobs"]["gate"]["steps"]
+    assert steps[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert "ref" not in steps[1]["with"]  # remote checkout without ref pins the fetched hq repo's default branch
+    for step in steps[:2]:
+        assert "hq.yml" in str(step["with"]["sparse-checkout"])
+    script = steps[-1]["run"]
+    for layout in ("self", "fetched"):
+        work = tmp_path / layout
+        work.mkdir()
+        bin_dir, runner_tmp, gh_log = work / "bin", work / "tmp", work / "gh.jsonl"
+        bin_dir.mkdir()
+        runner_tmp.mkdir()
+        (bin_dir / "pip").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "gh").write_text(
+            f"#!{sys.executable}\nimport json, sys\n"
+            f"open({str(gh_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        for tool in ("pip", "gh"):
+            (bin_dir / tool).chmod(0o755)
+        base = work if layout == "self" else work / ".hq"
+        base.mkdir(exist_ok=True)
+        (base / "cli").symlink_to(REPO / "cli")
+        (base / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: needs-human\ngate_column: Escalated\n"
+                                     "owners: [alice, bob]\nrepos: []\n")
+        env = {k: v for k, v in os.environ.items() if k != "HQ_ROOT"}
+        env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(runner_tmp),
+                    "EVENT": "comment", "ACTOR": "bob", "OWNER": "alice", "ISSUE_LABELS": "needs-human",
+                    "PR_LABELS": "", "LABEL": "", "BODY": "/approve ok", "GITHUB_REPOSITORY": "alice/app",
+                    "NUMBER": "7", "GH_TOKEN": "t"})
+        res = subprocess.run(["bash", "-e", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
+        assert any(c[:3] == ["api", "-X", "DELETE"] and "needs-human" in c[3] for c in calls), calls
+        assert any("Approved by @bob" in " ".join(c) for c in calls), calls
+
+
+@pytest.mark.parametrize("owners, event, actor, body, label, action, reply_parts", [  # #75 rows 2, 3, 4
+    (["alice", "bob"], "comment", "bob", "/approve ok", "", "approve", ["Approved by @bob"]),
+    (["alice", "bob"], "comment", "bob", "/reject not now", "", "reject", ["Rejected by @bob"]),
+    (["alice", "bob"], "comment", "carol", "/approve ok", "", "refuse", ["@alice", "@bob"]),
+    (["alice", "bob"], "unlabeled", "carol", "", "needs-human", "restore", ["@alice", "@bob"]),
+    (None, "comment", "alice", "/approve ok", "", "approve", ["Approved by @alice"]),
+    (None, "comment", "bob", "/approve ok", "", "refuse", ["@alice"]),
+], ids=["second-approve", "second-reject", "non-owner-refuse", "non-owner-restore", "no-owners-owner", "no-owners-other"])
+def test_gate_owners(tmp_path, owners, event, actor, body, label, action, reply_parts):
+    dest = init(tmp_path)
+    if owners is not None:
+        cfg = yaml.safe_load((dest / "hq.yml").read_text())
+        (dest / "hq.yml").write_text(yaml.safe_dump({**cfg, "owners": owners}, sort_keys=False))
+    args = [sys.executable, str(HQ), "--root", str(dest), "gate", "--event", event, "--actor", actor,
+            "--owner", "alice", "--labels", "needs-human"]
+    if label:
+        args += ["--label", label]
+    res = subprocess.run(args, input=body, capture_output=True, text=True,
+                         env={k: v for k, v in os.environ.items() if k != "HQ_ROOT"})
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout)
+    assert out["action"] == action and all(p in (out["reply"] or "") for p in reply_parts), out
+
+
+@pytest.mark.parametrize("owners, codeowners, want_rc, want_text", [  # #75 row 7 + check-1#1
+    (["alice"], "/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n", 1, "hq.yml"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @mallory\n/.github/ @alice\n", 1, "routing.yml"),
+    (["alice"], None, 1, "CODEOWNERS"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n", 0, "all check passed"),
+    (None, None, 0, "all check passed"),
+    (["alice"], "/hq.yml @org/team\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n", 1, "hq.yml"),
+    (["alice"], "* @alice\n/roster.yml @mallory\n", 1, "roster.yml"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/ @alice\n"
+     "/.github/workflows/ci.yml @bob\n", 1, ".github/workflows/ci.yml"),
+    (["alice"], "/hq.yml @alice\n/roster.yml @alice\n/routing.yml @alice\n/.github/CODEOWNERS @alice\n"
+     "/.github/workflows/needs-human.yml @alice\n", 1, ".github/"),
+], ids=["missing-hq", "non-owner-routing", "no-codeowners", "full-coverage", "no-owners-no-codeowners",
+        "team-handle-rejected", "last-rule-wins", "github-workflow-override", "github-probes-only"])
+def test_check_all_codeowners(tmp_path, owners, codeowners, want_rc, want_text):
+    dest = init(tmp_path)
+    (dest / ".github" / "workflows" / "ci.yml").write_text("name: ci\n")
+    if owners is not None:
+        cfg = yaml.safe_load((dest / "hq.yml").read_text())
+        (dest / "hq.yml").write_text(yaml.safe_dump({**cfg, "owners": owners}, sort_keys=False))
+    if codeowners is not None:
+        (dest / ".github" / "CODEOWNERS").write_text(codeowners)
+    res = run("--root", str(dest), "check", "all")
+    assert res.returncode == want_rc and want_text in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("owners", [  # #75 row 8
+    "alice",
+    [],
+    ["not a login!"],
+    ["alice", "Alice"],
+], ids=["text", "empty", "bad-login", "duplicate-casefold"])
+def test_check_all_rejects_bad_owners(tmp_path, owners):
+    dest = init(tmp_path)
+    cfg = yaml.safe_load((dest / "hq.yml").read_text())
+    (dest / "hq.yml").write_text(yaml.safe_dump({**cfg, "owners": owners}, sort_keys=False))
+    res = run("--root", str(dest), "check", "all")
+    assert res.returncode == 1 and "owners" in res.stdout, res.stdout + res.stderr
 
 
 def test_board_workflows_are_one_generic_file(tmp_path):

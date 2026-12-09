@@ -1,5 +1,8 @@
-# The CLI, workflows and team-wide decisions become instructions or enforcement for every agent,
-# so they need John's approval.
+# The CLI, config, workflows and team-wide decisions become instructions or enforcement for every agent,
+# so they need an owner's approval.
+/hq.yml         @johnviklund
+/roster.yml     @johnviklund
+/routing.yml    @johnviklund
 /cli/           @johnviklund
 /DECISIONS.md   @johnviklund
 /.github/       @johnviklund
