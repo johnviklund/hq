@@ -310,6 +310,21 @@ def test_a_t3_pause_shows_one_notice_and_streams_on_once_answered(bridge, mode, 
     assert settled_chat["status"] == "idle" and settled_chat["question"] is None
 
 
+def test_a_background_wait_is_not_a_pause_and_the_turn_streams_on(bridge):
+    """T3 Code says status waiting, with no run, while the agent waits on its own background command: the chat stays
+    running with no t3.waiting notice and no question, and the reply from the run that resumes ends the same turn."""
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    c = bridge.call("POST", "/api/chats", {"text": "needs background"})[1]
+    wait_until(lambda: stub.threads["t-1"].get("background"))
+    in_background = bridge.call("GET", "/api/state")[1]["chats"][0]
+    assert in_background["status"] == "running" and in_background["question"] is None
+    evs = bridge.chat_events(c["id"], finished(1))
+    assert not notices(evs) and not any(e["type"] == "CUSTOM" and e["name"] == "t3.resumed" for e in evs)
+    assert said(evs).endswith("Turn 1: Next is org/demo#7.") and evs[-1]["result"]["status"] == "idle"
+    assert sum(e["type"] == "RUN_STARTED" for e in evs) == 1
+
+
 def test_cancel_while_t3_waits_interrupts_the_thread(bridge):
     stub = bridge.stub(mode="approval")
     bridge.start("--t3-url", stub.url)

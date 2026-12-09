@@ -4,15 +4,17 @@ JSON or SSE, and an Mcp-Session-Id. Each sent message plays one scripted turn ov
 `mode` picks the script: "reply" streams text, a tool call and the reply's text; "slow" never ends until interrupted;
 "waiting" pauses on a pending question with status waiting, and "approval" on a pending tool approval
 the way live T3 Code does, with status running, pendingRequestCount 1 and an approval_request whose title is null;
-either pause holds until `answer()` or a POST to /stub/answer, then the reply streams. A message that says "needs
-approval" or "needs answer" plays that pause in any mode, and one that says "fail turn" streams a reply that
+either pause holds until `answer()` or a POST to /stub/answer, then the reply streams. "background" waits on a
+background command as live T3 Code does: status waiting, no active run and pendingBackgroundTasks for
+`background_reads` reads, 3 by default, then a new run streams the reply. A message that says "needs approval", "needs answer" or "needs background" plays
+that script in any mode, and one that says "fail turn" streams a reply that
 echoes the token, then fails the run. "502" fails t3_thread_launch with HTTP 502; "401" refuses every request and
 echoes the token; "never" accepts a message but starts no run; "failed" fails the thread before a run starts.
 `say()`, or a POST to /stub/say with {"threadId", "text"}, sends a message as if typed in T3 Code itself; with
 `done=True` its turn plays to the end before any read. `settle()`, or a POST to /stub/settle with {"threadId"},
 settles a thread as T3 Code's own Settle does; t3_thread_list lists every thread, newest first, with its status,
 latestRunId, settled and settledAt, and t3_thread_organize settles or unsettles one. `list_page` caps one list page, with nextCursor. `fail_organize` fails
-t3_thread_organize with HTTP 502; a POST to /stub/set with {"mode"} or {"fail_organize"} changes either while the stub
+t3_thread_organize with HTTP 502; a POST to /stub/set with {"mode"}, {"fail_organize"} or {"background_reads"} changes it while the stub
 runs. A new message unsettles its thread. `page` caps the items one read returns, with hasMore; `launch_delay` slows t3_thread_launch. `calls` logs every
 tools/call as (name, arguments), and `refused` counts 401 answers.
 
@@ -58,6 +60,7 @@ class Stub:
         self.text_cap = None
         self.launch_delay = 0.0
         self.fail_organize = False
+        self.background_reads = 3  # reads a "background" script waits on its background command
         self.settles = 0
         self.list_page = None  # caps the threads one t3_thread_list returns, as T3 Code's limit of 100 does
         self.calls: list[tuple[str, dict]] = []
@@ -91,6 +94,7 @@ class Stub:
                     else:
                         stub.mode = str(body.get("mode") or stub.mode)
                         stub.fail_organize = bool(body.get("fail_organize", stub.fail_organize))
+                        stub.background_reads = int(body.get("background_reads", stub.background_reads))
                     return stub.send(self, 200, b"{}", "application/json")
                 if urlsplit(self.path).path.startswith("/auth/"):
                     return stub.oauth_post(self)
@@ -385,7 +389,7 @@ class Stub:
              {"type": "assistant_message", "status": "completed", "itemId": f"a{n}", "text": text},
              "failed" if failing else "done"]]
         mode = "approval" if "needs approval" in args["message"] else "waiting" if "needs answer" in args["message"] \
-            else self.mode
+            else "background" if "needs background" in args["message"] else self.mode
         t["answered"], t["pending"] = False, 0
         if mode == "slow":
             t["script"] = [[user, {"type": "command_execution", "status": "in_progress", "itemId": f"c{n}",
@@ -393,6 +397,9 @@ class Stub:
         elif mode == "waiting":
             t["script"] = [[user, {"type": "user_input_request", "status": "in_progress", "itemId": f"q{n}",
                                    "title": "Which branch?"}], "waiting", "hold", *reply]
+        elif mode == "background":
+            t["script"] = [[user, {"type": "command_execution", "status": "completed", "itemId": f"b{n}",
+                                   "title": "sleep 60"}], *["background"] * self.background_reads, "resume", *reply]
         elif mode == "approval":
             t["pending"] = 1
             t["script"] = [[user, {"type": "approval_request", "status": "in_progress", "itemId": f"r{n}", "title": None,
@@ -408,6 +415,7 @@ class Stub:
             "latestRunId": f"run-{t['turns']}" if t["turns"] else None,
             "settled": t["settled"], "settledAt": t["settledAt"],
             "pendingRequestCount": t["pending"], "runtimeMode": t.get("runtimeMode"),
+            "pendingBackgroundTasks": list(t.get("background") or []), "blockedOnThreadWait": False,
             "modelSelection": t.get("modelSelection"),
             "createdAt": t.get("createdAt"), "updatedAt": t.get("updatedAt"),
             "link": f"[x](t3-thread://v2/{ENV}/{tid})",
@@ -474,6 +482,11 @@ class Stub:
             t["script"].insert(0, "hold")
         elif step == "waiting":
             t["status"] = "waiting"
+        elif step == "background":  # the agent's turn ended on a wait for its own background command
+            t["status"], t["run"] = "waiting", None
+            t["background"] = [{"taskId": "bg1", "kind": "command", "description": "sleep 60", "awaited": True}]
+        elif step == "resume":  # the command finished, and T3 Code wakes the agent in a new run
+            t["status"], t["run"], t["background"] = "running", f"run-{t['turns']}-resumed", []
         elif isinstance(step, list):
             if "done" in step or "failed" in step:
                 t["run"], t["status"] = None, "completed" if "done" in step else "failed"

@@ -229,6 +229,14 @@ def _thread_sig(item: dict) -> tuple:
             item.get("settled"), item.get("settledAt"), item.get("title"), item.get("pendingRequestCount"))
 
 
+def _in_background(thread: dict) -> bool:
+    """T3 Code says status waiting while the agent waits on its own background commands or a child thread, with no
+    run active and nothing asked of the human: work goes on, so hq web neither pauses nor ends the turn."""
+    tasks = thread.get("pendingBackgroundTasks")
+    background = (isinstance(tasks, list) and bool(tasks)) or thread.get("blockedOnThreadWait") is True
+    return thread.get("status") == "waiting" and background
+
+
 def _is_busy(item: dict) -> bool:
     count = item.get("pendingRequestCount")
     return (str(item.get("status") or "") in BUSY or bool(item.get("activeRunId"))
@@ -1128,9 +1136,12 @@ class T3Chat(chat.Chat):
 
     def waiting(self, thread: dict) -> bool:
         """T3 Code waits on the human: live T3 Code keeps status running and counts pendingRequestCount, or shows an
-        open approval_request or user_input_request item; status waiting means the same."""
+        open approval_request or user_input_request item; status waiting means the same, unless the agent waits on
+        its own background work."""
         count = thread.get("pendingRequestCount")
-        return thread.get("status") == "waiting" or (isinstance(count, int) and count > 0) or bool(self.pending)
+        if (isinstance(count, int) and count > 0) or self.pending:
+            return True
+        return thread.get("status") == "waiting" and not _in_background(thread)
 
     def notice(self):
         """One t3.waiting notice per pause: Open in T3 Code, and what T3 Code asks when it says."""
@@ -1143,7 +1154,8 @@ class T3Chat(chat.Chat):
                         (f": {asked}" if asked else "") + ". Open in T3 Code to answer it; the reply goes on here."}))
 
     def active(self, thread: dict) -> bool:
-        """The turn still runs or waits on the human; a new pause posts its one notice."""
+        """The turn still runs, waits on the human, or waits on the agent's background work; a new pause posts its
+        one notice."""
         with self.cond:
             if self.cancelling:
                 self.paused = False
@@ -1155,7 +1167,7 @@ class T3Chat(chat.Chat):
             elif not waiting and self.paused:
                 self.paused = False
                 self.push(chat.event("CUSTOM", name="t3.resumed", value={}))
-        return waiting or bool(thread.get("activeRunId"))
+        return waiting or bool(thread.get("activeRunId")) or _in_background(thread)
 
     def read(self) -> tuple[list[dict], dict]:
         """Every page of items after self.position, each truncated message read whole, and the thread's state.
