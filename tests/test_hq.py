@@ -527,6 +527,63 @@ def test_brain_search_layer_filter(layered, capsys, layer):  # check-1 defect 2
     assert len(calls(f)) == 1  # one brain.py call, for that layer alone, so other layers never crowd it out
 
 
+def test_brain_search_passes_limit_above_default(layered, tmp_path, capsys):  # #277 row 3
+    f, _, _ = layered
+    script = tmp_path / "limit_brain.py"
+    script.write_text(
+        "import argparse, json, os, sys\n"
+        "argv = sys.argv[1:]\n"
+        "open(os.environ['STUB_LOG'], 'a').write(json.dumps(argv) + '\\n')\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--root')\n"
+        "sub = p.add_subparsers(dest='cmd')\n"
+        "s = sub.add_parser('search')\n"
+        "s.add_argument('--json', action='store_true')\n"
+        "s.add_argument('--no-projects', action='store_true')\n"
+        "s.add_argument('--project', action='append', default=[])\n"
+        "s.add_argument('--limit', type=int, default=10)\n"
+        "s.add_argument('words', nargs='+')\n"
+        "a = p.parse_args(argv)\n"
+        "if a.project:\n"
+        "    hits = [{'ref': 'app:memory/m.md#H', 'project': 'app', 'title': 'm', 'kind': 'memory', 'status': ''}]\n"
+        "else:\n"
+        "    hits = [{'ref': f'wiki/p{i}.md#H', 'project': 'hq-brain', 'title': f't{i}', 'kind': 'wiki', 'status': ''}"
+        " for i in range(a.limit)]\n"
+        "print(json.dumps(hits))\n"
+    )
+    assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--layer", "factory", "--limit", "15", "--", "x") == 0
+    assert len(json.loads(capsys.readouterr().out)) == 15
+    assert "--limit=15" in calls(f)[-1]
+    assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--limit", "25", "--", "x") == 0
+    assert len(json.loads(capsys.readouterr().out)) == 25
+    assert all("--limit=25" in c for c in calls(f)[-3:])  # full limit to every layer so backfill still works
+    assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--layer", "factory", "--limit", "10", "--", "x") == 0
+    assert len(json.loads(capsys.readouterr().out)) == 10
+    assert not any(arg.startswith("--limit") for arg in calls(f)[-1])
+
+
+def test_brain_search_older_brain_fails_clearly_above_default_limit(layered, tmp_path, capsys):  # #277 row 7
+    f, _, _ = layered
+    script = tmp_path / "old_brain.py"
+    script.write_text(
+        "import argparse, json\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--root')\n"
+        "sub = p.add_subparsers(dest='cmd')\n"
+        "s = sub.add_parser('search')\n"
+        "s.add_argument('--json', action='store_true')\n"
+        "s.add_argument('--no-projects', action='store_true')\n"
+        "s.add_argument('words', nargs='+')\n"
+        "p.parse_args()\n"
+        "print(json.dumps([{'ref': 'wiki/x.md#H', 'project': 'hq-brain', 'title': 'x', 'kind': 'wiki', 'status': ''}]))\n"
+    )
+    assert run(f, "brain", "--brain-script", str(script), "search", "--layer", "factory", "--", "x") == 0
+    assert "wiki/x.md#H" in capsys.readouterr().out
+    assert run(f, "brain", "--brain-script", str(script), "search", "--layer", "factory", "--limit", "25", "--", "x") == 1
+    out, err = capsys.readouterr()
+    assert not out and len(err.splitlines()) == 1 and "80cdde2" in err and "Traceback" not in err
+
+
 def test_a_leftover_projects_file_reaches_no_command(layered, stub_brain, capsys):  # check-1 defect 1
     f, host, before = layered
     for flag in (["--project", f"legacy={host}"], [f"--proj=legacy={host}"], ["--project", "legacy"]):  # check-2 defect 2
