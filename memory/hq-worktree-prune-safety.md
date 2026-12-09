@@ -1,0 +1,6 @@
+# hq worktree pruning must not treat fresh or in-use jflow branches as merged
+Applies when: Concurrent hq conduct runs deleted each other's clean initial jflow/<N> worktrees, pruning removed unpushed commits and an unstarted worktree's pinned files, and late outbox.jsonl or conductor.jsonl writes could be lost.
+Root cause: git merge-base --is-ancestor treats a branch just created at the base commit the same as a merged branch. Pruning also ran before conductor.lock existed and relied on HEAD, merge, and cleanliness values read before it took the exclusive lock.
+Fix: Hold a shared flock on <common-git-dir>/jflow-locks/<N>.lock across jflow_worktree, prune, and conductor, and take a non-blocking exclusive flock on it before pruning. Skip the ancestor check when the branch reflog has only its creation entry. Under the exclusive lock, re-read worktree existence, conductor.lock, outbox.jsonl, git status, branch, HEAD, merge status, and conductor.jsonl before archiving and removing.
+Evidence: dream:github/johnviklund/hq/issues/257#comment-7530626389, dream:github/johnviklund/hq/issues/257#comment-7530327668, dream:github/johnviklund/hq/issues/257#comment-7530148830
+Occurrences: 1 · Last confirmed: 2026-12-09 · Status: active
