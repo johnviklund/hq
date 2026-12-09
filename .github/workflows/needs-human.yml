@@ -1,6 +1,6 @@
 name: needs-human
-# Only the repo owner approves, rejects or removes the needs-human label.
-# The owner comments `/approve` or `/reject <reason>` (works from GitHub's phone app).
+# Only the instance's owners (hq.yml owners, else the repo owner) approve, reject or remove needs-human.
+# An owner comments `/approve` or `/reject <reason>` (works from GitHub's phone app).
 # The decision logic is `hq gate`, which has tests; this file only wires events to it.
 on:
   issue_comment:
@@ -29,15 +29,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: cli
-      # Business repos don't contain the CLI; fetch it from the owner's hq repo.
+          sparse-checkout: |
+            cli
+            hq.yml
+          sparse-checkout-cone-mode: false
+      # Business repos don't contain the CLI; fetch it from the owner's hq repo (its default branch, no ref).
       - name: Fetch the hq CLI
         if: hashFiles('cli/hq.py') == ''
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/hq
           path: .hq
-          sparse-checkout: cli
+          sparse-checkout: |
+            cli
+            hq.yml
+          sparse-checkout-cone-mode: false
           token: ${{ secrets.HQ_READ_TOKEN || github.token }}
       - name: Decide and apply
         env:
@@ -54,8 +60,10 @@ jobs:
         run: |
           pip install --quiet pyyaml
           HQ=cli/hq.py; [ -f "$HQ" ] || HQ=.hq/cli/hq.py
+          root=()
+          if [ -f hq.yml ]; then root=(--root .); elif [ -f .hq/hq.yml ]; then root=(--root .hq); fi
           printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
-          python3 "$HQ" gate --event "$EVENT" --actor "$ACTOR" --owner "$OWNER" \
+          python3 "$HQ" "${root[@]}" gate --event "$EVENT" --actor "$ACTOR" --owner "$OWNER" \
             --labels "$ISSUE_LABELS,$PR_LABELS" --label "$LABEL" --body-file "$RUNNER_TEMP/body.md" \
             --repo "$GITHUB_REPOSITORY" --number "$NUMBER" --apply \
             --gate-label needs-human --gate-column Escalated

@@ -777,7 +777,9 @@ The same instance serves one person or several:
   worktrees and a shared GitHub Project Kanban.
 - Each person sees their own queue via Kanban assignee filters and PR review requests; the board
   and scoreboard are shared within the instance.
-- An instance names its human owners, and its config changes only through PRs they approve.
+- An instance names its human owners in `hq.yml` `owners` (defaulting to the repo's GitHub owner
+  when unset), and `hq check all` requires `.github/CODEOWNERS` to give `hq.yml`, `roster.yml`,
+  `routing.yml` and `.github/` to logins in `owners` so config changes only through PRs they approve.
 - hq runs on Python 3.9 and later; CI runs the tests on 3.9 too (`hq-py39`).
 
 The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
@@ -918,7 +920,8 @@ waits for the access-control decision in `PRODUCT.md`:
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
     was), and `upstream_brains`, each with its resolved checkout or why `hq brain` skips it, the host's
-    brain names offered as suggestions. People follows: each `people` login with its brain person
+    brain names offered as suggestions. Owners edits `hq.yml` `owners` (the GitHub logins allowed to
+    approve, reject or remove the gate label). People follows: each `people` login with its brain person
     handle, editable in place, and the brain layers whose `wiki/people/<handle>.md` holds that
     person's preferences, or a note that none does. Scheduled wake edits `hq.yml` `wake` (`enabled`
     and its five positive-integer limits) beside a compact live `hq wake` status block read through
@@ -936,7 +939,7 @@ waits for the access-control decision in `PRODUCT.md`:
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches, `repos`, `upstream_brains`, `people` and `wake`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos`, `upstream_brains`, `owners`, `people` and `wake`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the

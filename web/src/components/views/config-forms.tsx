@@ -469,10 +469,11 @@ function WakeStatusCard({
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, upstream, people, knowledge, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
+export function SettingsForm({ switches, repos, upstream, owners, people, knowledge, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
   switches: Record<string, unknown>
   repos: RepoCheckout[]
   upstream: string[]
+  owners: string[]
   people: Person[]
   knowledge: Knowledge
   wake: WakeConfig
@@ -498,13 +499,15 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, wak
       ) as Record<WakeIntKey, string>,
       repos: repos.map((r) => r.repo),
       upstream,
+      owners,
       people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, upstream, people, wake],
+    [switches, repos, upstream, owners, people, wake],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
   const [addingBrain, setAddingBrain] = React.useState("")
+  const [addingOwner, setAddingOwner] = React.useState("")
   const [addingLogin, setAddingLogin] = React.useState("")
   const [addingHandle, setAddingHandle] = React.useState("")
   const ids = React.useId()
@@ -515,6 +518,7 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, wak
     setForm((f) => ({ ...f, wakeInts: { ...f.wakeInts, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
   const setUpstream = (u: string[]) => setForm((f) => ({ ...f, upstream: u }))
+  const setOwners = (o: string[]) => setForm((f) => ({ ...f, owners: o }))
   const setPeople = (p: [string, string][]) => setForm((f) => ({ ...f, people: p }))
   const edits = (): Edits => {
     const wakeMap: Record<string, unknown> = {}
@@ -530,6 +534,7 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, wak
         brain: v.brain?.trim() ? v.brain.trim() : null,
         repos: form.repos,
         upstream_brains: form.upstream.length ? form.upstream : null,
+        owners: form.owners.length ? form.owners : null,
         people: form.people.length ? Object.fromEntries(form.people) : null,
         wake: Object.keys(wakeMap).length ? wakeMap : null,
       },
@@ -562,6 +567,12 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, wak
     const name = entry.trim()
     if (name && !form.upstream.includes(name)) setUpstream([...form.upstream, name])
     setAddingBrain("")
+  }
+  const removedOwners = initial.owners.filter((o) => !form.owners.includes(o))
+  const addOwner = () => {
+    const login = addingOwner.trim()
+    if (login && !form.owners.includes(login)) setOwners([...form.owners, login])
+    setAddingOwner("")
   }
   const saved = new Map(people.map((p) => [p.login, p]))
   const logins = form.people.map(([l]) => l)
@@ -848,6 +859,74 @@ export function SettingsForm({ switches, repos, upstream, people, knowledge, wak
               ))}
             </div>
           )}
+        </li>
+      </Group>
+
+      <Group
+        title="Owners"
+        help={
+          <>
+            GitHub logins allowed to <code className="font-mono text-xs">/approve</code>,{" "}
+            <code className="font-mono text-xs">/reject</code> or remove the gate label. Leave empty to use the repo's
+            GitHub owner.
+          </>
+        }
+      >
+        {form.owners.map((login) => (
+          <li key={login} className="flex items-start gap-3 px-4 py-3" data-testid="owner">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm">{login}</span>
+                <code className="font-mono text-[11px] text-muted-foreground">owners</code>
+                {!initial.owners.includes(login) && <Unsaved />}
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="-my-1 size-8 shrink-0 text-muted-foreground"
+              aria-label={`Remove owner ${login}`}
+              onClick={() => setOwners(form.owners.filter((o) => o !== login))}
+            >
+              <Trash2Icon />
+            </Button>
+          </li>
+        ))}
+        {!form.owners.length && (
+          <li className="px-4 py-3 text-sm text-muted-foreground">
+            No owners listed; the repo's GitHub owner approves gated items.
+          </li>
+        )}
+        {!!removedOwners.length && (
+          <li className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="owners-removed">
+            Unsaved: removes {removedOwners.join(", ")}.
+          </li>
+        )}
+        <li className="px-4 py-3">
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              addOwner()
+            }}
+          >
+            <Input
+              aria-label="Owner GitHub login to add"
+              placeholder="GitHub login"
+              className="h-8 min-w-0 flex-1 text-sm sm:max-w-48"
+              value={addingOwner}
+              onChange={(e) => setAddingOwner(e.target.value)}
+              data-testid="owner-login-input"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!addingOwner.trim() || form.owners.includes(addingOwner.trim())}
+            >
+              <PlusIcon /> Add owner
+            </Button>
+          </form>
         </li>
       </Group>
 

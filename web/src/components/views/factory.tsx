@@ -44,6 +44,7 @@ type Settings = {
   repos: RepoCheckout[]
   switches: Record<string, unknown>
   upstream_brains: string[]
+  owners: string[]
   people: Person[]
   knowledge: Knowledge
   wake: WakeConfig
@@ -237,10 +238,11 @@ function SettingsView({
         nothing is written if the check fails.
       </p>
       <SettingsForm
-        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.people, data.knowledge, data.wake])}:${state.round}`}
+        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.owners, data.people, data.knowledge, data.wake])}:${state.round}`}
         switches={data.switches}
         repos={data.repos}
         upstream={data.upstream_brains}
+        owners={data.owners}
         people={data.people}
         knowledge={data.knowledge}
         wake={data.wake}
