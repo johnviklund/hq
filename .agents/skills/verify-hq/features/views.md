@@ -18,7 +18,7 @@ which edit `hq.yml` and `roster.yml`.
   `settings`. Queue groups the feed by board column, the board read right to left, each with a count; a row shows its hq web
   session and its checkout's run, and one action for its column (Decide, Review, Answer or Open session, Start run,
   Spec in session), the rest in its `More for <ref>` menu. Settings is one always-editable `hq.yml` form in plain
-  groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base, Upstream brains, People with
+  groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base, Upstream brains, Owners, People with
   each login's handle and where its `wiki/people/<handle>.md` was found),
   one save bar, then Workflows. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
   before, and all time), the check-seat gate and its replays, Trials, Seats, Repos, Retrieval and a filterable Runs table.
@@ -49,6 +49,5 @@ Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.
   `decision` row; the seeded decision is one of them.
 - Queue reads the stub gh once a minute; reload with the `Refresh` button after relabelling an issue.
 - Settings and Setup save only in a factory whose root is a git checkout that passes `hq check all`. The seeded
-  factories are neither, so their Save buttons return the error `... is not the top of a git checkout`. To prove
-  a save, `git init` a factory with valid `roster.yml`, `agents/` and `harnesses/` (copy this repo's), serve it
-  with `hq web --factory PATH`, and read the result back from `git log` and the page after a reload.
+  factories (`inst` and `two`) are clean git checkouts with `owners: [tester]` and `.github/CODEOWNERS` so local
+  Settings commits work out of the box.

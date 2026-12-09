@@ -216,10 +216,10 @@ def git_repo(path: Path, repo: str, env: dict):
     subprocess.run(["git", "-C", str(path), "commit", "-qm", "init"], check=True, env=env)
 
 
-def factory(root: Path, name: str, repo: str, purpose: str):
+def factory(root: Path, name: str, repo: str, purpose: str, env: dict):
     root.mkdir(parents=True)
     (root / "hq.yml").write_text(f"schema_version: 1\nname: {name}\ngate_label: needs-human\ngate_column: Escalated\n"
-                                 f"repos:\n- {repo}\nlanes:\n  jflow:\n    description: code changes\n"
+                                 f"owners: [tester]\nrepos:\n- {repo}\nlanes:\n  jflow:\n    description: code changes\n"
                                  "    steps: [spec, build, check, done]\ndefault_lane: jflow\n")
     (root / "agents").mkdir()
     (root / "agents" / "builder.yml").write_text("job: Builds\nskill: jflow\nsteps: [spec, build, done]\n")
@@ -243,17 +243,21 @@ def factory(root: Path, name: str, repo: str, purpose: str):
     (root / "PRODUCT.md").write_text(f"# {name}\n\n{purpose}\n")
     (root / "scores").mkdir()
     (root / "scores" / "decisions.jsonl").write_text(json.dumps(
-        {"v": 1, "at": "2026-11-01T00:00:00+00:00", "decision": "approve", "actor": "tester", "source": "seed",
-         "target": "#1", "reason": "seeded decision"}) + "\n")
+        {"v": 1, "id": "seed:1", "at": "2026-11-01T00:00:00+00:00", "repo": repo, "target": "#1", "kind": "gate",
+         "decision": "approve", "reason": "seeded decision", "actor": "tester", "context": {}, "source": "seed"}) + "\n")
     (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "CODEOWNERS").write_text(
+        "/hq.yml       @tester\n/roster.yml   @tester\n/routing.yml  @tester\n/.github/     @tester\n")
     (root / ".github" / "workflows" / "ci.yml").write_text(f"name: {name} CI\non: [push, pull_request]\n")
+    for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=env)
 
 
 def seed(scratch: Path, env: dict):
     """Two factories, `inst` (org/demo) and `two` (org/two), their checkouts, the stub bin folder and gh seed."""
     work = scratch / "work"
-    factory(work / "inst", "inst", "org/demo", "A factory that ships the demo app.")
-    factory(work / "factory-two", "two", "org/two", "A second factory for the two app.")
+    factory(work / "inst", "inst", "org/demo", "A factory that ships the demo app.", env)
+    factory(work / "factory-two", "two", "org/two", "A second factory for the two app.", env)
     git_repo(work / "demo", "org/demo", env)
     git_repo(work / "two", "org/two", env)
     bin_dir = scratch / "bin"
