@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parent.parent
 BRAIN_PY = next((p for p in (Path(os.environ.get("HQ_BRAIN_SCRIPT") or "/nonexistent"),
                              REPO.parent / "hq-brain" / "scripts" / "brain.py",
                              Path.home() / "Work" / "hq-brain" / "scripts" / "brain.py") if p.is_file()), None)
+BRAIN_HAS_CUTOFF = BRAIN_PY is not None and "OR_BM25_RATIO" in BRAIN_PY.read_text(encoding="utf-8")
 JFLOW = Path.home() / ".claude" / "skills" / "jflow" / "scripts" / "jflow.py"
 pytestmark = pytest.mark.skipif(BRAIN_PY is None, reason="needs hq-brain's scripts/brain.py")
 
@@ -251,3 +252,39 @@ def test_relative_upstream_resolves_in_a_factory_worktree(fac, tmp_path):  # che
     tree = tmp_path / "elsewhere" / "tree"
     subprocess.run(["git", "-C", str(f), "worktree", "add", "-q", "-b", "run", str(tree)], check=True)
     assert "upstream:up" in {e["layer"] for e in recall(tree, "build", ["lesson"])}
+
+
+@pytest.mark.parametrize("layer, kind", [("factory", "lesson"), ("repo", "memory"), ("upstream:up", "lesson")])
+def test_recall_cutoff_matches_brain_search_in_each_layer(fac, layer, kind):  # #277 row 2
+    f, own, up, app = fac
+    # Four topic words (alpha, beta, gamma, delta; delta is OOV) plus expanded stopwords (how, does, about, because):
+    # strong matches 3 of 4; noise_one matches 1 (fails IDF floor); low_bm25 matches 2 diluted by filler (fails 55%
+    # BM25 ratio); noise_stop matches only expanded stopwords.
+    filler = " ".join(f"pad{i}" for i in range(90))
+    docs = {
+        "strong.md": ("Strong", "## Strong\n\nalpha beta gamma"),
+        "noise_one.md": ("Noise one", "## One\n\nalpha zeta eta theta"),
+        "low_bm25.md": ("Low bm25", f"## Diluted\n\nalpha beta {filler}"),
+        "noise_stop.md": ("Stopwords", "## Stop\n\nhow does about because"),
+        "other1.md": ("Other 1", "## A\n\nomega sigma"),
+        "other2.md": ("Other 2", "## B\n\ntau upsilon"),
+    }
+    if layer == "repo":
+        write(app, {f"memory/{name}": f"# {title}\n\n{body}\n" for name, (title, body) in docs.items()})
+    else:
+        target = own if layer == "factory" else up
+        write(target, {f"wiki/lessons/{name}": page("lesson", title, body) for name, (title, body) in docs.items()})
+    query = "how does about because alpha beta gamma delta"
+    got = [e["ref"].removeprefix(f"{layer}:") if layer.startswith("upstream:") else e["ref"]
+           for e in recall(app, "build", [kind], query=query) if e["layer"] == layer]
+    assert len(got) == 1 and got[0].endswith("strong.md#Strong"), got
+    if BRAIN_HAS_CUTOFF:
+        layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
+        if layer == "repo":
+            root, extra = layers.repo_root(), layers.projects()
+        else:
+            root, extra = (own if layer == "factory" else up), ["--no-projects"]
+        r = subprocess.run([sys.executable, "-B", str(BRAIN_PY), "--root", str(root), "search", "--json", *extra,
+                            "--kind", kind, "--limit", str(hq.RECALL_LIMIT), "--", query],
+                           capture_output=True, text=True, check=True)
+        assert got == [h["ref"] for h in json.loads(r.stdout)]

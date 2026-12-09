@@ -1634,10 +1634,16 @@ class BrainLayers:
             return not layers or any(layer == x or (x == "upstream" and layer.startswith(UPSTREAM_PREFIX))
                                      for x in layers)
 
+        opts = rest[:rest.index("--")] if "--" in rest else rest
+        has_limit = any(arg == "--limit" or arg.startswith("--limit=") for arg in opts)
+
         def hits(root, extra, layer):
             r = run_brain(self.script(), root, *cmd, "--json", *extra, *rest, capture=True)
             if r.returncode:
-                raise HqError(f"brain.py {' '.join(cmd)} failed in {root}: {r.stderr.strip()}")
+                err = r.stderr.strip()
+                if has_limit and "unrecognized arguments" in err and "--limit" in err:
+                    raise HqError(f"{self.script()} does not support --limit; update hq-brain to commit 80cdde2 or later")
+                raise HqError(f"brain.py {' '.join(cmd)} failed in {root}: {err}")
             found = json.loads(r.stdout or "[]")
             for hit in found:
                 hit["layer"] = layer
@@ -1717,9 +1723,25 @@ def brain_read(layers: BrainLayers, ref: str) -> int:
 # {"entries": [...]} back. It runs inside conductor's sandbox too, where nothing outside the worktree is writable, so it
 # warms the indexes when it can and otherwise reads them read-only, as `hq conduct` left them.
 
+BRAIN_SEARCH_DEFAULT_LIMIT = 10  # brain.py search's default; pass --limit only above this so older brain.py still works
 RECALL_LIMIT = 12  # sections across the layers; jflow.py fits them to the step's token budget
 ENTRY_CHARS = 1600  # of one section, so one long page never fills a coding step's 1,500 tokens alone
-RECALL_STOPWORDS = {"a", "an", "and", "are", "as", "at", "be", "before", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "the", "to", "with"}  # brain.py's, for the any-word top-up
+# Matches brain.py SEARCH_STOPWORDS (hq-brain 80cdde2), dropped only from the OR-fallback topic terms.
+RECALL_STOPWORDS = {
+    "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be", "because", "been", "before",
+    "being", "between", "both", "but", "by", "can", "could", "did", "do", "does", "doing", "each", "few", "for",
+    "from", "get", "had", "has", "have", "having", "he", "her", "here", "hers", "him", "his", "how", "if", "in",
+    "into", "is", "it", "its", "just", "may", "me", "might", "more", "most", "must", "my", "no", "nor", "not", "now",
+    "of", "off", "on", "once", "only", "or", "other", "our", "out", "over", "own", "same", "she", "should", "so",
+    "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those",
+    "through", "to", "too", "under", "until", "up", "very", "was", "we", "were", "what", "when", "where", "which",
+    "while", "who", "whom", "why", "will", "with", "would", "you", "your",
+}
+# OR-fallback cutoffs for 3+ topic-word queries, matching brain.py (hq-brain 80cdde2).
+OR_MIN_TOPIC_TERMS = 3
+OR_IDF_FLOOR = 0.45
+OR_ALL_IDF_FLOOR = 0.20
+OR_BM25_RATIO = 0.55
 RECALL_FIELDS = ("ref", "kind", "layer", "title", "text")
 INDEXED_REPOS = "indexed-repos.json"  # in the factory's repo index folder, written by each warm
 
@@ -1753,28 +1775,65 @@ def warm_brains(layers: BrainLayers) -> str | None:
 
 
 def index_hits(db: Path, words: list[str], kinds: list[str], projects: list[str]) -> list[dict]:
-    """Ranked sections from a brain.py index, every word first, then any topic word, opened read-only and immutable:
-    no lock file, no journal, no write. A missing or unreadable index gives none."""
+    """Ranked sections from a brain.py index, matching brain.py search (every word first, then OR-fallback with
+    stopword filtering, IDF coverage floors and BM25 cutoff), opened read-only and immutable: no lock file, no
+    journal, no write. A missing or unreadable index gives none."""
     if not db.is_file() or not words or not kinds or not projects:
         return []
-    topic = [w for w in words if w.lower() not in RECALL_STOPWORDS] or words
-    sql = (f"SELECT ref, kind, title, section, body FROM docs WHERE docs MATCH ? AND kind IN ({', '.join('?' * len(kinds))})"
-           f" AND status != 'retired' AND project IN ({', '.join('?' * len(projects))})"
-           " ORDER BY bm25(docs, 0, 2.0, 0, 0, 0, 0, 0, 5.0, 3.0, 4.0, 0, 1.0), ref LIMIT ?")
-    found = {}
+    topic = list(dict.fromkeys(w.lower() for w in words if w.lower() not in RECALL_STOPWORDS))
+    if not topic:
+        topic = list(dict.fromkeys(w.lower() for w in words))
+    conditions = [
+        f"kind IN ({', '.join('?' * len(kinds))})",
+        "status != 'retired'",
+        f"project IN ({', '.join('?' * len(projects))})",
+    ]
+    params = [*kinds, *projects]
+    bm25_expr = "bm25(docs, 0, 2.0, 0, 0, 0, 0, 0, 5.0, 3.0, 4.0, 0, 1.0)"
+    where = " AND ".join(["docs MATCH ?", *conditions])
+    sql = (f"SELECT rowid, ref, kind, title, section, body, {bm25_expr} FROM docs WHERE {where}"
+           f" ORDER BY {bm25_expr}, project, ref LIMIT ?")
     try:
         con = sqlite3.connect(f"{db.as_uri()}?mode=ro&immutable=1", uri=True)
         try:
-            for match in (" ".join(f'"{w}"' for w in words), " OR ".join(f'"{w}"' for w in topic)):
-                for row in con.execute(sql, [match, *kinds, *projects, RECALL_LIMIT]):
-                    found.setdefault(row[0], row)
+            rows = con.execute(sql, [" ".join(f'"{w}"' for w in words), *params, RECALL_LIMIT]).fetchall()
+            if len(words) > 1 and len(rows) < RECALL_LIMIT:
+                seen = {row[0] for row in rows}
+                apply_cutoff = len(topic) >= OR_MIN_TOPIC_TERMS
+                or_limit = max(3 * RECALL_LIMIT, RECALL_LIMIT + 20) if apply_cutoff else 2 * RECALL_LIMIT
+                or_rows = con.execute(sql, [" OR ".join(f'"{w}"' for w in topic), *params, or_limit]).fetchall()
+                if apply_cutoff and or_rows:
+                    scope_where = " WHERE " + " AND ".join(conditions)
+                    doc_count = con.execute(f"SELECT COUNT(*) FROM docs{scope_where}", params).fetchone()[0]
+                    term_sql = f"SELECT rowid FROM docs WHERE {where}"
+                    term_docs = {t: {r[0] for r in con.execute(term_sql, [f'"{t}"', *params])} for t in topic}
+                    idf = {t: math.log((doc_count - max(len(m), 1) + 0.5) / (max(len(m), 1) + 0.5) + 1.0)
+                           for t, m in term_docs.items()}
+                    tot_present = sum(idf[t] for t, m in term_docs.items() if m)
+                    tot_all = sum(idf.values())
+                    top_score = -or_rows[0][-1]
+                    extra = []
+                    for row in or_rows:
+                        if row[0] in seen:
+                            continue
+                        score = -row[-1]
+                        matched_idf = sum(idf[t] for t in topic if row[0] in term_docs[t])
+                        if (matched_idf / tot_present >= OR_IDF_FLOOR
+                                and matched_idf / tot_all >= OR_ALL_IDF_FLOOR
+                                and (top_score <= 0 or score >= top_score * OR_BM25_RATIO)):
+                            extra.append(row)
+                            if len(extra) == RECALL_LIMIT - len(rows):
+                                break
+                else:
+                    extra = [row for row in or_rows if row[0] not in seen][:RECALL_LIMIT - len(rows)]
+                rows += extra
         finally:
             con.close()
     except sqlite3.Error as e:
         print(f"hq: brain recall skips {db}: {e}", file=sys.stderr)
         return []
     return [{"ref": ref, "kind": kind, "title": f"{title}: {heading}" if heading and heading != title else title,
-             "text": body[:ENTRY_CHARS]} for ref, kind, title, heading, body in list(found.values())[:RECALL_LIMIT]]
+             "text": body[:ENTRY_CHARS]} for _, ref, kind, title, heading, body, _ in rows]
 
 
 def page_sections(text: str) -> list[tuple[str, str]]:
@@ -6101,6 +6160,8 @@ def cmd_brain(a):
     else:
         layers.readable()
         flags = [f"--{k}={v}" for k in ("kind", "scope", "tag", "status") if (v := getattr(a, k))]
+        if a.limit > BRAIN_SEARCH_DEFAULT_LIMIT:
+            flags.append(f"--limit={a.limit}")
         hits = budget(layers.search(["search"], [*flags, *(["--no-raw"] if a.no_raw else []), "--", *a.query],
                                     a.layer), a.limit)
         if a.json:
