@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>17647f5</code>, 2026-12-09.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f234c15</code>, 2026-12-09.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -1317,7 +1317,9 @@ the pages pass a few thousand.</p>
   worktrees and a shared GitHub Project Kanban.</li>
 <li>Each person sees their own queue via Kanban assignee filters and PR review requests; the board
   and scoreboard are shared within the instance.</li>
-<li>An instance names its human owners, and its config changes only through PRs they approve.</li>
+<li>An instance names its human owners in <code>hq.yml</code> <code>owners</code> (defaulting to the repo's GitHub owner
+  when unset), and <code>hq check all</code> requires <code>.github/CODEOWNERS</code> to give <code>hq.yml</code>, <code>roster.yml</code>,
+  <code>routing.yml</code> and <code>.github/</code> to logins in <code>owners</code> so config changes only through PRs they approve.</li>
 <li>hq runs on Python 3.9 and later; CI runs the tests on 3.9 too (<code>hq-py39</code>).</li>
 </ul>
 <p>The decision of 2026-11-27 settled one instance as one factory with one purpose, with no instance
@@ -1454,7 +1456,8 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (<code>hq.yml</code>, <code>$HQ_BRAIN</code> or <code>../hq-brain</code>, or why none
     was), and <code>upstream_brains</code>, each with its resolved checkout or why <code>hq brain</code> skips it, the host's
-    brain names offered as suggestions. People follows: each <code>people</code> login with its brain person
+    brain names offered as suggestions. Owners edits <code>hq.yml</code> <code>owners</code> (the GitHub logins allowed to
+    approve, reject or remove the gate label). People follows: each <code>people</code> login with its brain person
     handle, editable in place, and the brain layers whose <code>wiki/people/&lt;handle&gt;.md</code> holds that
     person's preferences, or a note that none does. Scheduled wake edits <code>hq.yml</code> <code>wake</code> (<code>enabled</code>
     and its five positive-integer limits) beside a compact live <code>hq wake</code> status block read through
@@ -1472,7 +1475,7 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code>, <code>people</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
+  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code>, <code>owners</code>, <code>people</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
   <code>roster.yml</code> seats, fallbacks, the build seat's challenger <code>pool</code>, per-repo seats with their reason, <code>different_vendors</code>,
   <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
