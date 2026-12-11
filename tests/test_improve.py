@@ -13,10 +13,7 @@ import yaml
 from conftest import copy_roster
 
 REPO = Path(__file__).resolve().parent.parent
-BRAIN_PY = next((p for p in (Path(os.environ.get("HQ_BRAIN_SCRIPT") or "/nonexistent"),
-                             REPO.parent / "hq-brain" / "scripts" / "brain.py",
-                             Path.home() / "Work" / "hq-brain" / "scripts" / "brain.py") if p.is_file()), None)
-pytestmark = pytest.mark.skipif(BRAIN_PY is None, reason="needs hq-brain's scripts/brain.py")
+SHADOWED = "print('SHADOWED')\nraise SystemExit(99)\n"  # a brain's own scripts/brain.py, which hq must never run
 TODAY = dt.date.today()
 OLD = (TODAY - dt.timedelta(days=40)).isoformat()
 IMPACT = ("# SKILL-IMPACT\n\n| Date | Skill | Change | From | Trial until | Outcome |\n|---|---|---|---|---|---|\n"
@@ -100,11 +97,13 @@ def fac(tmp_path, monkeypatch):
     repo(brain, "org/brain", {"raw/src.md": f"---\n{raw}---\n\nraw\n", "wiki/lessons/unused.md": page("Unused lesson"),
                               "wiki/index.md": "# Index\n\n- [Unused](lessons/unused.md)\n- [L1](lessons/l1.md)\n"
                                                "- [R](research/r.md)\n",
-                              "scripts/brain.py": BRAIN_PY.read_text()}, tmp_path / "brain.git")
+                              "scripts/brain.py": SHADOWED}, tmp_path / "brain.git")
     up = work / "up"
     (up / "raw").mkdir(parents=True)
     (up / "wiki" / "lessons").mkdir(parents=True)
     (up / "wiki" / "lessons" / "upstream.md").write_text(page("Upstream lesson"))
+    (up / "scripts").mkdir()
+    (up / "scripts" / "brain.py").write_text(SHADOWED)
     root = work / "inst"
     root.mkdir()
     (root / "hq.yml").write_text(yaml.safe_dump({

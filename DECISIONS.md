@@ -2,6 +2,12 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-11 — The hq engine ships brain.py; hq never runs a brain's `scripts/brain.py`
+- **By:** John, in the spec for #286
+- **What:** `cli/hq_engine/brain.py` installs with the `hq` package. `hq brain`, `hq learn` and `hq improve` run `--brain-script`, then `$HQ_BRAIN_SCRIPT`, then that bundled copy, and ignore any `scripts/brain.py` in a factory or upstream brain. A missing override still fails before writing. The copy comes from `johnviklund/hq-brain` `main` at 51b5ebb, after PR #142, with hq's Ruff fixes applied. Until #285 moves hq-brain onto it, a change to hq-brain's `scripts/brain.py` must be ported here by hand.
+- **Why:** once factories stop reading each other's brains (#283), a factory made with `hq brain init` had no `brain.py` unless someone set `$HQ_BRAIN_SCRIPT`, and per-brain copies drift. `tests/test_recall.py` and `tests/test_improve.py` skipped 28 tests without a sibling hq-brain checkout; they now always run.
+- **See:** Updates [2026-12-04 — A factory reads read-only upstream brains; `hq brain` runs brain.py](#2026-12-04--a-factory-reads-read-only-upstream-brains-hq-brain-runs-brainpy).
+
 ## 2026-12-11 — HQ, factories and repos are separate containers; factory brains live in `brain/` and dream per factory
 - **By:** John, in the spec for #268
 - **What:**
