@@ -10,6 +10,9 @@ more), is proved with its commands, their stdout, stderr and exit code, and the 
 - `control up` (add `--t3` for T3 Code, `--t3-oauth` for T3 Code signed out), then `control doctor` exits 0.
 - Seeded factories: `inst`, the active one, connects `org/demo`; `two` connects `org/two`. Each has a
   `roster.yml` spec seat `m-spec`, a `PRODUCT.md` purpose, a `ci.yml` workflow, lanes and one seeded decision.
+- Seeded HQ: `<scratch>/work/hq-org`, origin `acme/hq`, lists both factories in `org.yml` with `BRAND.md` as its doc and
+  `STRIPE_KEY` as its vault name. `<scratch>/config/hq/factories.yml` points `hq:` at it and maps both under `paths:`.
+  `inst` declares `hq: acme/hq` in its `hq.yml`; `two` is only listed.
 - The stub `gh` serves these open issues, logged in as `tester`:
 
 | Issue | Labels | What the stub conductor does with it |

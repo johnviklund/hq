@@ -55,8 +55,10 @@ data or their ways of working:
   containers. Configuration, steering docs and knowledge flow down only, never sideways between
   factories or between repos. Moving knowledge up happens only through a reviewed pull request.
   Each factory keeps its own read-write brain in a `brain/` folder of its own repo, scaffolded by
-  `hq brain init`. Today `upstream_brains` and the hq factory's separate `~/hq-brain` checkout
-  remain supported until the HQ repo (#283) and brain-home (#285) migrations land.
+  `hq brain init`, and no factory reads another's. The hq factory's separate `~/hq-brain` checkout
+  remains supported until the brain-home migration (#285) lands.
+- **The HQ repo.** An HQ is its own git repo, described under [The HQ](#the-hq) below. It holds
+  config and steering docs for its factories, and no brain.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, brain and scores. Instances share the
   engine and the skills.
@@ -81,17 +83,16 @@ may leave the machine. `brain` names the instance's brain folder, relative to th
 `hq brain init` creates `brain/raw/`, `brain/wiki/index.md` and `brain/wiki/log.md` and adds
 `brain: brain` to `hq.yml` without changing its comments or key order. `dream` names optional
 `writer` and `pruner` model settings (`harness`, `model`, `effort`) that `hq brain dream` passes to
-`brain.py`. `hq brain dream --all-factories` loops over every factory listed in
-`~/.config/hq/factories.yml`, gives each factory its own bookmark file under
+`brain.py`. `hq brain dream --all-factories` loops over every factory in the HQ's `org.yml`
+`factories`, found as [The HQ](#the-hq) says. It gives each factory its own bookmark file under
 `~/.local/state/hq/dream/` so factories never mix sessions, repos or bookmarks, carries over the
 legacy `~/.local/state/hq-brain/dream.json` once for the hq factory, skips factories with no brain,
-and exits non-zero if any factory fails. `systemd/hq-dream.{service,timer}` runs
+and exits non-zero if any factory fails or has no local checkout. `systemd/hq-dream.{service,timer}` runs
 `hq brain dream --all-factories --open-prs` nightly.
 `env_paths` says whether `hq brain` may also read `$HQ_BRAIN` and `../hq-brain`.
-`upstream_brains` lists the read-only brains the instance opts into, in search order. A plain name
-such as `host` comes from `brains:` in `~/.config/hq/factories.yml`, a map of name to checkout path
-on that machine. An entry with a `/`, or starting with `.` or `~`, is a path from the instance root.
-`hq check all` checks only the syntax, so CI needs no brain checkout.
+`hq` names the HQ repo the instance belongs to, as `owner/name`; without a local HQ checkout
+`hq check all` checks only its syntax, so CI needs no HQ checkout. `upstream_brains` is retired, and
+`hq check all` rejects it with a migration error.
 `hq init` copies one template and writes all three switches as `false`.
 
 `repos` lists the instance's connected repos as `owner/name`, and `hq repos` prints them. `hq init`
@@ -243,6 +244,52 @@ purpose, and its config lists the repos.
 - hq finds a repo's local checkout through the gitignored `.hq/repos.yml` map, then a folder beside
   the instance whose `origin` is the repo. It never clones.
 
+## The HQ
+
+An HQ is the organization that runs one or more factories. It is its own git repo, and it has no
+brain. Its `org.yml` holds what code can check:
+
+- `schema_version: 1` and `name`.
+- `factories`: each factory repo it runs, as `owner/name`.
+- The data rules `jev` and `hosted_agents`. False means no factory may turn it on.
+- The principles `different_vendors` and `zero_human_merge`.
+- Optional `owners`, the GitHub logins a factory's own `owners` must come from.
+- Optional `docs`: Markdown paths inside the HQ repo, for rules only a model can follow, such as a
+  brand voice.
+- Optional `vault`: secret entry names such as `STRIPE_KEY`, never values. Vault backends are #284.
+
+`hq org init DIR` writes `org.yml` with the strict defaults and runs `git init`. `hq org check`
+validates the schema. It also refuses a `brain/` folder or a `brain:` key, a doc path that leaves
+the repo, a vault entry that is not an `UPPER_SNAKE` name, and any line that looks like a secret. It
+names a bad vault entry by its position, so it never repeats a secret.
+
+Each host points at its HQ checkout with `--hq`, then `$HQ_ORG`, then `hq:` in
+`~/.config/hq/factories.yml`. A configured path without `org.yml` stops every command that reads
+it. `paths:` in that file maps a factory's `owner/name` to its local folder. A factory with no
+`paths:` entry is the git checkout beside the HQ checkout whose `origin` matches. Machine paths stay
+in that file and never reach git. `factories.yml` keeps `chat_permissions` and `t3` as before. Its
+`factories:` and `brains:` keys are retired, and every command that reads the file stops on them
+with a migration error. The exception is `hq check all`, which only warns about `factories:`, since
+that key names other factories and not the one being checked.
+
+A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
+factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
+
+- The HQ checkout's `origin` must be the factory's `hq:`, and `org.yml` must list the factory.
+- `jev: true` or `hosted_agents: true` in `hq.yml` is refused where the HQ sets it false.
+- `roster.yml` `different_vendors: false` is refused under `different_vendors: true`.
+- Every factory `owners` login must be an HQ owner, when the HQ lists owners.
+- `--zero-human-merge` is refused under `zero_human_merge: false`.
+
+`hq check all`, `hq context`, `hq conduct`, `hq route --suggest` and hq web's run launch check these
+before they start anything, and name each broken rule. A factory that declares `hq:` on a host with
+no HQ checkout passes `hq check all` on syntax alone. `hq context` and `hq conduct` stop there and
+say how to point at the HQ. `hq context` prints `hq: <path>` and an `hq <doc>: <path>` line for each
+doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch write the resolved HQ to
+`<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
+No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
+conductor and j-skills to add.
+
 ## Scoreboard
 
 ### Storage
@@ -307,8 +354,7 @@ machine that can be rebuilt at any time.
   - **brain upkeep** in the factory's own brain: retiring an active lesson with no factory-layer
     retrieval in `--max-unused-days` (30) after at least `--min-retrieval-runs` (10) `retrieval: on`
     runs since its `last-confirmed` date. Only `wiki/lessons/` may change, and `hq brain check` must
-    pass. An index built before `retrieval_entries` existed retires nothing. Read-only
-    `upstream_brains` are never read for this or written;
+    pass. An index built before `retrieval_entries` existed retires nothing;
   - a **seat-pool update** in the instance: one builder added to `seats.build.pool`. A YAML diff of
     `roster.yml` refuses any other key, and `hq check all` must pass in the worktree.
 
@@ -674,7 +720,7 @@ kind, scope and repo.
 `hq brain`, `hq learn` and `hq improve` run `brain.py`, which owns the brain's schema, index and
 lesson rules. The hq engine ships its own copy, `cli/hq_engine/brain.py`, so a brain holds only data.
 hq takes the script from `--brain-script`, then `$HQ_BRAIN_SCRIPT`, then the copy bundled with the
-engine. It never runs a `scripts/brain.py` found in a factory or upstream brain, and a missing
+engine. It never runs a `scripts/brain.py` found in a factory's brain, and a missing
 override fails before anything is written. hq passes the connected repos from `hq.yml` `repos` to
 it, not `.hq/projects.yml`.
 
@@ -684,24 +730,18 @@ A factory's brains come in layers:
 |---|---|---|
 | `factory` | the instance's own brain, `hq.yml` `brain` | read and write |
 | `repo` | `memory/` of each connected repo with a local checkout | read and write, through the repo's own PRs |
-| `upstream:<name>` | each brain in `hq.yml` `upstream_brains`, such as `host` | read-only |
 
-`hq brain search` gives 60 percent of `--limit` to local hits and splits the rest across the
-upstream brains in list order. Room a layer does not use goes to the others, and `--layer` filters.
+No factory reads another factory's brain, and an HQ has none, so these two layers are all there is.
+`hq brain search` alternates hits from the two layers up to `--limit`, and `--layer` filters.
 Each hit names its layer, and its ref opens with `hq brain read`. `hq learn search` reads lessons
-from the factory brain and every upstream brain, labelled the same way. `add`, `check`, `dream`
-and every `hq learn` write work only on the factory's own brain, and fail without one.
-
-No command writes into an upstream brain. brain.py keeps its index and lock file in the folder it
-searches, so hq copies an upstream brain's `raw/`, `wiki/` and `memory/` pages to
-`~/.cache/hq/upstream/` and searches the copy. The upstream's `.hq/projects.yml` is never copied, so
-its private repos never reach another factory. Each factory indexes its connected repos in its own `~/.cache/hq/repos/` folder, never shared
-with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
+from the factory brain. `add`, `check`, `dream` and every `hq learn` write work only on the
+factory's own brain, and fail without one. Each factory indexes its connected repos in its own
+`~/.cache/hq/repos/` folder, never shared with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.
 
 jflow reads the brain through `hq brain recall`, its knowledge provider. `hq`'s generated
-`JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain`, `env_paths: true`
-or `upstream_brains`, and `JFLOW_CONFIG` sets `knowledge` to `null` without a brain so stale repo
+`JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain` or `env_paths: true`,
+and `JFLOW_CONFIG` sets `knowledge` to `null` without a brain so stale repo
 configs never leak. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
 request on stdin and returns sections from every layer. A spec also gets the person's active
 preferences first, from `wiki/people/<handle>.md`, and `hq.yml` `people` maps a GitHub login to that
@@ -761,7 +801,7 @@ a layer git should not hold.
 |---|---|---|
 | Transcripts | the machine they ran on, never git | hundreds of megabytes on one machine. They hold private data and may hold secrets |
 | Pages | git: hq-brain and the connected repos | small Markdown that can be reviewed, diffed and merged. A hosted agent and a teammate can read them. A PR is the review step dreaming needs |
-| Index | `.hq/brain.db` on each machine, rebuilt from git; an upstream brain's lives in `~/.cache/hq/upstream/` | fast search. Embeddings can be added here later without changing the pages |
+| Index | `.hq/brain.db` on each machine, rebuilt from git | fast search. Embeddings can be added here later without changing the pages |
 
 A hosted memory service, such as Anthropic's memory stores, would add vendor lock-in and API
 billing, and send transcripts off the machine. Revisit git if review becomes the bottleneck, or
@@ -778,8 +818,7 @@ the pages pass a few thousand.
 - **Feed, queue and scoreboard are views.** Each one is rebuilt from git and GitHub, like
   `scores.db`, so no new store has to be kept in sync.
 - **The instance is the unit of data rules.** Scores, benchmarks and the knowledge index stay inside
-  the instance. Instances share j-skills and the hq engine, and read the upstream brains they opt
-  into without writing to them.
+  the instance. Instances share j-skills and the hq engine, and never read each other's brains.
 - **Review stays, scaled by risk.** Every change passes automated review, security checks, CI and
   the three safety rules. Low-risk, reversible changes may merge without a human when an instance
   enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.
@@ -850,10 +889,11 @@ waits for the access-control decision in `PRODUCT.md`:
 - Approve on a wait-point card sends `yes`. Any other option needs a reason, which goes to the
   decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
   reload or restart an answered card has no buttons. The text composer stays as a fallback.
-- One `hq web` serves every local factory: the active `--root`, the folders listed under
-  `factories:` in `~/.config/hq/factories.yml` (under `$XDG_CONFIG_HOME` when set) and each
-  `--factory PATH`. Each must hold a valid `hq.yml`; a bad `--factory` stops the server, and a bad
-  line in the file is skipped with a warning. An issue runs in one factory, since it has one
+- One `hq web` serves every local factory: the active `--root`, each factory the host HQ's
+  `org.yml` lists, found as [The HQ](#the-hq) says, and each `--factory PATH`. Without an HQ only
+  `--root` and `--factory` count. Each must hold a valid `hq.yml`; a bad `--factory` stops the
+  server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
+  that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one
   `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
   has a run, a request for another factory is refused. A start request holds the issue from
   binding its factory until conductor runs, so two requests in two factories start one process and
@@ -896,10 +936,11 @@ waits for the access-control decision in `PRODUCT.md`:
   `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
   under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
   focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
-  Factories (each one, where it came from, and a link to its Settings, plus skipped
-  `factories.yml` entries), Host brains (each `factories.yml` `brains:` name with its checkout and
-  whether it holds `raw/`, read fresh on each load, read-only, with a warning instead of an error
-  when the key is broken), Server (the bind URL, `--allow-host` entries and the factories file),
+  Factories (each one, where it came from, and a link to its Settings, plus skipped `org.yml`
+  factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
+  factory with its local checkout, and its `org.yml` policy, owners, docs and vault names, read
+  fresh on each load and read-only, with a warning instead of an error when the HQ is broken, or a
+  note on how to point at one), Server (the bind URL, `--allow-host` entries and the factories file),
   and the conductor and session flags hq web started with.
 - A factory folder holds six views:
   - Overview is the factory's front page: its `PRODUCT.md` purpose, three lines until opened with its
@@ -936,11 +977,12 @@ waits for the access-control decision in `PRODUCT.md`:
   - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
-    was), and `upstream_brains`, each with its resolved checkout or why `hq brain` skips it, the host's
-    brain names offered as suggestions. Owners edits `hq.yml` `owners` (the GitHub logins allowed to
-    approve, reject or remove the gate label). People follows: each `people` login with its brain person
-    handle, editable in place, and the brain layers whose `wiki/people/<handle>.md` holds that
-    person's preferences, or a note that none does. Dream edits `hq.yml` `dream` (`writer` and
+    was). HQ edits `hq.yml` `hq` and shows, read-only, the HQ that applies on this host with its
+    `org.yml` policy, owners, docs and vault names, each HQ rule the factory breaks, or a warning
+    when it declares an HQ this host has no checkout of. Owners edits `hq.yml` `owners` (the GitHub
+    logins allowed to approve, reject or remove the gate label). People follows: each `people` login
+    with its brain person handle, editable in place, and the factory brain's
+    `wiki/people/<handle>.md` that holds that person's preferences, or a note that none does. Dream edits `hq.yml` `dream` (`writer` and
     `pruner` `harness`, `model` and `effort`). Scheduled wake edits `hq.yml` `wake` (`enabled`
     and its five positive-integer limits) beside a compact live `hq wake` status block read through
     `cli/wake.py` helpers and cached for 60 seconds with Refresh, showing heartbeat state, last wake
@@ -957,7 +999,7 @@ waits for the access-control decision in `PRODUCT.md`:
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches, `repos`, `upstream_brains`, `owners`, `people`, `dream` and `wake`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos`, `hq`, `owners`, `people`, `dream` and `wake`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
@@ -1111,7 +1153,7 @@ so it can be shared on its own.
 
 `hq check web` compares hq web with the config keys and CLI contracts the engine validates. It reads
 each schema's keys from the code that validates it, by source: `factories.yml` and its `t3` block,
-`hq.yml` and its `lanes`, `roster.yml` and its seats, `agents/*.yml`, `harnesses/*.yml`, the
+the HQ's `org.yml`, `hq.yml` and its `lanes`, `roster.yml` and its seats, `agents/*.yml`, `harnesses/*.yml`, the
 `scores_tables` titles and the `hq web` flags. Each key must appear in `cli/hq_web/` and in that
 schema's `web/src/` page, such as `config-forms.tsx` for `hq.yml`. The check matches source text only,
 with no TypeScript parsing. A key hq web does not show is listed in `cli/web_parity.yml` with a

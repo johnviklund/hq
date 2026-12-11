@@ -27,7 +27,7 @@ $S/control up              # add --t3 for the T3 Code stub, --t3-oauth for it si
 
 Ready is exit 0 and JSON with `"ok": true`, the instance `id`, its `url` (hq web on a free 127.0.0.1 port) and
 `cdp` (Chromium's DevTools port). `up` seeds a scratch folder `<short tmp>/hqv-XXXXXX` with factory `inst`
-(org/demo) and factory `two` (org/two), and runs Chromium with `TMPDIR` inside it, short enough for Chromium's
+(org/demo) and factory `two` (org/two) under the HQ `acme/hq`, and runs Chromium with `TMPDIR` inside it, short enough for Chromium's
 sockets however long your own `$TMPDIR` is. Instances run side by side: each has its own ports and scratch
 folder. Custom Playwright scripts run outside `control` also need `TMPDIR=/tmp` when `$TMPDIR` is long. Teardown is `$S/control down`.
 

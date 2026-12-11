@@ -13,12 +13,15 @@ which edit `hq.yml` and `roster.yml`.
   opens the next item. At 390 px the list comes first and an item opens with a back button.
 - `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
 - `views-settings` one page in grouped rows: Sessions (default permissions, the backend and, with T3 Code, its sign-in),
-  Factories (each with its folder, source and a link to its Settings), Server and the startup flags that were set.
+  Factories (each with its folder, source and a link to its Settings), HQ (the seeded HQ `acme/hq` read-only: its
+  checkout, its factories with their checkouts, its policy, owners, `BRAND.md` and the `STRIPE_KEY` vault name),
+  Server and the startup flags that were set.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`. Queue groups the feed by board column, the board read right to left, each with a count; a row shows its hq web
   session and its checkout's run, and one action for its column (Decide, Review, Answer or Open session, Start run,
   Spec in session), the rest in its `More for <ref>` menu. Settings is one always-editable `hq.yml` form in plain
-  groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base, Upstream brains, Owners, People with
+  groups (Factory, Repos with each checkout, Escalation, What may leave this machine as switches, Knowledge base, HQ with
+  the editable `hq` field and the HQ in use read-only (`inst` declares `hq: acme/hq`; `two` is only listed), Owners, People with
   each login's handle and where its `wiki/people/<handle>.md` was found),
   one save bar, then Workflows. Quality is one page: How we know it works (the last 30 days up to the index's date against the 30
   before, and all time), the check-seat gate and its replays, Trials, Seats, Repos, Retrieval and a filterable Runs table.

@@ -36,7 +36,7 @@ RETIRED_HOST_KEYS = {
     "brains": "upstream brains are retired, so no factory reads another factory's brain; delete `brains:`. "
               "Shared rules go in your HQ repo's org.yml and its docs, which `hq: /path/to/hq-checkout` here points at",
 }
-HOW_TO_POINT = ("set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, set $HQ_ORG, or pass --hq")
+HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, set $HQ_ORG, or pass --hq"
 
 
 # ---------------------------------------------------------------- org.yml
@@ -151,8 +151,7 @@ def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) 
     dest.mkdir(parents=True, exist_ok=True)
     lines = ["# An HQ: the organization that runs these factories. `hq org check` validates this file (#283).",
              "schema_version: 1", f"name: {json.dumps(name or dest.name)}",
-             "factories:  # owner/name of each factory repo this HQ runs",
-             *[f"  - {f}" for f in factories],
+             f"factories: {json.dumps(factories)}  # owner/name of each factory repo this HQ runs",
              "# Data rules: false means no factory may turn it on.",
              "jev: false", "hosted_agents: false",
              "# Principles every factory keeps.",
@@ -160,8 +159,6 @@ def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) 
              "zero_human_merge: false  # no work merges without a human",
              "docs: []  # Markdown steering docs in this repo for rules only a model can follow, such as BRAND.md",
              "vault: []  # names of secret entries, such as STRIPE_KEY; never the values"]
-    if not factories:
-        lines[3] = "factories: []  # owner/name of each factory repo this HQ runs"
     (dest / ORG_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8")
     made = [str(dest / ORG_FILE)]
     if not (dest / ".git").exists():
@@ -247,7 +244,7 @@ def org_factories(h: ModuleType, explicit: str | None = None) -> tuple[Path, lis
 
 # ---------------------------------------------------------------- a factory under its HQ
 
-def factory_repo(h: ModuleType, root: Path, hq_dir: Path | None, host: dict) -> str | None:
+def factory_repo(h: ModuleType, root: Path, host: dict) -> str | None:
     """The factory's owner/name: its main checkout's git origin, else the factories.yml `paths:` key that maps it."""
     main = h.main_checkout(root)
     origin = h.git_origin(main)
@@ -287,7 +284,7 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
                             f"{HOW_TO_POINT}")
         return None
     org = load_org(h, hq_dir)
-    repo = factory_repo(h, root, hq_dir, host)
+    repo = factory_repo(h, root, host)
     listed = bool(repo) and repo in (f.casefold() for f in org["factories"])
     if not declared and not listed:
         return None
@@ -339,10 +336,6 @@ def enforce(h: ModuleType, root: Path, explicit: str | None = None, zero_human_m
     return hq
 
 
-def docs(hq: dict) -> dict[str, str]:
-    return {entry: str(hq["path"] / entry) for entry in hq["org"].get("docs") or []}
-
-
 def context(h: ModuleType, hq: dict | None) -> dict | None:
     """The resolved HQ a run sees, JSON-ready: what `hq context --json` prints and runs record."""
     if hq is None:
@@ -353,7 +346,8 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
     return {"repo": hq["repo"], "path": str(hq["path"]), "source": hq["source"], "head": head, "name": org["name"],
             "factory": hq["factory"],
             "policy": {key: org[key] for key in (*DATA_RULES, *PRINCIPLES)},
-            "owners": [str(o) for o in org.get("owners") or []], "docs": docs(hq),
+            "owners": [str(o) for o in org.get("owners") or []],
+            "docs": {entry: str(hq["path"] / entry) for entry in org.get("docs") or []},
             "vault": list(org.get("vault") or [])}
 
 
