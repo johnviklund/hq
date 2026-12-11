@@ -1,5 +1,7 @@
 """Tests for factory brain bootstrap (`hq brain init`), `hq.yml` `dream:` config,
 per-factory `hq brain dream --all-factories` and `systemd/hq-dream.*` (#268)."""
+from __future__ import annotations
+
 import difflib
 import json
 import shutil
