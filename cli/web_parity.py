@@ -64,7 +64,7 @@ VIEW_PAGES = {
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
     "settings": SETUP, "people": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
     "checkout": SETUP, "host_brains": (GLOBAL,), "wake_config": SETUP, "wake_status": SETUP,
-    "workflows_github": SETUP, "factory_github_repo": SETUP,
+    "dream_config": SETUP, "workflows_github": SETUP, "factory_github_repo": SETUP,
 }
 
 

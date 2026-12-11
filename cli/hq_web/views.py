@@ -627,6 +627,18 @@ def people(h, cfg: dict, know: dict) -> list[dict]:
     return out
 
 
+def dream_config(h, root: Path) -> dict:
+    """hq.yml `dream:` writer and pruner settings with allowed harnesses and efforts for Settings."""
+    raw = h.load_instance(root).get("dream")
+    values = {}
+    if isinstance(raw, dict):
+        for role in h.DREAM_ROLES:
+            cfg = raw.get(role)
+            if isinstance(cfg, dict):
+                values[role] = {k: str(cfg[k]) for k in h.DREAM_KEYS if cfg.get(k) is not None}
+    return {"values": values, "harnesses": list(h.DREAM_HARNESSES), "efforts": list(h.DREAM_EFFORTS)}
+
+
 def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None) -> dict:
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
@@ -640,6 +652,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
         "owners": [str(o) for o in cfg["owners"]] if isinstance(cfg.get("owners"), list) else [],
         "people": people(h, cfg, know),
         "knowledge": know,
+        "dream": dream_config(h, root),
         "wake": wake_config(h, root),
         "wake_status": w_status,
         "workflows": workflows(h, root, gh_states=wf_gh.get("states")),
