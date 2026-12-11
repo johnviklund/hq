@@ -2,6 +2,16 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-11 — HQ, factories and repos are separate containers; factory brains live in `brain/` and dream per factory
+- **By:** John, in the spec for #268
+- **What:**
+  - **Three containers:** an HQ, its factories and their repos are separate containers. Config, steering docs and knowledge flow down only, never sideways between factories or between repos. Moving knowledge up happens only through a reviewed pull request.
+  - **Factory brain in the factory repo:** each factory keeps its brain in a `brain/` folder of its own repo, scaffolded by `hq brain init`, which writes `brain/raw/`, `brain/wiki/index.md` and `brain/wiki/log.md` and adds `brain: brain` to `hq.yml` while keeping comments and key order.
+  - **Per-factory nightly dreaming:** `hq brain dream` keeps one bookmark file per factory under `~/.local/state/hq/dream/` instead of sharing `~/.local/state/hq-brain/dream.json`, and carries the old file over once for the hq factory. `hq brain dream --all-factories` loops over every factory in `~/.config/hq/factories.yml`, skips factories without a brain, and continues past failures. `systemd/hq-dream.{service,timer}` runs it nightly with `--open-prs`.
+  - **Dream models in `hq.yml`:** an optional `dream:` block with `writer` and `pruner` `harness`, `model` and `effort` sets the flags `hq brain dream` passes to `brain.py`, validated by `hq check all` and editable in `hq web` Settings.
+- **Why:** Starting a second factory had no bootstrap command, and the single `hq-brain-dream.timer` shared one `dream.json` bookmark file whose pruning wiped bookmarks for any repo not in the current call. Keeping each factory's brain inside its own repo and isolating dream bookmarks prevents cross-factory data leakage and duplicate dreaming.
+- **See:** Updates [2026-12-04 — A factory reads read-only upstream brains; `hq brain` runs brain.py](#2026-12-04--a-factory-reads-read-only-upstream-brains-hq-brain-runs-brainpy). `upstream_brains` and the hq factory's `~/hq-brain` checkout stay supported until #283 and #285 land; repo brains (#282), vaults (#284) and engine-bundled `brain.py` (#286) follow.
+
 ## 2026-12-07 — `hq` runs read `roster.yml` directly through `JFLOW_CONFIG`
 - **By:** John, in the spec for #238
 - **What:** When an instance has `roster.yml`, `hq conduct` and `hq web` run launch generate a full runtime jflow config from `roster.yml` and `hq.yml` inside `<worktree-git-dir>/jflow/<N>/` and pass it through `JFLOW_CONFIG`, overriding any stale `.jflow/config.json` or inherited `JFLOW_CONFIG`. `hq context` writes the same config outside any tracked git tree and outputs `jflow_config` for `jflow spec --repo --config`. Pinned builder challenger trials keep precedence for `build` and `check` across reruns while building on the repo's full roster config. `hq web` drops the `hq seats sync` reminder from save responses, Setup alerts and pull request bodies. `hq check seats` still guards the instance's own `.jflow/config.json`, and `hq seats sync` stays available as an optional fallback for standalone `jflow` runs.

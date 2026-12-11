@@ -1,0 +1,6 @@
+[Unit]
+Description=hq dream: dream each registered factory in ~/.config/hq/factories.yml into pull requests
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env hq brain dream --all-factories --open-prs

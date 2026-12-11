@@ -201,6 +201,17 @@ const WAKE_INT_FIELDS = [
 ] as const
 type WakeIntKey = (typeof WAKE_INT_FIELDS)[number]["key"]
 
+export type DreamRoleConfig = { harness?: string; model?: string; effort?: string }
+export type DreamConfig = {
+  values: { writer?: DreamRoleConfig; pruner?: DreamRoleConfig }
+  harnesses: string[]
+  efforts: string[]
+}
+const DREAM_ROLES = [
+  { key: "writer" as const, label: "Writer", help: "Analyzer model that drafts candidates from new sessions and records." },
+  { key: "pruner" as const, label: "Pruner", help: "Pruner model that merges, filters and checks candidates." },
+]
+
 export type WakeConfig = {
   values: Record<string, unknown>
   defaults: {
@@ -469,13 +480,14 @@ function WakeStatusCard({
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, upstream, owners, people, knowledge, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
+export function SettingsForm({ switches, repos, upstream, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
   switches: Record<string, unknown>
   repos: RepoCheckout[]
   upstream: string[]
   owners: string[]
   people: Person[]
   knowledge: Knowledge
+  dream?: DreamConfig
   wake: WakeConfig
   wakeStatus: WakeStatus
   wakeReadAt?: string | null
@@ -483,6 +495,9 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
   onRefresh: () => void
   state: SaveState
 }) {
+  const dreamValues = dream?.values ?? {}
+  const dreamHarnesses = dream?.harnesses ?? ["claude", "codex", "agy", "copilot"]
+  const dreamEfforts = dream?.efforts ?? ["low", "medium", "high", "xhigh", "max"]
   const initial = React.useMemo(
     () => ({
       values: {
@@ -490,6 +505,18 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
         ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, bool(switches[k])])),
         brain: switches.brain === undefined || switches.brain === null ? "" : String(switches.brain),
       } as Record<string, string | undefined>,
+      dream: {
+        writer: {
+          harness: dreamValues.writer?.harness ?? "",
+          model: dreamValues.writer?.model ?? "",
+          effort: dreamValues.writer?.effort ?? "",
+        },
+        pruner: {
+          harness: dreamValues.pruner?.harness ?? "",
+          model: dreamValues.pruner?.model ?? "",
+          effort: dreamValues.pruner?.effort ?? "",
+        },
+      },
       wakeEnabled: bool(wake.values.enabled),
       wakeInts: Object.fromEntries(
         WAKE_INT_FIELDS.map(({ key }) => [
@@ -502,7 +529,7 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
       owners,
       people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, upstream, owners, people, wake],
+    [switches, repos, upstream, owners, people, dreamValues, wake],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
@@ -514,6 +541,8 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
   const setWakeEnabled = (value: string | undefined) => setForm((f) => ({ ...f, wakeEnabled: value }))
+  const setDream = (role: "writer" | "pruner", field: "harness" | "model" | "effort", value: string) =>
+    setForm((f) => ({ ...f, dream: { ...f.dream, [role]: { ...f.dream[role], [field]: value } } }))
   const setWakeInt = (k: WakeIntKey, value: string) =>
     setForm((f) => ({ ...f, wakeInts: { ...f.wakeInts, [k]: value } }))
   const setRepos = (r: string[]) => setForm((f) => ({ ...f, repos: r }))
@@ -527,6 +556,15 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
       const raw = form.wakeInts[key].trim()
       if (raw !== "") wakeMap[key] = /^-?\d+$/.test(raw) ? Number.parseInt(raw, 10) : raw
     }
+    const dreamMap: Record<string, Record<string, string>> = {}
+    for (const { key: role } of DREAM_ROLES) {
+      const entry: Record<string, string> = {}
+      const r = form.dream[role]
+      if (r.harness.trim()) entry.harness = r.harness.trim()
+      if (r.model.trim()) entry.model = r.model.trim()
+      if (r.effort.trim()) entry.effort = r.effort.trim()
+      if (Object.keys(entry).length) dreamMap[role] = entry
+    }
     return {
       "hq.yml": {
         ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
@@ -536,6 +574,7 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
         upstream_brains: form.upstream.length ? form.upstream : null,
         owners: form.owners.length ? form.owners : null,
         people: form.people.length ? Object.fromEntries(form.people) : null,
+        dream: Object.keys(dreamMap).length ? dreamMap : null,
         wake: Object.keys(wakeMap).length ? wakeMap : null,
       },
     }
@@ -1034,6 +1073,72 @@ export function SettingsForm({ switches, repos, upstream, owners, people, knowle
             </Button>
           </form>
         </li>
+      </Group>
+
+      <Group
+        title="Dream"
+        help={
+          <>
+            Models <code className="font-mono text-xs">hq brain dream</code> passes to{" "}
+            <code className="font-mono text-xs">brain.py</code> for this factory. Empty leaves{" "}
+            <code className="font-mono text-xs">brain.py</code>'s default.
+          </>
+        }
+      >
+        {DREAM_ROLES.map(({ key: role, label, help }) => {
+          const cur = form.dream[role]
+          const orig = initial.dream[role]
+          const roleDirty = cur.harness !== orig.harness || cur.model !== orig.model || cur.effort !== orig.effort
+          return (
+            <Setting
+              key={role}
+              label={label}
+              yamlKey={`dream.${role}`}
+              help={help}
+              changed={roleDirty}
+              stack
+            >
+              <div className="grid gap-2 sm:grid-cols-3">
+                <select
+                  aria-label={`${label} harness`}
+                  data-testid={`dream-${role}-harness`}
+                  className="h-8 rounded-md border bg-background px-2 text-sm"
+                  value={cur.harness}
+                  onChange={(e) => setDream(role, "harness", e.target.value)}
+                >
+                  <option value="">Default harness</option>
+                  {dreamHarnesses.map((h) => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  aria-label={`${label} model`}
+                  data-testid={`dream-${role}-model`}
+                  className="h-8 font-mono text-sm"
+                  placeholder="Default model"
+                  value={cur.model}
+                  onChange={(e) => setDream(role, "model", e.target.value)}
+                />
+                <select
+                  aria-label={`${label} effort`}
+                  data-testid={`dream-${role}-effort`}
+                  className="h-8 rounded-md border bg-background px-2 text-sm"
+                  value={cur.effort}
+                  onChange={(e) => setDream(role, "effort", e.target.value)}
+                >
+                  <option value="">Default effort</option>
+                  {dreamEfforts.map((ef) => (
+                    <option key={ef} value={ef}>
+                      {ef}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </Setting>
+          )
+        })}
       </Group>
 
       <section className="space-y-2" aria-labelledby={`${ids}-wake-heading`}>

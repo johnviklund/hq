@@ -51,10 +51,15 @@ data or their ways of working:
   list of repos connected to it, the harnesses and models it may use, its lanes, roles, rubrics and
   scorers, and its data rules. A software factory, a research factory, a publishing factory, and a
   media production factory differ in this configuration and in nothing else.
+- **Containers: HQ, factory and repo.** An HQ, its factories and their repos are separate
+  containers. Configuration, steering docs and knowledge flow down only, never sideways between
+  factories or between repos. Moving knowledge up happens only through a reviewed pull request.
+  Each factory keeps its own read-write brain in a `brain/` folder of its own repo, scaffolded by
+  `hq brain init`. Today `upstream_brains` and the hq factory's separate `~/hq-brain` checkout
+  remain supported until the HQ repo (#283) and brain-home (#285) migrations land.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
-  apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
-  engine and the skills. A factory may also read upstream brains it opts into, and never writes to
-  them.
+  apart gets its own instance, with its own repos, brain and scores. Instances share the
+  engine and the skills.
 - **Access.** Access to the connected repos decides who can see and do the work. The instance's
   settings cover what repo access cannot say: which harnesses and models may read the work, and
   what may leave the machine.
@@ -72,7 +77,16 @@ data or their ways of working:
   origin in `hq.yml` `repos`, and two sibling owners are an error, never a guess.
 
 `hq.yml` names each setting it controls, with no instance kind. `jev` and `hosted_agents` say what
-may leave the machine. `brain` names the instance's knowledge base, relative to the instance root.
+may leave the machine. `brain` names the instance's brain folder, relative to the instance root;
+`hq brain init` creates `brain/raw/`, `brain/wiki/index.md` and `brain/wiki/log.md` and adds
+`brain: brain` to `hq.yml` without changing its comments or key order. `dream` names optional
+`writer` and `pruner` model settings (`harness`, `model`, `effort`) that `hq brain dream` passes to
+`brain.py`. `hq brain dream --all-factories` loops over every factory listed in
+`~/.config/hq/factories.yml`, gives each factory its own bookmark file under
+`~/.local/state/hq/dream/` so factories never mix sessions, repos or bookmarks, carries over the
+legacy `~/.local/state/hq-brain/dream.json` once for the hq factory, skips factories with no brain,
+and exits non-zero if any factory fails. `systemd/hq-dream.{service,timer}` runs
+`hq brain dream --all-factories --open-prs` nightly.
 `env_paths` says whether `hq brain` may also read `$HQ_BRAIN` and `../hq-brain`.
 `upstream_brains` lists the read-only brains the instance opts into, in search order. A plain name
 such as `host` comes from `brains:` in `~/.config/hq/factories.yml`, a map of name to checkout path
@@ -923,7 +937,8 @@ waits for the access-control decision in `PRODUCT.md`:
     brain names offered as suggestions. Owners edits `hq.yml` `owners` (the GitHub logins allowed to
     approve, reject or remove the gate label). People follows: each `people` login with its brain person
     handle, editable in place, and the brain layers whose `wiki/people/<handle>.md` holds that
-    person's preferences, or a note that none does. Scheduled wake edits `hq.yml` `wake` (`enabled`
+    person's preferences, or a note that none does. Dream edits `hq.yml` `dream` (`writer` and
+    `pruner` `harness`, `model` and `effort`). Scheduled wake edits `hq.yml` `wake` (`enabled`
     and its five positive-integer limits) beside a compact live `hq wake` status block read through
     `cli/wake.py` helpers and cached for 60 seconds with Refresh, showing heartbeat state, last wake
     time, consecutive failures, active leases and pending follow-ups. Each row shows its key and
@@ -939,7 +954,7 @@ waits for the access-control decision in `PRODUCT.md`:
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.
 - Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  `hq.yml` switches, `repos`, `upstream_brains`, `owners`, `people` and `wake`, and Setup the `lanes` and `default_lane` and the
+  `hq.yml` switches, `repos`, `upstream_brains`, `owners`, `people`, `dream` and `wake`, and Setup the `lanes` and `default_lane` and the
   `roster.yml` seats, fallbacks, the build seat's challenger `pool`, per-repo seats with their reason, `different_vendors`,
   `other_vendor`, tools and secret names, picked from `agents/` and `harnesses/`. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the

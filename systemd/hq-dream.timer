@@ -1,0 +1,9 @@
+[Unit]
+Description=Run hq dream nightly across every registered factory
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

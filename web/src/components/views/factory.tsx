@@ -10,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Switch } from "@/components/ui/switch"
 import { ApiError, post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, PlayIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type WakeConfig, type WakeStatus } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type DreamConfig, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type WakeConfig, type WakeStatus } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
@@ -47,6 +47,7 @@ type Settings = {
   owners: string[]
   people: Person[]
   knowledge: Knowledge
+  dream?: DreamConfig
   wake: WakeConfig
   wake_status: WakeStatus
   workflows: WorkflowItem[]
@@ -238,13 +239,14 @@ function SettingsView({
         nothing is written if the check fails.
       </p>
       <SettingsForm
-        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.owners, data.people, data.knowledge, data.wake])}:${state.round}`}
+        key={`${JSON.stringify([data.switches, data.repos, data.upstream_brains, data.owners, data.people, data.knowledge, data.dream, data.wake])}:${state.round}`}
         switches={data.switches}
         repos={data.repos}
         upstream={data.upstream_brains}
         owners={data.owners}
         people={data.people}
         knowledge={data.knowledge}
+        dream={data.dream}
         wake={data.wake}
         wakeStatus={data.wake_status}
         wakeReadAt={data.wake_read_at ?? data.read_at}

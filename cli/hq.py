@@ -285,6 +285,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors += check_people(data["people"])
     if "wake" in data:
         errors += wake.check_wake(data["wake"])
+    if "dream" in data:
+        errors += check_dream(data["dream"])
     repos = data.get("repos", [])
     if not isinstance(repos, list):
         errors.append("hq.yml: repos must be a list of owner/name")
@@ -1528,6 +1530,39 @@ def check_brain_names(brains, where: str) -> list[str]:
             if not isinstance(name, str) or not name.strip() or not isinstance(path, str) or not path.strip()]
 
 
+DREAM_ROLES = ("writer", "pruner")
+DREAM_KEYS = ("harness", "model", "effort")
+DREAM_HARNESSES = ("claude", "codex", "agy", "copilot")
+DREAM_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def check_dream(value) -> list[str]:
+    """Errors in hq.yml `dream:` (writer and pruner harness, model and effort for `hq brain dream`)."""
+    if not isinstance(value, dict):
+        return ["hq.yml: dream must be a map with writer and/or pruner"]
+    errors = [f"hq.yml: dream.{key}: unknown key (use {', '.join(DREAM_ROLES)})"
+              for key in value if key not in DREAM_ROLES]
+    for role in DREAM_ROLES:
+        if role not in value:
+            continue
+        cfg = value[role]
+        if not isinstance(cfg, dict):
+            errors.append(f"hq.yml: dream.{role} must be a map")
+            continue
+        errors.extend(f"hq.yml: dream.{role}.{key}: unknown key (use {', '.join(DREAM_KEYS)})"
+                      for key in cfg if key not in DREAM_KEYS)
+        if "harness" in cfg and cfg["harness"] not in DREAM_HARNESSES:
+            errors.append(f"hq.yml: dream.{role}.harness must be one of {', '.join(DREAM_HARNESSES)}, "
+                          f"got {cfg['harness']!r}")
+        if "model" in cfg and (not isinstance(cfg["model"], str) or not cfg["model"].strip()
+                               or "\n" in cfg["model"] or SECRET_RE.search(cfg["model"])):
+            errors.append(f"hq.yml: dream.{role}.model must be non-empty single-line text")
+        if "effort" in cfg and cfg["effort"] not in DREAM_EFFORTS:
+            errors.append(f"hq.yml: dream.{role}.effort must be one of {', '.join(DREAM_EFFORTS)}, "
+                          f"got {cfg['effort']!r}")
+    return errors
+
+
 def check_upstream_brains(value) -> list[str]:
     """Errors in hq.yml `upstream_brains`: syntax only, so CI needs no local brain checkout."""
     if not isinstance(value, list):
@@ -1675,15 +1710,144 @@ def run_brain(script: Path, root: Path, *argv: str, capture: bool = False) -> su
                           capture_output=capture, text=True, env={**os.environ, "TZ": "UTC"})
 
 
-def repo_projects(root: Path | None, skip: set[Path]) -> list[str]:
-    """brain.py --project flags for each hq.yml repo with a local checkout holding memory/, not .hq/projects.yml."""
+def state_dir(*parts: str, create: bool = True) -> Path:
+    path = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state", "hq", *parts)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def legacy_dream_state() -> Path:
+    return Path(os.environ.get("HQ_BRAIN_DREAM_STATE") or Path.home() / ".local" / "state" / "hq-brain" / "dream.json").expanduser()
+
+
+def is_legacy_hq_brain(root: Path, brain: Path) -> bool:
+    """True when a factory's brain is the shared legacy ~/hq-brain checkout outside the factory repo."""
+    base = main_checkout(root).resolve()
+    resolved = brain.resolve()
+    if resolved.is_relative_to(base):
+        return False
+    if shares_env(root):
+        return True
+    env_brain = os.environ.get("HQ_BRAIN")
+    if env_brain and resolved == Path(env_brain).expanduser().resolve():
+        return True
+    return resolved == (Path.home() / "hq-brain").resolve()
+
+
+def dream_state_path(root: Path, brain: Path, dry_run: bool = False) -> Path:
+    """Per-factory bookmark file under ~/.local/state/hq/dream/, carrying over legacy dream.json once for the hq factory."""
+    base = main_checkout(root).resolve()
+    name = str(load_instance(root).get("name") or base.name)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "factory"
+    key = hashlib.sha256(str(base).encode()).hexdigest()[:12]
+    target = state_dir("dream", create=not dry_run) / f"{slug}-{key}.json"
+    if not target.is_file() and is_legacy_hq_brain(root, brain):
+        legacy = legacy_dream_state()
+        if legacy.is_file():
+            if dry_run:
+                return legacy
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(legacy, target)
+    return target
+
+
+def has_cli_flag(rest: list[str], flag: str, min_prefix: int | None = None) -> bool:
+    """True when `rest` already passes `flag` (or an unambiguous argparse prefix when `min_prefix` is set)."""
+    for arg in rest:
+        if arg == "--":
+            break
+        name = arg.partition("=")[0]
+        if name == flag or (min_prefix is not None and len(name) >= min_prefix and flag.startswith(name)):
+            return True
+    return False
+
+
+def dream_flags(root: Path | None, rest: list[str]) -> list[str]:
+    """brain.py dream model flags from hq.yml `dream:`, skipping any flag the caller already passed."""
+    if not root:
+        return []
+    dream = load_instance(root).get("dream")
+    if dream is None:
+        return []
+    errors = check_dream(dream)
+    if errors:
+        raise HqError("\n".join(errors))
+    flags = []
+    for role in DREAM_ROLES:
+        cfg = dream.get(role) or {}
+        for key in DREAM_KEYS:
+            value = cfg.get(key)
+            flag = f"--{role}-{key}"
+            if value and not has_cli_flag(rest, flag):
+                flags.extend([flag, str(value)])
+    return flags
+
+
+def insert_hq_yml_brain(path: Path, rel: str) -> None:
+    """Insert `brain: <rel>` into hq.yml without disturbing comments, blank lines or key order."""
+    text = path.read_text(encoding="utf-8")
+    entry = f"brain: {rel}" if re.fullmatch(r"[A-Za-z0-9._/-]+", rel) else f"brain: {json.dumps(rel)}"
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if re.match(r"^env_paths\s*:", line):
+            nl = "\r\n" if line.endswith("\r\n") else "\n"
+            if not line.endswith(("\n", "\r\n")):
+                lines[i] = line + nl
+            lines.insert(i + 1, entry + nl)
+            path.write_text("".join(lines), encoding="utf-8")
+            return
+    nl = "\r\n" if "\r\n" in text else "\n"
+    sep = "" if (not text or text.endswith(("\n", "\r\n"))) else nl
+    path.write_text(text + sep + entry + nl, encoding="utf-8")
+
+
+BRAIN_INDEX_MD = "# Wiki index\n\nEvery wiki page, with a one-line summary.\n\n## Lessons\n"
+BRAIN_LOG_MD = (
+    "# Wiki log\n\n"
+    "Append-only. One heading per event: `## YYYY-MM-DD ingest | <title>`, "
+    "`## YYYY-MM-DD query | <question>`, `## YYYY-MM-DD lint`, or `## YYYY-MM-DD restructure`.\n"
+)
+
+
+def init_brain(a, root: Path) -> list[str]:
+    """Scaffold a factory brain in `root/<dir>` and add `brain:` to hq.yml. Refuses to overwrite or write without brain.py."""
+    raw_dir = (a.dir or "brain").strip()
+    if not raw_dir or Path(raw_dir).is_absolute():
+        raise HqError(f"hq brain init: folder {raw_dir!r} must be a relative path inside the factory repo")
+    rel_path = Path(raw_dir)
+    if ".." in rel_path.parts:
+        raise HqError(f"hq brain init: folder {raw_dir!r} must stay inside the factory repo")
+    rel = rel_path.as_posix().rstrip("/")
+    if not rel or rel == ".":
+        raise HqError("hq brain init: pick a subfolder such as brain")
+    cfg = load_instance(root)
+    if cfg.get("brain"):
+        raise HqError(f"hq brain init: hq.yml already sets brain: {cfg['brain']}; refusing to overwrite")
+    dest = root / rel
+    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+        raise HqError(f"hq brain init: {dest} already exists and is not empty; refusing to overwrite")
+    # Verify brain.py resolves before writing anything.
+    BrainLayers(a, root).script()
+    (dest / "raw").mkdir(parents=True, exist_ok=True)
+    (dest / "raw" / ".gitkeep").write_text("", encoding="utf-8")
+    (dest / "wiki").mkdir(parents=True, exist_ok=True)
+    (dest / "wiki" / "index.md").write_text(BRAIN_INDEX_MD, encoding="utf-8")
+    (dest / "wiki" / "log.md").write_text(BRAIN_LOG_MD, encoding="utf-8")
+    insert_hq_yml_brain(root / "hq.yml", rel)
+    return [f"{rel}/raw/.gitkeep", f"{rel}/wiki/index.md", f"{rel}/wiki/log.md", "hq.yml"]
+
+
+def repo_projects(root: Path | None, skip: set[Path], require_memory: bool = True) -> list[str]:
+    """brain.py --project flags for each hq.yml repo with a local checkout, not .hq/projects.yml.
+    Search requires memory/; dream includes every connected checkout so its sessions and decisions are read."""
     flags, names = [], {"hq-brain"}
     for repo in connected_repos(root) if root else []:
         try:
             path = find_checkout(root, repo).resolve()
         except HqError:
             continue
-        if path in skip or not (path / "memory").is_dir():
+        if path in skip or (require_memory and not (path / "memory").is_dir()):
             continue
         name = repo.split("/")[1] if repo.split("/")[1] not in names else repo
         names.add(name)
@@ -1726,8 +1890,8 @@ class BrainLayers:
         key = str(main_checkout(self.root)) if self.root else "no-factory"  # a run's worktree shares it
         return cache_dir("repos", hashlib.sha256(key.encode()).hexdigest()[:16], create=create)
 
-    def projects(self) -> list[str]:
-        return repo_projects(self.root, {self.own, *(p for _, p in self.upstream)})
+    def projects(self, require_memory: bool = True) -> list[str]:
+        return repo_projects(self.root, {self.own, *(p for _, p in self.upstream)}, require_memory=require_memory)
 
     def search(self, cmd: list[str], rest: list[str], layers: list[str] | None = None) -> list[list[dict]]:
         """brain.py `cmd --json rest` in each layer: [local hits, then each upstream brain's], each hit labelled with its layer; upstream refs carry
@@ -1776,6 +1940,8 @@ class BrainLayers:
             listed = (yaml.safe_load(file.read_text(encoding="utf-8")) or {}).get("projects") if file.is_file() else {}
         except (OSError, UnicodeError, yaml.YAMLError, AttributeError) as e:
             raise HqError(f"{file}: cannot read: {type(e).__name__}") from e
+        if listed is not None and not isinstance(listed, dict):
+            raise HqError(f"{file}: projects must be a map")
         repos = {r.casefold() for r in connected_repos(self.root)} if self.root else set()
         upstream = {p for _, p in self.upstream}
         stray = []
@@ -6246,22 +6412,123 @@ def check_dream_projects(rest: list[str], projects: list[str]) -> None:
 BRAIN_PASS = ("add", "check", "fetch", "dream")  # their flags go to brain.py as they are
 
 
+def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
+    """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
+    layers = BrainLayers(a, root)
+    brain = layers.writable("hq brain dream")
+    stray = layers.stray_projects()
+    if stray:  # brain.py dream merges that file with hq's repos, and would branch in each of these
+        raise HqError(f"{brain}/.hq/projects.yml lists {', '.join(stray)}, which are not connected repos in "
+                      "hq.yml repos or are upstream brains; remove them, or the file, since hq passes the repos")
+    extra = layers.projects(require_memory=False)
+    check_dream_projects(rest, extra)
+    flags = dream_flags(root, rest)
+    state_args = []
+    if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
+        state_args = ["--state", str(dream_state_path(root, brain, dry_run=has_cli_flag(rest, "--dry-run")))]
+    return run_brain(layers.script(), brain, "dream", *extra, *state_args, *flags, *rest).returncode
+
+
+def registered_factories() -> list[Path]:
+    """Factory folders listed under `factories:` in ~/.config/hq/factories.yml, deduplicated in order."""
+    file = factories_file()
+    if not file.is_file():
+        raise HqError(f"{file} does not exist; list your factories under `factories:` first")
+    try:
+        data = yaml.safe_load(file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as e:
+        raise HqError(f"{file}: cannot read: {type(e).__name__}") from e
+    paths = data.get("factories") if isinstance(data, dict) else None
+    if not isinstance(paths, list) or not paths:
+        raise HqError(f"{file}: must list at least one factory under `factories:`")
+    out, seen = [], set()
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip():
+            raise HqError(f"{file}: factories entry {raw!r} must be a folder path")
+        path = Path(raw).expanduser().resolve()
+        if path not in seen:
+            seen.add(path)
+            out.append(path)
+    return out
+
+
+def dream_all_factories(a, rest: list[str]) -> int:
+    """Dream each factory in ~/.config/hq/factories.yml in turn. Skips factories without a brain; continues past
+    failures and exits non-zero naming every failed factory."""
+    if has_cli_flag(rest, "--state", min_prefix=len("--stat")):
+        raise HqError("hq brain dream --all-factories: cannot combine with --state; "
+                      "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
+    factories = registered_factories()
+    dry_run = has_cli_flag(rest, "--dry-run")
+    mock = has_cli_flag(rest, "--mock")
+    has_sessions = has_cli_flag(rest, "--sessions", min_prefix=len("--sess"))
+    exported = False
+    failed = []
+    for path in factories:
+        label = path.name
+        if not is_instance(path):
+            print(f"hq brain dream: {label} ({path}): no hq.yml found", file=sys.stderr)
+            failed.append(label)
+            continue
+        cfg = load_instance(path)
+        label = str(cfg.get("name") or path.name)
+        try:
+            layers = BrainLayers(argparse.Namespace(brain=None, brain_script=a.brain_script), path)
+        except HqError as e:
+            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
+            failed.append(label)
+            continue
+        if not layers.own:
+            if cfg.get("brain"):
+                print(f"hq brain dream: {label} ({path}): {layers.own_error}", file=sys.stderr)
+                failed.append(label)
+            else:
+                print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
+            continue
+        try:
+            if not exported and not dry_run and not mock and not has_sessions:
+                exp = run_brain(layers.script(), layers.own, "export")
+                if exp.returncode:
+                    print(f"hq brain dream: export failed before {label} (exit {exp.returncode})", file=sys.stderr)
+                exported = True
+            code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script), path, rest)
+            if code:
+                print(f"hq brain dream: {label} ({path}) failed with exit {code}", file=sys.stderr)
+                failed.append(label)
+        except HqError as e:
+            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
+            failed.append(label)
+    if failed:
+        raise HqError(f"hq brain dream --all-factories failed for: {', '.join(failed)}")
+    return 0
+
+
 def cmd_brain(a):
     if a.brain_cmd == "recall":
         return brain_recall(a)
+    if a.brain_cmd == "init":
+        root = find_root(a.root)
+        for path in init_brain(a, root):
+            print(path)
+        print(f"hq: brain ready in {root / (a.dir or 'brain')}; register this factory in {factories_file()}:\n"
+              f"  factories:\n    - {root.resolve()}", file=sys.stderr)
+        return
+    if a.brain_cmd == "dream" and a.all_factories:
+        code = dream_all_factories(a, a.rest)
+        if code:
+            raise SystemExit(code)
+        return
+    if a.brain_cmd == "dream":
+        code = dream_one_factory(a, brain_root(a.root), a.rest)
+        if code:
+            raise SystemExit(code)
+        return
     layers = BrainLayers(a, brain_root(a.root))
     if a.brain_cmd == "fetch":
         code = run_brain(layers.script(), layers.local_root(), "fetch", *a.rest).returncode
-    elif a.brain_cmd in BRAIN_PASS:  # add, check and dream write to, or judge, the factory's own brain only
+    elif a.brain_cmd in BRAIN_PASS:  # add and check write to, or judge, the factory's own brain only
         brain = layers.writable(f"hq brain {a.brain_cmd}")
-        stray = layers.stray_projects() if a.brain_cmd == "dream" else []
-        if stray:  # brain.py dream merges that file with hq's repos, and would branch in each of these
-            raise HqError(f"{brain}/.hq/projects.yml lists {', '.join(stray)}, which are not connected repos in "
-                          "hq.yml repos or are upstream brains; remove them, or the file, since hq passes the repos")
-        extra = layers.projects() if a.brain_cmd == "dream" else []
-        if a.brain_cmd == "dream":
-            check_dream_projects(a.rest, extra)
-        code = run_brain(layers.script(), brain, a.brain_cmd, *extra, *a.rest).returncode
+        code = run_brain(layers.script(), brain, a.brain_cmd, *a.rest).returncode
     elif a.brain_cmd == "read":
         layers.readable()
         code = brain_read(layers, a.ref)
@@ -6659,11 +6926,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(brain_flags[1], help="the brain.py to run (default: $HQ_BRAIN_SCRIPT, then the factory brain's "
                                          "scripts/brain.py, then each upstream brain's)")
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
+    bp = bsub.add_parser("init", help="scaffold a brain/ folder in this factory repo and set brain in hq.yml")
+    bp.add_argument("dir", nargs="?", default="brain", help="folder inside the factory repo (default: brain)")
     for name, text in (("add", "save a raw source; brain.py add flags: --type --title --url --by [--tags] [--file]"),
                        ("check", "brain.py check on the factory's own brain"),
-                       ("fetch", "print a web page or arXiv paper as text for add --file"),
-                       ("dream", "brain.py dream into the factory's own brain and connected repos")):
+                       ("fetch", "print a web page or arXiv paper as text for add --file")):
         bsub.add_parser(name, help=text).set_defaults(rest=[])  # the rest of the line goes to brain.py
+    bp = bsub.add_parser("dream", help="brain.py dream into the factory's own brain and connected repos, or every "
+                                       "factory in ~/.config/hq/factories.yml with --all-factories")
+    bp.add_argument("--all-factories", action="store_true",
+                    help="dream each factory listed in ~/.config/hq/factories.yml in turn with isolated bookmarks")
+    bp.set_defaults(rest=[])
     bp = bsub.add_parser("search", help="search the factory brain, connected repo memory and upstream brains")
     bp.add_argument("query", nargs="+")
     for flag in ("--kind", "--scope", "--tag", "--status"):  # brain.py search checks the values
