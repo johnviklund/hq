@@ -671,9 +671,12 @@ Repo memory stays in the repo, so it travels with the code and works without hq.
 reads every connected repo's memory too, so one search spans the factory, and each hit names its
 kind, scope and repo.
 
-`hq brain` and `hq learn` run `scripts/brain.py`, which owns the brain's schema, index and lesson
-rules. hq takes the script from `--brain-script`, `$HQ_BRAIN_SCRIPT`, the factory's brain, then each
-upstream brain. hq passes the connected repos from `hq.yml` `repos` to it, not `.hq/projects.yml`.
+`hq brain`, `hq learn` and `hq improve` run `brain.py`, which owns the brain's schema, index and
+lesson rules. The hq engine ships its own copy, `cli/hq_engine/brain.py`, so a brain holds only data.
+hq takes the script from `--brain-script`, then `$HQ_BRAIN_SCRIPT`, then the copy bundled with the
+engine. It never runs a `scripts/brain.py` found in a factory or upstream brain, and a missing
+override fails before anything is written. hq passes the connected repos from `hq.yml` `repos` to
+it, not `.hq/projects.yml`.
 
 A factory's brains come in layers:
 

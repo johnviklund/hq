@@ -190,15 +190,19 @@ def test_brain_init_refuses_to_overwrite(tmp_path, isolated_env, stub_script, ca
     assert snapshot_tree(fac) == before
 
 
-# ---- Proof row 4: hq brain init fails before writing when no brain.py resolves
+# ---- Proof row 4, and #286 row 5: a missing brain.py override fails before writing, with no fallback
 
-def test_brain_init_fails_before_writing_without_brain_py(tmp_path, isolated_env, capsys):
+@pytest.mark.parametrize("via", ["flag", "env"])
+def test_brain_init_fails_before_writing_on_a_missing_override(tmp_path, isolated_env, capsys, monkeypatch, via):
     fac = tmp_path / "gamma"
     hq.init_instance(fac, "gamma")
     before = snapshot_tree(fac)
+    missing = str(tmp_path / "no" / "such" / "brain.py")
+    if via == "env":
+        monkeypatch.setenv("HQ_BRAIN_SCRIPT", missing)
 
-    assert hq.main(["--root", str(fac), "brain", "init"]) != 0
-    assert "$HQ_BRAIN_SCRIPT" in capsys.readouterr().err
+    assert hq.main(["--root", str(fac), "brain", *(["--brain-script", missing] if via == "flag" else []), "init"]) != 0
+    assert missing in capsys.readouterr().err
     assert not (fac / "brain").exists()
     assert snapshot_tree(fac) == before
 
@@ -249,8 +253,7 @@ def test_dream_all_factories_isolates_sessions_and_bookmarks(tmp_path, isolated_
 def test_dream_carries_over_legacy_hq_brain_bookmarks(tmp_path, isolated_env, stub_script, monkeypatch, capfd):
     old_brain = isolated_env / "hq-brain"
     (old_brain / "raw").mkdir(parents=True)
-    (old_brain / "scripts").mkdir(parents=True)
-    (old_brain / "scripts" / "brain.py").write_text(STUB_BRAIN_PY, encoding="utf-8")
+    monkeypatch.setenv("HQ_BRAIN_SCRIPT", str(stub_script))
 
     fac, repo = make_factory(tmp_path, "hq", "org/hq", with_brain=False)
     cfg = yaml.safe_load((fac / "hq.yml").read_text(encoding="utf-8"))

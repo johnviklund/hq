@@ -1471,7 +1471,8 @@ def aggregate_reviews(reviews: list[dict]) -> list[dict]:
 
 
 # ---------------------------------------------------------------- brain
-# `hq brain` and `hq learn` run a brain's scripts/brain.py, which owns the brain's schema, index and lessons.
+# `hq brain` and `hq learn` run brain.py, which owns the brain's schema, index and lessons. The engine ships its
+# own copy (hq_engine/brain.py), so a factory's brain holds only data.
 # A factory reads its own brain (hq.yml `brain`), its connected repos' memory/ and any read-only upstream brains
 # it opts into with hq.yml `upstream_brains`, and writes only to its own brain (#198).
 
@@ -1689,22 +1690,24 @@ def mirror_brain(src: Path) -> Path:
     return dst
 
 
-def brain_script(explicit: str | None, brains: list[Path]) -> Path:
-    """scripts/brain.py: --brain-script, $HQ_BRAIN_SCRIPT, then the factory brain's, then each upstream brain's."""
+BUNDLED_BRAIN_SCRIPT = Path(__file__).resolve().parent / "hq_engine" / "brain.py"
+BRAIN_SCRIPT_HELP = ("the brain.py to run (default: $HQ_BRAIN_SCRIPT, then the copy bundled with the hq engine; "
+                     "a scripts/brain.py in a brain is never run)")
+
+
+def brain_script(explicit: str | None) -> Path:
+    """The brain.py to run: --brain-script, then $HQ_BRAIN_SCRIPT, then the engine's own copy. A scripts/brain.py
+    inside a factory or upstream brain never counts, and a missing override fails rather than fall back."""
     for given in (explicit, os.environ.get("HQ_BRAIN_SCRIPT")):
         if given:
             if not Path(given).expanduser().is_file():
                 raise HqError(f"{given}: no such brain.py")
             return Path(given).expanduser().resolve()
-    for b in brains:
-        if (b / "scripts" / "brain.py").is_file():
-            return b / "scripts" / "brain.py"
-    raise HqError("no scripts/brain.py in this factory's brain or its upstream brains; "
-                  "pass --brain-script or set $HQ_BRAIN_SCRIPT")
+    return BUNDLED_BRAIN_SCRIPT
 
 
 def run_brain(script: Path, root: Path, *argv: str, capture: bool = False) -> subprocess.CompletedProcess:
-    # -B: running another brain's script must not leave __pycache__ in that checkout.
+    # -B: running brain.py must leave no __pycache__ beside it, in the engine or an override's folder.
     # TZ=UTC: brain.py add stamps captured_at in local time, and the brain keeps UTC.
     return subprocess.run([sys.executable, "-B", str(script), "--root", str(root), *argv],
                           capture_output=capture, text=True, env={**os.environ, "TZ": "UTC"})
@@ -1869,7 +1872,7 @@ class BrainLayers:
         self.explicit_script = a.brain_script
 
     def script(self) -> Path:
-        return brain_script(self.explicit_script, [b for b in [self.own] + [p for _, p in self.upstream] if b])
+        return brain_script(self.explicit_script)
 
     def writable(self, what: str) -> Path:
         if not self.own:
@@ -6106,8 +6109,7 @@ def improve_errors(c: dict, tree: Path, start: str, roster: dict, layers) -> lis
             errors.append(f"{SKILL_IMPACT}: the diff must add a row with Outcome proposed, a Judge: prediction and the "
                           f"builder and checker models ({', '.join(map(str, models))})")
     elif c["category"] == "brain":
-        own = tree / "scripts" / "brain.py"
-        r = run_brain(own if own.is_file() else layers.script(), tree, "check", capture=True)
+        r = run_brain(layers.script(), tree, "check", capture=True)
         if r.returncode:
             errors.append(f"hq brain check failed: {(r.stderr or r.stdout).strip()[-800:]}")
     else:
@@ -6826,8 +6828,7 @@ def build_parser() -> argparse.ArgumentParser:
                                       "wiki/lessons/; search also reads read-only upstream brains")
     sp.add_argument("--brain", help="this factory's own brain checkout (default: hq.yml brain, then $HQ_BRAIN or "
                                     "../hq-brain when hq.yml has env_paths: true)")
-    sp.add_argument("--brain-script", help="the brain.py to run (default: $HQ_BRAIN_SCRIPT, then the factory brain's, "
-                                           "then each upstream brain's)")
+    sp.add_argument("--brain-script", help=BRAIN_SCRIPT_HELP)
     lsub = sp.add_subparsers(dest="learn_cmd", required=True)
     lp = lsub.add_parser("search")
     lp.add_argument("keywords", nargs="+")
@@ -6862,7 +6863,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--min-retrieval-runs", type=int, default=10,
                     help="... once this many `retrieval: on` runs came after its last-confirmed date")
     sp.add_argument("--brain", help="the factory's own hq-brain checkout")
-    sp.add_argument("--brain-script", help="brain.py to run")
+    sp.add_argument("--brain-script", help=BRAIN_SCRIPT_HELP)
     sp.set_defaults(fn=cmd_improve)
 
     sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
@@ -6923,8 +6924,7 @@ def build_parser() -> argparse.ArgumentParser:
                                       "search and read also cover connected repos and read-only upstream brains")
     sp.add_argument(brain_flags[0], help="this factory's own brain checkout (default: hq.yml brain, then $HQ_BRAIN or "
                                          "../hq-brain when hq.yml has env_paths: true)")
-    sp.add_argument(brain_flags[1], help="the brain.py to run (default: $HQ_BRAIN_SCRIPT, then the factory brain's "
-                                         "scripts/brain.py, then each upstream brain's)")
+    sp.add_argument(brain_flags[1], help=BRAIN_SCRIPT_HELP)
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
     bp = bsub.add_parser("init", help="scaffold a brain/ folder in this factory repo and set brain in hq.yml")
     bp.add_argument("dir", nargs="?", default="brain", help="folder inside the factory repo (default: brain)")
