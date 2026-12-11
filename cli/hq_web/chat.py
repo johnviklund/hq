@@ -58,24 +58,9 @@ def factories_file() -> Path:
 
 
 def read_factories_config(h) -> dict:
-    """Read ~/.config/hq/factories.yml when present; validate its top-level mapping."""
-    file = factories_file()
-    if not file.is_file():
-        return {}
-    try:
-        text = file.read_text(encoding="utf-8")
-        data = h.yaml.safe_load(text)
-    except (OSError, UnicodeError, h.yaml.YAMLError) as e:
-        raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
-    if data is None and not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
-        return {}  # a blank or comment-only file; null, ~, [], false, 0 or "" are not mappings and are refused below
-    if not isinstance(data, dict):
-        raise h.HqError(f"{file}: must be a mapping with `factories:`, `brains:`, `chat_permissions:` or `t3:`")
-    if "brains" in data:
-        errors = h.check_brain_names(data["brains"], str(file))
-        if errors:
-            raise h.HqError("\n".join(errors))
-    return data
+    """Read ~/.config/hq/factories.yml when present: `hq`, `paths`, `chat_permissions` and `t3`. The retired
+    `factories:` and `brains:` stop hq web with their migration errors (#283)."""
+    return h.org.read_host(h)
 
 
 def validate_permissions(h, mode: str, where: str = "permissions") -> str:
@@ -123,31 +108,24 @@ def factory_error(h, path: Path) -> str | None:
     return None
 
 
-def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None) -> list[dict]:
-    """The local factories: the active root first, then factories.yml's `factories` paths, then each --factory, each
-    once. A bad --factory stops hq web; a bad factories.yml entry is skipped with a warning, so one stale line does
-    not keep the page from opening. Each factory names its source; a skipped entry goes to `skipped` with why."""
+def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None, hq: str | None = None) -> list[dict]:
+    """The local factories: the active root first, then each factory the host HQ's org.yml lists, found through
+    factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
+    --factory count. A bad --factory stops hq web; an HQ factory with no usable checkout is skipped with a warning,
+    so one missing clone does not keep the page from opening. Each factory names its source; a skipped entry goes
+    to `skipped` with why."""
     found: list[tuple[Path, str]] = [(root, "--root")]
-    file = factories_file()
-    data = read_factories_config(h)
-    if data:
-        if "factories" in data:
-            paths = data["factories"]
-            if not isinstance(paths, list):
-                raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
-        elif "chat_permissions" in data or "t3" in data or "brains" in data:
-            paths = []
-        else:
-            raise h.HqError(f"{file}: must have `factories:`, a list of factory folders")
-        for raw in paths:
-            path = Path(os.path.expanduser(str(raw))).resolve()
-            why = factory_error(h, path)
+    if h.org.host_hq(h, hq, read_factories_config(h))[0]:
+        _, listed = h.org.org_factories(h, hq)
+        for repo, path in listed:
+            why = factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
+                                                     "or clone it beside the HQ checkout"
             if why:
-                print(f"hq web: skipping {file} entry {raw}: {why}", file=sys.stderr, flush=True)
+                print(f"hq web: skipping org.yml factory {repo}: {why}", file=sys.stderr, flush=True)
                 if skipped is not None:
-                    skipped.append({"entry": str(raw), "warning": why})
+                    skipped.append({"entry": repo, "warning": why})
             else:
-                found.append((path, "factories.yml"))
+                found.append((path, "org.yml"))
     for raw in flags:
         path = Path(os.path.expanduser(raw)).resolve()
         why = factory_error(h, path)

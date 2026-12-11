@@ -11,6 +11,18 @@ allow:
     key: kind
     category: permanent
     reason: A retired key that `hq check all` only rejects.
+  - schema: hq.yml
+    key: upstream_brains
+    category: permanent
+    reason: A retired key (#283) that `hq check all` only rejects with a migration error.
+  - schema: org.yml
+    key: schema_version
+    category: permanent
+    reason: A file format version that `hq org check` pins to 1; nobody edits it, and hq web never edits org.yml.
+  - schema: org.yml
+    key: brain
+    category: permanent
+    reason: An HQ has no brain; `hq org check` only rejects the key, so there is nothing to show.
   - schema: roster.yml
     key: schema_version
     category: permanent

@@ -1,0 +1,170 @@
+"""The HQ repo (#283): org.yml, `hq org init` and `hq org check`, and every run under an HQ keeping its rules."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import hq
+import pytest
+import test_conduct
+import yaml
+from test_conduct import HQ, conduct, instance, run, stub_calls, target_repo
+
+ws = test_conduct.ws  # the workspace fixture: an instance folder, a stub conductor and its log
+
+SECRET = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # fake, shaped like a real API key
+
+
+def git(path, *args):
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True).stdout
+
+
+def make_hq(path: Path, factories: list[str], **org) -> Path:
+    """An HQ checkout with origin acme/hq: org.yml over `hq org init`'s strict defaults, BRAND.md as its doc, a vault
+    entry name and owners, all committed."""
+    assert hq.main(["org", "init", str(path), "--name", "acme", *[a for f in factories for a in ("--factory", f)]]) == 0
+    git(path, "remote", "add", "origin", "https://github.com/acme/hq.git")
+    (path / "BRAND.md").write_text("# Brand voice\n\nPlain words.\n")
+    data = {**yaml.safe_load((path / "org.yml").read_text()), "owners": ["alice"], "docs": ["BRAND.md"],
+            "vault": ["STRIPE_KEY"], **org}
+    (path / "org.yml").write_text(yaml.safe_dump(data, sort_keys=False))
+    git(path, "add", ".")
+    git(path, "commit", "-qm", "hq")
+    return path
+
+
+def factory(ws):
+    """inst connecting acme/demo, with lanes, so `hq check all` passes on it as it stands."""
+    inst = instance(ws, repos=["acme/demo"])
+    cfg = yaml.safe_load((inst / "hq.yml").read_text())
+    (inst / "hq.yml").write_text(yaml.safe_dump({**cfg, "lanes": hq.DEFAULT_LANES, "default_lane": "jflow"}))
+    return inst
+
+
+def host(ws, **config):
+    file = hq.factories_file()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(yaml.safe_dump(config))
+    return file
+
+
+@pytest.fixture
+def org(ws):
+    """Factory `inst` (origin acme/inst) connecting acme/demo, listed in HQ acme/hq beside it, which this host's
+    factories.yml `hq:` points at."""
+    inst = factory(ws)
+    git(inst, "init", "-q", "-b", "main")
+    git(inst, "remote", "add", "origin", "https://github.com/acme/inst.git")
+    target_repo(ws / "work" / "demo", "acme/demo")
+    hq_dir = make_hq(ws / "work" / "hq-org", ["acme/inst"])
+    host(ws, hq=str(hq_dir), chat_permissions="ask")
+    return inst, hq_dir
+
+
+def test_a_factory_loads_its_hq_read_only_on_every_run(ws, org):  # row 1
+    inst, hq_dir = org
+    assert run("org", "check", str(hq_dir), cwd=ws).returncode == 0
+    ctx = run("context", "acme/demo#42", cwd=inst)
+    assert ctx.returncode == 0, ctx.stderr
+    assert f"hq: {hq_dir}\n" in ctx.stdout and f"hq BRAND.md: {hq_dir / 'BRAND.md'}\n" in ctx.stdout
+    result = conduct(ws, inst, "acme/demo#42")
+    assert result.returncode == 0, result.stderr
+    [call] = stub_calls(ws)
+    worktree = Path(call["argv"][call["argv"].index("--repo") + 1])
+    record = json.loads((Path(git(worktree, "rev-parse", "--absolute-git-dir").strip()) / "jflow" / "42" /
+                         hq.org.CONTEXT_FILE).read_text())
+    assert record == {"repo": "acme/hq", "path": str(hq_dir), "source": f"{hq.factories_file()} hq",
+                      "head": git(hq_dir, "rev-parse", "HEAD").strip(), "name": "acme", "factory": "acme/inst",
+                      "policy": {"jev": False, "hosted_agents": False, "different_vendors": True,
+                                 "zero_human_merge": False},
+                      "owners": ["alice"], "docs": {"BRAND.md": str(hq_dir / "BRAND.md")}, "vault": ["STRIPE_KEY"]}
+    assert git(hq_dir, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("change, rule", [  # row 2
+    (lambda d, data: (d / "brain" / "raw").mkdir(parents=True), "brain/: an HQ has no brain"),
+    (lambda d, data: data.update(brain="brain"), "org.yml: brain: an HQ has no brain"),
+    (lambda d, data: data.update(vault=["STRIPE_KEY", SECRET]), "org.yml: vault entry 2 looks like a secret value"),
+    (lambda d, data: data.update(vault=["stripe key"]), "org.yml: vault entry 1 must be an UPPER_SNAKE name"),
+    (lambda d, data: data.update(docs=["../outside.md"]), "org.yml: docs entry ../outside.md leaves the HQ repo"),
+    (lambda d, data: data.update(docs=["/etc/passwd.md"]), "org.yml: docs entry /etc/passwd.md leaves the HQ repo"),
+    (lambda d, data: data.update(docs=["MISSING.md"]), "org.yml: docs entry MISSING.md does not exist"),
+    (lambda d, data: data.update(factories=["acme"]), "org.yml: factories entry 'acme' must be owner/name"),
+    (lambda d, data: data.update(jev="no"), "org.yml: jev must be true or false"),
+    (lambda d, data: data.pop("zero_human_merge"), "org.yml: zero_human_merge must be true or false"),
+    (lambda d, data: data.update(upstream_brains=["x"]), "org.yml: unknown key upstream_brains"),
+])
+def test_org_check_names_each_broken_rule_and_never_a_secret(ws, change, rule):
+    hq_dir = make_hq(ws / "hq-org", ["acme/inst"])
+    (ws / "outside.md").write_text("# outside\n")
+    data = yaml.safe_load((hq_dir / "org.yml").read_text())
+    change(hq_dir, data)
+    (hq_dir / "org.yml").write_text(yaml.safe_dump(data, sort_keys=False))
+    result = run("org", "check", str(hq_dir), cwd=ws)
+    assert result.returncode == 1 and rule in result.stdout, result.stdout + result.stderr
+    assert SECRET not in result.stdout + result.stderr
+
+
+def test_org_init_scaffolds_a_valid_hq_and_never_overwrites(ws):
+    assert run("org", "init", str(ws / "acme-hq"), cwd=ws).returncode == 0
+    assert (ws / "acme-hq" / ".git").is_dir() and run("org", "check", str(ws / "acme-hq"), cwd=ws).returncode == 0
+    again = run("org", "init", str(ws / "acme-hq"), cwd=ws)
+    assert again.returncode == 1 and "exists" in again.stderr
+
+
+@pytest.mark.parametrize("hq_yml, roster, flags, rule", [  # row 3
+    ({"jev": True}, None, [], "hq.yml: jev: true, but HQ acme/hq sets jev: false"),
+    ({"hosted_agents": True}, None, [], "hq.yml: hosted_agents: true, but HQ acme/hq sets hosted_agents: false"),
+    ({"owners": ["alice", "mallory"]}, None, [], "hq.yml: owners mallory are not owners of HQ acme/hq"),
+    ({"hq": "other/hq"}, None, [], "hq.yml says hq: other/hq, but this host's HQ"),
+    ({}, {"different_vendors": False}, [], "roster.yml: different_vendors: false, but HQ acme/hq sets"),
+    ({}, None, ["--zero-human-merge"], "--zero-human-merge: HQ acme/hq sets zero_human_merge: false"),
+])
+def test_a_factory_cannot_loosen_its_hq(ws, org, hq_yml, roster, flags, rule):
+    inst, _ = org
+    (inst / "hq.yml").write_text(yaml.safe_dump({**yaml.safe_load((inst / "hq.yml").read_text()), **hq_yml}))
+    if roster:
+        (inst / "roster.yml").write_text(yaml.safe_dump({"schema_version": 1, **roster}))
+    commands = [run("--hq", str(org[1]), "conduct", "acme/demo#3", "--conductor", str(ws / "stub.py"), *flags, cwd=inst)]
+    if not flags:
+        commands += [run("check", "all", cwd=inst),
+                     subprocess.run([sys.executable, str(HQ), "route", "--suggest", "--title", "t", "--body-file", "-"],
+                                    input="body", capture_output=True, text=True, cwd=inst)]
+    for result in commands:
+        out = result.stdout + result.stderr
+        assert result.returncode != 0 and rule in out, out
+    assert stub_calls(ws) == []  # conductor never started
+    assert not (ws / "state" / "hq" / "worktrees").exists()  # nor did its worktree
+
+
+def test_a_declared_hq_checks_syntax_alone_and_runs_need_the_checkout(ws):  # row 7
+    inst = factory(ws)
+    target_repo(ws / "work" / "demo", "acme/demo")
+    cfg = yaml.safe_load((inst / "hq.yml").read_text())
+    (inst / "hq.yml").write_text(yaml.safe_dump({**cfg, "hq": "acme/hq"}))
+    assert run("check", "all", cwd=inst).returncode == 0
+    for command in (["context", "acme/demo#1"], ["conduct", "acme/demo#1", "--conductor", str(ws / "stub.py")]):
+        result = run(*command, cwd=inst)
+        assert result.returncode == 1 and "factories.yml" in result.stderr and "--hq" in result.stderr, result.stderr
+    assert stub_calls(ws) == []
+    (inst / "hq.yml").write_text(yaml.safe_dump({**cfg, "hq": "not a repo"}))
+    bad = run("check", "all", cwd=inst)
+    assert bad.returncode == 1 and "hq.yml: hq must be your HQ repo as owner/name" in bad.stdout
+
+
+def test_hq_comes_from_the_flag_then_env_then_factories_yml(ws, org, monkeypatch):
+    _, hq_dir = org
+    other = make_hq(ws / "other-hq", [])
+    assert hq.org.host_hq(hq, None) == (hq_dir, f"{hq.factories_file()} hq")
+    monkeypatch.setenv("HQ_ORG", str(other))
+    assert hq.org.host_hq(hq, None) == (other, "$HQ_ORG")
+    assert hq.org.host_hq(hq, str(hq_dir)) == (hq_dir, "--hq")
+    monkeypatch.setenv("HQ_ORG", str(ws / "nowhere"))
+    with pytest.raises(hq.HqError, match="not an HQ checkout"):
+        hq.org.host_hq(hq, None)
+
+
+@pytest.mark.usefixtures("org")
+def test_a_standalone_factory_ignores_an_hq_that_does_not_list_it(ws):  # row 9's other side
+    lone = factory(ws / "lone")
+    assert hq.org.enforce(hq, lone) is None and run("check", "all", cwd=lone).returncode == 0
