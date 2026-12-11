@@ -543,19 +543,20 @@ VIEWS = {  # route: texts the seeded instance shows there
     "new": ["Start a session", "Needs you", "org/demo#7", "Decide the release date"],
     "inbox": ["Answer", "org/demo#7", "Decide the release date"],
     "activity": ["Today", "org/demo#7", "Approve the approach"],
-    "settings": ["Factories", "two", "Server"],
+    "settings": ["Factories", "two", "Listed in your HQ's org.yml", "HQ checkout", "acme/hq", "Steering docs",
+                 "BRAND.md", "STRIPE_KEY", "Server"],
     "f/inst/overview": ["A factory that ships the demo app.", "Needs you", "Connects org/demo", "Health"],
     "f/inst/queue": ["Decide the release date", "Add a health endpoint"],
     "f/inst/setup": ["m-spec"],
     "f/inst/quality": ["How we know it works", "No .hq/scores.db yet", "Check-seat gate"],
     "f/inst/improvement": ["No hq-brain for this factory"],
-    "f/inst/settings": ["org/demo", "inst CI"],
+    "f/inst/settings": ["org/demo", "HQ in use", "acme (acme/hq)", "BRAND.md", "inst CI"],
     "f/two/overview": ["A second factory for the two app.", "Needs you", "Connects org/two"],
     "f/two/queue": ["Review the release notes", "Ship the second factory's first task"],
     "f/two/setup": ["m-spec"],
     "f/two/quality": ["How we know it works", "No .hq/scores.db yet", "Check-seat gate"],
     "f/two/improvement": ["No hq-brain for this factory"],
-    "f/two/settings": ["org/two", "two CI"],
+    "f/two/settings": ["org/two", "HQ in use", "two CI"],
 }
 
 
@@ -577,6 +578,10 @@ def views(s: Scenario):
                           lambda main=main: (expect(main.get_by_role("heading", name="Decisions")).to_be_visible(),
                                    expect(main.get_by_test_id("decision").filter(has_text="seeded decision"))
                                    .to_have_count(1)))
+            if route.endswith("settings"):  # #283: the HQ replaced the host's and the factory's upstream brains
+                s.attempt(f"{route} at {size['width']} px has no Host brains or Upstream brains",
+                          lambda main=main: (expect(main).not_to_contain_text("Host brains"),
+                                             expect(main).not_to_contain_text("Upstream brains")))
             s.capture(f"{size['width']}-{route.replace('/', '-')}")
 
 

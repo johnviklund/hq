@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-12 — An HQ is its own repo with `org.yml`; upstream brains and the host factory list are retired
+- **By:** John, in the spec for #283
+- **What:**
+  - **The HQ repo:** an HQ is a git repo whose `org.yml` holds `schema_version: 1`, `name`, `factories` as `owner/name`, the data rules `jev` and `hosted_agents`, the principles `different_vendors` and `zero_human_merge`, and optional `owners`, `docs` and `vault` entry names. It has no brain. `hq org init` scaffolds one and `hq org check` validates it.
+  - **Host pointers stay local:** each host finds its HQ checkout through `--hq`, `$HQ_ORG` or `hq:` in `~/.config/hq/factories.yml`, and factory checkouts through `paths:` there or beside the HQ checkout.
+  - **Factories keep HQ rules:** a factory joins an HQ with `hq.yml` `hq: owner/name` or by being listed. `hq check all`, `hq context`, `hq conduct`, `hq route --suggest` and hq web run launch refuse a mismatched HQ, an unlisted factory, a loosened data rule or principle, and owners the HQ lacks. Runs record the resolved HQ in `<git-dir>/jflow/<N>/hq-context.json` and never write to the HQ checkout.
+  - **One factory list:** hq web and `hq brain dream --all-factories` read the factories from `org.yml`.
+  - **Retired:** `hq.yml` `upstream_brains` and `factories.yml` `brains:` and `factories:` fail with migration errors. The #198 upstream mirror, search and recall layers and their hq web UI are deleted. `hq check all` only warns about a leftover `factories:`, because it names other factories, not the one being checked.
+- **Why:** the container decision for #268 ruled out reading another factory's brain and split config into HQ, factory and repo. The factory list lived on one machine in `factories.yml`, so no other host or reviewer could see which factories an organization runs or what rules they share.
+- **See:** Updates [2026-12-11 — HQ, factories and repos are separate containers](#2026-12-11--hq-factories-and-repos-are-separate-containers-factory-brains-live-in-brain-and-dream-per-factory) and replaces [2026-12-04 — A factory reads read-only upstream brains; `hq brain` runs brain.py](#2026-12-04--a-factory-reads-read-only-upstream-brains-hq-brain-runs-brainpy). Vault backends are #284; passing HQ docs into headless step prompts is a conductor follow-up.
+
 ## 2026-12-11 — The hq engine ships brain.py; hq never runs a brain's `scripts/brain.py`
 - **By:** John, in the spec for #286
 - **What:** `cli/hq_engine/brain.py` installs with the `hq` package. `hq brain`, `hq learn` and `hq improve` run `--brain-script`, then `$HQ_BRAIN_SCRIPT`, then that bundled copy, and ignore any `scripts/brain.py` in a factory or upstream brain. A missing override still fails before writing. The copy comes from `johnviklund/hq-brain` `main` at 51b5ebb, after PR #142, with hq's Ruff fixes applied. Until #285 moves hq-brain onto it, a change to hq-brain's `scripts/brain.py` must be ported here by hand.

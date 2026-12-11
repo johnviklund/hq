@@ -159,7 +159,9 @@ hq init <dir>                                        # scaffold a new factory in
 hq check all                                         # validate config, seats, routing, rubrics, benchmarks
 hq repos                                             # list connected repos from hq.yml
 hq instance [--repo PATH] [--json]                   # find the instance that owns a repo
-hq context <repo>#<N>                                # print checkout, issue URL, and steering docs
+hq context <repo>#<N>                                # print checkout, issue URL, and steering docs, the HQ's included
+hq org init <dir> [--factory O/R]                    # scaffold an HQ repo: org.yml with strict defaults
+hq org check [<dir>]                                 # validate an HQ repo's org.yml, docs and vault names
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
 hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
@@ -170,10 +172,10 @@ hq route <type>                                      # look up maker, reviewer, 
 hq scores                                            # summarize finished jflow runs by seat and repo
 hq scores index && hq scores scorecard               # rebuild SQLite index and docs/scorecard.md
 hq sweep [--dry-run]                                 # log escaped defects 7 days after done
-hq brain search <query> [--layer L]                  # search the factory brain, repo memory and upstream brains
+hq brain search <query> [--layer L]                  # search the factory brain and repo memory
 hq brain read <ref>                                  # print the section a search hit points at
 hq brain recall < request.json                       # jflow's knowledge provider: JSON request in, entries out
-hq learn search <query>                              # search lessons in the factory and upstream brains
+hq learn search <query>                              # search lessons in the factory brain
 ```
 
 Run `hq <command> --help` for full flags on any subcommand.
