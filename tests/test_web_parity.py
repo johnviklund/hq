@@ -71,8 +71,8 @@ def test_unlisted_key_fails(engine, schema, rel, old, new, key):
 
 
 @pytest.mark.parametrize(("page", "key", "schema"), [
-    ("config-forms.tsx", "upstream_brains", "hq.yml"),
-    ("global.tsx", "brains", "factories.yml"),
+    ("config-forms.tsx", "owners", "hq.yml"),
+    ("global.tsx", "paths", "factories.yml"),
 ])
 def test_web_page_must_handle_key(engine, page, key, schema):
     """cli/hq_web/ alone is not enough: the schema's web/src page must name the key too."""
@@ -93,8 +93,8 @@ def test_hq_web_has_caught_up_with_every_deferred_key():
      "hq.yml key 'people': reason must be non-empty text"),
     ({"schema": "hq.yml", "key": "no_such_key", "category": "deferred", "reason": "r"},
      "hq.yml key 'no_such_key' is stale: hq.yml no longer has it"),
-    ({"schema": "hq.yml", "key": "upstream_brains", "category": "deferred", "reason": "r"},
-     "hq.yml key 'upstream_brains' is stale: cli/hq_web/ and web/src/ both handle it"),
+    ({"schema": "hq.yml", "key": "hq", "category": "deferred", "reason": "r"},
+     "hq.yml key 'hq' is stale: cli/hq_web/ and web/src/ both handle it"),
     ({"schema": "hq.yml", "key": "jev", "category": "later", "reason": "r"},
      "category must be permanent or deferred"),
 ])

@@ -9,6 +9,7 @@ import { useNotifications } from "@/lib/notifications"
 import { Badge } from "@/components/ui/badge"
 import { ChevronRightIcon } from "lucide-react"
 import { Group, Setting } from "./config-forms"
+import { HqPolicyRows, type HqPolicy } from "./hq-panel"
 import { Loaded, Page, useJSON } from "./page"
 
 type SettingsData = {
@@ -17,7 +18,21 @@ type SettingsData = {
   factories_file: string
   factories: { id: string; name: string; root: string; source: string; active: boolean }[]
   skipped: { entry: string; warning: string }[]
-  brains: { file: string; brains: { name: string; path: string; valid: boolean }[]; warning: string | null }
+  /** The host's HQ from --hq, $HQ_ORG or factories.yml `hq:`, read-only; each factory's checkout comes from `paths:`
+   * in factories.yml, else a folder beside the HQ checkout. */
+  hq: {
+    file: string
+    path: string | null
+    source: string | null
+    repo: string | null
+    name: string | null
+    factories: { repo: string; checkout: string | null }[]
+    policy: HqPolicy
+    owners: string[]
+    docs: Record<string, string>
+    vault: string[]
+    warning: string | null
+  }
   default_permissions: PermissionMode
   chat_backend: ChatBackend
   overrides: Record<string, string | null>
@@ -26,7 +41,7 @@ type SettingsData = {
 const SOURCE: Record<string, string> = {
   "--root": "The active factory: --root, $HQ_ROOT or the folder hq web started in",
   "--factory": "From a --factory flag",
-  "factories.yml": "From factories.yml",
+  "org.yml": "Listed in your HQ's org.yml",
 }
 
 /** A path or address as data: mono, and allowed to break anywhere so it never pushes the page wide. */
@@ -106,53 +121,78 @@ export function GlobalSettings() {
                 ))}
                 {s.skipped.map((x) => (
                   <li key={x.entry} className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="skipped">
-                    Skipped <Path>{x.entry}</Path> from factories.yml: {x.warning}
+                    Skipped <Path>{x.entry}</Path> from org.yml: {x.warning}
                   </li>
                 ))}
               </Group>
 
               <Group
-                title="Host brains"
+                title="HQ"
                 help={
                   <>
-                    The brains named under <code className="font-mono text-xs">brains:</code> in factories.yml, which a
-                    factory's <code className="font-mono text-xs">upstream_brains</code> can list by name. Read fresh on
-                    each load; edit the file to change them.
+                    The organization that runs these factories: its repo's{" "}
+                    <code className="font-mono text-xs">org.yml</code>, read fresh on each load. hq web never edits it;
+                    change the HQ with a commit in its repo.
                   </>
                 }
               >
-                {s.brains.brains.map((b) => (
-                  <li key={b.name} className="space-y-0.5 px-4 py-3" data-testid="host-brain">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-sm">{b.name}</span>
-                      {b.valid ? (
-                        <Badge variant="secondary">Brain checkout</Badge>
-                      ) : (
-                        <Badge variant="outline" className="border-amber-600/40 text-amber-700 dark:text-amber-400">
-                          Not a brain checkout
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      <Path>{b.path}</Path>
-                    </p>
-                    {!b.valid && (
-                      <p className="text-xs text-amber-700 dark:text-amber-400">
-                        No <code className="font-mono">raw/</code> folder there, so hq skips this brain.
-                      </p>
-                    )}
-                  </li>
-                ))}
-                {s.brains.warning && (
-                  <li role="alert" className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="host-brains-warning">
-                    Cannot read host brains: {s.brains.warning}
+                {s.hq.warning && (
+                  <li role="alert" className="px-4 py-3 text-xs text-amber-700 dark:text-amber-400" data-testid="hq-warning">
+                    Cannot read the HQ: {s.hq.warning}
                   </li>
                 )}
-                {!s.brains.brains.length && !s.brains.warning && (
-                  <li className="px-4 py-3 text-sm text-muted-foreground" data-testid="host-brains-empty">
-                    No host brains: add <code className="font-mono text-xs">brains:</code> to{" "}
-                    <Path>{s.brains.file}</Path> to name one.
+                {!s.hq.path && !s.hq.warning && (
+                  <li className="px-4 py-3 text-sm text-muted-foreground" data-testid="hq-empty">
+                    No HQ: each factory stands alone. To run them under one, set{" "}
+                    <code className="font-mono text-xs">hq:</code> to your HQ checkout in <Path>{s.hq.file}</Path>, or
+                    set <code className="font-mono text-xs">$HQ_ORG</code>.
                   </li>
+                )}
+                {s.hq.path && (
+                  <>
+                    <Setting label="HQ checkout" yamlKey="hq" help={`From ${s.hq.source}.`} stack>
+                      <span data-testid="hq-path">
+                        <Path>{s.hq.path}</Path>
+                      </span>
+                    </Setting>
+                    {s.hq.name && (
+                      <Setting label="Name" help={s.hq.repo ? `The HQ repo is ${s.hq.repo}.` : "The HQ checkout has no GitHub origin."}>
+                        <span className="text-sm sm:float-right" data-testid="hq-name">
+                          {s.hq.name}
+                        </span>
+                      </Setting>
+                    )}
+                  </>
+                )}
+                {s.hq.path && !s.hq.warning && (
+                  <>
+                    <li className="space-y-1 px-4 py-3" data-testid="hq-factories">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">Factories</span>
+                        <code className="font-mono text-[11px] text-muted-foreground">factories</code>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Each checkout comes from <code className="font-mono">paths:</code> in factories.yml, else a
+                        folder beside the HQ checkout.
+                      </p>
+                      <ul className="space-y-1">
+                        {s.hq.factories.map((f) => (
+                          <li key={f.repo} className="text-xs" data-testid="hq-factory">
+                            <span className="font-mono">{f.repo}</span>{" "}
+                            {f.checkout ? (
+                              <span className="text-muted-foreground">
+                                <Path>{f.checkout}</Path>
+                              </span>
+                            ) : (
+                              <span className="text-amber-700 dark:text-amber-400">no local checkout</span>
+                            )}
+                          </li>
+                        ))}
+                        {!s.hq.factories.length && <li className="text-xs text-muted-foreground">None listed.</li>}
+                      </ul>
+                    </li>
+                    <HqPolicyRows hq={s.hq} />
+                  </>
                 )}
               </Group>
 
@@ -170,7 +210,7 @@ export function GlobalSettings() {
                 </Setting>
                 <Setting
                   label="Factories file"
-                  help="Lists more factories, the default permissions and any T3 Code settings."
+                  help="Points at your HQ checkout, maps factory checkouts, and holds the default permissions and any T3 Code settings."
                   stack
                 >
                   <Path>{s.factories_file}</Path>

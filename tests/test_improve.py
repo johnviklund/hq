@@ -72,7 +72,7 @@ def repo(path, nwo, files, bare):
 
 @pytest.fixture
 def fac(tmp_path, monkeypatch):
-    """Factory org/inst connecting org/j-skills and its brain org/brain, an upstream brain `up`, stub gh and agents."""
+    """Factory org/inst connecting org/j-skills and its brain org/brain, stub gh and agents."""
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "STUB_GH_LOG": tmp_path / "gh.jsonl", "HOME": tmp_path / "home",
                        "STUB_AGENT_LOG": tmp_path / "agent.jsonl", "XDG_CACHE_HOME": tmp_path / "cache",
@@ -98,17 +98,11 @@ def fac(tmp_path, monkeypatch):
                               "wiki/index.md": "# Index\n\n- [Unused](lessons/unused.md)\n- [L1](lessons/l1.md)\n"
                                                "- [R](research/r.md)\n",
                               "scripts/brain.py": SHADOWED}, tmp_path / "brain.git")
-    up = work / "up"
-    (up / "raw").mkdir(parents=True)
-    (up / "wiki" / "lessons").mkdir(parents=True)
-    (up / "wiki" / "lessons" / "upstream.md").write_text(page("Upstream lesson"))
-    (up / "scripts").mkdir()
-    (up / "scripts" / "brain.py").write_text(SHADOWED)
     root = work / "inst"
     root.mkdir()
     (root / "hq.yml").write_text(yaml.safe_dump({
         "schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
-        "brain": "../brain", "upstream_brains": ["../up"], "default_lane": "jflow",
+        "brain": "../brain", "default_lane": "jflow",
         "lanes": {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"}},
         "repos": ["org/inst", "org/j-skills", "org/brain"]}, sort_keys=False))
     for name in ("agents", "harnesses", "benchmarks", "prices.yml"):
@@ -230,14 +224,12 @@ def test_index_stores_retrieval_entries_and_flags_only_unused_factory_lessons(fa
     assert hq.unused_lessons(brain, runs[:5], [], TODAY, 30, 10) == []  # case 1: too few runs
     assert hq.unused_lessons(brain, runs, [], TODAY, 30, 10) == [("wiki/lessons/unused.md", 10)]  # case 2
     assert hq.unused_lessons(brain, runs, hit, TODAY, 30, 10) == []  # case 3: retrieved once
-    up = fac.parent / "up" / "wiki" / "lessons" / "upstream.md"
-    before = up.read_text()
     seed(fac, runs)
     retired = page("Unused lesson", status="retired")
     r = improve(fac, STUB_EDIT={"wiki/lessons/unused.md": retired})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "retire unused lesson wiki/lessons/unused.md" in r.stdout and "status: retired" in r.stdout
-    assert "upstream.md" not in r.stdout and up.read_text() == before and writes(tmp_path) == []
+    assert writes(tmp_path) == []
 
 
 def test_failures_need_two_runs_and_one_backlog_issue_is_never_filed_twice(fac, tmp_path):  # row 3

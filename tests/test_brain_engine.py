@@ -1,11 +1,10 @@
 """The engine's own brain.py (#286): hq runs the copy bundled in hq_engine/ unless --brain-script or
-$HQ_BRAIN_SCRIPT names another, and never a scripts/brain.py inside a factory or upstream brain."""
+$HQ_BRAIN_SCRIPT names another, and never a scripts/brain.py inside a factory's brain."""
 import json
 import subprocess
 
 import hq
 import pytest
-import yaml
 
 SHADOWED = "print('SHADOWED')\nraise SystemExit(99)\n"
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -34,13 +33,8 @@ def hq_run(root, *argv):
 
 def test_a_fresh_factory_runs_the_bundled_brain_py_and_ignores_brain_copies(fac, tmp_path, capfd):  # rows 1, 3
     assert hq_run(fac, "brain", "init") == 0
-    up = tmp_path / "up"
-    for brain in (fac / "brain", up):
-        (brain / "scripts").mkdir(parents=True)
-        (brain / "scripts" / "brain.py").write_text(SHADOWED)
-    (up / "raw").mkdir()
-    cfg = yaml.safe_load((fac / "hq.yml").read_text())
-    (fac / "hq.yml").write_text(yaml.safe_dump({**cfg, "upstream_brains": [str(up)]}, sort_keys=False))
+    (fac / "brain" / "scripts").mkdir(parents=True)
+    (fac / "brain" / "scripts" / "brain.py").write_text(SHADOWED)
     note = tmp_path / "note.txt"
     note.write_text("Quokkagate note body\n")
 
