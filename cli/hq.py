@@ -1830,11 +1830,12 @@ def init_brain(a, root: Path) -> list[str]:
     # Verify brain.py resolves before writing anything.
     BrainLayers(a, root).script()
     (dest / "raw").mkdir(parents=True, exist_ok=True)
+    (dest / "raw" / ".gitkeep").write_text("", encoding="utf-8")
     (dest / "wiki").mkdir(parents=True, exist_ok=True)
     (dest / "wiki" / "index.md").write_text(BRAIN_INDEX_MD, encoding="utf-8")
     (dest / "wiki" / "log.md").write_text(BRAIN_LOG_MD, encoding="utf-8")
     insert_hq_yml_brain(root / "hq.yml", rel)
-    return [f"{rel}/raw/", f"{rel}/wiki/index.md", f"{rel}/wiki/log.md", "hq.yml"]
+    return [f"{rel}/raw/.gitkeep", f"{rel}/wiki/index.md", f"{rel}/wiki/log.md", "hq.yml"]
 
 
 def repo_projects(root: Path | None, skip: set[Path], require_memory: bool = True) -> list[str]:
@@ -1939,6 +1940,8 @@ class BrainLayers:
             listed = (yaml.safe_load(file.read_text(encoding="utf-8")) or {}).get("projects") if file.is_file() else {}
         except (OSError, UnicodeError, yaml.YAMLError, AttributeError) as e:
             raise HqError(f"{file}: cannot read: {type(e).__name__}") from e
+        if listed is not None and not isinstance(listed, dict):
+            raise HqError(f"{file}: projects must be a map")
         repos = {r.casefold() for r in connected_repos(self.root)} if self.root else set()
         upstream = {p for _, p in self.upstream}
         stray = []
@@ -6452,6 +6455,9 @@ def registered_factories() -> list[Path]:
 def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in ~/.config/hq/factories.yml in turn. Skips factories without a brain; continues past
     failures and exits non-zero naming every failed factory."""
+    if has_cli_flag(rest, "--state", min_prefix=len("--stat")):
+        raise HqError("hq brain dream --all-factories: cannot combine with --state; "
+                      "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
     factories = registered_factories()
     dry_run = has_cli_flag(rest, "--dry-run")
     mock = has_cli_flag(rest, "--mock")
