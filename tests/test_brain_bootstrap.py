@@ -155,6 +155,7 @@ def test_brain_init_scaffolds_and_preserves_hq_yml_comments(tmp_path, isolated_e
 
     assert hq.main(["--root", str(fac), "brain", "--brain-script", str(stub_script), "init"]) == 0
     assert (fac / "brain" / "raw").is_dir()
+    assert (fac / "brain" / "raw" / ".gitkeep").is_file()
     assert (fac / "brain" / "wiki" / "index.md").is_file()
     assert (fac / "brain" / "wiki" / "log.md").is_file()
 
@@ -366,3 +367,54 @@ def test_web_settings_dream_roundtrip(tmp_path):
                                                   "leases": [], "followups": [], "errors": []},
                               workflows_live={"states": {}, "repo": None, "writable": False, "warning": None})
     assert view["dream"]["values"] == dream
+
+
+# ---- Regression tests for check-1 defects
+
+def test_brain_init_survives_git_commit_and_clone(tmp_path, isolated_env, stub_script, capfd):
+    fac = tmp_path / "src-fac"
+    hq.init_instance(fac, "src-fac")
+    assert hq.main(["--root", str(fac), "brain", "--brain-script", str(stub_script), "init"]) == 0
+    subprocess.run(["git", "init", "-q", "-b", "main", str(fac)], check=True)
+    subprocess.run(["git", "-C", str(fac), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(fac), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(fac), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(fac), "commit", "-q", "-m", "init"], check=True)
+
+    cloned = tmp_path / "cloned-fac"
+    subprocess.run(["git", "clone", "-q", str(fac), str(cloned)], check=True)
+    capfd.readouterr()
+    assert (cloned / "brain" / "raw").is_dir()
+    assert hq.main(["--root", str(cloned), "brain", "--brain-script", str(stub_script), "check"]) == 0
+    assert "brain check passed" in capfd.readouterr().out
+
+
+def test_dream_all_factories_refuses_shared_state_flag(tmp_path, isolated_env, stub_script, capsys):
+    fac_a, _ = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
+    fcfg = hq.factories_file()
+    fcfg.parent.mkdir(parents=True, exist_ok=True)
+    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a)]}), encoding="utf-8")
+
+    capsys.readouterr()
+    assert hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories",
+                    "--state", str(tmp_path / "shared.json")]) != 0
+    assert "--state" in capsys.readouterr().err
+
+
+def test_dream_all_factories_handles_malformed_projects_yml(tmp_path, isolated_env, stub_script, capfd):
+    fac_a, _ = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
+    (fac_a / "brain" / ".hq").mkdir(parents=True, exist_ok=True)
+    (fac_a / "brain" / ".hq" / "projects.yml").write_text("projects: [mistyped]\n", encoding="utf-8")
+    fac_c, _ = make_factory(tmp_path, "fac-c", "org/repo-c", script=stub_script)
+
+    fcfg = hq.factories_file()
+    fcfg.parent.mkdir(parents=True, exist_ok=True)
+    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a), str(fac_c)]}), encoding="utf-8")
+
+    capfd.readouterr()
+    rc = hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories", "--mock"])
+    cap = capfd.readouterr()
+    assert rc != 0
+    assert "fac-a" in cap.err and "projects must be a map" in cap.err
+    c_run = json.loads(cap.out.strip())
+    assert Path(c_run["root"]) == (fac_c / "brain").resolve()
