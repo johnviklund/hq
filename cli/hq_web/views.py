@@ -592,14 +592,14 @@ def host_hq(h, explicit: str | None = None) -> dict:
     return out
 
 
-def factory_hq(h, root: Path) -> dict:
+def factory_hq(h, root: Path, explicit: str | None = None) -> dict:
     """Factory Settings' HQ: the hq.yml `hq` it declares, which Settings edits, and the HQ that applies on this host
     with its policy and docs, read-only, plus each HQ rule the factory breaks."""
     cfg = h.load_instance(root)
     out = {"declared": cfg.get("hq") if isinstance(cfg.get("hq"), str) else None, "hq": None, "violations": [],
            "warning": None}
     try:
-        hq = h.org.resolve(h, root, need_checkout=False)
+        hq = h.org.resolve(h, root, explicit, need_checkout=False)
         if hq:
             out["hq"] = h.org.context(h, hq)
             out["violations"] = h.org.violations(h, root, hq)
@@ -657,7 +657,9 @@ def dream_config(h, root: Path) -> dict:
     return {"values": values, "harnesses": list(h.DREAM_HARNESSES), "efforts": list(h.DREAM_EFFORTS)}
 
 
-def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None) -> dict:
+def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None,
+             hq: str | None = None) -> dict:
+    """A factory's Settings; `hq` is hq web's --hq, so the HQ shown is the one runs and saves check against."""
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
     know = knowledge(h, root)
@@ -666,7 +668,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
     return {
         "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
         "switches": switches,
-        "hq": factory_hq(h, root),
+        "hq": factory_hq(h, root, hq),
         "owners": [str(o) for o in cfg["owners"]] if isinstance(cfg.get("owners"), list) else [],
         "people": people(h, cfg, know),
         "knowledge": know,

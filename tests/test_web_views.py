@@ -577,6 +577,23 @@ def test_factory_settings_show_the_hq_read_only_and_each_broken_rule(brains):  #
     assert settings["hq"] == got and "upstream_brains" not in settings and "upstream" not in settings["knowledge"]
 
 
+def test_hq_web_flag_reaches_factory_settings_and_saves(brains, monkeypatch):  # check-1 defect 1
+    for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t")
+    path = hq_org(brains, ["org/f"])
+    hq.factories_file().write_text("chat_permissions: ask\n")  # the HQ comes from hq web --hq alone
+    f = at(brains, "f", hq="acme/hq", gate_label="g", gate_column="c", lanes=hq.DEFAULT_LANES, default_lane="jflow")
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://github.com/org/f.git"],
+                 ["add", "."], ["commit", "-qm", "f"]):
+        subprocess.run(["git", "-C", str(f), *args], check=True, capture_output=True)
+    assert hq_web.views.factory_hq(hq, f)["hq"] is None
+    got = hq_web.views.settings(hq, f, wake_live={}, workflows_live={}, hq=str(path))["hq"]
+    assert got["hq"]["path"] == str(path) and got["violations"] == [] and got["warning"] is None
+    with pytest.raises(hq_web.config.Invalid, match="jev: true, but HQ acme/hq sets jev: false"):
+        hq_web.config.save(hq, f, {"hq.yml": {"jev": True}}, "commit", str(path))
+    assert "jev" not in yaml.safe_load((f / "hq.yml").read_text())
+
+
 def test_global_settings_reads_the_hq_fresh(two, tmp_path, monkeypatch):  # #283 row 6
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     c = console(two)

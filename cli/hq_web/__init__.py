@@ -2202,7 +2202,7 @@ class Console:
             wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(h, root))
             wf_ts, wf_live = self.cached_entry(("workflows_gh", fid), refresh, lambda: views.workflows_github(h, root))
             data = {
-                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live),
+                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live, hq=getattr(self.a, "hq", None)),
                 "read_at": iso_utc(min(wake_ts, wf_ts)),
                 "wake_read_at": iso_utc(wake_ts),
                 "workflows_read_at": iso_utc(wf_ts),
@@ -2425,7 +2425,7 @@ class Console:
             raise NotFound(f"no local factory {fid}")
         if not isinstance(edits, dict):
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
-        result = config.save(self.h, f["root"], edits, mode)
+        result = config.save(self.h, f["root"], edits, mode, getattr(self.a, "hq", None))
         self.clear_cache()  # gate settings and connected repos may have changed
         if self.t3:
             self.t3.projects_refreshed = 0.0
@@ -2618,13 +2618,15 @@ class Console:
 
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
-        hq = h.org.enforce(h, root, getattr(self.a, "hq", None))  # an HQ rule the factory breaks stops the run here
+        checkout = h.find_checkout(root, repo)
+        hq = h.org.enforce(h, root, getattr(self.a, "hq", None), checkout=checkout,
+                           config=self.a.config)  # an HQ rule the factory breaks stops the run here
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
-        checkout = h.find_checkout(root, repo)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         try:
             worktree, _ = h.jflow_worktree(checkout, repo, number)
+            h.org.enforce_worktree(h, root, hq, worktree, self.a.config)
             args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                     "--events", "json"]
             for flag in ("config", "jflow"):
