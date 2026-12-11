@@ -76,10 +76,14 @@ models listed in an instance's pool enter automatic fixed-horizon challenger tri
 incumbent, and winners land as reviewed config changes. No model is fixed by rule.
 
 ### Learning that compounds
-What one session learns reaches every later session, in every repository of the factory. Each
-instance has one knowledge base: research from outside, and lessons from its own runs. Durable
-terms and architectural choices live in repo docs such as DECISIONS.md and GLOSSARY.md. Shared
-mistakes, quirks and preferences are written down once, reviewed, and found again when they matter.
+What one session learns reaches every later session in that factory. Knowledge lives in three
+separate containers: an HQ, its factories, and their repositories. It flows down only, never
+sideways between factories or between repositories, and moving knowledge up requires a reviewed pull
+request. An HQ holds deterministic configuration and steering docs shared by its factories, with no
+brain of its own. Each factory keeps its own brain in a `brain/` folder of its own repository:
+research from outside and lessons from its runs. Each repository holds its own code, durable docs
+such as DECISIONS.md and GLOSSARY.md, and repo-level learnings. Shared mistakes, quirks and
+preferences are written down once, reviewed, and found again when they matter.
 
 ### One template, many factories
 The engine installs as a versioned tool and holds no instance's data. A new factory starts from a
@@ -87,10 +91,10 @@ template. What makes an instance its own is configuration: its purpose, its conn
 the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
 Access to the repositories decides who can see and do the work. One person or a team can run an
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
-within it. Instances share the engine and the skills. Each factory has its own read-write brain,
-and may also opt in to read one or more upstream brains, such as the host's brain of engineering
-lessons and human preferences. An upstream brain is read-only, so no factory's private data flows
-into it. One hq host runs one or
+within it. Instances share the engine and the skills. An HQ, its factories and their repositories are separate
+containers: each factory keeps its own read-write brain in `brain/` inside its own repository, and
+no factory reads another factory's brain. Today `upstream_brains` and the hq factory's separate
+`~/hq-brain` checkout still run until the HQ repo and brain-home migrations land. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.
