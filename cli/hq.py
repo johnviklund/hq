@@ -2823,9 +2823,9 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
 
 def target_context(root: Path, target: str, hq: str | None = None) -> dict:
     repo, number = resolve_target(root, target)
-    hq_ctx = org.context(sys.modules[__name__], org.enforce(sys.modules[__name__], root, hq))
-    roster = load_valid_roster(root)
     checkout = find_checkout(root, repo)
+    hq_ctx = org.context(sys.modules[__name__], org.enforce(sys.modules[__name__], root, hq, checkout=checkout))
+    roster = load_valid_roster(root)
     worktree, _ = jflow_worktree(checkout, repo, number, create=False)
     jflow_cfg = None
     if roster is not None:
@@ -2953,15 +2953,17 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
 def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
-    hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge)  # before anything starts
+    checkout = find_checkout(root, repo)
+    hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge, checkout=checkout,
+                     config=a.config)  # before anything starts
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
     roster = load_valid_roster(root)
     conductor = find_conductor(a.conductor)
-    checkout = find_checkout(root, repo)
     with worktrees.hold_conduct_lock(checkout, number):
         worktree, created = jflow_worktree(checkout, repo, number)
+        org.enforce_worktree(sys.modules[__name__], root, hq, worktree, a.config)
         worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0

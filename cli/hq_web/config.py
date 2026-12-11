@@ -136,8 +136,9 @@ def message(changed: list[str]) -> str:
                                                                 if TRIALS in changed else "")
 
 
-def save(h, root: Path, edits: dict, mode: str) -> dict:
-    """Validate and land one edit. Raises HqError (400), Invalid (400) or Conflict (409); writes nothing then."""
+def save(h, root: Path, edits: dict, mode: str, hq: str | None = None) -> dict:
+    """Validate and land one edit. Raises HqError (400), Invalid (400) or Conflict (409); writes nothing then.
+    `hq` is hq web's --hq: the HQ the save's `hq check all` holds the factory to."""
     if mode not in MODES:
         raise h.HqError(f"mode must be commit or pr, not {mode!r}")
     root = git_root(h, root)
@@ -149,12 +150,12 @@ def save(h, root: Path, edits: dict, mode: str) -> dict:
         if mode == "commit":
             refuse_dirty(h, root, [*texts, *([OWN_CONFIG] if any(name in texts for name in SYNCED) else []),
                                    *([TRIALS] if "roster.yml" in texts else [])])
-        return land(h, root, texts, mode)
+        return land(h, root, texts, mode, hq)
     finally:
         lock.release()
 
 
-def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
+def land(h, root: Path, texts: dict[str, str], mode: str, hq: str | None = None) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="hq-config-"))
     tree = tmp / "tree"
     branch = f"hq-config/{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}" if mode == "pr" else None
@@ -162,7 +163,7 @@ def land(h, root: Path, texts: dict[str, str], mode: str) -> dict:
     try:
         try:
             changed = prepare(h, tree, texts)
-            errors, warnings = h.check_root(tree, "all")
+            errors, warnings = h.check_root(tree, "all", hq)
         except (TypeError, AttributeError, KeyError, ValueError) as e:  # a JSON shape no check expected
             errors = [f"hq check all cannot read the proposed config: {type(e).__name__}: {e}"]
         if errors:

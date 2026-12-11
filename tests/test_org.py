@@ -137,6 +137,43 @@ def test_a_factory_cannot_loosen_its_hq(ws, org, hq_yml, roster, flags, rule):
     assert not (ws / "state" / "hq" / "worktrees").exists()  # nor did its worktree
 
 
+@pytest.mark.parametrize("where", ["factory", "target", "branch", "flag"])  # check-1 defect 2
+def test_no_jflow_config_a_run_reads_may_turn_different_vendors_off(ws, org, where):
+    inst, _ = org
+    demo = ws / "work" / "demo"
+    off = json.dumps({"schema_version": 1, "different_vendors": False})
+    extra = []
+    if where == "factory":  # the factory's own config: what `hq check all` checks
+        (inst / ".jflow").mkdir()
+        (inst / ".jflow" / "config.json").write_text(off)
+        result = run("check", "all", cwd=inst)
+    else:
+        if where == "flag":
+            (ws / "off.json").write_text(off)
+            extra = ["--config", str(ws / "off.json")]
+        else:  # committed on main, or only on the run's jflow/5 branch, which its worktree checks out
+            if where == "branch":
+                git(demo, "checkout", "-q", "-b", "jflow/5")
+            (demo / ".jflow").mkdir()
+            (demo / ".jflow" / "config.json").write_text(off)
+            git(demo, "add", ".")
+            git(demo, "commit", "-qm", "vendors off")
+            if where == "branch":
+                git(demo, "checkout", "-q", "main")
+        result = conduct(ws, inst, "acme/demo#5", *extra)
+        assert stub_calls(ws) == []
+    out = result.stdout + result.stderr
+    assert result.returncode == 1 and "different_vendors: false, but HQ acme/hq sets different_vendors: true" in out, out
+
+
+def test_a_linked_worktree_beside_the_hq_is_a_factory_checkout(ws, org):  # check-1 defect 3
+    _, hq_dir = org
+    two = target_repo(ws / "two-main", "acme/two")
+    git(two, "worktree", "add", "-q", "--detach", str(ws / "work" / "two"))
+    assert hq.org.factory_checkout(hq, hq_dir, "acme/two", {}) == (ws / "work" / "two").resolve()
+    assert hq.org.factory_checkout(hq, hq_dir, "acme/inst", {}) == (ws / "work" / "inst").resolve()
+
+
 def test_a_declared_hq_checks_syntax_alone_and_runs_need_the_checkout(ws):  # row 7
     inst = factory(ws)
     target_repo(ws / "work" / "demo", "acme/demo")
