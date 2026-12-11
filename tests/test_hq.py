@@ -242,7 +242,7 @@ def test_task_template_example_is_valid():
     assert hq.check_issue_body("## Done-when\n- [ ] Hero shows one CTA above the fold on mobile — evidence: screenshot\n") == []
 
 
-# ---- learn: every subcommand runs <brain>/scripts/brain.py learn
+# ---- learn: every subcommand runs brain.py learn on the factory's brain
 
 STUB = """import json, os, sys
 argv = sys.argv[1:]
@@ -264,11 +264,12 @@ sys.exit(3 if "fail" in sys.argv else 0)
 
 
 @pytest.fixture
-def stub_brain(tmp_path):
+def stub_brain(tmp_path, monkeypatch):
+    """An empty brain, with $HQ_BRAIN_SCRIPT pointing at the stub brain.py."""
     b = tmp_path / "stub-brain"
     (b / "raw").mkdir(parents=True)
-    (b / "scripts").mkdir()
-    (b / "scripts" / "brain.py").write_text(STUB)
+    (tmp_path / "stub_brain.py").write_text(STUB)
+    monkeypatch.setenv("HQ_BRAIN_SCRIPT", str(tmp_path / "stub_brain.py"))
     return b
 
 
@@ -309,9 +310,6 @@ def test_learn_without_a_brain_fails_cleanly(root, stub_brain, capsys):
     (root / "hq.yml").write_text("name: t\n")
     assert run(root, "learn", "search", "x") == 1
     assert "--brain" in capsys.readouterr().err
-    (stub_brain / "scripts" / "brain.py").unlink()
-    assert run(root, "learn", "--brain", str(stub_brain), "search", "x") == 1
-    assert "no scripts/brain.py" in capsys.readouterr().err
 
 
 def test_check_all_rejects_a_leftover_learnings_folder(root, capsys):
@@ -443,7 +441,6 @@ def layered(tmp_path, monkeypatch, stub_brain):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "calls.jsonl"))
-    monkeypatch.delenv("HQ_BRAIN_SCRIPT", raising=False)
     app = tmp_path / "app"
     (app / "memory").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(app)], check=True)

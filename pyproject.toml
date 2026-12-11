@@ -19,7 +19,7 @@ hq = "hq:main"
 [tool.setuptools]
 package-dir = {"" = "cli"}
 py-modules = ["hq", "wake", "web_parity", "worktrees"]
-packages = ["hq_templates", "hq_web"]
+packages = ["hq_engine", "hq_templates", "hq_web"]
 
 [tool.setuptools.package-data]
 hq_templates = ["**/*"]

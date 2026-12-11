@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>f234c15</code>, 2026-12-09.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>1df9d8d</code>, 2026-12-11.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -204,20 +204,24 @@ a scored comparison on the factory's own runs shows the newcomer is better for w
 models listed in an instance's pool enter automatic fixed-horizon challenger trials against the
 incumbent, and winners land as reviewed config changes. No model is fixed by rule.</p>
 <h3 id="learning-that-compounds">Learning that compounds</h3>
-<p>What one session learns reaches every later session, in every repository of the factory. Each
-instance has one knowledge base: research from outside, and lessons from its own runs. Durable
-terms and architectural choices live in repo docs such as DECISIONS.md and GLOSSARY.md. Shared
-mistakes, quirks and preferences are written down once, reviewed, and found again when they matter.</p>
+<p>What one session learns reaches every later session in that factory. Knowledge lives in three
+separate containers: an HQ, its factories, and their repositories. It flows down only, never
+sideways between factories or between repositories, and moving knowledge up requires a reviewed pull
+request. An HQ holds deterministic configuration and steering docs shared by its factories, with no
+brain of its own. Each factory keeps its own brain in a <code>brain/</code> folder of its own repository:
+research from outside and lessons from its runs. Each repository holds its own code, durable docs
+such as DECISIONS.md and GLOSSARY.md, and repo-level learnings. Shared mistakes, quirks and
+preferences are written down once, reviewed, and found again when they matter.</p>
 <h3 id="one-template-many-factories">One template, many factories</h3>
 <p>The engine installs as a versioned tool and holds no instance's data. A new factory starts from a
 template. What makes an instance its own is configuration: its purpose, its connected repositories,
 the harnesses and models it may use, its lanes, roles, rubrics and scorers, and its data rules.
 Access to the repositories decides who can see and do the work. One person or a team can run an
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
-within it. Instances share the engine and the skills. Each factory has its own read-write brain,
-and may also opt in to read one or more upstream brains, such as the host's brain of engineering
-lessons and human preferences. An upstream brain is read-only, so no factory's private data flows
-into it. One hq host runs one or
+within it. Instances share the engine and the skills. An HQ, its factories and their repositories are separate
+containers: each factory keeps its own read-write brain in <code>brain/</code> inside its own repository, and
+no factory reads another factory's brain. Today <code>upstream_brains</code> and the hq factory's separate
+<code>~/hq-brain</code> checkout still run until the HQ repo and brain-home migrations land. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.</p><h2 id="how-we-know-it-works">How we know it works</h2><ul>
@@ -315,10 +319,15 @@ data or their ways of working:</p>
   list of repos connected to it, the harnesses and models it may use, its lanes, roles, rubrics and
   scorers, and its data rules. A software factory, a research factory, a publishing factory, and a
   media production factory differ in this configuration and in nothing else.</li>
+<li><strong>Containers: HQ, factory and repo.</strong> An HQ, its factories and their repos are separate
+  containers. Configuration, steering docs and knowledge flow down only, never sideways between
+  factories or between repos. Moving knowledge up happens only through a reviewed pull request.
+  Each factory keeps its own read-write brain in a <code>brain/</code> folder of its own repo, scaffolded by
+  <code>hq brain init</code>. Today <code>upstream_brains</code> and the hq factory's separate <code>~/hq-brain</code> checkout
+  remain supported until the HQ repo (#283) and brain-home (#285) migrations land.</li>
 <li><strong>One or many.</strong> One instance can hold all of a person's or a team's work. Work that must stay
-  apart gets its own instance, with its own repos, knowledge base and scores. Instances share the
-  engine and the skills. A factory may also read upstream brains it opts into, and never writes to
-  them.</li>
+  apart gets its own instance, with its own repos, brain and scores. Instances share the
+  engine and the skills.</li>
 <li><strong>Access.</strong> Access to the connected repos decides who can see and do the work. The instance's
   settings cover what repo access cannot say: which harnesses and models may read the work, and
   what may leave the machine.</li>
@@ -336,7 +345,16 @@ data or their ways of working:</p>
   origin in <code>hq.yml</code> <code>repos</code>, and two sibling owners are an error, never a guess.</li>
 </ul>
 <p><code>hq.yml</code> names each setting it controls, with no instance kind. <code>jev</code> and <code>hosted_agents</code> say what
-may leave the machine. <code>brain</code> names the instance's knowledge base, relative to the instance root.
+may leave the machine. <code>brain</code> names the instance's brain folder, relative to the instance root;
+<code>hq brain init</code> creates <code>brain/raw/</code>, <code>brain/wiki/index.md</code> and <code>brain/wiki/log.md</code> and adds
+<code>brain: brain</code> to <code>hq.yml</code> without changing its comments or key order. <code>dream</code> names optional
+<code>writer</code> and <code>pruner</code> model settings (<code>harness</code>, <code>model</code>, <code>effort</code>) that <code>hq brain dream</code> passes to
+<code>brain.py</code>. <code>hq brain dream --all-factories</code> loops over every factory listed in
+<code>~/.config/hq/factories.yml</code>, gives each factory its own bookmark file under
+<code>~/.local/state/hq/dream/</code> so factories never mix sessions, repos or bookmarks, carries over the
+legacy <code>~/.local/state/hq-brain/dream.json</code> once for the hq factory, skips factories with no brain,
+and exits non-zero if any factory fails. <code>systemd/hq-dream.{service,timer}</code> runs
+<code>hq brain dream --all-factories --open-prs</code> nightly.
 <code>env_paths</code> says whether <code>hq brain</code> may also read <code>$HQ_BRAIN</code> and <code>../hq-brain</code>.
 <code>upstream_brains</code> lists the read-only brains the instance opts into, in search order. A plain name
 such as <code>host</code> comes from <code>brains:</code> in <code>~/.config/hq/factories.yml</code>, a map of name to checkout path
@@ -1170,9 +1188,12 @@ and one lesson.</p>
 <p>Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
 reads every connected repo's memory too, so one search spans the factory, and each hit names its
 kind, scope and repo.</p>
-<p><code>hq brain</code> and <code>hq learn</code> run <code>scripts/brain.py</code>, which owns the brain's schema, index and lesson
-rules. hq takes the script from <code>--brain-script</code>, <code>$HQ_BRAIN_SCRIPT</code>, the factory's brain, then each
-upstream brain. hq passes the connected repos from <code>hq.yml</code> <code>repos</code> to it, not <code>.hq/projects.yml</code>.</p>
+<p><code>hq brain</code>, <code>hq learn</code> and <code>hq improve</code> run <code>brain.py</code>, which owns the brain's schema, index and
+lesson rules. The hq engine ships its own copy, <code>cli/hq_engine/brain.py</code>, so a brain holds only data.
+hq takes the script from <code>--brain-script</code>, then <code>$HQ_BRAIN_SCRIPT</code>, then the copy bundled with the
+engine. It never runs a <code>scripts/brain.py</code> found in a factory or upstream brain, and a missing
+override fails before anything is written. hq passes the connected repos from <code>hq.yml</code> <code>repos</code> to
+it, not <code>.hq/projects.yml</code>.</p>
 <p>A factory's brains come in layers:</p>
 <div class="tw"><table>
 <thead>
@@ -1459,7 +1480,8 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     brain names offered as suggestions. Owners edits <code>hq.yml</code> <code>owners</code> (the GitHub logins allowed to
     approve, reject or remove the gate label). People follows: each <code>people</code> login with its brain person
     handle, editable in place, and the brain layers whose <code>wiki/people/&lt;handle&gt;.md</code> holds that
-    person's preferences, or a note that none does. Scheduled wake edits <code>hq.yml</code> <code>wake</code> (<code>enabled</code>
+    person's preferences, or a note that none does. Dream edits <code>hq.yml</code> <code>dream</code> (<code>writer</code> and
+    <code>pruner</code> <code>harness</code>, <code>model</code> and <code>effort</code>). Scheduled wake edits <code>hq.yml</code> <code>wake</code> (<code>enabled</code>
     and its five positive-integer limits) beside a compact live <code>hq wake</code> status block read through
     <code>cli/wake.py</code> helpers and cached for 60 seconds with Refresh, showing heartbeat state, last wake
     time, consecutive failures, active leases and pending follow-ups. Each row shows its key and
@@ -1475,7 +1497,7 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code>, <code>owners</code>, <code>people</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
+  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code>, <code>owners</code>, <code>people</code>, <code>dream</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
   <code>roster.yml</code> seats, fallbacks, the build seat's challenger <code>pool</code>, per-repo seats with their reason, <code>different_vendors</code>,
   <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the

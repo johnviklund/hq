@@ -1,5 +1,5 @@
-"""hq brain recall, jflow's knowledge provider, and the brain lookup from connected repos (#207). These run the real
-brain.py, from $HQ_BRAIN_SCRIPT or the hq-brain checkout beside this repo, since recall reads the index it builds."""
+"""hq brain recall, jflow's knowledge provider, and the brain lookup from connected repos (#207). These run the
+brain.py bundled with the engine, since recall reads the index it builds."""
 import json
 import os
 import shutil
@@ -15,12 +15,9 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
-BRAIN_PY = next((p for p in (Path(os.environ.get("HQ_BRAIN_SCRIPT") or "/nonexistent"),
-                             REPO.parent / "hq-brain" / "scripts" / "brain.py",
-                             Path.home() / "Work" / "hq-brain" / "scripts" / "brain.py") if p.is_file()), None)
-BRAIN_HAS_CUTOFF = BRAIN_PY is not None and "OR_BM25_RATIO" in BRAIN_PY.read_text(encoding="utf-8")
+BRAIN_PY = hq.BUNDLED_BRAIN_SCRIPT
 JFLOW = Path.home() / ".claude" / "skills" / "jflow" / "scripts" / "jflow.py"
-pytestmark = pytest.mark.skipif(BRAIN_PY is None, reason="needs hq-brain's scripts/brain.py")
+SHADOWED = "print('SHADOWED')\nraise SystemExit(99)\n"  # a brain's own scripts/brain.py, which hq must never run
 
 
 def page(kind, title, body, status="active", **fm):
@@ -61,8 +58,8 @@ def fac(tmp_path, monkeypatch):
                                              "## short-names\n\n- **Rule:** short names", person="alice"),
                 "wiki/people/bob.md": page("preference", "bob's", "## b\n\n- **Rule:** pricing for bob", person="bob")})
     write(up, {"raw/r.md": "r\n", "wiki/lessons/u.md": page("lesson", "Upstream pricing", "pricing upstream")})
-    (own / "scripts").mkdir()
-    shutil.copy(BRAIN_PY, own / "scripts" / "brain.py")
+    write(own, {"scripts/brain.py": SHADOWED})
+    write(up, {"scripts/brain.py": SHADOWED})
     app = git_repo(tmp_path / "app", "o/app")
     write(app, {"memory/m.md": "# App memory\n\n## Pricing\n\npricing lives in app\n", "README.md": "app\n"})
     subprocess.run(["git", "-C", str(app), "add", "."], check=True)
@@ -278,13 +275,12 @@ def test_recall_cutoff_matches_brain_search_in_each_layer(fac, layer, kind):  # 
     got = [e["ref"].removeprefix(f"{layer}:") if layer.startswith("upstream:") else e["ref"]
            for e in recall(app, "build", [kind], query=query) if e["layer"] == layer]
     assert len(got) == 1 and got[0].endswith("strong.md#Strong"), got
-    if BRAIN_HAS_CUTOFF:
-        layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
-        if layer == "repo":
-            root, extra = layers.repo_root(), layers.projects()
-        else:
-            root, extra = (own if layer == "factory" else up), ["--no-projects"]
-        r = subprocess.run([sys.executable, "-B", str(BRAIN_PY), "--root", str(root), "search", "--json", *extra,
-                            "--kind", kind, "--limit", str(hq.RECALL_LIMIT), "--", query],
-                           capture_output=True, text=True, check=True)
-        assert got == [h["ref"] for h in json.loads(r.stdout)]
+    layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
+    if layer == "repo":
+        root, extra = layers.repo_root(), layers.projects()
+    else:
+        root, extra = (own if layer == "factory" else up), ["--no-projects"]
+    r = subprocess.run([sys.executable, "-B", str(BRAIN_PY), "--root", str(root), "search", "--json", *extra,
+                        "--kind", kind, "--limit", str(hq.RECALL_LIMIT), "--", query],
+                       capture_output=True, text=True, check=True)
+    assert got == [h["ref"] for h in json.loads(r.stdout)]
