@@ -46,10 +46,14 @@ def wait_until(predicate, timeout=10, step=0.02):
 def _bridge_template(tmp_path_factory):
     """Build the base factory instance and org/demo checkout once per module; `bridge` copies them per test."""
     base = tmp_path_factory.mktemp("t3_bridge_template")
-    old_env = {k: os.environ.get(k) for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
-                                              "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
-    os.environ.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    # No detached auto-maintenance: it can still be writing .git/objects/maintenance.lock when
+    # `bridge` copies the template, and copytree then fails on the vanished lock file.
+    git_env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+               "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+               "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+    old_env = {k: os.environ.get(k) for k in git_env}
+    os.environ.update(git_env)
     try:
         inst = instance(base, repos=["org/demo"])
         (inst / "roster.yml").write_text(yaml.safe_dump(SEAT))
