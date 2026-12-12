@@ -191,13 +191,15 @@ the Linux Secret Service through `secret-tool` (Arch: `libsecret`, Debian and Ub
 1. **Name the entry** at the level that owns it. The HQ uses `org.yml` `vault: [STRIPE_KEY]`. A factory uses
    `hq.yml` `vault: [DEPLOY_KEY]`, and a connected repo uses `hq.yml` `repo_vaults: {acme/app: [APP_TOKEN]}`.
    Config never holds a value, and `hq check all` refuses one.
-2. **Provision or rotate** a value from the factory checkout. The value comes from stdin or a hidden prompt, never
-   an argument: `hq vault set DEPLOY_KEY`, or `hq vault set APP_TOKEN --repo acme/app` for a repo's entry. Setting
-   it again replaces it.
-3. **Inspect names** with `hq vault names`, or `hq vault names --repo acme/app`. It reads no value.
-4. **Use an entry** in a run: `hq vault run DEPLOY_KEY -- ./deploy.sh`. The tool gets `DEPLOY_KEY` in its
-   environment, and nothing else does. A run started by `hq conduct` or hq web selects only its HQ's, its factory's
-   and its repo's names.
+2. **Provision or rotate** a value from the factory checkout with `hq vault set DEPLOY_KEY`, or
+   `hq vault set APP_TOKEN --repo acme/app` for a repo entry. Use the hidden prompt or pipe the value into stdin.
+   Never put a credential in an argument. Piped input loses one final LF or CRLF and keeps internal line endings.
+   Empty input and NUL bytes are rejected before the existing entry changes.
+3. **Inspect names** with `hq vault names` or `hq vault names --repo acme/app`. These commands read no values.
+4. **Use an entry** in a run with `hq vault run DEPLOY_KEY -- ./deploy.sh`. Only the selected tool receives
+   `DEPLOY_KEY` in its environment. A run started by `hq conduct` or hq web can select names from its HQ, its
+   factory and its target repo. Choose a trusted tool. HQ masks exact values on stdout and stderr, but a tool
+   can still write a value to a file or print it in another encoding.
 
 A run's sandbox must reach the D-Bus session bus for `secret-tool` to answer. Where it cannot, `hq vault run` says
 the backend is unavailable and starts nothing.

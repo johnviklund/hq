@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import hq
@@ -53,7 +54,7 @@ if os.environ.get("FAKE_VAULT_ECHO"):  # a backend whose error repeats the value
           file=sys.stderr)
     sys.exit(1)
 if sys.argv[1] == "store":
-    store[key] = sys.stdin.read()
+    store[key] = sys.stdin.buffer.read().decode("utf-8")
     json.dump(store, open(path, "w"))
 elif sys.argv[1] == "lookup" and key in store:
     sys.stdout.write(store[key])
@@ -286,7 +287,7 @@ def test_a_real_secret_service_round_trip_in_a_disposable_session(ws, monkeypatc
                        "TOOL_LOG": ws / "tool.jsonl", "TOOL_NAMES": json.dumps(NAMES),
                        "V1": VALUES["f1", "F_KEY"], "V2": ROTATED}.items():
         monkeypatch.setenv(key, str(value))
-    for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "GNOME_KEYRING_CONTROL"):
         monkeypatch.delenv(key, raising=False)
     lone = make_factory(ws, "lone", [], hq=None, vault=["F_KEY"])
     hq_bin = f"{sys.executable} {HQ}"
@@ -416,6 +417,35 @@ def test_a_value_split_across_two_reads_is_still_hidden():  # row 7
     out, held = hq.vault.scrub(b"got " + values["F_KEY"][:7], values, final=False)
     more, held = hq.vault.scrub(held + values["F_KEY"][7:] + b" and hqv", values, final=False)
     assert out + more + hq.vault.scrub(held, values, final=True)[0] == b"got [vault:F_KEY] and hqv"
+
+
+def test_vault_set_refuses_a_prompt_that_would_echo_input(monkeypatch):
+    def fallback(prompt):
+        warnings.warn("cannot disable echo", hq.vault.getpass.GetPassWarning, stacklevel=2)
+        pytest.fail("the fallback would read the credential with echo on")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(hq.vault.getpass, "getpass", fallback)
+    with pytest.raises(hq.HqError, match="cannot read F_KEY privately"):
+        hq.vault.read_value(hq, "F_KEY")
+
+
+def test_multiline_values_round_trip_and_nul_is_refused_before_rotation_or_launch(vault_ws):
+    f1, _, _ = vault_ws
+    ws = f1.parent.parent
+    value = "first\r\nsecond\rthird\nlast"
+    assert hq_cmd("vault", "set", "F_KEY", cwd=f1, stdin=value + "\r\n").returncode == 0
+    bad = PLAIN + "\x00tail"
+    denied = hq_cmd("vault", "set", "F_KEY", cwd=f1, stdin=bad)
+    assert denied.returncode == 1 and "NUL" in denied.stderr and PLAIN not in denied.stderr
+    assert hq_cmd(*tool("F_KEY"), cwd=f1).returncode == 0
+    assert tool_runs(ws) == [{"F_KEY": sha(value)}]  # the refused rotation kept the previous bytes
+
+    store = ws / "store.json"
+    store.write_text(json.dumps({key: bad for key in json.loads(store.read_text())}))
+    unusable = hq_cmd(*tool("F_KEY"), cwd=f1)
+    assert unusable.returncode == 1 and "NUL" in unusable.stderr and "Traceback" not in unusable.stderr
+    assert PLAIN not in unusable.stdout + unusable.stderr and tool_runs(ws) == []
 
 
 def test_a_reader_that_closes_early_stops_the_tool_instead_of_hanging(vault_ws):  # check-1 defect 2

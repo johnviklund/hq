@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import threading
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -225,8 +226,9 @@ def backend(h: ModuleType) -> str:
 
 def call(h: ModuleType, argv: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(argv, input=stdin, capture_output=True, text=True, encoding="utf-8",
-                              errors="surrogateescape", timeout=LOOKUP_SECONDS)
+        # Text-mode subprocess pipes turn embedded CR and CRLF into LF, changing multiline credentials.
+        payload = stdin.encode("utf-8", "surrogateescape") if stdin is not None else None
+        return subprocess.run(argv, input=payload, capture_output=True, timeout=LOOKUP_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise h.HqError(f"the vault backend is unavailable: {BACKEND} failed ({type(e).__name__})") from None
 
@@ -244,7 +246,9 @@ def unavailable(h: ModuleType, r: subprocess.CompletedProcess) -> Exception:
 def lookup(h: ModuleType, tool: str, name: str, owner: dict) -> str:
     r = call(h, [tool, "lookup", "service", SERVICE, "scope", owner["scope"], "name", name])
     if r.returncode == 0 and r.stdout:
-        return r.stdout
+        if b"\x00" in r.stdout:
+            raise h.HqError(f"{name} contains a NUL byte, which a tool's environment cannot hold. Set it again.")
+        return r.stdout.decode("utf-8", "surrogateescape")
     if r.stderr.strip():
         raise unavailable(h, r)
     hint = f" --repo {owner['owner']}" if owner["level"] == "repo" else ""
@@ -265,10 +269,18 @@ def read_value(h: ModuleType, name: str) -> str:
     """The value from stdin, never an argument: a hidden prompt on a terminal, else the piped text less one final
     newline."""
     if sys.stdin.isatty():
-        value = getpass.getpass(f"{name}: ")
+        # getpass normally falls back to echoing input if it cannot disable terminal echo.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                value = getpass.getpass(f"{name}: ")
+            except (getpass.GetPassWarning, EOFError, OSError):
+                raise h.HqError(f"cannot read {name} privately. Pipe the value into hq vault set instead.") from None
     else:
-        value = sys.stdin.read()
+        value = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
         value = value[:-2] if value.endswith("\r\n") else value[:-1] if value.endswith("\n") else value
+    if "\x00" in value:
+        raise h.HqError(f"cannot store {name} because a tool's environment cannot hold a NUL byte")
     if not value:
         raise h.HqError(f"no value for {name} on stdin; pipe it in or type it at the prompt")
     return value
