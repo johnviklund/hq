@@ -231,33 +231,22 @@ def call(h: ModuleType, argv: list[str], stdin: str | None = None) -> subprocess
         raise h.HqError(f"the vault backend is unavailable: {BACKEND} failed ({type(e).__name__})") from None
 
 
-WINDOW = 8  # a backend message sharing this many characters in a row with a known value is hidden
+UNAVAILABLE_HINT = ("check that a Secret Service, such as gnome-keyring or KeePassXC, runs and is unlocked in this "
+                    "session, and that this process can reach its D-Bus session bus")
 
 
-def repeats(text: str, values) -> bool:
-    """Whether `text` holds any known value, or a run of WINDOW characters from one."""
-    for value in values:
-        n = min(len(value), WINDOW)
-        if n and any(value[i:i + n] in text for i in range(len(value) - n + 1)):
-            return True
-    return False
+def unavailable(h: ModuleType, r: subprocess.CompletedProcess) -> Exception:
+    """The backend's exit code and a fixed hint. Its own message is never shown: on a lookup or store it may repeat a
+    value, even one hq never learned."""
+    return h.HqError(f"the vault backend is unavailable: {BACKEND} exited with code {r.returncode}; {UNAVAILABLE_HINT}")
 
 
-def unavailable(h: ModuleType, r: subprocess.CompletedProcess, known=()) -> Exception:
-    """The backend's first stderr line, unless it repeats a value hq knows: then only its exit code."""
-    why = next((line.strip() for line in r.stderr.splitlines() if line.strip()), "")
-    if not why or repeats(why, known):
-        why = f"{BACKEND} exited with code {r.returncode}" + (" and a message hq hides because it repeated a value"
-                                                              if why else "")
-    return h.HqError(f"the vault backend is unavailable: {h.redact(why)[:200]}")
-
-
-def lookup(h: ModuleType, tool: str, name: str, owner: dict, known=()) -> str:
+def lookup(h: ModuleType, tool: str, name: str, owner: dict) -> str:
     r = call(h, [tool, "lookup", "service", SERVICE, "scope", owner["scope"], "name", name])
     if r.returncode == 0 and r.stdout:
         return r.stdout
     if r.stderr.strip():
-        raise unavailable(h, r, known)
+        raise unavailable(h, r)
     hint = f" --repo {owner['owner']}" if owner["level"] == "repo" else ""
     raise h.HqError(f"{name} has no value for {owner['level']} {owner['owner']}; set one with "
                     f"`hq vault set {name}{hint}`")
@@ -267,7 +256,7 @@ def store(h: ModuleType, tool: str, name: str, owner: dict, value: str) -> None:
     label = f"hq vault {name} for {owner['level']} {owner['owner']}"
     r = call(h, [tool, "store", f"--label={label}", "service", SERVICE, "scope", owner["scope"], "name", name], value)
     if r.returncode != 0:
-        raise unavailable(h, r, [value])
+        raise unavailable(h, r)
 
 
 # ---------------------------------------------------------------- commands
@@ -338,13 +327,22 @@ def scrub(data: bytes, values: dict[str, bytes], final: bool) -> tuple[bytes, by
 
 
 def relay(src, dst, values: dict[str, bytes]) -> None:
+    """Pass the tool's output on, scrubbed. When the reader goes away, close the tool's pipe as a shell pipeline would,
+    so the tool stops instead of blocking on a full pipe, and send hq's own leftover output to /dev/null."""
     held = b""
-    while chunk := os.read(src.fileno(), 65536):
-        out, held = scrub(held + chunk, values, final=False)
-        dst.write(out)
+    try:
+        while chunk := os.read(src.fileno(), 65536):
+            out, held = scrub(held + chunk, values, final=False)
+            dst.write(out)
+            dst.flush()
+        dst.write(scrub(held, values, final=True)[0])
         dst.flush()
-    dst.write(scrub(held, values, final=True)[0])
-    dst.flush()
+    except BrokenPipeError:
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, dst.fileno())
+        os.close(null)
+    finally:
+        src.close()
 
 
 def cmd_run(h: ModuleType, a) -> None:
@@ -355,9 +353,7 @@ def cmd_run(h: ModuleType, a) -> None:
     sc = selected(h, a)
     owners = [(name, owner_of(h, sc, name, n)) for n, name in enumerate(names, 1)]
     tool = backend(h)
-    values: dict[str, str] = {}
-    for name, owner in owners:
-        values[name] = lookup(h, tool, name, owner, values.values())
+    values = {name: lookup(h, tool, name, owner) for name, owner in owners}
     env = {k: v for k, v in os.environ.items() if k != RUN_ENV}
     try:
         proc = subprocess.Popen(command, env={**env, **values}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

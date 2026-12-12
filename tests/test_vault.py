@@ -45,12 +45,13 @@ if calls:
 if os.environ.get("FAKE_VAULT_DOWN"):
     print("secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY", file=sys.stderr)
     sys.exit(1)
-if os.environ.get("FAKE_VAULT_ECHO") and sys.argv[1] == "store":  # a backend whose error repeats its input
-    print("secret-tool: cannot store " + sys.stdin.read(), file=sys.stderr)
-    sys.exit(1)
 path = os.environ["FAKE_VAULT_STORE"]
 store = json.load(open(path)) if os.path.exists(path) else {}
 key = json.dumps([a for a in sys.argv[2:] if not a.startswith("--label=")])
+if os.environ.get("FAKE_VAULT_ECHO"):  # a backend whose error repeats the value it was given or holds
+    print("secret-tool: cannot use " + (sys.stdin.read() if sys.argv[1] == "store" else store.get(key, "")),
+          file=sys.stderr)
+    sys.exit(1)
 if sys.argv[1] == "store":
     store[key] = sys.stdin.read()
     json.dump(store, open(path, "w"))
@@ -339,15 +340,16 @@ def test_only_the_selected_entries_reach_only_the_tool(vault_ws, monkeypatch):  
         assert "F_KEY is [vault:F_KEY].\n" in out and "R_KEY is [vault:R_KEY].\n" in out, out
     assert failing.stderr.endswith("hq: " + sys.executable + " exited with code 3\n")
     echo = hq_cmd("vault", "set", "F_KEY", cwd=f1, stdin=PLAIN, env={"FAKE_VAULT_ECHO": "1"})
-    assert echo.returncode == 1 and "the vault backend is unavailable: secret-tool exited with code 1 and a " \
-        "message hq hides because it repeated a value" in echo.stderr
+    assert echo.returncode == 1 and "the vault backend is unavailable: secret-tool exited with code 1; check that a " \
+        "Secret Service" in echo.stderr
     outputs = [names.stdout, one.stdout + one.stderr, failing.stdout + failing.stderr, echo.stdout + echo.stderr]
     for args, env, error in (
         (tool("R_KEY", "WEB_KEY"), {}, "WEB_KEY is not a vault entry of repo acme/app under factory acme/f1"),
         (tool("R_KEY", "UNSET_KEY"), {}, "UNSET_KEY has no value for factory acme/f1; set one with"),
         (tool("HQ_KEY"), {}, "HQ_KEY is ambiguous: hq and factory both name it"),
         (tool("R_KEY", VALUES["f1", "F_KEY"]), {}, "entry 2 is not a vault entry name"),
-        (tool("R_KEY"), {"FAKE_VAULT_DOWN": "1"}, "the vault backend is unavailable: secret-tool: Cannot autolaunch"),
+        (tool("R_KEY"), {"FAKE_VAULT_DOWN": "1"}, "the vault backend is unavailable: secret-tool exited with code 1"),
+        (tool("F_KEY"), {"FAKE_VAULT_ECHO": "1"}, "the vault backend is unavailable: secret-tool exited with code 1"),
         (tool("R_KEY"), {"PATH": str(ws / "nothing")}, "secret-tool is not installed"),
         (tool("R_KEY", before=["--root", str(f2)]), {}, "a run cannot switch vault scopes"),
         (["vault", "set", "R_KEY"], {}, "a run cannot set vault values"),
@@ -414,3 +416,17 @@ def test_a_value_split_across_two_reads_is_still_hidden():  # row 7
     out, held = hq.vault.scrub(b"got " + values["F_KEY"][:7], values, final=False)
     more, held = hq.vault.scrub(held + values["F_KEY"][7:] + b" and hqv", values, final=False)
     assert out + more + hq.vault.scrub(held, values, final=True)[0] == b"got [vault:F_KEY] and hqv"
+
+
+def test_a_reader_that_closes_early_stops_the_tool_instead_of_hanging(vault_ws):  # check-1 defect 2
+    f1, f2, _ = vault_ws
+    provision(f1, f2)
+    proc = subprocess.Popen([sys.executable, str(HQ), "vault", "run", "--repo", "acme/app", "R_KEY", "--",
+                             sys.executable, "-c", "import sys; sys.stdout.write('x' * 200000)"],
+                            cwd=f1, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc.stdout.close()  # the reader goes away at once, as `| head -c 0` does
+    try:
+        code = proc.wait(timeout=20)
+    finally:
+        proc.kill()
+    assert code != 0 and "exited with code" in proc.stderr.read().decode()
