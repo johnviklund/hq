@@ -40,8 +40,8 @@ def git_repo(path, origin):
 
 @pytest.fixture
 def fac(tmp_path, monkeypatch):
-    """Factory `f` with its own brain, connected repo o/app with memory/, an upstream brain `up`, people
-    {alicegh: alice}, and an unconnected sibling repo o/other whose memory must never show."""
+    """Factory `f` with its own brain, connected repo o/app with memory/, people {alicegh: alice}, another
+    factory's brain `up` and an unconnected sibling repo o/other, neither of whose pages may ever show (#283)."""
     for key, value in {"XDG_CACHE_HOME": tmp_path / "cache", "XDG_CONFIG_HOME": tmp_path / "config",
                        "XDG_STATE_HOME": tmp_path / "state", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}.items():
@@ -70,7 +70,7 @@ def fac(tmp_path, monkeypatch):
     f.mkdir()
     (f / "hq.yml").write_text(yaml.safe_dump({
         "schema_version": 1, "name": "f", "gate_label": "g", "gate_column": "c", "brain": str(own),
-        "repos": ["o/app"], "upstream_brains": [str(up)], "people": {"alicegh": "alice"}}))
+        "repos": ["o/app"], "people": {"alicegh": "alice"}}))
     return f, own, up, app
 
 
@@ -98,9 +98,10 @@ def test_recall_spec_and_build(fac):  # row 1
                                                          ("preference", "wiki/people/alice.md#short-names")]
     refs = {(e["layer"], e["ref"].split("#")[0]) for e in spec[2:]}
     assert refs == {("factory", "wiki/lessons/keep.md"), ("factory", "wiki/research/r.md"),
-                    ("repo", "app:memory/m.md"), ("upstream:up", "upstream:up:wiki/lessons/u.md")}
+                    ("repo", "app:memory/m.md")}
     build = recall(app, "build", ["lesson", "memory"])
-    assert {e["kind"] for e in build} == {"lesson", "memory"} and len(build) == 3
+    assert {e["kind"] for e in build} == {"lesson", "memory"} and len(build) == 2
+    assert not (app.parent / "cache" / "hq" / "upstream").exists()  # #283 row 5: no upstream mirror
 
 
 def snapshot(*roots):
@@ -170,10 +171,9 @@ open(os.environ["RECALL_OUT"], "w").write(out)
 
 
 def test_conduct_warms_the_indexes_first(fac, tmp_path, monkeypatch):  # row 5
-    f, own, up, _ = fac
+    f, own, _, _ = fac
     layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
-    dbs = [own / ".hq" / "brain.db", layers.repo_root(create=False) / ".hq" / "brain.db",
-           hq.mirror_path(up.resolve()) / ".hq" / "brain.db"]
+    dbs = [own / ".hq" / "brain.db", layers.repo_root(create=False) / ".hq" / "brain.db"]
     assert not any(p.exists() for p in dbs)
     (tmp_path / "conductor.py").write_text(CONDUCTOR)
     monkeypatch.setenv("WARM_PATHS", json.dumps([str(p) for p in dbs]))
@@ -187,7 +187,7 @@ def test_conduct_warms_the_indexes_first(fac, tmp_path, monkeypatch):  # row 5
         lock(own, tmp_path / "cache" / "hq", mode=True)
     entries = json.loads((tmp_path / "recall.json").read_text())["entries"]
     assert {(e["layer"], e["ref"].split("#")[0]) for e in entries} == {
-        ("factory", "wiki/lessons/keep.md"), ("repo", "app:memory/m.md"), ("upstream:up", "upstream:up:wiki/lessons/u.md")}
+        ("factory", "wiki/lessons/keep.md"), ("repo", "app:memory/m.md")}
 
 
 @pytest.mark.skipif(not JFLOW.is_file(), reason="needs the installed jflow skill")
@@ -240,20 +240,9 @@ def test_read_only_recall_skips_a_remapped_repos_old_rows(fac, tmp_path):  # che
     assert any("NEW_REPO" in t for t in texts) and not any("pricing lives in app" in t for t in texts)
 
 
-def test_relative_upstream_resolves_in_a_factory_worktree(fac, tmp_path):  # check-1 defect 3
-    f, _, up, _ = fac
-    (f / "hq.yml").write_text((f / "hq.yml").read_text().replace(str(up), "../up"))
-    git_repo(f, "o/f")
-    subprocess.run(["git", "-C", str(f), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(f), "commit", "-qm", "f"], check=True)
-    tree = tmp_path / "elsewhere" / "tree"
-    subprocess.run(["git", "-C", str(f), "worktree", "add", "-q", "-b", "run", str(tree)], check=True)
-    assert "upstream:up" in {e["layer"] for e in recall(tree, "build", ["lesson"])}
-
-
-@pytest.mark.parametrize("layer, kind", [("factory", "lesson"), ("repo", "memory"), ("upstream:up", "lesson")])
+@pytest.mark.parametrize("layer, kind", [("factory", "lesson"), ("repo", "memory")])
 def test_recall_cutoff_matches_brain_search_in_each_layer(fac, layer, kind):  # #277 row 2
-    f, own, up, app = fac
+    f, own, _, app = fac
     # Four topic words (alpha, beta, gamma, delta; delta is OOV) plus expanded stopwords (how, does, about, because):
     # strong matches 3 of 4; noise_one matches 1 (fails IDF floor); low_bm25 matches 2 diluted by filler (fails 55%
     # BM25 ratio); noise_stop matches only expanded stopwords.
@@ -269,17 +258,15 @@ def test_recall_cutoff_matches_brain_search_in_each_layer(fac, layer, kind):  # 
     if layer == "repo":
         write(app, {f"memory/{name}": f"# {title}\n\n{body}\n" for name, (title, body) in docs.items()})
     else:
-        target = own if layer == "factory" else up
-        write(target, {f"wiki/lessons/{name}": page("lesson", title, body) for name, (title, body) in docs.items()})
+        write(own, {f"wiki/lessons/{name}": page("lesson", title, body) for name, (title, body) in docs.items()})
     query = "how does about because alpha beta gamma delta"
-    got = [e["ref"].removeprefix(f"{layer}:") if layer.startswith("upstream:") else e["ref"]
-           for e in recall(app, "build", [kind], query=query) if e["layer"] == layer]
+    got = [e["ref"] for e in recall(app, "build", [kind], query=query) if e["layer"] == layer]
     assert len(got) == 1 and got[0].endswith("strong.md#Strong"), got
     layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
     if layer == "repo":
         root, extra = layers.repo_root(), layers.projects()
     else:
-        root, extra = (own if layer == "factory" else up), ["--no-projects"]
+        root, extra = own, ["--no-projects"]
     r = subprocess.run([sys.executable, "-B", str(BRAIN_PY), "--root", str(root), "search", "--json", *extra,
                         "--kind", kind, "--limit", str(hq.RECALL_LIMIT), "--", query],
                        capture_output=True, text=True, check=True)

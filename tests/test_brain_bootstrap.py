@@ -146,6 +146,22 @@ def make_factory(base: Path, name: str, repo_nwo: str | None = None, *, with_bra
     return fac, repo_path
 
 
+def register(base: Path, *factories: Path, siblings: tuple[Path, ...] = ()) -> Path:
+    """An HQ repo listing each factory as org/<folder>, pointed at by factories.yml `hq:`. `factories` are mapped under
+    factories.yml `paths:`; each of `siblings` is found beside the HQ checkout by its git origin (#283)."""
+    hq_dir = base / "hq-org"
+    hq.org.init_org(hq, hq_dir, "acme", [f"org/{f.name}" for f in (*factories, *siblings)])
+    for f in factories:
+        subprocess.run(["git", "init", "-q", str(f)], check=True)
+    for f in siblings:
+        make_repo(f, f"org/{f.name}")
+    fcfg = hq.factories_file()
+    fcfg.parent.mkdir(parents=True, exist_ok=True)
+    fcfg.write_text(yaml.safe_dump({"hq": str(hq_dir), "paths": {f"org/{f.name}": str(f) for f in factories}}),
+                    encoding="utf-8")
+    return hq_dir
+
+
 # ---- Proof rows 1 & 2: hq brain init scaffolds brain/ and adds one line to hq.yml
 
 def test_brain_init_scaffolds_and_preserves_hq_yml_comments(tmp_path, isolated_env, stub_script, capfd):
@@ -213,9 +229,7 @@ def test_dream_all_factories_isolates_sessions_and_bookmarks(tmp_path, isolated_
     fac_a, repo_a = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
     fac_b, repo_b = make_factory(tmp_path, "fac-b", "org/repo-b", script=stub_script)
 
-    fcfg = hq.factories_file()
-    fcfg.parent.mkdir(parents=True, exist_ok=True)
-    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a), str(fac_b)]}), encoding="utf-8")
+    register(tmp_path, fac_a, siblings=(fac_b,))  # #283 row 4: one through paths:, one beside the HQ checkout
 
     sessions = tmp_path / "sessions"
     sessions.mkdir()
@@ -269,9 +283,7 @@ def test_dream_carries_over_legacy_hq_brain_bookmarks(tmp_path, isolated_env, st
     sessions.mkdir()
     (sessions / "old.json").write_text(json.dumps({"cwd": str(repo)}), encoding="utf-8")
 
-    fcfg = hq.factories_file()
-    fcfg.parent.mkdir(parents=True, exist_ok=True)
-    fcfg.write_text(yaml.safe_dump({"factories": [str(fac)]}), encoding="utf-8")
+    register(tmp_path, fac)
 
     capfd.readouterr()
     assert hq.main(["brain", "dream", "--all-factories", "--dry-run", "--sessions", str(sessions)]) == 0
@@ -288,9 +300,7 @@ def test_dream_all_factories_skips_no_brain_and_continues_past_broken(tmp_path, 
     fac_b, _ = make_factory(tmp_path, "fac-b", "org/repo-b", with_brain=False)
     fac_c, _ = make_factory(tmp_path, "fac-c", "org/repo-c", script=stub_script)
 
-    fcfg = hq.factories_file()
-    fcfg.parent.mkdir(parents=True, exist_ok=True)
-    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a), str(fac_b), str(fac_c)]}), encoding="utf-8")
+    register(tmp_path, fac_a, fac_b, fac_c)
 
     capfd.readouterr()
     rc = hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories", "--mock"])
@@ -300,6 +310,18 @@ def test_dream_all_factories_skips_no_brain_and_continues_past_broken(tmp_path, 
     assert "skipping fac-b" in cap.err and "no brain" in cap.err
     c_run = json.loads(cap.out.strip())
     assert Path(c_run["root"]) == (fac_c / "brain").resolve()
+
+
+@pytest.mark.parametrize("config, error", [  # #283 row 4
+    ({"factories": ["/x"]}, "`factories:` is retired (#283)"),
+    ({"chat_permissions": "ask"}, "no HQ is configured"),
+])
+def test_dream_all_factories_needs_an_hq(isolated_env, capsys, config, error):
+    hq.factories_file().parent.mkdir(parents=True)
+    hq.factories_file().write_text(yaml.safe_dump(config), encoding="utf-8")
+    assert hq.main(["brain", "dream", "--all-factories", "--mock", "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert error in err and "hq:" in err and ("org.yml" in err or "HQ_ORG" in err)
 
 
 # ---- Proof row 9: hq.yml dream: validation and flags
@@ -341,7 +363,8 @@ def test_systemd_dream_units():
     service = REPO / "systemd" / "hq-dream.service"
     timer = REPO / "systemd" / "hq-dream.timer"
     assert service.is_file() and timer.is_file()
-    assert "hq brain dream --all-factories --open-prs" in service.read_text(encoding="utf-8")
+    text = service.read_text(encoding="utf-8")
+    assert "hq brain dream --all-factories --open-prs" in text and "org.yml" in text and "factories.yml" not in text
     if shutil.which("systemd-analyze"):
         r = subprocess.run(["systemd-analyze", "--user", "verify", str(service), str(timer)],
                            capture_output=True, text=True)
@@ -396,9 +419,7 @@ def test_brain_init_survives_git_commit_and_clone(tmp_path, isolated_env, stub_s
 
 def test_dream_all_factories_refuses_shared_state_flag(tmp_path, isolated_env, stub_script, capsys):
     fac_a, _ = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
-    fcfg = hq.factories_file()
-    fcfg.parent.mkdir(parents=True, exist_ok=True)
-    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a)]}), encoding="utf-8")
+    register(tmp_path, fac_a)
 
     capsys.readouterr()
     assert hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories",
@@ -412,9 +433,7 @@ def test_dream_all_factories_handles_malformed_projects_yml(tmp_path, isolated_e
     (fac_a / "brain" / ".hq" / "projects.yml").write_text("projects: [mistyped]\n", encoding="utf-8")
     fac_c, _ = make_factory(tmp_path, "fac-c", "org/repo-c", script=stub_script)
 
-    fcfg = hq.factories_file()
-    fcfg.parent.mkdir(parents=True, exist_ok=True)
-    fcfg.write_text(yaml.safe_dump({"factories": [str(fac_a), str(fac_c)]}), encoding="utf-8")
+    register(tmp_path, fac_a, fac_c)
 
     capfd.readouterr()
     rc = hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories", "--mock"])

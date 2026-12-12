@@ -109,13 +109,13 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>1df9d8d</code>, 2026-12-11.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>bb0f497</code>, 2026-12-12.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
 <div class="shell">
   <nav class="rail" aria-label="Contents">
-    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
+    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#the-hq">The HQ</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
   </nav>
   <main>
     <section class="group" id="product" aria-labelledby="product-h"><p class="eyebrow" id="product-h">Product</p><figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -220,8 +220,9 @@ Access to the repositories decides who can see and do the work. One person or a 
 instance: each person has their own assigned queue, while the board, proofs and scores are shared
 within it. Instances share the engine and the skills. An HQ, its factories and their repositories are separate
 containers: each factory keeps its own read-write brain in <code>brain/</code> inside its own repository, and
-no factory reads another factory's brain. Today <code>upstream_brains</code> and the hq factory's separate
-<code>~/hq-brain</code> checkout still run until the HQ repo and brain-home migrations land. One hq host runs one or
+no factory reads another factory's brain. An HQ is its own repository, and each factory under it
+keeps its rules. The hq factory's separate <code>~/hq-brain</code> checkout still runs until the brain-home
+migration lands. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.</p><h2 id="how-we-know-it-works">How we know it works</h2><ul>
@@ -323,8 +324,10 @@ data or their ways of working:</p>
   containers. Configuration, steering docs and knowledge flow down only, never sideways between
   factories or between repos. Moving knowledge up happens only through a reviewed pull request.
   Each factory keeps its own read-write brain in a <code>brain/</code> folder of its own repo, scaffolded by
-  <code>hq brain init</code>. Today <code>upstream_brains</code> and the hq factory's separate <code>~/hq-brain</code> checkout
-  remain supported until the HQ repo (#283) and brain-home (#285) migrations land.</li>
+  <code>hq brain init</code>, and no factory reads another's. The hq factory's separate <code>~/hq-brain</code> checkout
+  remains supported until the brain-home migration (#285) lands.</li>
+<li><strong>The HQ repo.</strong> An HQ is its own git repo, described under <a href="#the-hq">The HQ</a> below. It holds
+  config and steering docs for its factories, and no brain.</li>
 <li><strong>One or many.</strong> One instance can hold all of a person's or a team's work. Work that must stay
   apart gets its own instance, with its own repos, brain and scores. Instances share the
   engine and the skills.</li>
@@ -349,17 +352,16 @@ may leave the machine. <code>brain</code> names the instance's brain folder, rel
 <code>hq brain init</code> creates <code>brain/raw/</code>, <code>brain/wiki/index.md</code> and <code>brain/wiki/log.md</code> and adds
 <code>brain: brain</code> to <code>hq.yml</code> without changing its comments or key order. <code>dream</code> names optional
 <code>writer</code> and <code>pruner</code> model settings (<code>harness</code>, <code>model</code>, <code>effort</code>) that <code>hq brain dream</code> passes to
-<code>brain.py</code>. <code>hq brain dream --all-factories</code> loops over every factory listed in
-<code>~/.config/hq/factories.yml</code>, gives each factory its own bookmark file under
+<code>brain.py</code>. <code>hq brain dream --all-factories</code> loops over every factory in the HQ's <code>org.yml</code>
+<code>factories</code>, found as <a href="#the-hq">The HQ</a> says. It gives each factory its own bookmark file under
 <code>~/.local/state/hq/dream/</code> so factories never mix sessions, repos or bookmarks, carries over the
 legacy <code>~/.local/state/hq-brain/dream.json</code> once for the hq factory, skips factories with no brain,
-and exits non-zero if any factory fails. <code>systemd/hq-dream.{service,timer}</code> runs
+and exits non-zero if any factory fails or has no local checkout. <code>systemd/hq-dream.{service,timer}</code> runs
 <code>hq brain dream --all-factories --open-prs</code> nightly.
 <code>env_paths</code> says whether <code>hq brain</code> may also read <code>$HQ_BRAIN</code> and <code>../hq-brain</code>.
-<code>upstream_brains</code> lists the read-only brains the instance opts into, in search order. A plain name
-such as <code>host</code> comes from <code>brains:</code> in <code>~/.config/hq/factories.yml</code>, a map of name to checkout path
-on that machine. An entry with a <code>/</code>, or starting with <code>.</code> or <code>~</code>, is a path from the instance root.
-<code>hq check all</code> checks only the syntax, so CI needs no brain checkout.
+<code>hq</code> names the HQ repo the instance belongs to, as <code>owner/name</code>; without a local HQ checkout
+<code>hq check all</code> checks only its syntax, so CI needs no HQ checkout. <code>upstream_brains</code> is retired, and
+<code>hq check all</code> rejects it with a migration error.
 <code>hq init</code> copies one template and writes all three switches as <code>false</code>.</p>
 <p><code>repos</code> lists the instance's connected repos as <code>owner/name</code>, and <code>hq repos</code> prints them. <code>hq init</code>
 writes <code>repos: []</code>, and <code>hq check all</code> rejects a leftover <code>projects/</code> folder. This repository is
@@ -612,7 +614,47 @@ purpose, and its config lists the repos.</p>
   <code>.jflow/config.json</code>, and its run records are read only where they are.</li>
 <li>hq finds a repo's local checkout through the gitignored <code>.hq/repos.yml</code> map, then a folder beside
   the instance whose <code>origin</code> is the repo. It never clones.</li>
-</ul><h2 id="scoreboard">Scoreboard</h2><h3 id="storage">Storage</h3>
+</ul><h2 id="the-hq">The HQ</h2><p>An HQ is the organization that runs one or more factories. It is its own git repo, and it has no
+brain. Its <code>org.yml</code> holds what code can check:</p>
+<ul>
+<li><code>schema_version: 1</code> and <code>name</code>.</li>
+<li><code>factories</code>: each factory repo it runs, as <code>owner/name</code>.</li>
+<li>The data rules <code>jev</code> and <code>hosted_agents</code>. False means no factory may turn it on.</li>
+<li>The principles <code>different_vendors</code> and <code>zero_human_merge</code>.</li>
+<li>Optional <code>owners</code>, the GitHub logins a factory's own <code>owners</code> must come from.</li>
+<li>Optional <code>docs</code>: Markdown paths inside the HQ repo, for rules only a model can follow, such as a
+  brand voice.</li>
+<li>Optional <code>vault</code>: secret entry names such as <code>STRIPE_KEY</code>, never values. Vault backends are #284.</li>
+</ul>
+<p><code>hq org init DIR</code> writes <code>org.yml</code> with the strict defaults and runs <code>git init</code>. <code>hq org check</code>
+validates the schema. It also refuses a <code>brain/</code> folder or a <code>brain:</code> key, a doc path that leaves
+the repo, a vault entry that is not an <code>UPPER_SNAKE</code> name, and any line that looks like a secret. It
+names a bad vault entry by its position, so it never repeats a secret.</p>
+<p>Each host points at its HQ checkout with <code>--hq</code>, then <code>$HQ_ORG</code>, then <code>hq:</code> in
+<code>~/.config/hq/factories.yml</code>. A configured path without <code>org.yml</code> stops every command that reads
+it. <code>paths:</code> in that file maps a factory's <code>owner/name</code> to its local folder. A factory with no
+<code>paths:</code> entry is the git checkout beside the HQ checkout whose <code>origin</code> matches. Machine paths stay
+in that file and never reach git. <code>factories.yml</code> keeps <code>chat_permissions</code> and <code>t3</code> as before. Its
+<code>factories:</code> and <code>brains:</code> keys are retired, and every command that reads the file stops on them
+with a migration error. The exception is <code>hq check all</code>, which only warns about <code>factories:</code>, since
+that key names other factories and not the one being checked.</p>
+<p>A factory belongs to an HQ when its <code>hq.yml</code> says <code>hq: owner/name</code>, or when the host's HQ lists the
+factory's <code>origin</code>. A factory with neither is standalone and works as before. Under an HQ:</p>
+<ul>
+<li>The HQ checkout's <code>origin</code> must be the factory's <code>hq:</code>, and <code>org.yml</code> must list the factory.</li>
+<li><code>jev: true</code> or <code>hosted_agents: true</code> in <code>hq.yml</code> is refused where the HQ sets it false.</li>
+<li><code>roster.yml</code> <code>different_vendors: false</code> is refused under <code>different_vendors: true</code>.</li>
+<li>Every factory <code>owners</code> login must be an HQ owner, when the HQ lists owners.</li>
+<li><code>--zero-human-merge</code> is refused under <code>zero_human_merge: false</code>.</li>
+</ul>
+<p><code>hq check all</code>, <code>hq context</code>, <code>hq conduct</code>, <code>hq route --suggest</code> and hq web's run launch check these
+before they start anything, and name each broken rule. A factory that declares <code>hq:</code> on a host with
+no HQ checkout passes <code>hq check all</code> on syntax alone. <code>hq context</code> and <code>hq conduct</code> stop there and
+say how to point at the HQ. <code>hq context</code> prints <code>hq: &lt;path&gt;</code> and an <code>hq &lt;doc&gt;: &lt;path&gt;</code> line for each
+doc, and <code>--json</code> adds an <code>hq</code> object. <code>hq conduct</code> and hq web's run launch write the resolved HQ to
+<code>&lt;git-dir&gt;/jflow/&lt;N&gt;/hq-context.json</code>: its repo, path, <code>HEAD</code>, policy, owners, docs and vault names.
+No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
+conductor and j-skills to add.</p><h2 id="scoreboard">Scoreboard</h2><h3 id="storage">Storage</h3>
 <p>The same pattern hq chose for the hq brain on 14 Oct: facts in git, plus a SQLite index on each
 machine that can be rebuilt at any time.</p>
 <ul>
@@ -676,8 +718,7 @@ machine that can be rebuilt at any time.</p>
 <li><strong>brain upkeep</strong> in the factory's own brain: retiring an active lesson with no factory-layer
     retrieval in <code>--max-unused-days</code> (30) after at least <code>--min-retrieval-runs</code> (10) <code>retrieval: on</code>
     runs since its <code>last-confirmed</code> date. Only <code>wiki/lessons/</code> may change, and <code>hq brain check</code> must
-    pass. An index built before <code>retrieval_entries</code> existed retires nothing. Read-only
-    <code>upstream_brains</code> are never read for this or written;</li>
+    pass. An index built before <code>retrieval_entries</code> existed retires nothing;</li>
 <li>a <strong>seat-pool update</strong> in the instance: one builder added to <code>seats.build.pool</code>. A YAML diff of
     <code>roster.yml</code> refuses any other key, and <code>hq check all</code> must pass in the worktree.</li>
 </ul>
@@ -1191,7 +1232,7 @@ kind, scope and repo.</p>
 <p><code>hq brain</code>, <code>hq learn</code> and <code>hq improve</code> run <code>brain.py</code>, which owns the brain's schema, index and
 lesson rules. The hq engine ships its own copy, <code>cli/hq_engine/brain.py</code>, so a brain holds only data.
 hq takes the script from <code>--brain-script</code>, then <code>$HQ_BRAIN_SCRIPT</code>, then the copy bundled with the
-engine. It never runs a <code>scripts/brain.py</code> found in a factory or upstream brain, and a missing
+engine. It never runs a <code>scripts/brain.py</code> found in a factory's brain, and a missing
 override fails before anything is written. hq passes the connected repos from <code>hq.yml</code> <code>repos</code> to
 it, not <code>.hq/projects.yml</code>.</p>
 <p>A factory's brains come in layers:</p>
@@ -1214,27 +1255,18 @@ it, not <code>.hq/projects.yml</code>.</p>
 <td><code>memory/</code> of each connected repo with a local checkout</td>
 <td>read and write, through the repo's own PRs</td>
 </tr>
-<tr>
-<td><code>upstream:&lt;name&gt;</code></td>
-<td>each brain in <code>hq.yml</code> <code>upstream_brains</code>, such as <code>host</code></td>
-<td>read-only</td>
-</tr>
 </tbody>
 </table></div>
-<p><code>hq brain search</code> gives 60 percent of <code>--limit</code> to local hits and splits the rest across the
-upstream brains in list order. Room a layer does not use goes to the others, and <code>--layer</code> filters.
+<p>No factory reads another factory's brain, and an HQ has none, so these two layers are all there is.
+<code>hq brain search</code> alternates hits from the two layers up to <code>--limit</code>, and <code>--layer</code> filters.
 Each hit names its layer, and its ref opens with <code>hq brain read</code>. <code>hq learn search</code> reads lessons
-from the factory brain and every upstream brain, labelled the same way. <code>add</code>, <code>check</code>, <code>dream</code>
-and every <code>hq learn</code> write work only on the factory's own brain, and fail without one.</p>
-<p>No command writes into an upstream brain. brain.py keeps its index and lock file in the folder it
-searches, so hq copies an upstream brain's <code>raw/</code>, <code>wiki/</code> and <code>memory/</code> pages to
-<code>~/.cache/hq/upstream/</code> and searches the copy. The upstream's <code>.hq/projects.yml</code> is never copied, so
-its private repos never reach another factory. Each factory indexes its connected repos in its own <code>~/.cache/hq/repos/</code> folder, never shared
-with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
+from the factory brain. <code>add</code>, <code>check</code>, <code>dream</code> and every <code>hq learn</code> write work only on the
+factory's own brain, and fail without one. Each factory indexes its connected repos in its own
+<code>~/.cache/hq/repos/</code> folder, never shared with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
 links to both.</p>
 <p>jflow reads the brain through <code>hq brain recall</code>, its knowledge provider. <code>hq</code>'s generated
-<code>JFLOW_CONFIG</code> and optional <code>hq seats sync</code> name it when <code>hq.yml</code> sets <code>brain</code>, <code>env_paths: true</code>
-or <code>upstream_brains</code>, and <code>JFLOW_CONFIG</code> sets <code>knowledge</code> to <code>null</code> without a brain so stale repo
+<code>JFLOW_CONFIG</code> and optional <code>hq seats sync</code> name it when <code>hq.yml</code> sets <code>brain</code> or <code>env_paths: true</code>,
+and <code>JFLOW_CONFIG</code> sets <code>knowledge</code> to <code>null</code> without a brain so stale repo
 configs never leak. The rule reads <code>hq.yml</code> alone, so CI needs no brain on disk. Recall takes one JSON
 request on stdin and returns sections from every layer. A spec also gets the person's active
 preferences first, from <code>wiki/people/&lt;handle&gt;.md</code>, and <code>hq.yml</code> <code>people</code> maps a GitHub login to that
@@ -1304,7 +1336,7 @@ a layer git should not hold.</p>
 </tr>
 <tr>
 <td>Index</td>
-<td><code>.hq/brain.db</code> on each machine, rebuilt from git; an upstream brain's lives in <code>~/.cache/hq/upstream/</code></td>
+<td><code>.hq/brain.db</code> on each machine, rebuilt from git</td>
 <td>fast search. Embeddings can be added here later without changing the pages</td>
 </tr>
 </tbody>
@@ -1323,8 +1355,7 @@ the pages pass a few thousand.</p>
 <li><strong>Feed, queue and scoreboard are views.</strong> Each one is rebuilt from git and GitHub, like
   <code>scores.db</code>, so no new store has to be kept in sync.</li>
 <li><strong>The instance is the unit of data rules.</strong> Scores, benchmarks and the knowledge index stay inside
-  the instance. Instances share j-skills and the hq engine, and read the upstream brains they opt
-  into without writing to them.</li>
+  the instance. Instances share j-skills and the hq engine, and never read each other's brains.</li>
 <li><strong>Review stays, scaled by risk.</strong> Every change passes automated review, security checks, CI and
   the three safety rules. Low-risk, reversible changes may merge without a human when an instance
   enables the five zero-human merge guards; ordinary and high-risk changes still wait for a human.</li>
@@ -1390,10 +1421,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <li>Approve on a wait-point card sends <code>yes</code>. Any other option needs a reason, which goes to the
   decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
   reload or restart an answered card has no buttons. The text composer stays as a fallback.</li>
-<li>One <code>hq web</code> serves every local factory: the active <code>--root</code>, the folders listed under
-  <code>factories:</code> in <code>~/.config/hq/factories.yml</code> (under <code>$XDG_CONFIG_HOME</code> when set) and each
-  <code>--factory PATH</code>. Each must hold a valid <code>hq.yml</code>; a bad <code>--factory</code> stops the server, and a bad
-  line in the file is skipped with a warning. An issue runs in one factory, since it has one
+<li>One <code>hq web</code> serves every local factory: the active <code>--root</code>, each factory the host HQ's
+  <code>org.yml</code> lists, found as <a href="#the-hq">The HQ</a> says, and each <code>--factory PATH</code>. Without an HQ only
+  <code>--root</code> and <code>--factory</code> count. Each must hold a valid <code>hq.yml</code>; a bad <code>--factory</code> stops the
+  server, and an HQ factory with no usable checkout is skipped with a warning. A <code>factories.yml</code>
+  that still has <code>factories:</code> or <code>brains:</code> stops the server with its migration error. An issue runs in one factory, since it has one
   <code>jflow/&lt;N&gt;</code> worktree: the one a request names, else the first that connects its repo. Once it
   has a run, a request for another factory is refused. A start request holds the issue from
   binding its factory until conductor runs, so two requests in two factories start one process and
@@ -1436,10 +1468,11 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   <code>factories.yml</code> at once; the opt-in Browser notifications switch stored in browser <code>localStorage</code>
   under <code>hq-notifications</code>, which notifies when a session enters <code>waiting</code> in a hidden tab and
   focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
-  Factories (each one, where it came from, and a link to its Settings, plus skipped
-  <code>factories.yml</code> entries), Host brains (each <code>factories.yml</code> <code>brains:</code> name with its checkout and
-  whether it holds <code>raw/</code>, read fresh on each load, read-only, with a warning instead of an error
-  when the key is broken), Server (the bind URL, <code>--allow-host</code> entries and the factories file),
+  Factories (each one, where it came from, and a link to its Settings, plus skipped <code>org.yml</code>
+  factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
+  factory with its local checkout, and its <code>org.yml</code> policy, owners, docs and vault names, read
+  fresh on each load and read-only, with a warning instead of an error when the HQ is broken, or a
+  note on how to point at one), Server (the bind URL, <code>--allow-host</code> entries and the factories file),
   and the conductor and session flags hq web started with.</li>
 <li>A factory folder holds six views:</li>
 <li>Overview is the factory's front page: its <code>PRODUCT.md</code> purpose, three lines until opened with its
@@ -1476,11 +1509,12 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
 <li>Settings edits <code>hq.yml</code> as a form in plain-language groups: the name, repos with their local checkouts,
     the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
     brain checkout in use and where it was found (<code>hq.yml</code>, <code>$HQ_BRAIN</code> or <code>../hq-brain</code>, or why none
-    was), and <code>upstream_brains</code>, each with its resolved checkout or why <code>hq brain</code> skips it, the host's
-    brain names offered as suggestions. Owners edits <code>hq.yml</code> <code>owners</code> (the GitHub logins allowed to
-    approve, reject or remove the gate label). People follows: each <code>people</code> login with its brain person
-    handle, editable in place, and the brain layers whose <code>wiki/people/&lt;handle&gt;.md</code> holds that
-    person's preferences, or a note that none does. Dream edits <code>hq.yml</code> <code>dream</code> (<code>writer</code> and
+    was). HQ edits <code>hq.yml</code> <code>hq</code> and shows, read-only, the HQ that applies on this host with its
+    <code>org.yml</code> policy, owners, docs and vault names, each HQ rule the factory breaks, or a warning
+    when it declares an HQ this host has no checkout of. Owners edits <code>hq.yml</code> <code>owners</code> (the GitHub
+    logins allowed to approve, reject or remove the gate label). People follows: each <code>people</code> login
+    with its brain person handle, editable in place, and the factory brain's
+    <code>wiki/people/&lt;handle&gt;.md</code> that holds that person's preferences, or a note that none does. Dream edits <code>hq.yml</code> <code>dream</code> (<code>writer</code> and
     <code>pruner</code> <code>harness</code>, <code>model</code> and <code>effort</code>). Scheduled wake edits <code>hq.yml</code> <code>wake</code> (<code>enabled</code>
     and its five positive-integer limits) beside a compact live <code>hq wake</code> status block read through
     <code>cli/wake.py</code> helpers and cached for 60 seconds with Refresh, showing heartbeat state, last wake
@@ -1497,7 +1531,7 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
   Inbox, Home and Overview in place without blanking or background polling. Every view is redacted,
   and the server answers only the local Host and Origin.</li>
 <li>Settings and Setup also edit the factory's config with shadcn form controls: Settings the
-  <code>hq.yml</code> switches, <code>repos</code>, <code>upstream_brains</code>, <code>owners</code>, <code>people</code>, <code>dream</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
+  <code>hq.yml</code> switches, <code>repos</code>, <code>hq</code>, <code>owners</code>, <code>people</code>, <code>dream</code> and <code>wake</code>, and Setup the <code>lanes</code> and <code>default_lane</code> and the
   <code>roster.yml</code> seats, fallbacks, the build seat's challenger <code>pool</code>, per-repo seats with their reason, <code>different_vendors</code>,
   <code>other_vendor</code>, tools and secret names, picked from <code>agents/</code> and <code>harnesses/</code>. A Setup row opens its editor in
   place, and each file's save bar stays in view while it has changes. A save applies the
@@ -1649,7 +1683,7 @@ so it can be shared on its own.</p>
 <h3 id="keeping-hq-web-in-step-with-the-cli">Keeping hq web in step with the CLI</h3>
 <p><code>hq check web</code> compares hq web with the config keys and CLI contracts the engine validates. It reads
 each schema's keys from the code that validates it, by source: <code>factories.yml</code> and its <code>t3</code> block,
-<code>hq.yml</code> and its <code>lanes</code>, <code>roster.yml</code> and its seats, <code>agents/*.yml</code>, <code>harnesses/*.yml</code>, the
+the HQ's <code>org.yml</code>, <code>hq.yml</code> and its <code>lanes</code>, <code>roster.yml</code> and its seats, <code>agents/*.yml</code>, <code>harnesses/*.yml</code>, the
 <code>scores_tables</code> titles and the <code>hq web</code> flags. Each key must appear in <code>cli/hq_web/</code> and in that
 schema's <code>web/src/</code> page, such as <code>config-forms.tsx</code> for <code>hq.yml</code>. The check matches source text only,
 with no TypeScript parsing. A key hq web does not show is listed in <code>cli/web_parity.yml</code> with a

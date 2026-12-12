@@ -112,27 +112,42 @@ def buttons(content):
             for c in m["updateComponents"]["components"] if c["component"] == "Button"]
 
 
-def test_factories_from_config_file_and_flags(chats, tmp_path):
+def test_factories_from_the_hq_and_flags(chats, tmp_path):  # #283 row 4
+    import hq
     three = factory(tmp_path / "else", "three", "org/three")
+    hq_dir = tmp_path / "hq-org"
+    hq.org.init_org(hq, hq_dir, "acme", ["org/two-factory", "org/inst", "org/gone"])
     config = tmp_path / "config" / "hq"
     config.mkdir(parents=True)
-    (config / "factories.yml").write_text(yaml.safe_dump({"factories": [str(chats.two), str(chats.root),
-                                                                        str(tmp_path / "gone")]}))
+    (config / "factories.yml").write_text(yaml.safe_dump({"hq": str(hq_dir), "paths": {
+        "org/two-factory": str(chats.two), "org/inst": str(chats.root), "org/gone": str(tmp_path / "gone")}}))
     chats.start("--factory", str(three), "--factory", str(chats.two))
     found = chats.call("GET", "/api/state")[1]["factories"]
     assert [(f["name"], f["active"]) for f in found] == [("inst", True), ("two", False), ("three", False)]
     assert found[1]["root"] == str(chats.two) and found[2]["repos"] == ["org/three"]
+    settings = chats.call("GET", "/api/settings")[1]
+    assert [f["source"] for f in settings["factories"]] == ["--root", "org.yml", "--factory"]
+    assert [x["entry"] for x in settings["skipped"]] == ["org/gone"]
+    assert settings["hq"]["path"] == str(hq_dir) and settings["hq"]["name"] == "acme"
+    chats.stop()
     bad = subprocess.run([sys.executable, str(HQ), "web", "--port", "0", "--no-open", "--factory", str(tmp_path)],
                          cwd=chats.root, capture_output=True, text=True, timeout=10)
     assert bad.returncode != 0 and "--factory" in bad.stderr and "serving" not in bad.stdout
+    (config / "factories.yml").write_text(yaml.safe_dump({"factories": [str(chats.two)]}))
+    old = subprocess.run([sys.executable, str(HQ), "web", "--port", "0", "--no-open"],
+                         cwd=chats.root, capture_output=True, text=True, timeout=10)
+    assert old.returncode != 0 and "serving" not in old.stdout
+    assert "`factories:` is retired" in old.stderr and "org.yml" in old.stderr and "hq:" in old.stderr
 
 
-@pytest.mark.parametrize("config, error", [
-    ({"brains": {"host": "~/hq-brain"}}, None),  # a brains-only file is valid
-    ({"brains": ["bad"]}, "brains must map a brain name to its checkout path"),
-    ({"brains": {"host": ""}}, "brains 'host' must map a name to a non-empty path"),
+@pytest.mark.parametrize("config, error", [  # #283 rows 4 and 5
+    ({"chat_permissions": "ask"}, None),  # no HQ: the root alone
+    ({"brains": {"host": "~/hq-brain"}}, "`brains:` is retired"),
+    ({"factories": ["/x"]}, "`factories:` is retired"),
+    ({"paths": ["bad"]}, "paths must map owner/name"),
+    ({"hq": str(Path("/nowhere"))}, "not an HQ checkout"),
 ])
-def test_discover_reads_brains(tmp_path, monkeypatch, config, error):
+def test_discover_refuses_retired_and_bad_keys(tmp_path, monkeypatch, config, error):
     import hq
     root = tmp_path / "one"
     hq.init_instance(root, "one")
@@ -492,7 +507,7 @@ def test_unset_chat_permissions_default_to_auto(chats):
     assert not snapshots(chats.chat_events(c["id"], finished(1)))
 
 
-@pytest.mark.parametrize("seed", [{"factories": [], "t3": {"open_mode": "desktop"}}, None])
+@pytest.mark.parametrize("seed", [{"paths": {"org/x": "/nowhere"}, "t3": {"open_mode": "desktop"}}, None])
 def test_settings_saves_the_default_chat_permissions(chats, tmp_path, seed):
     """Settings writes chat_permissions to factories.yml, keeps its other keys, and new chats use it at once (#191)."""
     file = tmp_path / "config" / "hq" / "factories.yml"

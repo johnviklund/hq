@@ -6,7 +6,7 @@ a conductor invocation is one AG-UI run in it. Live runs stream from `conductor.
 from conductor's own log, `<git-dir>/jflow/<N>/conductor.jsonl` in the issue's jflow/N worktree, so a reload or a
 restart of the server keeps every timeline. Git, conductor.jsonl, scores/decisions.jsonl and GitHub stay the record.
 
-The local factories are the active --root, the folders in ~/.config/hq/factories.yml and each --factory. An issue's
+The local factories are the active --root, the factories the host HQ's org.yml lists and each --factory. An issue's
 thread belongs to the first factory that connects its repo, unless a request names the factory.
 
 HTTP endpoints, all JSON but the page and the streams:
@@ -956,7 +956,7 @@ class Console:
     def __init__(self, h, a, factories: list[dict], default_permissions: str = "auto", bridge: t3.Bridge | None = None):
         self.h, self.a, self.factories, self.t3 = h, a, factories, bridge
         self.default_permissions = default_permissions
-        self.skipped: list[dict] = []  # factories.yml entries discover() skipped, with why
+        self.skipped: list[dict] = []  # org.yml factories discover() skipped, with why
         self.url, self.allowed_hosts = "", set()
         self.cache_lock = threading.Lock()
         self.cache: dict = {}  # GitHub reads by key, as (time, value), kept FEED_TTL seconds
@@ -2096,7 +2096,7 @@ class Console:
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"]} for f in self.factories],
-            "skipped": self.skipped, "brains": views.host_brains(self.h), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
+            "skipped": self.skipped, "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
                 ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})
@@ -2202,7 +2202,7 @@ class Console:
             wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(h, root))
             wf_ts, wf_live = self.cached_entry(("workflows_gh", fid), refresh, lambda: views.workflows_github(h, root))
             data = {
-                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live),
+                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live, hq=getattr(self.a, "hq", None)),
                 "read_at": iso_utc(min(wake_ts, wf_ts)),
                 "wake_read_at": iso_utc(wake_ts),
                 "workflows_read_at": iso_utc(wf_ts),
@@ -2425,7 +2425,7 @@ class Console:
             raise NotFound(f"no local factory {fid}")
         if not isinstance(edits, dict):
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
-        result = config.save(self.h, f["root"], edits, mode)
+        result = config.save(self.h, f["root"], edits, mode, getattr(self.a, "hq", None))
         self.clear_cache()  # gate settings and connected repos may have changed
         if self.t3:
             self.t3.projects_refreshed = 0.0
@@ -2618,9 +2618,10 @@ class Console:
 
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
+        checkout = h.find_checkout(root, repo)
+        hq = h.org.enforce(h, root, getattr(self.a, "hq", None))  # an HQ rule the factory breaks stops the run here
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
-        checkout = h.find_checkout(root, repo)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         try:
             worktree, _ = h.jflow_worktree(checkout, repo, number)
@@ -2633,6 +2634,8 @@ class Console:
                 args += ["--answer", answer.strip()]
             # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
             _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
+            h.org.enforce_run(h, root, hq, worktree,
+                              self.a.config or env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG"))
             args += extra
 
             def done(new, code):
@@ -2642,6 +2645,7 @@ class Console:
                 finally:
                     h.worktrees.release_conduct_lock(lock_fd)
             clog = h.conductor_log(worktree, number)
+            h.org.write_context(clog.parent, h.org.context(h, hq))
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:
@@ -2926,7 +2930,8 @@ def serve(h, a):
     found = t3.settings(h, getattr(a, "t3_url", None), chat.read_factories_config(h))  # before serving: no inline token
     bridge = t3.Bridge(found, h.redact) if found else None
     skipped: list[dict] = []
-    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped), perms, bridge)
+    console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped, getattr(a, "hq", None)),
+                      perms, bridge)
     console.load_threads(initial=True, wait=True)
     console.start_poller()
     server = ThreadingHTTPServer((HOST, a.port), Handler)

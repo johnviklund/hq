@@ -1,5 +1,5 @@
 [Unit]
-Description=hq dream: dream each registered factory in ~/.config/hq/factories.yml into pull requests
+Description=hq dream: dream each factory your HQ's org.yml lists into pull requests
 
 [Service]
 Type=oneshot
