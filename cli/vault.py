@@ -7,8 +7,10 @@ HQ checkout and the factory's main checkout, never from a run's branch.
 
 hq conduct and hq web write each run's names, never a value, to a record in hq's state folder, and give conductor
 only the record's id in $HQ_VAULT_RUN. Inside the run, `hq vault run NAME -- TOOL` checks each name against that
-record, looks the value up with `secret-tool`, and starts the tool with the values in its environment alone. A launch
-replaces the worktree's earlier record and the record goes when conductor exits, so no run keeps another's access.
+record, looks the value up with `secret-tool`, and starts the tool with the values in its environment alone. hq passes
+the tool's output on with each value replaced by `[vault:NAME]`, so a tool that prints a value never shows it to the
+model. A launch replaces the worktree's earlier record and the record goes when conductor exits, so no run keeps
+another's access.
 """
 from __future__ import annotations
 
@@ -19,8 +21,10 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -227,17 +231,33 @@ def call(h: ModuleType, argv: list[str], stdin: str | None = None) -> subprocess
         raise h.HqError(f"the vault backend is unavailable: {BACKEND} failed ({type(e).__name__})") from None
 
 
-def unavailable(h: ModuleType, r: subprocess.CompletedProcess) -> Exception:
-    why = next((line for line in r.stderr.splitlines() if line.strip()), f"exit {r.returncode}")
-    return h.HqError(f"the vault backend is unavailable: {h.redact(why.strip())[:200]}")
+WINDOW = 8  # a backend message sharing this many characters in a row with a known value is hidden
 
 
-def lookup(h: ModuleType, tool: str, name: str, owner: dict) -> str:
+def repeats(text: str, values) -> bool:
+    """Whether `text` holds any known value, or a run of WINDOW characters from one."""
+    for value in values:
+        n = min(len(value), WINDOW)
+        if n and any(value[i:i + n] in text for i in range(len(value) - n + 1)):
+            return True
+    return False
+
+
+def unavailable(h: ModuleType, r: subprocess.CompletedProcess, known=()) -> Exception:
+    """The backend's first stderr line, unless it repeats a value hq knows: then only its exit code."""
+    why = next((line.strip() for line in r.stderr.splitlines() if line.strip()), "")
+    if not why or repeats(why, known):
+        why = f"{BACKEND} exited with code {r.returncode}" + (" and a message hq hides because it repeated a value"
+                                                              if why else "")
+    return h.HqError(f"the vault backend is unavailable: {h.redact(why)[:200]}")
+
+
+def lookup(h: ModuleType, tool: str, name: str, owner: dict, known=()) -> str:
     r = call(h, [tool, "lookup", "service", SERVICE, "scope", owner["scope"], "name", name])
     if r.returncode == 0 and r.stdout:
         return r.stdout
     if r.stderr.strip():
-        raise unavailable(h, r)
+        raise unavailable(h, r, known)
     hint = f" --repo {owner['owner']}" if owner["level"] == "repo" else ""
     raise h.HqError(f"{name} has no value for {owner['level']} {owner['owner']}; set one with "
                     f"`hq vault set {name}{hint}`")
@@ -247,7 +267,7 @@ def store(h: ModuleType, tool: str, name: str, owner: dict, value: str) -> None:
     label = f"hq vault {name} for {owner['level']} {owner['owner']}"
     r = call(h, [tool, "store", f"--label={label}", "service", SERVICE, "scope", owner["scope"], "name", name], value)
     if r.returncode != 0:
-        raise unavailable(h, r)
+        raise unavailable(h, r, [value])
 
 
 # ---------------------------------------------------------------- commands
@@ -300,19 +320,67 @@ def split_run(h: ModuleType, argv: list[str]) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(names)), command
 
 
+def scrub(data: bytes, values: dict[str, bytes], final: bool) -> tuple[bytes, bytes]:
+    """(output to pass on, output held back): each whole value becomes [vault:NAME]. Unless `final`, a tail that could
+    still grow into a value waits for the next read, so a value split across two writes is caught too."""
+    out, i = bytearray(), 0
+    while True:
+        hits = [(at, -len(v), name) for name, v in values.items() if (at := data.find(v, i)) >= 0]
+        if not hits:
+            break
+        at, length, name = min(hits)
+        out += data[i:at] + f"[vault:{name}]".encode()
+        i = at - length
+    rest = data[i:]
+    keep = 0 if final else max((k for v in values.values() for k in range(min(len(v) - 1, len(rest)), 0, -1)
+                                if rest.endswith(v[:k])), default=0)
+    return bytes(out + rest[:len(rest) - keep]), rest[len(rest) - keep:]
+
+
+def relay(src, dst, values: dict[str, bytes]) -> None:
+    held = b""
+    while chunk := os.read(src.fileno(), 65536):
+        out, held = scrub(held + chunk, values, final=False)
+        dst.write(out)
+        dst.flush()
+    dst.write(scrub(held, values, final=True)[0])
+    dst.flush()
+
+
 def cmd_run(h: ModuleType, a) -> None:
-    """Start the tool with only the selected entries added to its environment. Every name is checked and every value
-    looked up before it starts, so a denied, unknown or unavailable entry never starts it."""
+    """Start the tool with only the selected entries added to its environment, and pass its output on with each value
+    replaced by [vault:NAME]. Every name is checked and every value looked up before it starts, so a denied, unknown or
+    unavailable entry never starts it. hq exits with the tool's code."""
     names, command = split_run(h, a.argv)
     sc = selected(h, a)
     owners = [(name, owner_of(h, sc, name, n)) for n, name in enumerate(names, 1)]
     tool = backend(h)
-    values = {name: lookup(h, tool, name, owner) for name, owner in owners}
+    values: dict[str, str] = {}
+    for name, owner in owners:
+        values[name] = lookup(h, tool, name, owner, values.values())
     env = {k: v for k, v in os.environ.items() if k != RUN_ENV}
     try:
-        os.execvpe(command[0], command, {**env, **values})
+        proc = subprocess.Popen(command, env={**env, **values}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         raise h.HqError(f"cannot start {command[0]}: {e.strerror or type(e).__name__}") from None
+    raw = {name: v.encode("utf-8", "surrogateescape") for name, v in values.items()}
+    pumps = [threading.Thread(target=relay, args=(src, dst, raw), daemon=True)
+             for src, dst in ((proc.stdout, sys.stdout.buffer), (proc.stderr, sys.stderr.buffer))]
+    for pump in pumps:
+        pump.start()
+    previous = {sig: signal.signal(sig, lambda signum, _frame: proc.send_signal(signum))
+                for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        code = proc.wait()
+        for pump in pumps:
+            pump.join()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    code = 128 - code if code < 0 else code
+    if code:
+        print(f"hq: {command[0]} exited with code {code}", file=sys.stderr)
+    raise SystemExit(code)
 
 
 def cmd_vault(h: ModuleType, a) -> None:

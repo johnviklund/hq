@@ -33,6 +33,8 @@ VALUES = {
     ("f2", "acme/app", "R_KEY"): "hqv-f2-app-6f5e4d3c-marker",
 }
 ROTATED = "hqv-f1-app-rotated-77aa66bb-marker"
+SECRET = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # fake, shaped like a real API key
+PLAIN = "hunter2 is the password"  # a value no API-key pattern catches
 NAMES = ["HQ_KEY", "F_KEY", "R_KEY", "WEB_KEY", "EXTRA"]
 
 FAKE_SECRET_TOOL = r"""import json, os, sys
@@ -42,6 +44,9 @@ if calls:
         f.write(json.dumps(sys.argv[1:]) + "\n")
 if os.environ.get("FAKE_VAULT_DOWN"):
     print("secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY", file=sys.stderr)
+    sys.exit(1)
+if os.environ.get("FAKE_VAULT_ECHO") and sys.argv[1] == "store":  # a backend whose error repeats its input
+    print("secret-tool: cannot store " + sys.stdin.read(), file=sys.stderr)
     sys.exit(1)
 path = os.environ["FAKE_VAULT_STORE"]
 store = json.load(open(path)) if os.path.exists(path) else {}
@@ -55,20 +60,30 @@ else:
     sys.exit(1)
 """
 
-# The selected tool: it logs a hash of each vault name it finds in its environment, never a value.
+# The selected tool: it logs a hash of each vault name it finds in its environment, never a value. With TOOL_ECHO
+# it also prints each value to stdout and stderr, split across two flushed writes.
 TOOL = r"""import hashlib, json, os, sys
 seen = {n: hashlib.sha256(os.environ[n].encode()).hexdigest() for n in json.loads(os.environ["TOOL_NAMES"])
         if n in os.environ}
 with open(os.environ["TOOL_LOG"], "a") as f:
     f.write(json.dumps({"seen": seen}) + "\n")
+for name in seen if os.environ.get("TOOL_ECHO") else []:
+    value = os.environ[name]
+    for out in (sys.stdout, sys.stderr):
+        out.write(f"{name} is {value[:5]}")
+        out.flush()
+        out.write(f"{value[5:]}.\n")
+        out.flush()
 sys.exit(int(os.environ.get("TOOL_EXIT", "0")))
 """
 
-# A conductor that dumps its environment, then runs each `hq` command in STUB_VAULT from the run's worktree.
-STUB = r"""import json, os, subprocess, sys
+# A conductor that notes which vault names and value hashes reached its environment, never the environment itself,
+# then runs each `hq` command in STUB_VAULT from the run's worktree.
+STUB = r"""import hashlib, json, os, subprocess, sys
 repo = sys.argv[sys.argv.index("--repo") + 1]
-with open(os.environ["STUB_ENV_DUMP"], "a") as f:
-    f.write(json.dumps(dict(os.environ)) + "\n")
+hashes = set(json.loads(os.environ.get("STUB_VALUE_HASHES") or "[]"))
+mine = {"names": [n for n in json.loads(os.environ.get("TOOL_NAMES") or "[]") if n in os.environ],
+        "values": sum(hashlib.sha256(v.encode()).hexdigest() in hashes for v in os.environ.values())}
 if os.environ.get("STUB_EDIT"):  # the run rewrites its own branch's hq.yml and commits it
     with open(os.path.join(repo, "hq.yml"), "w") as f:
         f.write(os.environ["STUB_EDIT"])
@@ -78,7 +93,7 @@ for cmd in json.loads(os.environ.get("STUB_VAULT") or "[]"):
     r = subprocess.run([sys.executable, os.environ["STUB_HQ"], *cmd], cwd=repo, capture_output=True, text=True)
     results.append({"cmd": cmd, "code": r.returncode, "stdout": r.stdout, "stderr": r.stderr})
 with open(os.environ["STUB_LOG"], "a") as f:
-    f.write(json.dumps({"run": os.environ.get("HQ_VAULT_RUN"), "results": results}) + "\n")
+    f.write(json.dumps({"run": os.environ.get("HQ_VAULT_RUN"), "env": mine, "results": results}) + "\n")
 """
 
 
@@ -102,12 +117,11 @@ def vault_ws(ws, monkeypatch):
     itself, with F_KEY, R_KEY for both repos and WEB_KEY for acme/web; f2 connects acme/app with F_KEY and R_KEY."""
     bin_dir = ws / "bin"
     bin_dir.mkdir()
-    (bin_dir / "secret-tool").write_text(f"#!{sys.executable}\n" + FAKE_SECRET_TOOL)
-    (bin_dir / "secret-tool").chmod(0o755)
+    fake_bin(bin_dir)
     for key, value in {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_VAULT_STORE": str(ws / "store.json"),
                        "FAKE_VAULT_CALLS": str(ws / "calls.jsonl"), "TOOL_LOG": str(ws / "tool.jsonl"),
-                       "TOOL_NAMES": json.dumps(NAMES), "STUB_HQ": str(HQ), "STUB_ENV_DUMP": str(ws / "env.jsonl")
-                       }.items():
+                       "TOOL_NAMES": json.dumps(NAMES), "STUB_HQ": str(HQ),
+                       "STUB_VALUE_HASHES": json.dumps([sha(v) for v in [*VALUES.values(), ROTATED]])}.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("HQ_VAULT_RUN", raising=False)
     (ws / "vault-stub.py").write_text(STUB)
@@ -122,6 +136,16 @@ def vault_ws(ws, monkeypatch):
     hq_dir = make_hq(ws / "work" / "hq-org", ["acme/f1", "acme/f2"], vault=["HQ_KEY"])
     host(ws, hq=str(hq_dir))
     return f1, f2, hq_dir
+
+
+def fake_bin(bin_dir: Path) -> None:
+    """The fake secret-tool, and a gh that answers every issue's labels with none, as hq conduct reads them under an
+    HQ with zero_human_merge: false (#291)."""
+    (bin_dir / "secret-tool").write_text(f"#!{sys.executable}\n" + FAKE_SECRET_TOOL)
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\nimport sys\n"
+                                "sys.exit(print('{\"labels\": []}') if sys.argv[1:3] == ['issue', 'view'] else 1)\n")
+    for name in ("secret-tool", "gh"):
+        (bin_dir / name).chmod(0o755)
 
 
 def make_factory(ws, name, repos, **cfg) -> Path:
@@ -166,7 +190,7 @@ def tool_runs(ws) -> list[dict]:
 def leaks(ws, *texts) -> list[str]:
     """Where a raw value shows up outside the fake store: every file under ws, every repo's history and status,
     and the given command output."""
-    markers = [*VALUES.values(), ROTATED]
+    markers = [*VALUES.values(), ROTATED, PLAIN]
     found = [f"output {i}" for i, text in enumerate(texts) if any(m in text for m in markers)]
     for path in ws.rglob("*"):
         if path.is_file() and path.name != "store.json" and "objects" not in path.parts:
@@ -211,9 +235,8 @@ def test_conductor_gets_only_a_run_id_and_the_access_ends_with_it(vault_ws):  # 
     assert tool_runs(ws) == [{"F_KEY": sha(VALUES["f1", "F_KEY"])},
                              {"F_KEY": sha(VALUES["f2", "F_KEY"]), "R_KEY": sha(VALUES["f2", "acme/app", "R_KEY"])}]
     assert "acme/f2" in second["results"][1]["stdout"] and "acme/f1" not in second["results"][1]["stdout"]
-    env = [json.loads(line) for line in (ws / "env.jsonl").read_text().splitlines()]
-    assert [e["HQ_VAULT_RUN"] for e in env] == [first["run"], second["run"]] and first["run"] != second["run"]
-    assert not set(NAMES) & set(env[0])
+    assert first["run"] and second["run"] and first["run"] != second["run"]
+    assert first["env"] == second["env"] == {"names": [], "values": 0}
     assert list(hq.vault.runs_dir(hq).glob("*.json")) == []
     stale = hq_cmd(*tool("F_KEY"), cwd=ws / "work" / "app", env={"HQ_VAULT_RUN": first["run"]})
     assert stale.returncode == 1 and "this run's vault access has ended" in stale.stderr
@@ -277,9 +300,6 @@ def test_a_real_secret_service_round_trip_in_a_disposable_session(ws, monkeypatc
     assert not any(v in r.stdout + r.stderr for v in (VALUES["f1", "F_KEY"], ROTATED))
 
 
-SECRET = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # fake, shaped like a real API key
-PLAIN = "hunter2 is the password"  # a value no API-key pattern catches
-
 
 @pytest.mark.parametrize("cfg, error", [  # row 3
     ({"vault": ["A_KEY"], "repo_vaults": {"acme/demo": ["B_KEY"]}}, None),
@@ -313,9 +333,15 @@ def test_only_the_selected_entries_reach_only_the_tool(vault_ws, monkeypatch):  
         ["F_KEY", "HQ_KEY", "HQ_KEY", "R_KEY", "UNSET_KEY"]
     one = hq_cmd(*tool("R_KEY"), cwd=app, env=run)
     assert one.returncode == 0 and tool_runs(ws) == [{"R_KEY": sha(VALUES["f1", "acme/app", "R_KEY"])}]
-    failing = hq_cmd(*tool("R_KEY"), cwd=app, env={**run, "TOOL_EXIT": "3"})
+    failing = hq_cmd(*tool("F_KEY", "R_KEY"), cwd=app, env={**run, "TOOL_EXIT": "3", "TOOL_ECHO": "1"})
     assert failing.returncode == 3 and len(tool_runs(ws)) == 1
-    outputs = [names.stdout, one.stdout + one.stderr, failing.stdout + failing.stderr]
+    for out in (failing.stdout, failing.stderr):
+        assert "F_KEY is [vault:F_KEY].\n" in out and "R_KEY is [vault:R_KEY].\n" in out, out
+    assert failing.stderr.endswith("hq: " + sys.executable + " exited with code 3\n")
+    echo = hq_cmd("vault", "set", "F_KEY", cwd=f1, stdin=PLAIN, env={"FAKE_VAULT_ECHO": "1"})
+    assert echo.returncode == 1 and "the vault backend is unavailable: secret-tool exited with code 1 and a " \
+        "message hq hides because it repeated a value" in echo.stderr
+    outputs = [names.stdout, one.stdout + one.stderr, failing.stdout + failing.stderr, echo.stdout + echo.stderr]
     for args, env, error in (
         (tool("R_KEY", "WEB_KEY"), {}, "WEB_KEY is not a vault entry of repo acme/app under factory acme/f1"),
         (tool("R_KEY", "UNSET_KEY"), {}, "UNSET_KEY has no value for factory acme/f1; set one with"),
@@ -338,10 +364,9 @@ def test_only_the_selected_entries_reach_only_the_tool(vault_ws, monkeypatch):  
 def test_a_run_without_vault_names_never_looks_one_up(ws, monkeypatch):  # row 8
     bin_dir = ws / "bin"
     bin_dir.mkdir()
-    (bin_dir / "secret-tool").write_text(f"#!{sys.executable}\n" + FAKE_SECRET_TOOL)
-    (bin_dir / "secret-tool").chmod(0o755)
+    fake_bin(bin_dir)
     for key, value in {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_VAULT_STORE": ws / "store.json",
-                       "FAKE_VAULT_CALLS": ws / "calls.jsonl", "STUB_HQ": HQ, "STUB_ENV_DUMP": ws / "env.jsonl"}.items():
+                       "FAKE_VAULT_CALLS": ws / "calls.jsonl", "STUB_HQ": HQ}.items():
         monkeypatch.setenv(key, str(value))
     (ws / "vault-stub.py").write_text(STUB)
     target_repo(ws / "work" / "app", "acme/app")
@@ -357,8 +382,7 @@ def test_a_web_launch_gives_the_selected_value_to_the_tool_alone(web, monkeypatc
     ws = web.root.parent.parent
     bin_dir = ws / "bin"
     bin_dir.mkdir()
-    (bin_dir / "secret-tool").write_text(f"#!{sys.executable}\n" + FAKE_SECRET_TOOL)
-    (bin_dir / "secret-tool").chmod(0o755)
+    fake_bin(bin_dir)
     for key, value in {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_VAULT_STORE": ws / "store.json",
                        "TOOL_LOG": ws / "tool.jsonl", "TOOL_NAMES": json.dumps(["DEPLOY_KEY", "OTHER_KEY"]),
                        "STUB_HQ": HQ, "STUB_VAULT": json.dumps(tool("DEPLOY_KEY"))}.items():
@@ -383,3 +407,10 @@ def test_a_web_launch_gives_the_selected_value_to_the_tool_alone(web, monkeypatc
     seen = json.dumps([first, both, state]) + web.proc.stdout.read() + web.proc.stderr.read()
     assert deploy not in seen and other not in seen
     assert leaks(ws, seen) == []
+
+
+def test_a_value_split_across_two_reads_is_still_hidden():  # row 7
+    values = {"F_KEY": VALUES["f1", "F_KEY"].encode()}
+    out, held = hq.vault.scrub(b"got " + values["F_KEY"][:7], values, final=False)
+    more, held = hq.vault.scrub(held + values["F_KEY"][7:] + b" and hqv", values, final=False)
+    assert out + more + hq.vault.scrub(held, values, final=True)[0] == b"got [vault:F_KEY] and hqv"
