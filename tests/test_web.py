@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 # A conductor that speaks --events json, holds conductor.lock per conductor#25, and keeps its log where the real one
 # does. Without --answer it runs one step and stops at a wait point; with --answer yes it runs one more and finishes;
 # any other answer is refused. STUB_SLOW hangs until SIGTERM; STUB_GATE waits while that file exists; STUB_SPEC writes
-# a local .jflow/demo/spec.md so stop cards get Proof rows.
+# a local .jflow/demo/spec.md so stop cards get Proof rows; STUB_VAULT runs one hq command in the worktree.
 STUB = r"""import datetime, fcntl, json, os, signal, subprocess, sys, time
 argv = sys.argv[1:]
 repo, number = argv[argv.index("--repo") + 1], argv[0].rsplit("/", 1)[1]
@@ -83,6 +83,10 @@ if os.environ.get("STUB_SLOW"):
     with open(os.environ["STUB_SIGNALS"], "a") as out:
         out.write(f"PID {os.getpid()}\n")
 emit("tool_start", step, tool_id="t1", title=os.environ.get("STUB_TOOL_TITLE") or f"Read {number}", kind="read")
+if os.environ.get("STUB_VAULT"):  # an hq command the step runs in its worktree, such as `hq vault run` (#284)
+    vault = subprocess.run([sys.executable, os.environ["STUB_HQ"], *json.loads(os.environ["STUB_VAULT"])], cwd=repo,
+                           capture_output=True, text=True)
+    print(vault.stdout + vault.stderr, file=sys.stderr)
 gate = os.environ.get("STUB_GATE")
 while gate and os.path.exists(gate):
     time.sleep(0.05)

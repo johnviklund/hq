@@ -19,6 +19,14 @@ allow:
     key: env_paths
     category: permanent
     reason: A retired key (#285) that `hq check all` only rejects with a migration error.
+  - schema: hq.yml
+    key: vault
+    category: permanent
+    reason: Vault entry names (#284) are a person's edit in hq.yml, listed by `hq vault names`; Settings keeps the key on save and has no vault editor, which #284 rules out.
+  - schema: hq.yml
+    key: repo_vaults
+    category: permanent
+    reason: Repo vault entry names (#284) are a person's edit in hq.yml, listed by `hq vault names --repo`; Settings keeps the key on save and has no vault editor, which #284 rules out.
   - schema: org.yml
     key: schema_version
     category: permanent
