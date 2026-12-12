@@ -2,6 +2,16 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-12 — A connected repo may keep its own brain in `brain/`; brain commands read one repo, never a sibling
+- **By:** John, in the spec for #282 and his yes to its approach
+- **What:**
+  - **Repo brains:** a connected repo may hold `brain/` with `raw/`, `wiki/index.md`, `wiki/log.md`, `memory/`, `MEMORY.md` and `MEMORY_ARCHIVE.md`, found by convention with no `hq.yml` key. `hq brain init --repo <repo>` creates it and moves the repo's top-level `memory/`, `MEMORY.md` and `MEMORY_ARCHIVE.md` in, adding `../` to the index files' links that point outside `memory/`. It refuses a non-empty `brain/`. Repos without one keep top-level `memory/`, and hq reads both.
+  - **`--repo`:** `hq brain` `init`, `add`, `check`, `fetch`, `search`, `read` and `dream` take `--repo` as `owner/name`, a short name or a path. In a connected repo's checkout or worktree that is not the factory's own, they work for that repo without it.
+  - **Sibling isolation:** recall returns the factory brain's `wiki/` and the requesting repo's own pages, never a sibling's and never the factory brain's `memory/`. Factory-root search without `--repo` reads the factory brain alone. Read for a repo refuses a sibling's ref. `hq conduct` warms only the factory brain and the target repo. Each repo gets its own index folder under `~/.cache/hq/repos/`, outside the repo.
+  - **Dream:** each analyzer chunk and pruner call holds one repo's items. Memory notes go to `brain/memory/` and `brain/MEMORY.md` in a repo with a repo brain, checked with `brain.py check`. `hq brain dream --repo <repo>` dreams that repo alone into its own `brain/` with its own bookmark file, and a lesson it finds lands in that repo brain's `wiki/lessons/`. Factory lessons come only from a factory-wide dream, behind a `dream/*` branch and pull request.
+- **Why:** research about a repo's own subject, such as a client, had no home but the factory brain, where sibling repos could read it and where it stayed behind when the repo moved or closed. Recall and search read every connected repo's `memory/` together, and dream mixed sibling repos in one prompt.
+- **See:** Builds on [2026-12-11 — HQ, factories and repos are separate containers](#2026-12-11--hq-factories-and-repos-are-separate-containers-factory-brains-live-in-brain-and-dream-per-factory). `memory.remember`, `memory.compact` and `brain` ingest in j-skills still write top-level `memory/`; moving hq's own `memory/` is #285.
+
 ## 2026-12-12 — An HQ is its own repo with `org.yml`; upstream brains and the host factory list are retired
 - **By:** John, in the spec for #283
 - **What:**
