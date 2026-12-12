@@ -753,9 +753,10 @@ repo without the flag.
   sibling's `REPO:` prefix. `hq learn search` reads lessons from the factory brain.
 - `add` and `check` work on the factory's own brain, or with a repo on that repo's `brain/`, and
   fail cleanly without one. Every `hq learn` write works only on the factory's own brain.
-- Each factory indexes each connected repo in its own folder under `~/.cache/hq/repos/`, never
-  shared with another factory or another repo, and never inside the repo, so `git status` stays
-  clean.
+- Each factory indexes each connected repo's checkout or worktree in its own folder under
+  `~/.cache/hq/repos/`, never shared with another factory, another repo or another worktree, and
+  never inside the repo, so `git status` stays clean. A command run in a worktree reads that
+  worktree's pages.
 
 A repo's lesson becomes an instance lesson when a second repo meets it, with links to both.
 
@@ -768,9 +769,10 @@ the requesting repo's own layer. It never returns a sibling repo's pages, nor th
 `memory/`, which belongs to the factory repo. A spec also gets the person's active
 preferences first, from `wiki/people/<handle>.md`, and `hq.yml` `people` maps a GitHub login to that
 handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
-`hq conduct` brings the factory brain's index and the target repo's up to date first, and no
-sibling's. Recall opens them read-only, with no lock file. A repo the index does not hold from its
-current checkout is read straight from its worktree's `memory/` and `brain/` pages. When the factory
+`hq conduct` brings the factory brain's index and the run worktree's index of the target repo up to
+date first, and no sibling's. Recall opens them read-only, with no lock file. For a checkout with no
+index, brain.py builds one in a temporary folder for that lookup, so matching and cutoffs stay
+search's own. When the factory
 repo is itself connected and its `brain/` is the factory brain, its repo layer holds only its memory.
 A repo that two factories list gets no answer, never another factory's brain.
 
