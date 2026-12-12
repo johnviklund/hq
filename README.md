@@ -76,7 +76,7 @@ hq --root my-factory check all
 - `AGENTS.md` and `DECISIONS.md`: operating instructions and decision log for your factory.
 - `.github/workflows/board.yml`: deterministic Kanban sync for GitHub Projects.
 
-All opt-in external features start disabled in a new `hq.yml`: `jev`, `hosted_agents`, and `env_paths` are `false`. Add your connected repositories under `repos` in `hq.yml` as `owner/name` entries. Map non-sibling local checkouts in the gitignored `.hq/repos.yml` file as `owner/repo: /path/to/checkout`.
+All opt-in external features start disabled in a new `hq.yml`: `jev` and `hosted_agents` are `false`. Add your connected repositories under `repos` in `hq.yml` as `owner/name` entries. Map non-sibling local checkouts in the gitignored `.hq/repos.yml` file as `owner/repo: /path/to/checkout`.
 
 ### 3. Connect a shared GitHub Kanban board
 
@@ -187,7 +187,7 @@ Any harness that can read an issue or spec and push a branch can fill a seat. Bu
 - **Interactive and headless CLIs:** Claude Code, Codex, GitHub Copilot CLI, and Antigravity.
 - **Resident and webhook agents:** optional scheduled or chat-triggered agents for continuous research, triage, or notifications.
 
-Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. When `roster.yml` exists, `hq conduct`, `hq web` and `hq context` generate each connected repo's runtime `JFLOW_CONFIG` directly from `roster.yml` and `hq.yml` without syncing sibling repos, adding `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`, `env_paths: true` or `upstream_brains`. `hq check seats` keeps the instance's own `.jflow/config.json` in sync, and `hq seats sync` stays available as an optional fallback for standalone `jflow` runs. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads. An optional `prices.yml` holds dated USD prices per million tokens for each model; `hq scores`, `docs/scorecard.md` and hq web Quality use it at read time to show each run's active agent minutes and API-equivalent cost, `unknown` where a step lacks usage or a model lacks a price, and `hq check all` validates it.
+Roles live in `agents/`, harnesses in `harnesses/`, and the instance's model assignments in `roster.yml`. When `roster.yml` exists, `hq conduct`, `hq web` and `hq context` generate each connected repo's runtime `JFLOW_CONFIG` directly from `roster.yml` and `hq.yml` without syncing sibling repos, adding `hq brain recall` as jflow's knowledge provider when `hq.yml` sets `brain`. `hq check seats` keeps the instance's own `.jflow/config.json` in sync, and `hq seats sync` stays available as an optional fallback for standalone `jflow` runs. `hq.yml` `people` maps a GitHub login to the brain handle whose preferences a spec reads. An optional `prices.yml` holds dated USD prices per million tokens for each model; `hq scores`, `docs/scorecard.md` and hq web Quality use it at read time to show each run's active agent minutes and API-equivalent cost, `unknown` where a step lacks usage or a model lacks a price, and `hq check all` validates it.
 
 ## Running tests
 

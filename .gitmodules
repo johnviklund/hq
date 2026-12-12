@@ -1,0 +1,5 @@
+[submodule "brain"]
+	path = brain
+	url = https://github.com/johnviklund/hq-brain
+	branch = main
+	ignore = all

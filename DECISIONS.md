@@ -2,6 +2,16 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-12 — The hq factory's brain is a submodule at `hq/brain/`; `env_paths` is retired
+- **By:** John, in the spec for #285, which approved deleting `env_paths`
+- **What:**
+  - **Submodule:** hq's `brain/` is a git submodule of the private `johnviklund/hq-brain`, with its full history, `branch = main` and `ignore = all`. `hq.yml` sets `brain: brain`. hq never bumps the pointer: `brain/` follows hq-brain's `main`, and `git status` in hq stays clean when the brain moves on. hq-brain keeps its issues, pull requests, `scripts/`, `evals/`, `tests/`, `skills/` and `systemd/`, and dream still opens its brain pull requests there.
+  - **Retired:** `hq.yml` `env_paths` fails `hq check all` with a migration message, and `hq brain` never reads `$HQ_BRAIN` or `../hq-brain`. The one-time carry-over of `~/.local/state/hq-brain/dream.json` is deleted. A run's linked worktree, which has no submodule checkout, uses its main checkout's `brain/`.
+  - **Bookmarks:** the hq factory keeps its bookmark file, named for its main checkout. `brain.py dream` counts another checkout of the brain's own GitHub repo, such as the old `~/hq-brain` clone still mapped as `johnviklund/hq-brain`, and a session started through a symlink into the brain, as the brain itself. Without that, 280 old brain sessions came back as new items under `johnviklund/hq-brain`.
+  - **Repo memory:** a `brain/` submodule is the factory's brain, not a repo brain, so dream writes hq's own memory notes to `hq/memory/`, never into `brain/memory/`.
+- **Why:** every other factory keeps its brain in `brain/` (#268), but the hq factory found its brain through `env_paths`. hq is public and hq-brain is private: the brain holds 78 full-text third-party sources and a person's preferences page, so its files and history must stay out of hq's tree. A plain nested folder also made hq's own sessions count as the brain's, and dream then found 0 new items where it should have found 5.
+- **See:** Updates [2026-12-11 — HQ, factories and repos are separate containers](#2026-12-11--hq-factories-and-repos-are-separate-containers-factory-brains-live-in-brain-and-dream-per-factory), which kept `~/hq-brain` until this change.
+
 ## 2026-12-12 — A connected repo may keep its own brain in `brain/`; brain commands read one repo, never a sibling
 - **By:** John, in the spec for #282 and his yes to its approach
 - **What:**

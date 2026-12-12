@@ -271,10 +271,13 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         errors.append("hq.yml: schema_version must be 1")
     if "kind" in data:
-        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents, brain and env_paths directly")
+        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents and brain directly")
+    if "env_paths" in data:
+        errors.append("hq.yml: env_paths is retired (#285): hq no longer reads $HQ_BRAIN or ../hq-brain; remove it "
+                      "and set brain: to the brain's folder inside the factory repo, such as brain for a submodule")
     errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
                   if not isinstance(data.get(key), str) or not data[key].strip())
-    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents", "env_paths")
+    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
                   if key in data and type(data[key]) is not bool)
     if "brain" in data and (not isinstance(data["brain"], str) or not data["brain"].strip()):
         errors.append("hq.yml: brain must be non-empty text")
@@ -474,7 +477,7 @@ def init_instance(dest: Path, name: str | None = None) -> list[str]:
     files = [(f, f.relative_to(TEMPLATES)) for f in sorted(TEMPLATES.rglob("*")) if f.is_file()]
     dest.mkdir(parents=True, exist_ok=True)
     cfg = {"schema_version": 1, "name": name, "gate_label": DEFAULT_GATE_LABEL, "gate_column": DEFAULT_GATE_COLUMN,
-           "jev": False, "hosted_agents": False, "env_paths": False, "repos": [],
+           "jev": False, "hosted_agents": False, "repos": [],
            "lanes": DEFAULT_LANES, "default_lane": DEFAULT_LANE}
     (dest / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     written = ["hq.yml"]
@@ -1261,7 +1264,7 @@ def jflow_config(roster: dict, repo: str, root: Path) -> dict:
     if "other_vendor" in roster:
         config["other_vendor"] = jflow_seat(roster["other_vendor"])
     instance = load_instance(root)
-    if instance.get("brain") or instance.get("env_paths") is True:
+    if instance.get("brain"):
         config["knowledge"] = KNOWLEDGE
     return config
 
@@ -1482,35 +1485,21 @@ def aggregate_reviews(reviews: list[dict]) -> list[dict]:
 # (#283). A command for one connected repo reads only that repo and the factory brain, never a sibling repo (#282).
 
 
-def shares_env(root: Path | None) -> bool:
-    """Only an instance with hq.yml `env_paths: true` (or a legacy checkout, or none) may use
-    $HQ_BRAIN and ../hq-brain. Any other instance takes only flags and hq.yml `brain`."""
-    return not root or not (root / "hq.yml").is_file() or load_instance(root).get("env_paths") is True
-
-
-def brain_candidates(root: Path | None) -> list[tuple[str, str]]:
-    """(source, path) where hq looks for a factory's own brain, in order after --brain: hq.yml `brain`, then with
-    env_paths only, $HQ_BRAIN and ../hq-brain. In a linked worktree of the factory, as a run's, the relative paths
-    also count from its main checkout, where the brain sits beside it. hq web's Settings shows the one found and
-    where it came from."""
-    configured = load_instance(root).get("brain")
+def brain_candidates(root: Path | None) -> list[str]:
+    """Where hq looks for a factory's own brain after --brain: hq.yml `brain`, inside the factory repo, and in a
+    linked worktree of the factory, as a run's, also inside its main checkout. A worktree has no submodule checkout,
+    so the hq factory's brain/ submodule is found in the main checkout (#285). No environment variable or sibling
+    folder counts. hq web's Settings shows the one found."""
+    configured = load_instance(root).get("brain") if root else None
     bases = list(dict.fromkeys([root, main_checkout(root)])) if root else []
-    out = [("hq.yml", str(b / configured)) for b in bases if isinstance(configured, str) and configured]
-    if shares_env(root):
-        if os.environ.get("HQ_BRAIN"):
-            out.append(("$HQ_BRAIN", os.environ["HQ_BRAIN"]))
-        out += [("../hq-brain", str(b.parent / "hq-brain")) for b in bases]
-    return out
+    return [str(b / configured) for b in bases if isinstance(configured, str) and configured]
 
 
 def find_brain(explicit: str | None, root: Path | None = None) -> Path:
-    for _, c in [("--brain", explicit), *brain_candidates(root)]:
+    for c in [explicit, *brain_candidates(root)]:
         if c and (Path(c) / "raw").is_dir():
             return Path(c).resolve()
-    if not shares_env(root):
-        raise HqError("hq-brain checkout not found; pass --brain or set brain in hq.yml "
-                      "(env_paths: true also lets it use $HQ_BRAIN and ../hq-brain)")
-    raise HqError("hq-brain checkout not found; pass --brain or set $HQ_BRAIN")
+    raise HqError("brain not found; pass --brain or set brain in hq.yml to its folder in the factory repo")
 
 
 def configured_brain(root: Path) -> str | None:
@@ -1594,24 +1583,6 @@ def state_dir(*parts: str, create: bool = True) -> Path:
     return path
 
 
-def legacy_dream_state() -> Path:
-    return Path(os.environ.get("HQ_BRAIN_DREAM_STATE") or Path.home() / ".local" / "state" / "hq-brain" / "dream.json").expanduser()
-
-
-def is_legacy_hq_brain(root: Path, brain: Path) -> bool:
-    """True when a factory's brain is the shared legacy ~/hq-brain checkout outside the factory repo."""
-    base = main_checkout(root).resolve()
-    resolved = brain.resolve()
-    if resolved.is_relative_to(base):
-        return False
-    if shares_env(root):
-        return True
-    env_brain = os.environ.get("HQ_BRAIN")
-    if env_brain and resolved == Path(env_brain).expanduser().resolve():
-        return True
-    return resolved == (Path.home() / "hq-brain").resolve()
-
-
 def dream_state_stem(root: Path) -> str:
     """`<factory name>-<key of its main checkout>`, the name of a factory's bookmark files."""
     base = main_checkout(root).resolve()
@@ -1620,17 +1591,10 @@ def dream_state_stem(root: Path) -> str:
     return f"{slug}-{hashlib.sha256(str(base).encode()).hexdigest()[:12]}"
 
 
-def dream_state_path(root: Path, brain: Path, dry_run: bool = False) -> Path:
-    """Per-factory bookmark file under ~/.local/state/hq/dream/, carrying over legacy dream.json once for the hq factory."""
-    target = state_dir("dream", create=not dry_run) / f"{dream_state_stem(root)}.json"
-    if not target.is_file() and is_legacy_hq_brain(root, brain):
-        legacy = legacy_dream_state()
-        if legacy.is_file():
-            if dry_run:
-                return legacy
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(legacy, target)
-    return target
+def dream_state_path(root: Path, dry_run: bool = False) -> Path:
+    """A factory's bookmark file under ~/.local/state/hq/dream/. Its name keys on the main checkout, not on the brain,
+    so the hq factory keeps its bookmarks when its brain moves into the repo (#285)."""
+    return state_dir("dream", create=not dry_run) / f"{dream_state_stem(root)}.json"
 
 
 def has_cli_flag(rest: list[str], flag: str, min_prefix: int | None = None) -> bool:
@@ -1671,7 +1635,7 @@ def insert_hq_yml_brain(path: Path, rel: str) -> None:
     entry = f"brain: {rel}" if re.fullmatch(r"[A-Za-z0-9._/-]+", rel) else f"brain: {json.dumps(rel)}"
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
-        if re.match(r"^env_paths\s*:", line):
+        if re.match(r"^hosted_agents\s*:", line):
             nl = "\r\n" if line.endswith("\r\n") else "\n"
             if not line.endswith(("\n", "\r\n")):
                 lines[i] = line + nl
@@ -1998,7 +1962,7 @@ def brain_root(explicit: str | None, path: Path | None = None) -> Path | None:
     try:
         return Path(find_instance(path or Path.cwd())["root"])
     except AmbiguousInstance:
-        raise  # falling back to no factory would let $HQ_BRAIN answer for another factory's repo (check-1 defect 1)
+        raise  # guessing one factory would answer from the wrong brain for another factory's repo (check-1 defect 1)
     except HqError:
         return None
 
@@ -6417,7 +6381,7 @@ def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
     flags = dream_flags(root, rest)
     state_args = []
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
-        state_args = ["--state", str(dream_state_path(root, brain, dry_run=has_cli_flag(rest, "--dry-run")))]
+        state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
     return run_brain(layers.script(), brain, "dream", *extra, *state_args, *flags, *rest).returncode
 
 
@@ -6852,8 +6816,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check lessons in hq-brain "
                                       "wiki/lessons/ of the factory's own brain")
-    sp.add_argument("--brain", help="this factory's own brain checkout (default: hq.yml brain, then $HQ_BRAIN or "
-                                    "../hq-brain when hq.yml has env_paths: true)")
+    sp.add_argument("--brain", help="this factory's own brain checkout (default: hq.yml brain)")
     sp.add_argument("--brain-script", help=BRAIN_SCRIPT_HELP)
     lsub = sp.add_subparsers(dest="learn_cmd", required=True)
     lp = lsub.add_parser("search")
@@ -6948,8 +6911,7 @@ def build_parser() -> argparse.ArgumentParser:
     brain_flags = ("--brain", "--brain-script")
     sp = sub.add_parser("brain", help="add to, check, fetch for, search, read and dream into the factory's brain; "
                                       "search and read also cover connected repos' memory")
-    sp.add_argument(brain_flags[0], help="this factory's own brain checkout (default: hq.yml brain, then $HQ_BRAIN or "
-                                         "../hq-brain when hq.yml has env_paths: true)")
+    sp.add_argument(brain_flags[0], help="this factory's own brain checkout (default: hq.yml brain)")
     sp.add_argument(brain_flags[1], help=BRAIN_SCRIPT_HELP)
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
 

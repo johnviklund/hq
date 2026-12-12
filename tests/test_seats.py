@@ -158,7 +158,6 @@ def edit_hq(root, **keys):
 
 
 @pytest.mark.parametrize("keys, knowledge", [  # #207 row 2: hq.yml alone decides, no brain checkout on disk
-    ({"env_paths": True}, True),
     ({"brain": "../no-brain-here"}, True),
     ({}, False),
 ])

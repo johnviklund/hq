@@ -262,36 +262,6 @@ def test_dream_all_factories_isolates_sessions_and_bookmarks(tmp_path, isolated_
     }
 
 
-# ---- Proof row 7: hq factory carries over legacy dream.json
-
-def test_dream_carries_over_legacy_hq_brain_bookmarks(tmp_path, isolated_env, stub_script, monkeypatch, capfd):
-    old_brain = isolated_env / "hq-brain"
-    (old_brain / "raw").mkdir(parents=True)
-    monkeypatch.setenv("HQ_BRAIN_SCRIPT", str(stub_script))
-
-    fac, repo = make_factory(tmp_path, "hq", "org/hq", with_brain=False)
-    cfg = yaml.safe_load((fac / "hq.yml").read_text(encoding="utf-8"))
-    cfg["env_paths"] = True
-    (fac / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    monkeypatch.setenv("HQ_BRAIN", str(old_brain))
-
-    legacy = isolated_env / ".local" / "state" / "hq-brain" / "dream.json"
-    legacy.parent.mkdir(parents=True, exist_ok=True)
-    legacy.write_text(json.dumps({"bookmarks": {"session/old@hq": True}}), encoding="utf-8")
-
-    sessions = tmp_path / "sessions"
-    sessions.mkdir()
-    (sessions / "old.json").write_text(json.dumps({"cwd": str(repo)}), encoding="utf-8")
-
-    register(tmp_path, fac)
-
-    capfd.readouterr()
-    assert hq.main(["brain", "dream", "--all-factories", "--dry-run", "--sessions", str(sessions)]) == 0
-    out = json.loads(capfd.readouterr().out.strip())
-    assert out["seen"] == []
-    assert Path(out["state"]) == legacy
-
-
 # ---- Proof row 8: one bad factory does not stop the others
 
 def test_dream_all_factories_skips_no_brain_and_continues_past_broken(tmp_path, isolated_env, stub_script, capfd):

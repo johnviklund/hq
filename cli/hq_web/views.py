@@ -372,12 +372,10 @@ def dreaming(h, root: Path) -> dict:
 
 
 def lessons(h, root: Path) -> dict:
-    """The brain's wiki/lessons pages, from the brain `hq brain` finds for this factory: a factory without
-    `env_paths: true` reads only its hq.yml `brain`, never $HQ_BRAIN or ../hq-brain."""
+    """The brain's wiki/lessons pages, from the brain `hq brain` finds for this factory: its hq.yml `brain`."""
     brain = h.configured_brain(root)
     if not brain:
-        return {"brain": None, "lessons": [], "missing": "No hq-brain for this factory: set `brain` in its hq.yml"
-                + ("" if h.shares_env(root) else ", or `env_paths: true` to use $HQ_BRAIN and ../hq-brain") + "."}
+        return {"brain": None, "lessons": [], "missing": "No brain for this factory: set `brain` in its hq.yml."}
     pages = []
     for path in sorted((Path(brain) / "wiki" / "lessons").glob("*.md")):
         if path.name == "README.md":
@@ -611,20 +609,14 @@ def factory_hq(h, root: Path, explicit: str | None = None) -> dict:
 
 
 def own_brain(h, root: Path) -> dict:
-    """The factory's own brain checkout and where it came from: hq.yml, $HQ_BRAIN or ../hq-brain, as `hq brain`
-    finds it. Without `env_paths: true` only hq.yml counts, and the other two are never read."""
+    """The factory's own brain as `hq brain` finds it: the folder hq.yml `brain` names, in this checkout or, from a
+    run's worktree, in the main checkout. Nothing else is read."""
     tried = h.brain_candidates(root)
-    for source, path in tried:
+    for path in tried:
         if (Path(path) / "raw").is_dir():
-            return {"path": str(Path(path).resolve()), "source": source, "missing": None}
-    why = [f"{source} {Path(path).resolve()} has no raw/ folder" for source, path in tried]
-    if not any(source == "hq.yml" for source, _ in tried):
-        why.insert(0, "hq.yml sets no brain")
-    if not h.shares_env(root):
-        why.append("Shared paths is off, so hq looks nowhere else")
-    elif not any(source == "$HQ_BRAIN" for source, _ in tried):
-        why.insert(-1, "$HQ_BRAIN is not set")
-    return {"path": None, "source": None, "missing": f"No brain checkout found: {'; '.join(why)}."}
+            return {"path": str(Path(path).resolve()), "source": "hq.yml", "missing": None}
+    why = [f"{Path(path).resolve()} has no raw/ folder" for path in tried] or ["hq.yml sets no brain"]
+    return {"path": None, "source": None, "missing": f"No brain found: {'; '.join(why)}."}
 
 
 def knowledge(h, root: Path) -> dict:

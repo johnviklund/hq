@@ -2088,11 +2088,12 @@ def run_text(folder):
 WORKTREE_RE = re.compile(r'/worktrees/([^/]+)/([^/]+)/')
 
 
-def project_homes(root, projects):
+def project_homes(root, projects, aliases=()):
     """Return (homes, slugs): (name, folder) pairs for each checkout and its active linked git worktrees, deepest
-    first, and a map from each checkout's lowercase origin <owner>/<repo> to its name, for removed worktrees."""
+    first, and a map from each checkout's lowercase origin <owner>/<repo> to its name, for removed worktrees.
+    aliases are other checkouts of the brain's own repo, whose sessions count as the brain's."""
     homes, slugs = [], {}
-    for name, path in [('hq-brain', root), *projects.items()]:
+    for name, path in [('hq-brain', root), *(('hq-brain', alias) for alias in aliases), *projects.items()]:
         homes.append((name, path.resolve()))
         out = subprocess.run(['git', '-C', str(path), 'worktree', 'list', '--porcelain'],
                              capture_output=True, text=True)
@@ -2105,12 +2106,12 @@ def project_homes(root, projects):
     return sorted(dict.fromkeys(homes), key=lambda pair: -len(pair[1].parts)), slugs
 
 
-def dream_sources(root, projects, sessions, only, include_unknown=False, learned=frozenset()):
+def dream_sources(root, projects, sessions, only, include_unknown=False, learned=frozenset(), aliases=()):
     """Return (items, seen, bad): items by source, the folders read, and unreadable folders with their errors.
     A source is a folder plus the project its items come from, such as sessions/claude-code@hq.
     Sessions outside every known project are left out unless include_unknown is set: no repo can take their notes.
     A run folder in learned has jflow learning records, which learning_sources reads instead of the whole folder."""
-    homes, slugs = project_homes(root, projects)
+    homes, slugs = project_homes(root, projects, aliases)
     folders = [(f'jflow/{name}', path / '.jflow', name) for name, path in [('hq-brain', root), *projects.items()]]
     items, seen, bad = {}, set(), {}
     try:
@@ -2134,6 +2135,9 @@ def dream_sources(root, projects, sessions, only, include_unknown=False, learned
                         head = json.loads(handle.readline() or '{}')
                     cwd = str(head.get('cwd') or '')
                     origin = next((n for n, home in homes if cwd and Path(cwd).is_relative_to(home)), None)
+                    if origin is None and cwd:  # started through a symlink, as ~/hq-brain into hq/brain (#285)
+                        real = Path(cwd).resolve()
+                        origin = next((n for n, home in homes if real.is_relative_to(home)), None)
                     removed = WORKTREE_RE.search(cwd) if origin is None else None
                     origin = origin or slugs.get(f'{removed[1]}/{removed[2]}'.lower() if removed else '', 'unknown')
                     if origin == 'unknown' and not include_unknown:
@@ -2685,7 +2689,10 @@ def apply_topic(tree, repo_name, topic, cands, args, subpath=''):
     """Apply and commit one topic in a clean worktree; roll back the worktree if anything fails."""
     prev = dream_git(tree, 'rev-parse', 'HEAD')
     own = subpath if repo_name == 'hq-brain' else ''
-    notes = 'brain' if (tree / 'brain').is_dir() else ''  # a repo brain takes the repo's memory notes (#282)
+    # A repo brain takes the repo's memory notes (#282), but a brain/ submodule is the factory's brain, not the repo's:
+    # the hq factory's notes about hq stay in hq's memory/ (#285).
+    gitlink = dream_git(tree, 'ls-files', '--stage', '--', 'brain').startswith('160000')
+    notes = 'brain' if (tree / 'brain').is_dir() and not gitlink else ''
     kinds = {kind for kind, _, _ in cands}
     try:
         for kind, c, refs in cands:
@@ -2916,10 +2923,20 @@ def dream(root, args):
     repo_root, brain_common, subpath = brain_repo_info(root)
     brain_repo = repo_root or root.resolve()
     projects = load_projects(root, argparse.Namespace(no_projects=False, project=args.project))
+    def slug(path):
+        try:
+            return github_slug(path).casefold()
+        except BrainError:
+            return None
+
+    # Another checkout of the brain's own repo is the brain too: when a factory's brain moves into a submodule, the
+    # old clone's sessions keep their 'hq-brain' bookmarks instead of coming back as a new project's (#285).
+    brain_slug = slug(brain_repo) if repo_root else None
     host_aliases = {
         name for name, path in projects.items()
         if path.resolve() in (brain_repo, root.resolve())
         or (brain_common is not None and path.is_dir() and git_repo_info(path)[1] == brain_common)
+        or (brain_slug is not None and path.is_dir() and slug(path) == brain_slug)
     }
     other_projects = {name: path for name, path in projects.items() if name not in host_aliases}
     only = {'hq-brain' if v in host_aliases else v for v in args.project if '=' not in v}
@@ -2938,7 +2955,8 @@ def dream(root, args):
     marks = state.setdefault('bookmarks', {})
     pruned = False if only else prune_state(state, other_projects)
     learned, l_ends, learned_runs = learning_sources(brain_repo, other_projects, marks, only)
-    found, seen, bad = dream_sources(brain_repo, other_projects, sessions.expanduser(), only, args.include_unknown, learned_runs)
+    found, seen, bad = dream_sources(brain_repo, other_projects, sessions.expanduser(), only, args.include_unknown,
+                                     learned_runs, [projects[name] for name in sorted(host_aliases)])
     found.update(learned)
     github, fetched = {}, {}
     captured = state.setdefault('captured', {})

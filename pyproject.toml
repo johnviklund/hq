@@ -25,8 +25,12 @@ packages = ["hq_engine", "hq_templates", "hq_web"]
 hq_templates = ["**/*"]
 hq_web = ["dist/**/*"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]  # brain/ is the hq-brain submodule, whose own tests run in hq-brain
+
 [tool.ruff]
 target-version = "py39"
+extend-exclude = ["brain"]  # the hq-brain submodule, linted in hq-brain
 
 [tool.ruff.lint]
 select = ["E", "F", "B", "SIM", "PERF", "PIE", "RUF", "BLE", "PGH003", "PGH004", "TC"]

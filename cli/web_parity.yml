@@ -15,6 +15,10 @@ allow:
     key: upstream_brains
     category: permanent
     reason: A retired key (#283) that `hq check all` only rejects with a migration error.
+  - schema: hq.yml
+    key: env_paths
+    category: permanent
+    reason: A retired key (#285) that `hq check all` only rejects with a migration error.
   - schema: org.yml
     key: schema_version
     category: permanent

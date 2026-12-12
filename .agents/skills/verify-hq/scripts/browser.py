@@ -549,13 +549,13 @@ VIEWS = {  # route: texts the seeded instance shows there
     "f/inst/queue": ["Decide the release date", "Add a health endpoint"],
     "f/inst/setup": ["m-spec"],
     "f/inst/quality": ["How we know it works", "No .hq/scores.db yet", "Check-seat gate"],
-    "f/inst/improvement": ["No hq-brain for this factory"],
+    "f/inst/improvement": ["No brain for this factory"],
     "f/inst/settings": ["org/demo", "HQ in use", "acme (acme/hq)", "BRAND.md", "inst CI"],
     "f/two/overview": ["A second factory for the two app.", "Needs you", "Connects org/two"],
     "f/two/queue": ["Review the release notes", "Ship the second factory's first task"],
     "f/two/setup": ["m-spec"],
     "f/two/quality": ["How we know it works", "No .hq/scores.db yet", "Check-seat gate"],
-    "f/two/improvement": ["No hq-brain for this factory"],
+    "f/two/improvement": ["No brain for this factory"],
     "f/two/settings": ["org/two", "HQ in use", "two CI"],
 }
 

@@ -94,8 +94,8 @@ instance: each person has their own assigned queue, while the board, proofs and 
 within it. Instances share the engine and the skills. An HQ, its factories and their repositories are separate
 containers: each factory keeps its own read-write brain in `brain/` inside its own repository, and
 no factory reads another factory's brain. An HQ is its own repository, and each factory under it
-keeps its rules. The hq factory's separate `~/hq-brain` checkout still runs until the brain-home
-migration lands. One hq host runs one or
+keeps its rules. A factory's `brain/` may be a git submodule, so a public factory repo can keep a
+private brain. One hq host runs one or
 more factories. Later there can be several hosts, for different people, teams or clients, each with
 one or more factories, and one operator across them, so who and what may reach which host and
 factory needs access control beyond repository access.

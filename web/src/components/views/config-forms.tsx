@@ -192,7 +192,7 @@ function SaveBar({ what, changed, state, edits }: { what: string; changed: boole
 // ---------------------------------------------------------------- Settings: hq.yml switches and repos
 
 const TEXT_SWITCHES = ["name", "gate_label", "gate_column"] as const
-const BOOL_SWITCHES = ["jev", "hosted_agents", "env_paths"] as const
+const BOOL_SWITCHES = ["jev", "hosted_agents"] as const
 const WAKE_INT_FIELDS = [
   { key: "lease_minutes", label: "Lease minutes", help: "How long a wake lease holds an active issue before reclaim." },
   { key: "max_active", label: "Max active", help: "Maximum concurrent active leases across this factory." },
@@ -754,25 +754,11 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
         <Setting
           label="Brain folder"
           yamlKey="brain"
-          help="The factory's own hq-brain checkout, relative to this factory's folder. Empty: hq.yml sets none."
+          help="The factory's own brain, a folder or submodule inside this factory's repo. Empty: hq.yml sets none."
           changed={dirty("brain")}
           htmlFor={`${ids}-brain`}
         >
           {text("brain", "Not set")}
-        </Setting>
-        <Setting
-          label="Shared paths"
-          yamlKey="env_paths"
-          help={
-            <>
-              Also look for the brain in <code className="font-mono">$HQ_BRAIN</code>, then{" "}
-              <code className="font-mono">../hq-brain</code> beside this factory.
-            </>
-          }
-          changed={dirty("env_paths")}
-          htmlFor={`${ids}-env_paths`}
-        >
-          {toggle("env_paths")}
         </Setting>
         <li className="space-y-0.5 px-4 py-3" data-testid="own-brain">
           <p className="text-sm font-medium">Brain in use</p>
