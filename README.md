@@ -163,6 +163,9 @@ hq context <repo>#<N>                                # print checkout, issue URL
 hq org init <dir> [--factory O/R]                    # scaffold an HQ repo: org.yml with strict defaults
 hq org check [<dir>]                                 # validate an HQ repo's org.yml, docs and vault names
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
+hq vault names [--repo R]                            # list the vault entry names a run or the factory may select
+hq vault set NAME [--repo R] < value                 # store or replace an entry's value from stdin
+hq vault run NAME [NAME ...] -- TOOL [ARGS ...]      # start TOOL with only those entries in its environment
 hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
@@ -179,6 +182,27 @@ hq learn search <query>                              # search lessons in the fac
 ```
 
 Run `hq <command> --help` for full flags on any subcommand.
+
+## Vaults
+
+A tool in a run sometimes needs a credential, such as a deploy key. hq keeps the names in config and the values in
+the Linux Secret Service through `secret-tool` (Arch: `libsecret`, Debian and Ubuntu: `libsecret-tools`).
+
+1. **Name the entry** at the level that owns it. The HQ uses `org.yml` `vault: [STRIPE_KEY]`. A factory uses
+   `hq.yml` `vault: [DEPLOY_KEY]`, and a connected repo uses `hq.yml` `repo_vaults: {acme/app: [APP_TOKEN]}`.
+   Config never holds a value, and `hq check all` refuses one.
+2. **Provision or rotate** a value from the factory checkout with `hq vault set DEPLOY_KEY`, or
+   `hq vault set APP_TOKEN --repo acme/app` for a repo entry. Use the hidden prompt or pipe the value into stdin.
+   Never put a credential in an argument. Piped input loses one final LF or CRLF and keeps internal line endings.
+   Empty input and NUL bytes are rejected before the existing entry changes.
+3. **Inspect names** with `hq vault names` or `hq vault names --repo acme/app`. These commands read no values.
+4. **Use an entry** in a run with `hq vault run DEPLOY_KEY -- ./deploy.sh`. Only the selected tool receives
+   `DEPLOY_KEY` in its environment. A run started by `hq conduct` or hq web can select names from its HQ, its
+   factory and its target repo. Choose a trusted tool. HQ masks exact values on stdout and stderr, but a tool
+   can still write a value to a file or print it in another encoding.
+
+A run's sandbox must reach the D-Bus session bus for `secret-tool` to answer. Where it cannot, `hq vault run` says
+the backend is unavailable and starts nothing.
 
 ## Harnesses and models
 

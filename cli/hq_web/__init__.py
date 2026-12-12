@@ -2630,6 +2630,7 @@ class Console:
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
+        env: dict = {}
         try:
             worktree, _ = h.jflow_worktree(checkout, repo, number)
             args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
@@ -2650,12 +2651,16 @@ class Console:
                     if answer is not None:
                         h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
                 finally:
+                    h.vault.end_run(h, env)
                     h.worktrees.release_conduct_lock(lock_fd)
             clog = h.conductor_log(worktree, number)
             h.org.write_context(clog.parent, h.org.context(h, hq))
+            # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
+            env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:
+            h.vault.end_run(h, env)
             h.worktrees.release_conduct_lock(lock_fd)
             raise
 

@@ -35,6 +35,7 @@ from urllib.request import Request, urlopen
 import yaml
 
 import org
+import vault
 import wake
 import web_parity
 import worktrees
@@ -294,6 +295,7 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors += wake.check_wake(data["wake"])
     if "dream" in data:
         errors += check_dream(data["dream"])
+    errors += vault.check_config(sys.modules[__name__], data)  # names only: `vault` and `repo_vaults` (#284)
     repos = data.get("repos", [])
     if not isinstance(repos, list):
         errors.append("hq.yml: repos must be a list of owner/name")
@@ -3079,8 +3081,13 @@ def cmd_conduct(a):
         error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root, repo, Path(worktree).resolve()))
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
+        # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
+        env = {**env, **vault.start_run(sys.modules[__name__], root, hq, repo, worktree)}
         sys.stdout.flush()
-        code = _run_conductor_events(args, {**os.environ, **env} if env else None, clog.parent / CONDUCTOR_EVENTS)
+        try:
+            code = _run_conductor_events(args, {**os.environ, **env}, clog.parent / CONDUCTOR_EVENTS)
+        finally:
+            vault.end_run(sys.modules[__name__], env)
         if a.answer is not None:
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")
@@ -6585,6 +6592,24 @@ def build_parser() -> argparse.ArgumentParser:
     op.add_argument("dir", nargs="?", help="the HQ repo (default: --hq, $HQ_ORG, factories.yml hq, else the cwd)")
     hq_flag(op)
     sp.set_defaults(fn=lambda a: org.cmd_org(sys.modules[__name__], a))
+
+    sp = sub.add_parser("vault", help="credentials for the HQ, the factory and its repos: names in config, values in "
+                                      "the Secret Service, given only to the tool a run selects them for")
+    vsub = sp.add_subparsers(dest="vault_cmd", required=True)
+    vp = vsub.add_parser("names", help="list the entry names this run, or this factory, may select; reads no value")
+    vp.add_argument("--repo", help="outside a run: add this connected repo's repo_vaults names")
+    vp.add_argument("--json", action="store_true")
+    hq_flag(vp)
+    vp = vsub.add_parser("set", help="store or replace an entry's value, read from stdin, under the level that names it")
+    vp.add_argument("name", help="the entry name, such as STRIPE_KEY")
+    vp.add_argument("--repo", help="the connected repo whose repo_vaults names the entry")
+    hq_flag(vp)
+    vp = vsub.add_parser("run", help="start a tool with the named entries in its environment alone: "
+                                     "hq vault run NAME [NAME ...] -- TOOL [ARGS ...]")
+    vp.add_argument("--repo", help="outside a run: the connected repo whose repo_vaults may be selected")
+    hq_flag(vp)
+    vp.add_argument("argv", nargs=argparse.REMAINDER, help="entry names, then -- and the tool with its arguments")
+    sp.set_defaults(fn=lambda a: vault.cmd_vault(sys.modules[__name__], a))
 
     sp = sub.add_parser("conduct", help="run conductor for a connected repo's issue in its own jflow/N worktree")
     sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +27,6 @@ DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn i
 PRINCIPLES = ("different_vendors", "zero_human_merge")
 REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
 OPTIONAL = ("owners", "docs", "vault")
-VAULT_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 RETIRED_HOST_KEYS = {
     "factories": "the factory list moved to your HQ repo: list each factory as owner/name under `factories:` in its "
                  "org.yml (`hq org init` makes one), then set `hq: /path/to/hq-checkout` in this file and map "
@@ -92,7 +90,7 @@ def check_org(h: ModuleType, hq_dir: Path) -> list[str]:
     if "docs" in data:
         errors += check_docs(hq_dir, data["docs"])
     if "vault" in data:
-        errors += check_vault(h, data["vault"])
+        errors += h.vault.check_names(h, f"{ORG_FILE}: vault", data["vault"])
     return errors
 
 
@@ -112,24 +110,6 @@ def check_docs(hq_dir: Path, docs) -> list[str]:
             errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
         elif not target.is_file():
             errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
-    return errors
-
-
-def check_vault(h: ModuleType, vault) -> list[str]:
-    """Vault holds entry names only, such as STRIPE_KEY. A bad entry is named by its position, never its value."""
-    if not isinstance(vault, list):
-        return [f"{ORG_FILE}: vault must be a list of entry names such as STRIPE_KEY"]
-    errors, seen = [], set()
-    for n, entry in enumerate(vault, 1):
-        if isinstance(entry, str) and h.SECRET_RE.search(entry):
-            errors.append(f"{ORG_FILE}: vault entry {n} looks like a secret value ([redacted]); list the entry's "
-                          "name, such as STRIPE_KEY, never its value")
-        elif not isinstance(entry, str) or not VAULT_RE.fullmatch(entry):
-            errors.append(f"{ORG_FILE}: vault entry {n} must be an UPPER_SNAKE name such as STRIPE_KEY, never a value")
-        elif entry in seen:
-            errors.append(f"{ORG_FILE}: vault lists {entry} twice")
-        else:
-            seen.add(entry)
     return errors
 
 
