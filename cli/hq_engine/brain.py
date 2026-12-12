@@ -724,16 +724,23 @@ def search_issues(root, args):
     return 0
 
 
+def brain_pages(root):
+    """A brain's raw/, wiki/ and memory/ pages, the wiki's index and log left out."""
+    found = [path for layer in ('raw', 'wiki') for path in pages(root, layer)
+             if path.relative_to(root).as_posix() not in ('wiki/index.md', 'wiki/log.md')]
+    return found + sorted((root / 'memory').rglob('*.md'))
+
+
 def collect_sources(root, projects):
-    """Return (origin, base, path) for every indexed page. Origin is 'hq-brain' or a project name."""
-    sources = [('hq-brain', root, path) for layer in ('raw', 'wiki') for path in pages(root, layer)
-               if path.relative_to(root).as_posix() not in ('wiki/index.md', 'wiki/log.md')]
-    sources += [('hq-brain', root, path) for path in sorted((root / 'memory').rglob('*.md'))]
+    """Return (origin, base, path) for every indexed page. Origin is 'hq-brain' or a project name. A project gives
+    its legacy memory/ pages and, when it holds a repo brain, the pages of its brain/ (#282)."""
+    sources = [('hq-brain', root, path) for path in brain_pages(root)]
     for name, base in projects.items():
         if not base.is_dir():
             print(f'warning: project {name}: {base} not found, skipping it', file=sys.stderr)
             continue
-        sources += [(name, base, path) for path in sorted((base / 'memory').rglob('*.md'))]
+        sources += [(name, base, path) for path in [*sorted((base / 'memory').rglob('*.md')),
+                                                    *brain_pages(base / 'brain')]]
     return sources
 
 
@@ -798,9 +805,12 @@ def index_file(con, origin, base, path, fingerprint):
             raise
         print(f'warning: project {origin}: {exc}, skipping it', file=sys.stderr)
         return
-    if origin != 'hq-brain' or rel.startswith('memory/'):
+    # A project's page is memory unless it sits in the raw/ or wiki/ of its repo brain.
+    layer = rel if origin == 'hq-brain' else rel[len('brain/'):] if rel.startswith(('brain/raw/', 'brain/wiki/')) \
+        else 'memory/'
+    if layer.startswith('memory/'):
         kind, scope = 'memory', 'project'
-    elif rel.startswith('raw/'):
+    elif layer.startswith('raw/'):
         kind, scope = 'raw', 'global'
     else:
         kind, scope = str(fm.get('kind', '')), str(fm.get('scope', ''))
@@ -2506,7 +2516,9 @@ def write_target(repo, rel, allowed, subpath=''):
     return target
 
 
-def apply_candidate(work, kind, c, topic, refs, by, subpath=''):
+def apply_candidate(work, kind, c, topic, refs, by, subpath='', notes=''):
+    """Apply one candidate in a worktree. subpath is the brain's folder for lessons, preferences and retirements;
+    notes is the folder that takes memory notes, `brain` in a repo with a repo brain (#282), else the top."""
     today = dt.date.today()
     with contextlib.redirect_stdout(io.StringIO()):
         if kind == 'retire':
@@ -2529,11 +2541,11 @@ def apply_candidate(work, kind, c, topic, refs, by, subpath=''):
                 fix=str(c.get('fix', '')), summary=c.get('summary'), tags=[str(t) for t in c.get('tags') or []],
                 source=refs, scope='global', stale_after=None, force=False))
         else:
-            target = write_target(work, c.get('path') or f'memory/{topic}.md', ('memory',))
-            index = write_target(work, 'MEMORY.md', ('MEMORY.md',))
+            target = write_target(work, c.get('path') or f'memory/{topic}.md', ('memory',), subpath=notes)
+            index = write_target(work, 'MEMORY.md', ('MEMORY.md',), subpath=notes)
             if target.suffix != '.md' or target.exists():
                 raise BrainError(f'{target.relative_to(work)} already exists or is not a .md file')
-            rel = target.relative_to(work).as_posix()
+            rel = target.relative_to(brain_work_dir(work, notes)).as_posix()
             text = (f"# {c.get('title', topic)}\nApplies when: {c.get('symptom', '')}\nRoot cause: {c.get('cause', '')}\n"
                     f"Fix: {c.get('fix', '')}\nEvidence: {', '.join(refs)}\n"
                     f'Occurrences: 1 · Last confirmed: {today} · Status: active\n')
@@ -2672,18 +2684,21 @@ def unique_branch(repo, prefix):
 def apply_topic(tree, repo_name, topic, cands, args, subpath=''):
     """Apply and commit one topic in a clean worktree; roll back the worktree if anything fails."""
     prev = dream_git(tree, 'rev-parse', 'HEAD')
+    own = subpath if repo_name == 'hq-brain' else ''
+    notes = 'brain' if (tree / 'brain').is_dir() else ''  # a repo brain takes the repo's memory notes (#282)
+    kinds = {kind for kind, _, _ in cands}
     try:
         for kind, c, refs in cands:
-            apply_candidate(tree, kind, c, topic, refs, f'agent:dream-{args.writer_harness}',
-                            subpath=subpath if repo_name == 'hq-brain' else '')
+            apply_candidate(tree, kind, c, topic, refs, f'agent:dream-{args.writer_harness}', subpath=own, notes=notes)
         dream_git(tree, 'add', '-A')
         if not dream_git(tree, 'diff', '--cached', '--name-only'):
             raise BrainError('no change to commit')
         dream_git(tree, 'commit', '-q', '-m', f'dream: {topic}')
-        if repo_name == 'hq-brain' and (not subpath or any(kind != 'memory' for kind, _, _ in cands)):
-            brain_dir = tree / subpath if subpath else tree
-            out = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--root', str(brain_dir), 'check'],
-                                 capture_output=True, text=True)
+        checks = {own} if repo_name == 'hq-brain' and (not own or kinds - {'memory'}) else set()
+        checks |= {notes} if notes and 'memory' in kinds else set()
+        for sub in sorted(checks):
+            out = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--root', str(tree / sub if sub else tree),
+                                  'check'], capture_output=True, text=True)
             if out.returncode:
                 raise BrainError('brain.py check failed: ' + ' | '.join(out.stderr.strip().splitlines()))
     except BrainError:
@@ -2845,17 +2860,36 @@ def triage(new, sessions, include_routine, captured=frozenset()):
     return ranked, counts
 
 
+def item_home(item):
+    """Whose item it is: its project, or for a decision file outside every project the record's repo. No analyzer
+    or pruner prompt holds the items of two homes, so one repo's sessions never reach another's (#282)."""
+    return f"repo:{item.get('repo')}" if item['origin'] == 'decisions' else item['origin']
+
+
 def plan_chunks(ranked, max_chunks):
-    """Pack the ranked items in order into analyzer chunks of at most CHUNK_CHARS; return (chunks, deferred), where
-    deferred holds the items past the first max_chunks chunks. An item is at most ITEM_LIMIT, so it always fits."""
-    chunks, size = [], 0
+    """Pack the ranked items in order into analyzer chunks of at most CHUNK_CHARS, each holding one home's items;
+    return (chunks, deferred), where deferred holds the items past the first max_chunks chunks, counted in the order
+    the chunks were opened. An item is at most ITEM_LIMIT, so it always fits."""
+    chunks, open_chunk = [], {}
     for item in ranked:
-        if not chunks or size + len(item['text']) > CHUNK_CHARS:
-            chunks.append([])
-            size = 0
-        chunks[-1].append(item)
-        size += len(item['text'])
+        chunk = open_chunk.get(item_home(item))
+        if chunk is None or chunk[1] + len(item['text']) > CHUNK_CHARS:
+            chunk = open_chunk[item_home(item)] = [[], 0]
+            chunks.append(chunk)
+        chunk[0].append(item)
+        chunk[1] += len(item['text'])
+    chunks = [items for items, _ in chunks]
     return chunks[:max_chunks], [i for chunk in chunks[max_chunks:] for i in chunk]
+
+
+def own_items(candidates, ids):
+    """The candidates with their items cut to ids, one home's: a candidate citing only other items is dropped."""
+    out = []
+    for c in candidates:
+        cited = [i for i in c.get('items') or [] if str(i) in ids]
+        if cited or not c.get('items'):
+            out.append({**c, 'items': cited} if cited else c)
+    return out
 
 
 def stage_folder(work, items, lessons, people):
@@ -2982,12 +3016,13 @@ def dream(root, args):
     lessons = json.dumps([dict(lesson=p.stem, title=fm.get('title'), summary=fm.get('summary'), status=fm.get('status'))
                           for p, fm, _ in lesson_pages(root)], indent=1)
     people = json.dumps(people_summaries(root), indent=1)
-    candidates, failed = [], False
+    by_home, failed = {}, False
     for n, chunk in enumerate(chunks, 1):
         work = Path(tempfile.mkdtemp(prefix='dream-items-'))
         try:
             stage_folder(work, chunk, lessons, people)
-            candidates += dream_stage(args, 'analyzer', work)
+            found = own_items(dream_stage(args, 'analyzer', work), {i['id'] for i in chunk})
+            by_home.setdefault(item_home(chunk[0]), []).extend(found)
             complete |= {uid(i) for i in chunk}
         except BrainError as exc:
             # The other chunks keep their progress; this chunk's items wait for the next run.
@@ -2997,13 +3032,17 @@ def dream(root, args):
         finally:
             shutil.rmtree(work, ignore_errors=True)
     by_id = {i['id']: i for i in items}
-    if candidates:
-        cited = {str(i) for c in candidates for i in c.get('items') or []}
+    candidates = []
+    for home, found in by_home.items():  # one pruner call per home, as with the analyzer chunks
+        if not found:
+            continue
+        cited = {str(i) for c in found for i in c.get('items') or []}
         work = Path(tempfile.mkdtemp(prefix='dream-items-'))
         try:
             stage_folder(work, [i for i in items if i['id'] in cited], lessons, people)
-            (work / 'candidates.json').write_text(json.dumps({'candidates': candidates}, indent=1))
-            candidates = dream_stage(args, 'pruner', work)
+            (work / 'candidates.json').write_text(json.dumps({'candidates': found}, indent=1))
+            ids = {i['id'] for i in items if item_home(i) == home}
+            candidates += own_items(dream_stage(args, 'pruner', work), ids)
         finally:
             shutil.rmtree(work, ignore_errors=True)
     landed = state.setdefault('landed', {})
@@ -3187,7 +3226,7 @@ def main():
     search.add_argument('--tag')
     search.add_argument('--status')
     search.add_argument('--project', action='append', default=[], metavar='NAME[=PATH]',
-                        help='NAME=PATH adds a project memory/ folder; NAME alone keeps only its hits')
+                        help='NAME=PATH adds a project memory/ folder and brain/; NAME alone keeps only its hits')
     search.add_argument('--no-projects', action='store_true', help='search hq-brain only')
     search.add_argument('--no-raw', action='store_true', help='leave out raw sources')
     search.add_argument('--limit', type=int, default=10, help='maximum hits to return (default 10)')
@@ -3197,7 +3236,7 @@ def main():
     reader = commands.add_parser('read', help='print one ## section (PATH#HEADING, PROJECT:PATH#HEADING) or a file')
     reader.add_argument('target')
     reader.add_argument('--project', action='append', default=[], metavar='NAME=PATH',
-                        help='add a project memory/ folder beside .hq/projects.yml')
+                        help='add a project memory/ folder and brain/ beside .hq/projects.yml')
     reader.set_defaults(no_projects=False)
     issues = commands.add_parser('issues', help='search GitHub issues in hq-brain, --repo and .hq/projects.yml repos')
     issues.add_argument('words', nargs='+')
