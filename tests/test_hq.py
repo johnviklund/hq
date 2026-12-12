@@ -432,12 +432,12 @@ def test_jev_needs_key(monkeypatch):
         hq.jev_ask("x", {}, "jev-latest")
 
 
-# ---- brain: hq brain runs brain.py over the factory brain, its repos and read-only upstream brains (#198)
+# ---- brain: hq brain runs brain.py over the factory brain and its connected repos; no other factory's (#283)
 
 @pytest.fixture
 def layered(tmp_path, monkeypatch, stub_brain):
     """A factory with its own brain (the stub brain.py), a connected repo with memory/, and a read-only `host`
-    upstream brain from factories.yml whose .hq/projects.yml names a private repo."""
+    folder, another factory's brain whose .hq/projects.yml names a private repo, which no command may reach."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "calls.jsonl"))
@@ -449,13 +449,11 @@ def layered(tmp_path, monkeypatch, stub_brain):
     for rel, text in {"raw/r.md": "r", "wiki/x.md": "# X\n", ".hq/projects.yml": "projects: {priv: ../priv}\n"}.items():
         (host / rel).parent.mkdir(parents=True, exist_ok=True)
         (host / rel).write_text(text)
-    (tmp_path / "config" / "hq").mkdir(parents=True)
-    (tmp_path / "config" / "hq" / "factories.yml").write_text(f"brains:\n  host: {host}\n")
     f = tmp_path / "f"
     (f / ".hq").mkdir(parents=True)
     (f / ".hq" / "repos.yml").write_text(f"o/app: {app}\n")
     (f / "hq.yml").write_text(f"schema_version: 1\nname: f\ngate_label: g\ngate_column: c\nenv_paths: false\n"
-                              f"brain: {stub_brain}\nrepos: [o/app]\nupstream_brains: [host]\n")
+                              f"brain: {stub_brain}\nrepos: [o/app]\n")
     before = {p: p.stat().st_mtime_ns for p in host.rglob("*")}
     for p in [*sorted(host.rglob("*"), reverse=True), host]:
         p.chmod(0o555 if p.is_dir() else 0o444)
@@ -468,21 +466,17 @@ def calls(f):
     return [json.loads(line) for line in (f.parent / "calls.jsonl").read_text().splitlines()]
 
 
-def test_brain_search_labels_layers_and_never_writes_upstream(layered, capsys):
+def test_brain_search_labels_layers_and_reads_no_other_brain(layered, capsys):
     f, host, before = layered
     assert run(f, "brain", "search", "--json", "--kind", "wiki", "pricing") == 0
     hits = json.loads(capsys.readouterr().out)
-    assert [(h["layer"], h["ref"]) for h in hits] == [
-        ("factory", "wiki/x.md#H"), ("repo", "app:memory/m.md#H"), ("upstream:host", "upstream:host:wiki/x.md#H")]
-    own, repo, upstream = calls(f)
+    assert [(h["layer"], h["ref"]) for h in hits] == [("factory", "wiki/x.md#H"), ("repo", "app:memory/m.md#H")]
+    own, repo = calls(f)
     assert own[own.index("search"):] == ["search", "--json", "--no-projects", "--kind=wiki", "--", "pricing"]
     assert repo[repo.index("search"):] == ["search", "--json", f"--project=app={(f.parent / 'app').resolve()}",
                                            "--kind=wiki", "--", "pricing"]
-    assert "--no-projects" in upstream and not any(a.startswith("--project=") for a in upstream)
-    mirror = Path(upstream[upstream.index("--root") + 1])
-    assert sorted(p.relative_to(mirror).as_posix() for p in mirror.rglob("*.md")) == ["raw/r.md", "wiki/x.md"]
-    assert not (mirror / ".hq").exists()  # the host's private repos never reach this factory
     assert {p: p.stat().st_mtime_ns for p in host.rglob("*")} == before
+    assert not (f.parent / "cache" / "hq" / "upstream").exists()  # #283 row 5: no upstream mirror
     assert not list(f.parent.rglob("hq-index.db"))
 
 
@@ -497,26 +491,13 @@ def test_each_factory_indexes_its_repos_apart(layered, tmp_path, capsys):  # che
 
 def test_brain_read_opens_each_layers_ref(layered):
     f, _, _ = layered
-    assert run(f, "brain", "read", "upstream:host:wiki/x.md#H") == 0
+    assert run(f, "brain", "read", "upstream:host:wiki/x.md#H") == 1  # #283: upstream refs are gone
     assert run(f, "brain", "read", "app:memory/m.md#H") == 0
-    upstream, local = calls(f)
-    assert upstream[-3:] == ["read", "--", "wiki/x.md#H"] and "cache" in upstream[upstream.index("--root") + 1]
+    (local,) = calls(f)
     assert local[-4:-2] == ["read", f"--project=app={(f.parent / 'app').resolve()}"]
 
 
-@pytest.mark.parametrize("layers, limit, want", [
-    ([8, 6, 6], 10, [6, 2, 2]),  # 60 percent local, 40 percent split across upstream brains
-    ([0, 6, 6], 10, [0, 6, 4]),  # an upstream-only query backfills in list order
-    ([8, 1, 6], 10, [7, 1, 2]),
-    ([8, 6, 6], 5, [3, 1, 1]),  # an odd upstream share goes to the earlier brain
-    ([12], 10, [10]),  # no upstream brains: all local
-])
-def test_brain_search_budget(layers, limit, want):
-    hits = hq.budget([[(i, n) for n in range(count)] for i, count in enumerate(layers)], limit)
-    assert [sum(1 for i, _ in hits if i == layer) for layer in range(len(layers))] == want
-
-
-@pytest.mark.parametrize("layer", ["factory", "repo", "upstream:host"])
+@pytest.mark.parametrize("layer", ["factory", "repo"])
 def test_brain_search_layer_filter(layered, capsys, layer):  # check-1 defect 2
     f, _, _ = layered
     assert run(f, "brain", "search", "--json", "--layer", layer, "x") == 0
@@ -553,7 +534,7 @@ def test_brain_search_passes_limit_above_default(layered, tmp_path, capsys):  # 
     assert "--limit=15" in calls(f)[-1]
     assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--limit", "25", "--", "x") == 0
     assert len(json.loads(capsys.readouterr().out)) == 25
-    assert all("--limit=25" in c for c in calls(f)[-3:])  # full limit to every layer so backfill still works
+    assert all("--limit=25" in c for c in calls(f)[-2:])  # full limit to both layers, then cut to 25
     assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--layer", "factory", "--limit", "10", "--", "x") == 0
     assert len(json.loads(capsys.readouterr().out)) == 10
     assert not any(arg.startswith("--limit") for arg in calls(f)[-1])
@@ -595,11 +576,11 @@ def test_a_leftover_projects_file_reaches_no_command(layered, stub_brain, capsys
     assert {p: p.stat().st_mtime_ns for p in host.rglob("*")} == before
 
 
-def test_learn_search_reads_upstream_with_labels(layered, capsys):
+def test_learn_search_reads_the_factory_brain_alone(layered, capsys):
     f, _, _ = layered
     assert run(f, "learn", "search", "retry") == 0
     out = capsys.readouterr().out
-    assert "wiki/x.md#H [factory] retry" in out and "upstream:host:wiki/x.md#H [upstream:host] retry" in out
+    assert "wiki/x.md#H [factory] retry" in out and "upstream" not in out
     assert all(c[c.index("learn"):][:3] == ["learn", "search", "--json"] for c in calls(f))
 
 
@@ -614,30 +595,23 @@ def test_writes_need_the_factorys_own_brain(layered, capsys, argv):
     assert not (f.parent / "calls.jsonl").exists()
 
 
-def test_upstream_brains_resolve_and_dedupe(layered, tmp_path, stub_brain):
-    f, host, _ = layered
-    (tmp_path / "shared" / "raw").mkdir(parents=True)
-    (f / "hq.yml").write_text((f / "hq.yml").read_text().replace(
-        "upstream_brains: [host]", f"upstream_brains: [host, ../shared, {stub_brain}, missing, ./../host]"))
-    assert hq.upstream_brains(f, stub_brain.resolve()) == [("host", host.resolve()),
-                                                           ("shared", (tmp_path / "shared").resolve())]
-
-
 def test_brain_index_is_gone(root):
     with pytest.raises(SystemExit):
         run(root, "brain", "index")
 
 
-@pytest.mark.parametrize("value, errors", [
-    ("[host, ../shared]", []),
-    ('["", "host", "host"]', ["hq.yml: upstream_brains entry '' must be a brain name or path",
-                              "hq.yml: upstream_brains lists 'host' twice"]),
-    ("host", ["hq.yml: upstream_brains must be a list of brain names or paths"]),
+@pytest.mark.parametrize("hq_yml, factories_yml, error", [  # #283 row 5
+    ("upstream_brains: [host]\n", "", "hq.yml: upstream_brains is retired (#283)"),
+    ("upstream_brains: []\n", "", "hq.yml: upstream_brains is retired (#283)"),
+    ("", "brains:\n  host: /x\n", "`brains:` is retired (#283)"),
 ])
-def test_check_all_validates_upstream_brains(root, monkeypatch, value, errors):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(root / "no-config"))
-    (root / "hq.yml").write_text((root / "hq.yml").read_text() + f"upstream_brains: {value}\n")
-    assert hq.check_root(root, "all")[0] == errors
+def test_check_all_refuses_retired_brain_keys(root, monkeypatch, hq_yml, factories_yml, error):
+    (root / "hq.yml").write_text((root / "hq.yml").read_text() + hq_yml)
+    if factories_yml:
+        hq.factories_file().parent.mkdir(parents=True)
+        hq.factories_file().write_text(factories_yml)
+    errors = hq.check_root(root, "all")[0]
+    assert any(error in e and "org.yml" in e for e in errors), errors
 
 
 def test_routing_has_no_model_policy_and_allows_any_model(root):

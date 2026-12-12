@@ -569,18 +569,45 @@ def checkout(h, root: Path, repo: str) -> dict:
         return {"repo": repo, "checkout": None, "error": str(e).splitlines()[0]}
 
 
-def host_brains(h) -> dict:
-    """factories.yml `brains:`, read fresh: each name, its checkout and whether it holds raw/. A broken file or key is
-    a warning, never an error, so Settings still loads."""
+def host_hq(h, explicit: str | None = None) -> dict:
+    """Global Settings' HQ, read fresh and read-only: the host's HQ checkout from --hq, $HQ_ORG or factories.yml `hq`,
+    its org.yml policy, docs and vault names, and each listed factory with its local checkout. A broken HQ is a
+    warning, never an error, so Settings still loads; hq web never edits org.yml."""
+    out = {"file": str(h.factories_file()), "path": None, "source": None, "repo": None, "name": None,
+           "factories": [], "policy": {}, "owners": [], "docs": {}, "vault": [], "warning": None}
     try:
-        named = h.named_brains()
+        host = h.org.read_host(h)
+        hq_dir, source = h.org.host_hq(h, explicit, host)
+        if not hq_dir:
+            return out
+        out.update(path=str(hq_dir), source=source, repo=h.git_origin(hq_dir))
+        org = h.org.load_org(h, hq_dir)
     except h.HqError as e:
-        return {"file": str(h.factories_file()), "brains": [], "warning": str(e)}
-    brains = []
-    for name, path in named.items():
-        at = Path(path).expanduser()
-        brains.append({"name": name, "path": str(at), "valid": (at / "raw").is_dir()})
-    return {"file": str(h.factories_file()), "brains": brains, "warning": None}
+        out["warning"] = str(e)
+        return out
+    ctx = h.org.context(h, {"repo": out["repo"], "path": hq_dir, "source": source, "org": org, "factory": None})
+    out.update(name=ctx["name"], policy=ctx["policy"], owners=ctx["owners"], docs=ctx["docs"], vault=ctx["vault"],
+               factories=[{"repo": repo, "checkout": str(path) if path else None}
+                          for repo, path in ((r, h.org.factory_checkout(h, hq_dir, r, host)) for r in org["factories"])])
+    return out
+
+
+def factory_hq(h, root: Path, explicit: str | None = None) -> dict:
+    """Factory Settings' HQ: the hq.yml `hq` it declares, which Settings edits, and the HQ that applies on this host
+    with its policy and docs, read-only, plus each HQ rule the factory breaks."""
+    cfg = h.load_instance(root)
+    out = {"declared": cfg.get("hq") if isinstance(cfg.get("hq"), str) else None, "hq": None, "violations": [],
+           "warning": None}
+    try:
+        hq = h.org.resolve(h, root, explicit, need_checkout=False)
+        if hq:
+            out["hq"] = h.org.context(h, hq)
+            out["violations"] = h.org.violations(h, root, hq)
+        elif out["declared"]:
+            out["warning"] = f"This host has no HQ checkout, so the HQ policy is not checked here; {h.org.HOW_TO_POINT}."
+    except h.HqError as e:
+        out["warning"] = str(e)
+    return out
 
 
 def own_brain(h, root: Path) -> dict:
@@ -601,23 +628,14 @@ def own_brain(h, root: Path) -> dict:
 
 
 def knowledge(h, root: Path) -> dict:
-    own = own_brain(h, root)
-    try:
-        upstream, error = h.upstream_entries(root, Path(own["path"]) if own["path"] else None), None
-    except h.HqError as e:  # factories.yml brains: is broken, so named entries cannot resolve
-        upstream, error = [], str(e)
-    host = host_brains(h)
-    return {"own": own, "upstream": upstream, "upstream_error": error,
-            "host_brains": [b["name"] for b in host["brains"]]}
+    return {"own": own_brain(h, root)}
 
 
 def people(h, cfg: dict, know: dict) -> list[dict]:
-    """hq.yml `people` as {login, handle, pages}: each brain layer, factory then upstream in order, that holds
-    wiki/people/<handle>.md, where `hq brain recall` reads the person's preferences. A handle `hq check all` would
-    reject is looked up nowhere."""
+    """hq.yml `people` as {login, handle, pages}: the factory brain's wiki/people/<handle>.md when it exists, where
+    `hq brain recall` reads the person's preferences. A handle `hq check all` would reject is looked up nowhere."""
     mapped = cfg.get("people")
-    brains = [("factory", know["own"]["path"])] + [(f"{h.UPSTREAM_PREFIX}{u['name']}", u["path"])
-                                                   for u in know["upstream"] if not u["skip"]]
+    brains = [("factory", know["own"]["path"])]
     out = []
     for login, handle in mapped.items() if isinstance(mapped, dict) else []:
         ok = isinstance(handle, str) and h.HANDLE_RE.fullmatch(handle)
@@ -639,7 +657,9 @@ def dream_config(h, root: Path) -> dict:
     return {"values": values, "harnesses": list(h.DREAM_HARNESSES), "efforts": list(h.DREAM_EFFORTS)}
 
 
-def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None) -> dict:
+def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None,
+             hq: str | None = None) -> dict:
+    """A factory's Settings; `hq` is hq web's --hq, so the HQ shown is the one runs and saves check against."""
     cfg = h.load_instance(root)
     switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
     know = knowledge(h, root)
@@ -648,7 +668,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
     return {
         "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
         "switches": switches,
-        "upstream_brains": cfg.get("upstream_brains") if isinstance(cfg.get("upstream_brains"), list) else [],
+        "hq": factory_hq(h, root, hq),
         "owners": [str(o) for o in cfg["owners"]] if isinstance(cfg.get("owners"), list) else [],
         "people": people(h, cfg, know),
         "knowledge": know,

@@ -36,7 +36,8 @@ SCHEMAS = {
                        ("cli/hq_web/chat.py", "default_permissions", ("data",)),
                        ("cli/hq_web/chat.py", "discover", ("data",)),
                        ("cli/hq_web/t3.py", "settings", ("data",)),
-                       ("cli/hq.py", "named_brains", ("data",))], (GLOBAL,)),
+                       ("cli/org.py", "read_host", ("data",))], (GLOBAL,)),
+    "org.yml": ([("cli/org.py", "check_org", ("data",))], (GLOBAL, VIEWS_DIR + "factory.tsx")),
     "t3": ([("cli/hq_web/t3.py", None, ("KEYS",)), ("cli/hq_web/t3.py", "settings", ("block",))],
            (GLOBAL, "web/src/lib/api.ts")),
     "hq.yml": ([("cli/hq.py", "check_instance", ("data",)), ("cli/hq.py", "check_lanes", ("data",))], FORMS),
@@ -63,7 +64,7 @@ VIEW_PAGES = {
     "brain_github_repo": (VIEWS_DIR + "improvement.tsx",), "redact_gh_error": (VIEWS_DIR + "improvement.tsx", VIEWS_DIR + "factory.tsx"),
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
     "settings": SETUP, "people": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
-    "checkout": SETUP, "host_brains": (GLOBAL,), "wake_config": SETUP, "wake_status": SETUP,
+    "checkout": SETUP, "host_hq": (GLOBAL,), "factory_hq": SETUP, "wake_config": SETUP, "wake_status": SETUP,
     "dream_config": SETUP, "workflows_github": SETUP, "factory_github_repo": SETUP,
 }
 

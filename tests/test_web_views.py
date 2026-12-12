@@ -3,6 +3,7 @@ across factories (#166)."""
 import argparse
 import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -441,13 +442,16 @@ def test_expired_queue_and_inbox_share_open_items_sequentially_and_concurrently(
 
 def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    hq.org.init_org(hq, tmp_path / "hq-org", "acme", ["org/two", "org/gone", "org/empty"])
+    (tmp_path / "empty").mkdir()
     (tmp_path / "config" / "hq").mkdir(parents=True)
-    (tmp_path / "config" / "hq" / "factories.yml").write_text(yaml.safe_dump({"factories": [str(two.two),
-                                                                                            str(tmp_path / "gone")]}))
+    (tmp_path / "config" / "hq" / "factories.yml").write_text(yaml.safe_dump({"hq": str(tmp_path / "hq-org"), "paths": {
+        "org/two": str(two.two), "org/empty": str(tmp_path / "empty")}}))
     c = console(two)
     s = c.settings()
-    assert [(f["id"], f["source"]) for f in s["factories"]] == [("inst", "--root"), ("two", "factories.yml")]
-    assert [x["entry"] for x in s["skipped"]] == [str(tmp_path / "gone")] and "no hq.yml" in s["skipped"][0]["warning"]
+    assert [(f["id"], f["source"]) for f in s["factories"]] == [("inst", "--root"), ("two", "org.yml")]
+    assert [x["entry"] for x in s["skipped"]] == ["org/gone", "org/empty"]
+    assert "no local checkout" in s["skipped"][0]["warning"] and "no hq.yml" in s["skipped"][1]["warning"]
     assert s["overrides"]["--conductor"].endswith("stub.py") and s["overrides"]["--jflow"] is None
 
 
@@ -499,7 +503,7 @@ def test_new_endpoints_answer_locally_only(two):
     assert [(f["id"], f["source"]) for f in state["factories"]] == [("inst", "--root"), ("two", "--factory")]
 
 
-# ---- Settings' knowledge base: where each brain resolves, and the host's factories.yml brains (#209)
+# ---- Settings' knowledge base: where the factory's brain resolves (#209), and its HQ (#283)
 
 def brain_at(path: Path) -> Path:
     (path / "raw").mkdir(parents=True)
@@ -508,15 +512,12 @@ def brain_at(path: Path) -> Path:
 
 @pytest.fixture
 def brains(tmp_path, monkeypatch):
-    """A work folder holding ../hq-brain, $HQ_BRAIN and a host brain listed in factories.yml `brains:`."""
+    """A work folder holding ../hq-brain and $HQ_BRAIN, and another factory's brain no setting may reach."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     work = tmp_path / "work"
     brain_at(work / "hq-brain")
     monkeypatch.setenv("HQ_BRAIN", str(brain_at(tmp_path / "env-brain")))
-    (tmp_path / "config" / "hq").mkdir(parents=True)
-    (tmp_path / "config" / "hq" / "factories.yml").write_text(
-        yaml.safe_dump({"brains": {"host": str(brain_at(tmp_path / "host-brain")), "bare": str(tmp_path / "bare")}}, sort_keys=False))
-    (tmp_path / "bare").mkdir()
+    brain_at(tmp_path / "host-brain")
     return tmp_path
 
 
@@ -543,49 +544,83 @@ def test_settings_shows_where_the_factorys_own_brain_resolves(brains, monkeypatc
         assert "env-brain" not in json.dumps(own) and "hq-brain" not in json.dumps(own) and own["missing"]
 
 
-def test_settings_explains_each_upstream_brain(brains):
+def hq_org(tmp_path: Path, factories: list[str], **org) -> Path:
+    """An HQ checkout with origin acme/hq, BRAND.md as a doc, and `org` over the strict defaults, set as the host's HQ."""
+    path = tmp_path / "hq-org"
+    hq.org.init_org(hq, path, "acme", factories)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", "https://github.com/acme/hq.git"], check=True)
+    (path / "BRAND.md").write_text("# Brand\n")
+    data = {**yaml.safe_load((path / "org.yml").read_text()), "docs": ["BRAND.md"], "vault": ["STRIPE_KEY"], **org}
+    (path / "org.yml").write_text(yaml.safe_dump(data, sort_keys=False))
+    hq.factories_file().parent.mkdir(parents=True, exist_ok=True)
+    hq.factories_file().write_text(yaml.safe_dump({"hq": str(path), "paths": {f: str(tmp_path / f.split("/")[1])
+                                                                                for f in factories}}))
+    return path
+
+
+def test_factory_settings_show_the_hq_read_only_and_each_broken_rule(brains):  # #283 row 6
     work = brains / "work"
-    brain_at(work / "shared")
-    (work / "plain").mkdir()
-    root = at(work, "f", brain="../own", upstream_brains=["host", "../shared", "nope", "../plain", "../own",
-                                                          str(brains / "host-brain")])
-    brain_at(work / "own")
-    k = hq_web.views.knowledge(hq, root)
-    assert k["own"]["source"] == "hq.yml" and k["host_brains"] == ["host", "bare"]
-    got = {u["entry"]: (u["skip"], u["path"]) for u in k["upstream"]}
-    assert got == {"host": (None, str(brains / "host-brain")), "../shared": (None, str(work / "shared")),
-                   "nope": ("unknown", None), "../plain": ("missing", str(work / "plain")),
-                   "../own": ("own", str(work / "own")),
-                   str(brains / "host-brain"): ("duplicate", str(brains / "host-brain"))}
-    assert all(u["reason"] for u in k["upstream"] if u["skip"])
+    alone = at(work, "alone")
+    assert hq_web.views.factory_hq(hq, alone) == {"declared": None, "hq": None, "violations": [], "warning": None}
+    linked = at(work, "linked", hq="acme/hq")
+    got = hq_web.views.factory_hq(hq, linked)
+    assert got["declared"] == "acme/hq" and got["hq"] is None and "no HQ checkout" in got["warning"]
+    path = hq_org(brains, ["org/f"], owners=["alice"])
+    f = at(brains, "f", hq="acme/hq", jev=True, owners=["bob"], gate_label="g", gate_column="c")
+    got = hq_web.views.factory_hq(hq, f)
+    assert got["hq"]["path"] == str(path) and got["hq"]["repo"] == "acme/hq" and got["hq"]["name"] == "acme"
+    assert got["hq"]["policy"] == {"jev": False, "hosted_agents": False, "different_vendors": True,
+                                   "zero_human_merge": False}
+    assert got["hq"]["docs"] == {"BRAND.md": str(path / "BRAND.md")} and got["hq"]["vault"] == ["STRIPE_KEY"]
+    assert any("jev: true" in v for v in got["violations"]) and any("bob" in v for v in got["violations"])
+    settings = hq_web.views.settings(hq, f, wake_live={}, workflows_live={})
+    assert settings["hq"] == got and "upstream_brains" not in settings and "upstream" not in settings["knowledge"]
 
 
-def test_global_settings_reads_host_brains_fresh(two, tmp_path, monkeypatch):
+def test_hq_web_flag_reaches_factory_settings_and_saves(brains, monkeypatch):  # check-1 defect 1
+    for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t")
+    path = hq_org(brains, ["org/f"])
+    hq.factories_file().write_text("chat_permissions: ask\n")  # the HQ comes from hq web --hq alone
+    f = at(brains, "f", hq="acme/hq", gate_label="g", gate_column="c", lanes=hq.DEFAULT_LANES, default_lane="jflow")
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://github.com/org/f.git"],
+                 ["add", "."], ["commit", "-qm", "f"]):
+        subprocess.run(["git", "-C", str(f), *args], check=True, capture_output=True)
+    assert hq_web.views.factory_hq(hq, f)["hq"] is None
+    got = hq_web.views.settings(hq, f, wake_live={}, workflows_live={}, hq=str(path))["hq"]
+    assert got["hq"]["path"] == str(path) and got["violations"] == [] and got["warning"] is None
+    with pytest.raises(hq_web.config.Invalid, match="jev: true, but HQ acme/hq sets jev: false"):
+        hq_web.config.save(hq, f, {"hq.yml": {"jev": True}}, "commit", str(path))
+    assert "jev" not in yaml.safe_load((f / "hq.yml").read_text())
+
+
+def test_global_settings_reads_the_hq_fresh(two, tmp_path, monkeypatch):  # #283 row 6
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     c = console(two)
-    assert c.settings()["brains"]["brains"] == [] and c.settings()["brains"]["warning"] is None
-    (tmp_path / "config" / "hq").mkdir(parents=True)
-    file = tmp_path / "config" / "hq" / "factories.yml"
-    file.write_text(yaml.safe_dump({"brains": {"good": str(brain_at(tmp_path / "good")), "bad": str(tmp_path)}}, sort_keys=False))
-    assert [(b["name"], b["valid"]) for b in c.settings()["brains"]["brains"]] == [("good", True), ("bad", False)]
-    file.write_text("brains: [bad]\n")
-    s = c.settings()["brains"]
-    assert s["brains"] == [] and "brains must map a brain name" in s["warning"]
+    s = c.settings()
+    assert "brains" not in s and s["hq"]["path"] is None and s["hq"]["warning"] is None
+    path = hq_org(tmp_path, ["org/two", "org/nowhere"])
+    s = c.settings()["hq"]
+    assert (s["path"], s["source"], s["repo"], s["name"]) == (str(path), f"{hq.factories_file()} hq", "acme/hq", "acme")
+    assert s["factories"] == [{"repo": "org/two", "checkout": None}, {"repo": "org/nowhere", "checkout": None}]
+    assert s["docs"] == {"BRAND.md": str(path / "BRAND.md")} and s["vault"] == ["STRIPE_KEY"]
+    (path / "org.yml").write_text("schema_version: 1\nbrain: x\n")
+    s = c.settings()["hq"]
+    assert s["path"] == str(path) and "an HQ has no brain" in s["warning"]
 
 
 def test_settings_shows_each_persons_preference_page_by_brain_layer(brains):
     work = brains / "work"
-    for brain, handle in ((work / "own", "ann"), (brains / "host-brain", "ann"), (brains / "host-brain", "bo")):
+    for brain, handle in ((work / "own", "ann"), (brains / "host-brain", "bo")):
         (brain_at(brain) if not (brain / "raw").is_dir() else brain).joinpath("wiki", "people").mkdir(
             parents=True, exist_ok=True)
         (brain / "wiki" / "people" / f"{handle}.md").write_text("# Preferences\n")
-    root = at(work, "f", brain="../own", upstream_brains=["host"],
+    root = at(work, "f", brain="../own",
               people={"Ann-1": "ann", "bo": "bo", "cy": "cy", "dee": "../ann"})
     # dee's handle fails `hq check all`, so Settings could not load; people() alone still looks nowhere for it
     got = {p["login"]: (p["handle"], [(x["layer"], x["path"]) for x in p["pages"]])
            for p in hq_web.views.people(hq, hq.load_instance(root), hq_web.views.knowledge(hq, root))}
     assert got == {
-        "Ann-1": ("ann", [("factory", str(work / "own" / "wiki" / "people" / "ann.md")),
-                          ("upstream:host", str(brains / "host-brain" / "wiki" / "people" / "ann.md"))]),
-        "bo": ("bo", [("upstream:host", str(brains / "host-brain" / "wiki" / "people" / "bo.md"))]),
+        "Ann-1": ("ann", [("factory", str(work / "own" / "wiki" / "people" / "ann.md"))]),
+        "bo": ("bo", []),  # another factory's brain holds bo.md, and no factory reads it (#283)
         "cy": ("cy", []), "dee": ("../ann", [])}
