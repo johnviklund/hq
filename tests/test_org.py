@@ -288,6 +288,7 @@ def test_a_strict_hq_refuses_zero_human_merge_by_label_or_flag(ws, org, monkeypa
     ({"labels": None}, "gh's answer had no list of labels"),
     ({"labels": ["zero-human-merge"]}, "gh's answer had no list of labels"),
     ({"labels": [{"name": 7}]}, "gh's answer had no list of labels"),
+    ({"labels": [{"name": "  "}]}, "gh's answer had no list of labels"),
     ([], "gh's answer had no list of labels"),
 ])
 def test_labels_hq_cannot_read_refuse_the_run(ws, org, monkeypatch, answer, why):

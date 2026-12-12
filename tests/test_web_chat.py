@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 from test_conduct import HQ, branch, target_repo
-from test_web import finished, types, web  # noqa: F401 - web is a pytest fixture, used by name
+from test_web import finished, link_strict_hq, types, web  # noqa: F401 - web is a pytest fixture, used by name
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
 from hq_web import cards, chat
@@ -20,6 +20,12 @@ GH_STUB = """import json, os, sys, time
 open(os.environ["STUB_GH_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")
 time.sleep(float(os.environ.get("STUB_GH_PAUSE", "0")))
 issues = json.load(open(os.environ["STUB_GH_ISSUES"]))
+if sys.argv[1:3] == ["issue", "view"]:
+    key = sys.argv[sys.argv.index("--repo") + 1] + "#" + sys.argv[3]
+    if key not in issues:
+        sys.exit("gh: not found")
+    print(json.dumps(issues[key]))
+    sys.exit(0)
 path = sys.argv[-1].split("/")
 if sys.argv[1] != "api" or len(path) != 5 or path[3] != "issues" or f"{path[1]}/{path[2]}#{path[4]}" not in issues:
     sys.exit("gh: not found")
@@ -462,6 +468,26 @@ def in_runs(evs):
         elif e["type"] in ("RUN_FINISHED", "RUN_ERROR"):
             running = False
     return True
+
+
+def test_chat_start_rechecks_hq_labels_before_sending_conductor(chats, tmp_path, monkeypatch):
+    link_strict_hq(chats, tmp_path, monkeypatch)
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
+    chats.start()
+    cid = chats.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]
+    [card] = snapshots(chats.chat_events(cid, finished(1)))
+    path = f"/api/chats/{cid}/start"
+    for issues in ({"org/demo#7": {"labels": [{"name": "zero-human-merge"}]}}, {}):
+        chats.issues(issues)
+        code, result = chats.call("POST", path, {"card": card})
+        assert code == 400 and "zero_human_merge: false" in result["error"]
+        assert snapshots(chats.chat_events(cid, finished(1)))[card]["state"] == "waiting"
+    chats.issues({"org/demo#7": READY})
+    assert chats.call("POST", path, {"card": card})[0] == 202
+    events = chats.chat_events(cid, finished(2))
+    assert snapshots(events)[card]["state"] == "started"
+    assert sum(e.get("delta") == "conductor https://github.com/org/demo/issues/7" for e in events) == 1
+    assert chats.call("POST", path, {"card": card})[0] == 409
 
 
 def test_start_run_continues_conductor_in_the_same_chat(chats, monkeypatch):

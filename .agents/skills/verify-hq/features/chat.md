@@ -37,6 +37,8 @@ for permission first.
   `bold` and the `<img>` as text; the user bubble shows `**bold**`.
 - **Gate Start run.** In a chat in `inst`, send `look at #11` → no Start run card. Relabel #11 in
   `<scratch>/gh-seed.json` to `ready-for-agent`, send `anything else?` → `Start run for org/demo#11`.
+- **Recheck at click.** Add `zero-human-merge` to #11 after the card appears and click Start run.
+  The HQ rule blocks the command and leaves the card waiting. Remove that label and the same card works.
 - **Permission.** In a chat started with `Permissions` set to `Ask each time`, send `needs permission` → a card
   with `Allow` and `Reject`;
   `control click --role button --name Allow` → `Answered: Allow`, no buttons.

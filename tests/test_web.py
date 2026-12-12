@@ -835,15 +835,19 @@ def test_external_conduct_preserves_failed_tool_result_after_fast_exit(web, tmp_
             ext.wait(5)
 
 
-def test_a_strict_hq_refuses_labelled_work_on_start_and_answer(web, tmp_path, monkeypatch):  # #291 rows 3, 4 and 6
+def link_strict_hq(web, tmp_path, monkeypatch):
     import hq
     hq_dir = tmp_path / "hq-org"
     hq.org.init_org(hq, hq_dir, "acme", ["org/inst"])  # strict defaults: zero_human_merge: false
     subprocess.run(["git", "-C", str(hq_dir), "remote", "add", "origin", "https://github.com/acme/hq.git"], check=True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    (tmp_path / "config" / "hq").mkdir(parents=True)
+    (tmp_path / "config" / "hq").mkdir(parents=True, exist_ok=True)
     (tmp_path / "config" / "hq" / "factories.yml").write_text(json.dumps({"hq": str(hq_dir),
                                                                           "paths": {"org/inst": str(web.root)}}))
+
+
+def test_a_strict_hq_refuses_labelled_work_on_start_and_answer(web, tmp_path, monkeypatch):  # #291 rows 3, 4 and 6
+    link_strict_hq(web, tmp_path, monkeypatch)
     labels = tmp_path / "labels.json"  # issue number to its labels, read on every gh call
     labels.write_text(json.dumps({"5": ["zero-human-merge"]}))
     (tmp_path / "gh-bin").mkdir()
