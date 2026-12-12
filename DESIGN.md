@@ -277,7 +277,11 @@ factory's `origin`. A factory with neither is standalone and works as before. Un
 
 - The HQ checkout's `origin` must be the factory's `hq:`, and `org.yml` must list the factory.
 - `jev: true` or `hosted_agents: true` in `hq.yml` is refused where the HQ sets it false.
-- `roster.yml` `different_vendors: false` is refused under `different_vendors: true`.
+- `different_vendors: false` is refused under `different_vendors: true`. Outside a run, hq reads the factory's
+  `roster.yml`, where the key defaults to true, else its own `.jflow/config.json`. A run is judged just before
+  conductor starts, by what jflow will read: the `jflow/N` worktree's `.jflow/config.json` under the file
+  conductor gets. That file is `--config`, else the config hq writes from `roster.yml` or a pinned trial's, else
+  an inherited `$JFLOW_CONFIG`.
 - Every factory `owners` login must be an HQ owner, when the HQ lists owners.
 - `--zero-human-merge` is refused under `zero_human_merge: false`.
 
