@@ -468,7 +468,10 @@ def calls(f):
 
 def test_brain_search_labels_layers_and_reads_no_other_brain(layered, capsys):
     f, host, before = layered
-    assert run(f, "brain", "search", "--json", "--kind", "wiki", "pricing") == 0
+    assert run(f, "brain", "search", "--json", "--kind", "wiki", "pricing") == 0  # #282: the factory alone
+    assert [h["layer"] for h in json.loads(capsys.readouterr().out)] == ["factory"]
+    (f.parent / "calls.jsonl").unlink()
+    assert run(f, "brain", "search", "--json", "--repo", "app", "--kind", "wiki", "pricing") == 0
     hits = json.loads(capsys.readouterr().out)
     assert [(h["layer"], h["ref"]) for h in hits] == [("factory", "wiki/x.md#H"), ("repo", "app:memory/m.md#H")]
     own, repo = calls(f)
@@ -484,7 +487,8 @@ def test_each_factory_indexes_its_repos_apart(layered, tmp_path, capsys):  # che
     f, _, _ = layered
     g = tmp_path / "g"
     shutil.copytree(f, g)
-    assert run(f, "brain", "search", "--layer", "repo", "x") == run(g, "brain", "search", "--layer", "repo", "x") == 0
+    assert run(f, "brain", "search", "--repo", "app", "--layer", "repo", "x") == \
+        run(g, "brain", "search", "--repo", "app", "--layer", "repo", "x") == 0
     roots = [c[c.index("--root") + 1] for c in calls(f)]
     assert len(set(roots)) == 2 and all("cache" in r for r in roots)
 
@@ -500,7 +504,7 @@ def test_brain_read_opens_each_layers_ref(layered):
 @pytest.mark.parametrize("layer", ["factory", "repo"])
 def test_brain_search_layer_filter(layered, capsys, layer):  # check-1 defect 2
     f, _, _ = layered
-    assert run(f, "brain", "search", "--json", "--layer", layer, "x") == 0
+    assert run(f, "brain", "search", "--json", "--repo", "app", "--layer", layer, "x") == 0
     assert [h["layer"] for h in json.loads(capsys.readouterr().out)] == [layer]
     assert len(calls(f)) == 1  # one brain.py call, for that layer alone, so other layers never crowd it out
 
@@ -532,7 +536,8 @@ def test_brain_search_passes_limit_above_default(layered, tmp_path, capsys):  # 
     assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--layer", "factory", "--limit", "15", "--", "x") == 0
     assert len(json.loads(capsys.readouterr().out)) == 15
     assert "--limit=15" in calls(f)[-1]
-    assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--limit", "25", "--", "x") == 0
+    assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--repo", "app", "--limit", "25", "--",
+               "x") == 0
     assert len(json.loads(capsys.readouterr().out)) == 25
     assert all("--limit=25" in c for c in calls(f)[-2:])  # full limit to both layers, then cut to 25
     assert run(f, "brain", "--brain-script", str(script), "search", "--json", "--layer", "factory", "--limit", "10", "--", "x") == 0
