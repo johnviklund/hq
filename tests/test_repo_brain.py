@@ -191,6 +191,20 @@ def test_a_worktree_reads_its_own_pages(world, tmp_path):  # check-1 defect 2
     assert ref not in {h for _, h in search(alpha)}
 
 
+def test_a_worktree_finds_its_first_brain(world, tmp_path):  # check-2 defect 1
+    _, repos = world(alpha={"README.md": "no brain, no memory\n"})
+    alpha, tree = repos["alpha"], tmp_path / "alpha-tree"
+    git(alpha, "worktree", "add", "-q", str(tree))
+    r = hq_cmd("brain", "init", cwd=tree)
+    assert r.returncode == 0 and not (alpha / "brain").exists(), r.stderr
+    write(tree, {"brain/wiki/research/first.md": page("research", "First", "pricing first brain")})
+    ref = "alpha:brain/wiki/research/first.md"
+    assert ("repo", "research", ref) in recall(tree, "spec", ["research"])
+    assert ("repo", ref) in search(tree)
+    r = hq_cmd("brain", "read", f"{ref}#Body", cwd=tree)
+    assert r.returncode == 0 and "pricing first brain" in r.stdout, r.stderr
+
+
 def test_unwarmed_recall_keeps_search_cutoffs(world, tmp_path):  # check-1 defect 3
     _, repos = world(alpha={"brain/wiki/research/noise.md": page("research", "Noise", "alpha unrelated"),
                             "brain/wiki/research/hit.md": page("research", "Hit", "alpha beta gamma"),

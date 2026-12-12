@@ -1873,8 +1873,9 @@ class BrainLayers:
 
     def target(self) -> tuple[str, Path] | None:
         """(project name, checkout) of this command's one repo, read from the checkout or worktree it works in,
-        when it has memory/ or a repo brain, else None."""
-        found = [(name, self.checkout or path) for repo, name, path in repo_entries(self.root, {self.own})
+        when it has memory/ or a repo brain, else None. The main checkout need not have them (check-2 defect 1)."""
+        found = [(name, self.checkout or path) for repo, name, path
+                 in repo_entries(self.root, {self.own}, require_memory=False)
                  if self.repo and repo.casefold() == self.repo.casefold()]
         name, path = found[0] if found else (None, None)
         if not path or not ((path / "memory").is_dir() or (path / "brain").is_dir()):
@@ -1944,18 +1945,18 @@ def brain_read(layers: BrainLayers, ref: str) -> int:
     prefix is refused, so a leftover .hq/projects.yml opens nothing. A command for one repo opens only that repo's
     refs, never a sibling's (#282)."""
     origin, sep, _ = ref.partition("#")[0].partition(":")
+    if sep and layers.repo:  # from the checkout or worktree the command works in
+        target = layers.target()
+        if not target or target[0] != origin:
+            raise HqError(f"{ref}: {origin} is not {layers.repo}; this command reads only {layers.repo} and the "
+                          "factory brain")
+        return run_brain(layers.script(), layers.repo_root(target[1]), "read", f"--project={target[0]}={target[1]}",
+                         "--", ref).returncode
     if sep:
         projects = [f for f in layers.projects() if f.startswith(f"--project={origin}=")]
         if not projects:
             raise HqError(f"{ref}: {origin} is not a connected repo with a local checkout")
-        target = layers.target() if layers.repo else None
-        if layers.repo and (not target or target[0] != origin):
-            raise HqError(f"{ref}: {origin} is not {layers.repo}; this command reads only {layers.repo} and the "
-                          "factory brain")
-        if target:  # from the checkout or worktree the command works in
-            projects = [f"--project={target[0]}={target[1]}"]
-        return run_brain(layers.script(), layers.repo_root(target[1] if target else None), "read", *projects, "--",
-                         ref).returncode
+        return run_brain(layers.script(), layers.repo_root(), "read", *projects, "--", ref).returncode
     if not layers.own:
         raise layers.own_error
     return run_brain(layers.script(), layers.own, "read", "--", ref).returncode
