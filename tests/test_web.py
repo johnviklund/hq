@@ -13,13 +13,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from test_conduct import HQ, branch, instance, target_repo
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # A conductor that speaks --events json, holds conductor.lock per conductor#25, and keeps its log where the real one
 # does. Without --answer it runs one step and stops at a wait point; with --answer yes it runs one more and finishes;
@@ -836,3 +833,41 @@ def test_external_conduct_preserves_failed_tool_result_after_fast_exit(web, tmp_
         if ext.poll() is None:
             ext.kill()
             ext.wait(5)
+
+
+def test_a_strict_hq_refuses_labelled_work_on_start_and_answer(web, tmp_path, monkeypatch):  # #291 rows 3, 4 and 6
+    import hq
+    hq_dir = tmp_path / "hq-org"
+    hq.org.init_org(hq, hq_dir, "acme", ["org/inst"])  # strict defaults: zero_human_merge: false
+    subprocess.run(["git", "-C", str(hq_dir), "remote", "add", "origin", "https://github.com/acme/hq.git"], check=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "hq").mkdir(parents=True)
+    (tmp_path / "config" / "hq" / "factories.yml").write_text(json.dumps({"hq": str(hq_dir),
+                                                                          "paths": {"org/inst": str(web.root)}}))
+    labels = tmp_path / "labels.json"  # issue number to its labels, read on every gh call
+    labels.write_text(json.dumps({"5": ["zero-human-merge"]}))
+    (tmp_path / "gh-bin").mkdir()
+    (tmp_path / "gh-bin" / "gh").write_text(
+        f"#!{sys.executable}\nimport json, sys\nif sys.argv[1:3] != ['issue', 'view']:\n    sys.exit('gh: offline stub')\n"
+        f"names = json.load(open({str(labels)!r})).get(sys.argv[3], [])\n"
+        "print(json.dumps({'labels': [{'name': n} for n in names]}))\n")
+    (tmp_path / "gh-bin" / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'gh-bin'}{os.pathsep}{os.environ['PATH']}")
+    worktrees = tmp_path / "state" / "hq" / "worktrees" / "org" / "demo"
+    web.start()
+
+    code, body = web.call("POST", "/api/threads", {"target": "org/demo#5"})
+    assert code == 400 and "org/demo#5 has the zero-human-merge label, but HQ acme/hq sets zero_human_merge: false" \
+        in body["error"], body
+    assert not (worktrees / "5").exists()
+
+    assert web.call("POST", "/api/threads", {"target": "org/demo#6"})[0] == 202  # ordinary work still starts
+    web.events("org/demo#6", finished(1))
+    labels.write_text(json.dumps({"6": ["zero-human-merge"]}))
+    code, body = web.call("POST", "/api/threads/org/demo/6/answer", {"answer": "yes"})
+    assert code == 400 and "org/demo#6 has the zero-human-merge label" in body["error"], body
+    assert web.state("org/demo#6")["status"] == "waiting" and not (web.root / "scores" / "decisions.jsonl").exists()
+    git_dir = subprocess.run(["git", "-C", str(worktrees / "6"), "rev-parse", "--absolute-git-dir"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    clog = Path(git_dir) / "jflow" / "6" / "conductor.jsonl"
+    assert [json.loads(line)["event"] for line in clog.read_text().splitlines()] == ["start", "end", "stop"]  # no answer

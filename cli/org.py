@@ -370,6 +370,29 @@ def enforce(h: ModuleType, root: Path, explicit: str | None = None, zero_human_m
     return hq
 
 
+def enforce_labels(h: ModuleType, hq: dict | None, repo: str, number: int) -> None:
+    """Refuse repo#number when its HQ sets zero_human_merge: false and the issue has the zero-human-merge label (#291).
+    Reads the labels fresh, so every start and resume sees a label added since; labels it cannot read refuse too."""
+    if hq is None or hq["org"]["zero_human_merge"] is not False:
+        return
+    name, issue = hq["repo"] or str(hq["path"]), f"{repo}#{number}"
+    unread = (f"HQ rule: HQ {name} sets zero_human_merge: false, so hq checks {issue} for the {h.ZERO_HUMAN_MERGE} "
+              "label before it starts work, but")
+    try:
+        data = h.gh("issue", "view", str(number), "--repo", repo, "--json", "labels", parse_json=True)
+    except h.HqError as e:
+        raise h.HqError(f"{unread} it could not read the issue: {str(e).splitlines()[0] if str(e) else 'gh failed'}; "
+                        "fix gh's access to the repo and try again") from None
+    except ValueError:
+        raise h.HqError(f"{unread} gh's answer was not JSON; try again") from None
+    labels = data.get("labels") if isinstance(data, dict) else None
+    if not isinstance(labels, list) or not all(isinstance(x, dict) and isinstance(x.get("name"), str) for x in labels):
+        raise h.HqError(f"{unread} gh's answer had no list of labels; try again")
+    if any(x["name"].casefold() == h.ZERO_HUMAN_MERGE for x in labels):
+        raise h.HqError(f"HQ rule: {issue} has the {h.ZERO_HUMAN_MERGE} label, but HQ {name} sets "
+                        f"zero_human_merge: false, so every merge waits for a human; remove the label to run it")
+
+
 def enforce_run(h: ModuleType, root: Path, hq: dict | None, worktree: Path, top: str | None) -> None:
     """Check the jflow config a run will read, just before conductor starts: its jflow/N worktree's
     .jflow/config.json under `top`, the file conductor gets through --config or JFLOW_CONFIG."""

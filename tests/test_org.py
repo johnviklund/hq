@@ -1,5 +1,6 @@
 """The HQ repo (#283): org.yml, `hq org init` and `hq org check`, and every run under an HQ keeping its rules."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,18 @@ from test_conduct import HQ, add_roster, conduct, instance, run, stub_calls, tar
 ws = test_conduct.ws  # the workspace fixture: an instance folder, a stub conductor and its log
 
 SECRET = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # fake, shaped like a real API key
+# gh: logs each call to $STUB_GH_LOG; `issue view N` prints $STUB_ISSUES[N], as JSON unless it is a string, and an
+# issue not there has no labels. $STUB_GH_FAIL fails every call with that text, as gh does offline.
+GH = """import json, os, sys
+with open(os.environ["STUB_GH_LOG"], "a") as out:
+    out.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.environ.get("STUB_GH_FAIL"):
+    sys.exit(os.environ["STUB_GH_FAIL"])
+if sys.argv[1:3] != ["issue", "view"]:
+    sys.exit("gh stub: only issue view")
+got = json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"labels": []})
+print(got if isinstance(got, str) else json.dumps(got))
+"""
 
 
 def git(path, *args):
@@ -48,10 +61,22 @@ def host(ws, **config):
     return file
 
 
+def gh_calls(ws):
+    log = ws / "gh.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
 @pytest.fixture
-def org(ws):
+def org(ws, monkeypatch):
     """Factory `inst` (origin acme/inst) connecting acme/demo, listed in HQ acme/hq beside it, which this host's
-    factories.yml `hq:` points at."""
+    factories.yml `hq:` points at, and a stub gh first on PATH."""
+    (ws / "bin").mkdir()
+    (ws / "bin" / "gh").write_text(f"#!{sys.executable}\n{GH}")
+    (ws / "bin" / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ws / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_GH_LOG", str(ws / "gh.jsonl"))
+    for key in ("STUB_ISSUES", "STUB_GH_FAIL"):
+        monkeypatch.delenv(key, raising=False)
     inst = factory(ws)
     git(inst, "init", "-q", "-b", "main")
     git(inst, "remote", "add", "origin", "https://github.com/acme/inst.git")
@@ -234,3 +259,72 @@ def test_hq_comes_from_the_flag_then_env_then_factories_yml(ws, org, monkeypatch
 def test_a_standalone_factory_ignores_an_hq_that_does_not_list_it(ws):  # row 9's other side
     lone = factory(ws / "lone")
     assert hq.org.enforce(hq, lone) is None and run("check", "all", cwd=lone).returncode == 0
+
+
+LABELLED = {"labels": [{"name": "bug"}, {"name": "zero-human-merge"}]}
+
+
+def no_run_started(ws):
+    assert stub_calls(ws) == []  # conductor never started
+    assert not (ws / "state" / "hq" / "worktrees").exists()  # nor did its worktree
+
+
+@pytest.mark.parametrize("issues, flags, rule", [  # #291 rows 1 and 2
+    ({"3": LABELLED}, [], "acme/demo#3 has the zero-human-merge label, but HQ acme/hq sets zero_human_merge: false"),
+    ({"3": LABELLED}, ["--lane", "jflow"], "acme/demo#3 has the zero-human-merge label"),
+    ({}, ["--zero-human-merge"], "--zero-human-merge: HQ acme/hq sets zero_human_merge: false"),
+])
+def test_a_strict_hq_refuses_zero_human_merge_by_label_or_flag(ws, org, monkeypatch, issues, flags, rule):
+    monkeypatch.setenv("STUB_ISSUES", json.dumps(issues))
+    result = conduct(ws, org[0], "acme/demo#3", *flags)
+    assert result.returncode == 1 and rule in result.stderr and "Traceback" not in result.stderr, result.stderr
+    no_run_started(ws)
+
+
+@pytest.mark.parametrize("answer, why", [  # #291 row 5
+    ("FAIL", "it could not read the issue: gh issue view 3 failed: HTTP 502"),
+    ("not json", "gh's answer was not JSON"),
+    ({}, "gh's answer had no list of labels"),
+    ({"labels": None}, "gh's answer had no list of labels"),
+    ({"labels": ["zero-human-merge"]}, "gh's answer had no list of labels"),
+    ({"labels": [{"name": 7}]}, "gh's answer had no list of labels"),
+    ([], "gh's answer had no list of labels"),
+])
+def test_labels_hq_cannot_read_refuse_the_run(ws, org, monkeypatch, answer, why):
+    if answer == "FAIL":
+        monkeypatch.setenv("STUB_GH_FAIL", "HTTP 502: Bad Gateway")
+    else:
+        monkeypatch.setenv("STUB_ISSUES", json.dumps({"3": answer}))
+    result = conduct(ws, org[0], "acme/demo#3")
+    assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+    assert "zero_human_merge: false" in result.stderr and why in result.stderr, result.stderr
+    no_run_started(ws)
+
+
+def test_a_label_added_while_stopped_blocks_the_answer(ws, org, monkeypatch):  # #291 row 4, CLI
+    inst, _ = org
+    monkeypatch.setenv("STUB_EXIT", "2")  # conductor stops at a question
+    assert conduct(ws, inst, "acme/demo#4").returncode == 2
+    monkeypatch.setenv("STUB_ISSUES", json.dumps({"4": LABELLED}))
+    result = conduct(ws, inst, "acme/demo#4", "--answer", "yes")
+    assert result.returncode == 1 and "acme/demo#4 has the zero-human-merge label" in result.stderr, result.stderr
+    assert len(stub_calls(ws)) == 1 and not (inst / "scores" / "decisions.jsonl").exists()
+
+
+def test_permitted_work_still_starts(ws, org, monkeypatch):  # #291 row 6
+    inst, hq_dir = org
+    assert conduct(ws, inst, "acme/demo#5").returncode == 0  # ordinary work under the ban, empty label list
+    assert gh_calls(ws) == [["issue", "view", "5", "--repo", "acme/demo", "--json", "labels"]]
+    monkeypatch.setenv("STUB_ISSUES", json.dumps({"6": LABELLED}))
+    data = yaml.safe_load((hq_dir / "org.yml").read_text())
+    (hq_dir / "org.yml").write_text(yaml.safe_dump({**data, "zero_human_merge": True}))
+    assert conduct(ws, inst, "acme/demo#6").returncode == 0  # a permissive HQ
+    host(ws, chat_permissions="ask")  # no HQ: a standalone factory
+    assert conduct(ws, inst, "acme/demo#6").returncode == 0
+    assert len(stub_calls(ws)) == 3 and len(gh_calls(ws)) == 1  # neither looked the labels up
+    host(ws, hq=str(hq_dir))
+    (hq_dir / "org.yml").write_text(yaml.safe_dump(data))
+    monkeypatch.setenv("STUB_GH_FAIL", "error connecting to api.github.com")
+    offline = conduct(ws, inst, "acme/demo#7", "--zero-human-merge")
+    assert offline.returncode == 1 and "--zero-human-merge: HQ acme/hq sets zero_human_merge: false" in offline.stderr
+    assert len(stub_calls(ws)) == 3

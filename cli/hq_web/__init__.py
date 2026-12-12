@@ -2620,6 +2620,7 @@ class Console:
         h = self.h
         checkout = h.find_checkout(root, repo)
         hq = h.org.enforce(h, root, getattr(self.a, "hq", None))  # an HQ rule the factory breaks stops the run here
+        h.org.enforce_labels(h, hq, repo, number)
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
