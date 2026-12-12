@@ -172,8 +172,9 @@ open(os.environ["RECALL_OUT"], "w").write(out)
 
 def test_conduct_warms_the_indexes_first(fac, tmp_path, monkeypatch):  # row 5
     f, own, _, _ = fac
-    layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
-    dbs = [own / ".hq" / "brain.db", layers.repo_root(create=False) / ".hq" / "brain.db"]
+    layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f, "o/app")
+    worktree = (tmp_path / "state" / "hq" / "worktrees" / "o" / "app" / "5").resolve()  # where hq conduct runs it
+    dbs = [own / ".hq" / "brain.db", layers.repo_root(worktree, create=False) / ".hq" / "brain.db"]
     assert not any(p.exists() for p in dbs)
     (tmp_path / "conductor.py").write_text(CONDUCTOR)
     monkeypatch.setenv("WARM_PATHS", json.dumps([str(p) for p in dbs]))
@@ -262,9 +263,9 @@ def test_recall_cutoff_matches_brain_search_in_each_layer(fac, layer, kind):  # 
     query = "how does about because alpha beta gamma delta"
     got = [e["ref"] for e in recall(app, "build", [kind], query=query) if e["layer"] == layer]
     assert len(got) == 1 and got[0].endswith("strong.md#Strong"), got
-    layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f)
+    layers = hq.BrainLayers(SimpleNamespace(brain=None, brain_script=None), f, "o/app")
     if layer == "repo":
-        root, extra = layers.repo_root(), layers.projects()
+        root, extra = layers.repo_root(app.resolve()), layers.projects()
     else:
         root, extra = own, ["--no-projects"]
     r = subprocess.run([sys.executable, "-B", str(BRAIN_PY), "--root", str(root), "search", "--json", *extra,

@@ -1477,8 +1477,9 @@ def aggregate_reviews(reviews: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- brain
 # `hq brain` and `hq learn` run brain.py, which owns the brain's schema, index and lessons. The engine ships its
 # own copy (hq_engine/brain.py), so a factory's brain holds only data.
-# A factory reads its own brain (hq.yml `brain`) and its connected repos' memory/, and writes only to its own brain.
-# No factory reads another factory's brain, and an HQ has none (#283).
+# A factory reads its own brain (hq.yml `brain`) and its connected repos' memory/ and repo brains, and writes only to
+# its own brain, or to a repo brain named with --repo. No factory reads another factory's brain, and an HQ has none
+# (#283). A command for one connected repo reads only that repo and the factory brain, never a sibling repo (#282).
 
 
 def shares_env(root: Path | None) -> bool:
@@ -1611,13 +1612,17 @@ def is_legacy_hq_brain(root: Path, brain: Path) -> bool:
     return resolved == (Path.home() / "hq-brain").resolve()
 
 
-def dream_state_path(root: Path, brain: Path, dry_run: bool = False) -> Path:
-    """Per-factory bookmark file under ~/.local/state/hq/dream/, carrying over legacy dream.json once for the hq factory."""
+def dream_state_stem(root: Path) -> str:
+    """`<factory name>-<key of its main checkout>`, the name of a factory's bookmark files."""
     base = main_checkout(root).resolve()
     name = str(load_instance(root).get("name") or base.name)
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "factory"
-    key = hashlib.sha256(str(base).encode()).hexdigest()[:12]
-    target = state_dir("dream", create=not dry_run) / f"{slug}-{key}.json"
+    return f"{slug}-{hashlib.sha256(str(base).encode()).hexdigest()[:12]}"
+
+
+def dream_state_path(root: Path, brain: Path, dry_run: bool = False) -> Path:
+    """Per-factory bookmark file under ~/.local/state/hq/dream/, carrying over legacy dream.json once for the hq factory."""
+    target = state_dir("dream", create=not dry_run) / f"{dream_state_stem(root)}.json"
     if not target.is_file() and is_legacy_hq_brain(root, brain):
         legacy = legacy_dream_state()
         if legacy.is_file():
@@ -1714,33 +1719,127 @@ def init_brain(a, root: Path) -> list[str]:
     return [f"{rel}/raw/.gitkeep", f"{rel}/wiki/index.md", f"{rel}/wiki/log.md", "hq.yml"]
 
 
-def repo_projects(root: Path | None, skip: set[Path], require_memory: bool = True) -> list[str]:
-    """brain.py --project flags for each hq.yml repo with a local checkout, not .hq/projects.yml.
-    Search requires memory/; dream includes every connected checkout so its sessions and decisions are read."""
-    flags, names = [], {"hq-brain"}
+REPO_MEMORY = ("memory", "MEMORY.md", "MEMORY_ARCHIVE.md")  # what hq brain init --repo moves into brain/
+# An inline link's target, or a reference definition's: `](target` or `[label]: target`.
+MD_LINK_RE = re.compile(r"(\]\(\s*<?|^ {0,3}\[[^\]]+\]:[ \t]*<?)([^)\s>]+)", re.MULTILINE)
+
+
+def moved_link(m: re.Match) -> str:
+    """A relative link from a file moved into brain/ with ../ added, unless it points at something that moved too."""
+    target = m[2]
+    first = Path(target.split("#")[0]).parts[:1]
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:|[#/]", target) or (first and first[0] in REPO_MEMORY):
+        return m[0]
+    return f"{m[1]}../{target}"
+
+
+def init_repo_brain(a, root: Path, target: tuple[str, Path]) -> list[str]:
+    """Scaffold <repo>/brain/ in a connected repo's checkout and move its memory/, MEMORY.md and MEMORY_ARCHIVE.md
+    into it (#282). Links in the two index files to anything that did not move with them get a ../, so they still
+    resolve.
+    Refuses a non-empty brain/, writes nothing without brain.py, and never touches hq.yml."""
+    repo, checkout = target
+    if (a.dir or "brain") != "brain":
+        raise HqError("hq brain init --repo: a repo brain is always brain/; drop the folder argument")
+    dest = checkout / "brain"
+    if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
+        raise HqError(f"hq brain init --repo {repo}: {dest} already exists and is not empty; refusing to overwrite")
+    BrainLayers(a, root).script()  # verify brain.py resolves before writing anything
+    (dest / "raw").mkdir(parents=True, exist_ok=True)
+    (dest / "raw" / ".gitkeep").write_text("", encoding="utf-8")
+    (dest / "wiki").mkdir(parents=True, exist_ok=True)
+    (dest / "wiki" / "index.md").write_text(BRAIN_INDEX_MD, encoding="utf-8")
+    (dest / "wiki" / "log.md").write_text(BRAIN_LOG_MD, encoding="utf-8")
+    out = ["brain/raw/.gitkeep", "brain/wiki/index.md", "brain/wiki/log.md"]
+    for name in REPO_MEMORY:
+        if (checkout / name).exists():
+            shutil.move(checkout / name, dest / name)
+            out.append(f"{name} -> brain/{name}")
+    for name in REPO_MEMORY[1:]:
+        page = dest / name
+        if page.is_file():
+            text = page.read_text(encoding="utf-8")
+            page.write_text(MD_LINK_RE.sub(moved_link, text), encoding="utf-8")
+    return out
+
+
+def repo_entries(root: Path | None, skip: set[Path], require_memory: bool = True) -> list[tuple[str, str, Path]]:
+    """(owner/name, brain.py project name, checkout) for each hq.yml repo with a local checkout, not
+    .hq/projects.yml. Search requires memory/ or a repo brain/; dream includes every connected checkout so its
+    sessions and decisions are read."""
+    out, names = [], {"hq-brain"}
     for repo in connected_repos(root) if root else []:
         try:
             path = find_checkout(root, repo).resolve()
         except HqError:
             continue
-        if path in skip or (require_memory and not (path / "memory").is_dir()):
+        if path in skip or (require_memory and not ((path / "memory").is_dir() or (path / "brain").is_dir())):
             continue
         name = repo.split("/")[1] if repo.split("/")[1] not in names else repo
         names.add(name)
-        flags.append(f"--project={name}={path}")
-    return flags
+        out.append((repo, name, path))
+    return out
+
+
+def git_top(path: Path) -> Path | None:
+    """The top of the git checkout or worktree holding path, or None outside git."""
+    out = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
+
+
+def connected_match(root: Path, path: Path) -> str | None:
+    """The connected owner/name whose checkout or worktree holds path, or None."""
+    top = git_top(path)
+    origin = git_origin(top) if top else None
+    return next((r for r in connected_repos(root) if r.casefold() == origin), None) if origin else None
+
+
+def brain_repo(a, root: Path | None) -> tuple[str, Path] | None:
+    """(owner/name, checkout) of the connected repo a brain command works for: --repo, as owner/name, a short name
+    or a path, else the repo whose checkout or worktree holds the cwd, unless that is the factory's own checkout
+    (#282). The cwd's own worktree counts as the checkout, so a run's add lands in its worktree."""
+    given = getattr(a, "repo", None)
+    if not root:
+        if given:
+            raise HqError(f"--repo {given}: no factory found; run it in the factory or pass --root")
+        return None
+    if given:
+        try:
+            repo = pick_repo(connected_repos(root), given)
+        except HqError:
+            path = Path(given).expanduser()
+            repo = connected_match(root, path) if path.is_dir() else None
+            if not repo:
+                raise
+            return repo, git_top(path)
+        return repo, find_checkout(root, repo)
+    top = git_top(Path.cwd())
+    if not top or main_checkout(top) == main_checkout(root):
+        return None
+    repo = connected_match(root, top)
+    return (repo, top) if repo else None
+
+
+def repo_brain_dir(target: tuple[str, Path], what: str) -> Path:
+    repo, checkout = target
+    brain = checkout / "brain"
+    if not brain.is_dir():
+        raise HqError(f"{what}: {repo} has no brain/ yet in {checkout}; create it with hq brain init --repo {repo}")
+    return brain
 
 
 class BrainLayers:
-    """The brains one factory sees: its own read-write brain (or None) and its connected repos."""
+    """The brains one factory sees: its own read-write brain (or None) and its connected repos. With `repo`, an
+    owner/name, its repo layer is that one repo; without, it reads no repo at all (#282)."""
 
-    def __init__(self, a, root: Path | None):
+    def __init__(self, a, root: Path | None, repo: str | None = None, checkout: Path | None = None):
         self.root = root
         try:
             self.own, self.own_error = find_brain(a.brain, root), None
         except HqError as e:
             self.own, self.own_error = None, e
         self.explicit_script = a.brain_script
+        self.repo, self.checkout = repo, checkout  # the checkout or worktree the command works in, else the repo's
 
     def script(self) -> Path:
         return brain_script(self.explicit_script)
@@ -1758,14 +1857,36 @@ class BrainLayers:
     def local_root(self) -> Path:
         return self.own or self.repo_root()
 
-    def repo_root(self, create: bool = True) -> Path:
-        """An empty brain folder of this factory's own, where brain.py keeps the index of its connected repos.
-        Factories never share one, so one factory's index never holds another's private repos."""
+    def repo_root(self, checkout: Path | None = None, create: bool = True) -> Path:
+        """An empty brain folder of this factory's own, where brain.py keeps the index of one connected repo's
+        checkout or worktree, a folder per checkout. Factories never share one, so one factory's index never holds
+        another's private repos, and repos never share one, so a lookup for one repo never opens a sibling's rows
+        (#282). Two worktrees of one repo never overwrite each other's rows."""
         key = str(main_checkout(self.root)) if self.root else "no-factory"  # a run's worktree shares it
-        return cache_dir("repos", hashlib.sha256(key.encode()).hexdigest()[:16], create=create)
+        parts = [hashlib.sha256(key.encode()).hexdigest()[:16]]
+        if checkout and self.repo:
+            parts.append(f"{self.repo.replace('/', '__')}-{hashlib.sha256(str(checkout).encode()).hexdigest()[:12]}")
+        return cache_dir("repos", *parts, create=create)
 
     def projects(self, require_memory: bool = True) -> list[str]:
-        return repo_projects(self.root, {self.own}, require_memory=require_memory)
+        return [f"--project={name}={path}" for _, name, path in repo_entries(self.root, {self.own}, require_memory)]
+
+    def target(self) -> tuple[str, Path] | None:
+        """(project name, checkout) of this command's one repo, read from the checkout or worktree it works in,
+        when it has memory/ or a repo brain, else None. The main checkout need not have them (check-2 defect 1)."""
+        found = [(name, self.checkout or path) for repo, name, path
+                 in repo_entries(self.root, {self.own}, require_memory=False)
+                 if self.repo and repo.casefold() == self.repo.casefold()]
+        name, path = found[0] if found else (None, None)
+        if not path or not ((path / "memory").is_dir() or (path / "brain").is_dir()):
+            return None
+        return name, path
+
+    def repo_hit(self, name: str, path: Path, ref: str) -> bool:
+        """Whether a repo-layer hit belongs to the repo itself. When a repo's brain/ is the factory brain, its wiki
+        and raw pages are the factory layer's, so the repo layer keeps only its memory."""
+        shared = self.own is not None and (path / "brain").resolve() == self.own
+        return not shared or ref.removeprefix(f"{name}:").startswith(("memory/", "brain/memory/"))
 
     def search(self, cmd: list[str], rest: list[str], layers: list[str] | None = None) -> list[dict]:
         """brain.py `cmd --json rest` in the factory brain and in its connected repos' index, the two alternated,
@@ -1789,13 +1910,15 @@ class BrainLayers:
             return found
 
         # One brain.py call per layer. The factory call takes --no-projects, so a brain's leftover
-        # .hq/projects.yml never adds repos; connected repos come only from hq.yml.
+        # .hq/projects.yml never adds repos; the repo comes only from hq.yml, and only this command's one.
         brain_search, local = cmd == ["search"], []  # learn search reads lessons only, never repos
         if self.own and keep("factory"):
             local.append(hits(self.own, ["--no-projects"] if brain_search else [], "factory"))
-        projects = self.projects() if brain_search and keep("repo") else []
-        if projects:
-            local.append(hits(self.repo_root(), projects, "repo"))
+        target = self.target() if brain_search and keep("repo") else None
+        if target:
+            name, path = target
+            found = hits(self.repo_root(path), [f"--project={name}={path}"], "repo")
+            local.append([hit for hit in found if self.repo_hit(name, path, hit.get("ref", ""))])
         return [hit for group in itertools.zip_longest(*local) for hit in group if hit]  # alternate the two
 
     def stray_projects(self) -> list[str]:
@@ -1819,8 +1942,16 @@ class BrainLayers:
 
 def brain_read(layers: BrainLayers, ref: str) -> int:
     """Open a search hit's ref: `REPO:PATH` in a connected repo, else PATH in the factory's own brain. Any other
-    prefix is refused, so a leftover .hq/projects.yml opens nothing."""
+    prefix is refused, so a leftover .hq/projects.yml opens nothing. A command for one repo opens only that repo's
+    refs, never a sibling's (#282)."""
     origin, sep, _ = ref.partition("#")[0].partition(":")
+    if sep and layers.repo:  # from the checkout or worktree the command works in
+        target = layers.target()
+        if not target or target[0] != origin:
+            raise HqError(f"{ref}: {origin} is not {layers.repo}; this command reads only {layers.repo} and the "
+                          "factory brain")
+        return run_brain(layers.script(), layers.repo_root(target[1]), "read", f"--project={target[0]}={target[1]}",
+                         "--", ref).returncode
     if sep:
         projects = [f for f in layers.projects() if f.startswith(f"--project={origin}=")]
         if not projects:
@@ -1873,14 +2004,17 @@ def brain_root(explicit: str | None, path: Path | None = None) -> Path | None:
 
 
 def warm_brains(layers: BrainLayers) -> str | None:
-    """Bring each layer's .hq/brain.db up to date, as one brain.py search does; the error when a write is blocked,
-    as in conductor's sandbox, where brain.py's lock file cannot be written."""
+    """Bring the factory brain's .hq/brain.db and the index of the layers' one repo up to date, as one brain.py
+    search does, and no sibling's (#282); the error when a write is blocked, as in conductor's sandbox, where
+    brain.py's lock file cannot be written."""
     try:
         layers.search(["search"], ["--", "warm"])
-        # Which checkout each repo name was indexed from, so a later read-only recall never trusts rows of a repo
-        # that was disconnected or remapped since (check-1 defect 2).
-        projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
-        (layers.repo_root() / INDEXED_REPOS).write_text(json.dumps(projects), encoding="utf-8")
+        # Which checkout the repo was indexed from, so a later read-only recall never trusts rows of a repo that was
+        # disconnected or remapped since (check-1 defect 2).
+        target = layers.target()
+        if target:
+            (layers.repo_root(target[1]) / INDEXED_REPOS).write_text(json.dumps({target[0]: str(target[1])}),
+                                                                     encoding="utf-8")
     except (HqError, OSError) as e:
         return str(e).splitlines()[0] if str(e) else type(e).__name__
     return None
@@ -1965,29 +2099,21 @@ def matched(words: list[str], text: str) -> int:
     return sum(w.lower() in low for w in words)
 
 
-def worktree_memory(repo: Path, name: str, words: list[str]) -> list[dict]:
-    """A connected repo's memory/ pages read straight from its checkout or worktree, for when the index does not hold
-    that checkout: sections holding the most query words first."""
-    scored = []
-    for page in sorted((repo / "memory").rglob("*.md")) if (repo / "memory").is_dir() else []:
-        try:
-            text = page.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        try:
-            fm = split_front_matter(text)[0] or {}
-        except yaml.YAMLError:
-            fm = {}
-        if isinstance(fm, dict) and fm.get("status") == "retired":  # as the index leaves them out (check-2 defect 1)
-            continue
-        rel = page.relative_to(repo).as_posix()
-        for heading, body in page_sections(text):
-            n = matched(words, body)
-            if n:
-                scored.append((-n, len(scored), {"ref": f"{name}:{rel}" + (f"#{heading}" if heading else ""),
-                                                  "kind": "memory", "title": f"{page.stem}: {heading}".rstrip(": "),
-                                                  "text": body[:ENTRY_CHARS]}))
-    return [hit for *_, hit in sorted(scored, key=lambda x: x[:2])[:RECALL_LIMIT]]
+def scratch_hits(layers: BrainLayers, name: str, path: Path, words: list[str], kinds: list[str]) -> list[dict]:
+    """A repo's sections for a checkout no index holds, as in a sandboxed worktree nobody warmed: brain.py indexes
+    it in a temporary folder, and index_hits queries that, so matching and cutoffs stay search's own (check-1
+    defect 3). None when that fails."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hq-recall-") as tmp:
+            r = run_brain(layers.script(), Path(tmp), "search", "--json", f"--project={name}={path}", "--", "warm",
+                          capture=True)
+            if r.returncode:
+                print(f"hq: brain recall skips {name}: {(r.stderr.strip().splitlines() or [''])[-1]}", file=sys.stderr)
+                return []
+            return index_hits(Path(tmp) / ".hq" / "brain.db", words, kinds, [name])
+    except OSError as e:
+        print(f"hq: brain recall skips {name}: {e}", file=sys.stderr)
+        return []
 
 
 def preference_entries(layers: BrainLayers, person: str, words: list[str]) -> list[dict]:
@@ -2028,28 +2154,33 @@ def brain_recall(a) -> None:
         raise HqError("brain recall: the request needs a query string and a kinds list")
     repo = Path(req.get("repo") or ".").expanduser()
     repo = repo.resolve() if repo.is_dir() else Path.cwd()
-    layers = BrainLayers(a, brain_root(a.root, repo))
+    root = brain_root(a.root, repo)
+    # The requesting repo is the one connected repo whose layer it reads, the factory repo itself included, from the
+    # checkout or worktree that asks (#282).
+    layers = BrainLayers(a, root, connected_match(root, repo) if root else None, git_top(repo))
     warm_brains(layers)
     words, kinds = re.findall(r"\w+", req["query"]), [k for k in req["kinds"] if k not in ("raw", "preference")]
 
     def labelled(hits, layer):
         return [dict(h, layer=layer) for h in hits]
 
-    own = labelled(index_hits(layers.own / ".hq" / "brain.db", words, kinds, ["hq-brain"]), "factory") \
-        if layers.own else []
-    projects = {f.split("=")[1]: f.split("=", 2)[2] for f in layers.projects()}
-    cache = layers.repo_root(create=False)
-    try:
-        indexed = json.loads((cache / INDEXED_REPOS).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        indexed = {}
-    fresh = [n for n, path in projects.items() if isinstance(indexed, dict) and indexed.get(n) == path]
-    connected = labelled(index_hits(cache / ".hq" / "brain.db", words, kinds, fresh), "repo")
-    origin = git_origin(repo)
-    for name, path in projects.items() if "memory" in kinds else []:
-        if name not in fresh:  # not indexed from this checkout: read it now, from this worktree when it is that repo
-            src = repo if origin and origin == git_origin(Path(path)) else Path(path)
-            connected += labelled(worktree_memory(src, name, words), "repo")
+    # The factory layer gives its wiki alone: the factory brain's memory/ is the factory repo's, no other repo's.
+    own = labelled(index_hits(layers.own / ".hq" / "brain.db", words, [k for k in kinds if k != "memory"],
+                              ["hq-brain"]), "factory") if layers.own else []
+    connected = []
+    target = layers.target()
+    if target:
+        name, path = target
+        cache = layers.repo_root(path, create=False)
+        try:
+            indexed = json.loads((cache / INDEXED_REPOS).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            indexed = {}
+        if isinstance(indexed, dict) and indexed.get(name) == str(path):
+            found = index_hits(cache / ".hq" / "brain.db", words, kinds, [name])
+        else:  # no index of this checkout: brain.py builds one for this lookup alone
+            found = scratch_hits(layers, name, path, words, kinds)
+        connected = labelled([hit for hit in found if layers.repo_hit(name, path, hit["ref"])], "repo")
     local = [hit for pair in itertools.zip_longest(own, connected) for hit in pair if hit]
     entries = local[:RECALL_LIMIT]
     person = req.get("person")
@@ -2978,8 +3109,9 @@ def cmd_conduct(a):
         args += extra
         if pin:
             print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
-        # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first.
-        error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root))
+        # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first:
+        # the factory brain's and the run worktree's of the target repo, no sibling's (#282).
+        error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root, repo, Path(worktree).resolve()))
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         sys.stdout.flush()
@@ -6289,6 +6421,24 @@ def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
     return run_brain(layers.script(), brain, "dream", *extra, *state_args, *flags, *rest).returncode
 
 
+def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str]) -> int:
+    """Dream one connected repo into its own brain/, with its own bookmark file, and nothing else: no factory brain
+    and no sibling repo (#282). brain.py takes the repo brain as its root, so every note lands behind a dream/*
+    branch in that repo."""
+    repo, _ = target
+    brain = repo_brain_dir(target, "hq brain dream --repo")
+    if has_cli_flag(rest, "--project", min_prefix=len("--pro")):
+        raise HqError(f"hq brain dream --repo {repo}: dreams that repo alone; drop --project")
+    if (brain / ".hq" / "projects.yml").is_file():
+        raise HqError(f"{brain}/.hq/projects.yml would add other repos to this dream; remove it")
+    flags = dream_flags(root, rest)
+    state_args = []
+    if not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
+        folder = state_dir("dream", create=not has_cli_flag(rest, "--dry-run"))
+        state_args = ["--state", str(folder / f"{dream_state_stem(root)}--{repo.replace('/', '__')}.json")]
+    return run_brain(BrainLayers(a, root).script(), brain, "dream", *state_args, *flags, *rest).returncode
+
+
 def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in the host HQ's org.yml in turn, found through factories.yml `paths:` or beside the HQ
     checkout. Skips factories without a brain; continues past failures and exits non-zero naming every failed or
@@ -6349,28 +6499,39 @@ def dream_all_factories(a, rest: list[str]) -> int:
 def cmd_brain(a):
     if a.brain_cmd == "recall":
         return brain_recall(a)
+    if a.brain_cmd == "dream" and a.all_factories:
+        if a.repo:
+            raise HqError("hq brain dream: --all-factories and --repo do not combine")
+        code = dream_all_factories(a, a.rest)
+        if code:
+            raise SystemExit(code)
+        return
+    root = brain_root(a.root)
+    target = brain_repo(a, root)  # --repo, or the connected repo the cwd is in (#282)
     if a.brain_cmd == "init":
+        if target:
+            for path in init_repo_brain(a, root, target):
+                print(path)
+            print(f"hq: repo brain ready in {target[1] / 'brain'}; commit it in {target[0]}", file=sys.stderr)
+            return
         root = find_root(a.root)
         for path in init_brain(a, root):
             print(path)
         print(f"hq: brain ready in {root / (a.dir or 'brain')}; to dream it with your other factories, list this "
               f"factory in your HQ's org.yml factories", file=sys.stderr)
         return
-    if a.brain_cmd == "dream" and a.all_factories:
-        code = dream_all_factories(a, a.rest)
-        if code:
-            raise SystemExit(code)
-        return
     if a.brain_cmd == "dream":
-        code = dream_one_factory(a, brain_root(a.root), a.rest)
+        code = dream_repo(a, root, target, a.rest) if target else dream_one_factory(a, root, a.rest)
         if code:
             raise SystemExit(code)
         return
-    layers = BrainLayers(a, brain_root(a.root))
+    layers = BrainLayers(a, root, *(target or (None, None)))
     if a.brain_cmd == "fetch":
-        code = run_brain(layers.script(), layers.local_root(), "fetch", *a.rest).returncode
-    elif a.brain_cmd in BRAIN_PASS:  # add and check write to, or judge, the factory's own brain only
-        brain = layers.writable(f"hq brain {a.brain_cmd}")
+        fetch_root = target[1] / "brain" if target and (target[1] / "brain").is_dir() else layers.local_root()
+        code = run_brain(layers.script(), fetch_root, "fetch", *a.rest).returncode
+    elif a.brain_cmd in BRAIN_PASS:  # add and check write to, or judge, the factory's own brain or the repo's brain
+        brain = repo_brain_dir(target, f"hq brain {a.brain_cmd}") if target \
+            else layers.writable(f"hq brain {a.brain_cmd}")
         code = run_brain(layers.script(), brain, a.brain_cmd, *a.rest).returncode
     elif a.brain_cmd == "read":
         layers.readable()
@@ -6791,19 +6952,32 @@ def build_parser() -> argparse.ArgumentParser:
                                          "../hq-brain when hq.yml has env_paths: true)")
     sp.add_argument(brain_flags[1], help=BRAIN_SCRIPT_HELP)
     bsub = sp.add_subparsers(dest="brain_cmd", required=True)
-    bp = bsub.add_parser("init", help="scaffold a brain/ folder in this factory repo and set brain in hq.yml")
+
+    def repo_flag(parser):
+        parser.add_argument("--repo", help="work on this connected repo's brain/: owner/name, a short name only one "
+                                           "repo has, or a path (default: the connected repo the cwd is in, unless "
+                                           "that is the factory itself)")
+
+    bp = bsub.add_parser("init", help="scaffold a brain/ folder in this factory repo and set brain in hq.yml, or "
+                                      "with --repo a repo brain/ that takes the repo's memory/")
     bp.add_argument("dir", nargs="?", default="brain", help="folder inside the factory repo (default: brain)")
+    repo_flag(bp)
     for name, text in (("add", "save a raw source; brain.py add flags: --type --title --url --by [--tags] [--file]"),
-                       ("check", "brain.py check on the factory's own brain"),
+                       ("check", "brain.py check on the factory's own brain, or the repo brain with --repo"),
                        ("fetch", "print a web page or arXiv paper as text for add --file")):
-        bsub.add_parser(name, help=text).set_defaults(rest=[])  # the rest of the line goes to brain.py
-    bp = bsub.add_parser("dream", help="brain.py dream into the factory's own brain and connected repos, or every "
-                                       "factory your HQ's org.yml lists with --all-factories")
+        bp = bsub.add_parser(name, help=text)
+        repo_flag(bp)
+        bp.set_defaults(rest=[])  # the rest of the line goes to brain.py
+    bp = bsub.add_parser("dream", help="brain.py dream into the factory's own brain and connected repos, one repo's "
+                                       "brain with --repo, or every factory your HQ's org.yml lists with "
+                                       "--all-factories")
     bp.add_argument("--all-factories", action="store_true",
                     help="dream each factory in your HQ's org.yml factories in turn with isolated bookmarks")
+    repo_flag(bp)
     hq_flag(bp)
     bp.set_defaults(rest=[])
-    bp = bsub.add_parser("search", help="search the factory brain and connected repo memory")
+    bp = bsub.add_parser("search", help="search the factory brain, and with --repo, or in a connected repo, that "
+                                        "repo's brain and memory")
     bp.add_argument("query", nargs="+")
     for flag in ("--kind", "--scope", "--tag", "--status"):  # brain.py search checks the values
         bp.add_argument(flag, help="passed to brain.py search")
@@ -6812,8 +6986,10 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--layer", action="append", metavar="LAYER",
                     choices=("factory", "repo"), help="only factory or repo (repeatable)")
     bp.add_argument("--json", action="store_true")
+    repo_flag(bp)
     bp = bsub.add_parser("read", help="print one section of a search hit's ref")
     bp.add_argument("ref")
+    repo_flag(bp)
     bsub.add_parser("recall", help="jflow's knowledge provider: read one JSON request on stdin, print its entries "
                                    "from the brain layers; read-only where the indexes cannot be written")
     sp.set_defaults(fn=cmd_brain)
