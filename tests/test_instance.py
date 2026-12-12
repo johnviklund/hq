@@ -37,14 +37,26 @@ def test_version_matches_pyproject():
 
 def test_repo_hq_yml_sets_each_behaviour_by_name():
     cfg = yaml.safe_load((REPO / "hq.yml").read_text())
-    assert "kind" not in cfg and all(type(cfg[k]) is bool for k in ("jev", "hosted_agents", "env_paths"))
+    assert "kind" not in cfg and "env_paths" not in cfg and all(type(cfg[k]) is bool for k in ("jev", "hosted_agents"))
+
+
+def test_repo_brain_is_a_submodule_hq_never_bumps():  # #285 row 1, without the submodule checked out
+    def git(*a):
+        return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True).stdout.strip()
+
+    sub = dict(line.split(" ", 1) for line in git("config", "-f", ".gitmodules", "--get-regexp", "^submodule").splitlines())
+    assert sub == {"submodule.brain.path": "brain", "submodule.brain.url": "https://github.com/johnviklund/hq-brain",
+                   "submodule.brain.branch": "main", "submodule.brain.ignore": "all"}
+    tracked = git("ls-files", "--stage").splitlines()
+    assert [t.split()[0] for t in tracked if t.split("\t")[1].split("/")[0] == "brain"] == ["160000"]  # no brain file in hq
+    assert yaml.safe_load((REPO / "hq.yml").read_text())["brain"] == "brain"
 
 
 def test_init(tmp_path):
     dest = init(tmp_path)
     hq_yml = yaml.safe_load((dest / "hq.yml").read_text())
     assert hq_yml == {"schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
-                      "jev": False, "hosted_agents": False, "env_paths": False, "repos": [],
+                      "jev": False, "hosted_agents": False, "repos": [],
                       "lanes": hq.DEFAULT_LANES, "default_lane": "jflow"}
     assert len(hq.DEFAULT_LANES) == 7 and yaml.safe_load((REPO / "hq.yml").read_text())["lanes"] == hq.DEFAULT_LANES
     assert set(yaml.safe_load((dest / "routing.yml").read_text())["agents"]) == {"claude", "codex", "antigravity"}
@@ -102,12 +114,13 @@ def test_gate_settings(tmp_path, where, flags, label, column):
 
 
 @pytest.mark.parametrize("extra, messages", [
-    ("kind: work\n", ["hq.yml: kind is no longer used; remove it and set jev, hosted_agents, brain and env_paths"]),
-    ('env_paths: "yes"\nbrain: ""\n', ["hq.yml: env_paths must be true or false", "hq.yml: brain must be non-empty text"]),
+    ("kind: work\n", ["hq.yml: kind is no longer used; remove it and set jev, hosted_agents and brain directly"]),
+    ('jev: "yes"\nbrain: ""\n', ["hq.yml: jev must be true or false", "hq.yml: brain must be non-empty text"]),
+    ("env_paths: true\n", ["hq.yml: env_paths is retired (#285)", "set brain: to the brain's folder"]),  # row 3
 ])
 def test_check_all_rejects_bad_hq_yml(tmp_path, extra, messages):
     dest = init(tmp_path)
-    cfg = (dest / "hq.yml").read_text().replace("env_paths: false\n", "")
+    cfg = (dest / "hq.yml").read_text().replace("jev: false\n", "")
     (dest / "hq.yml").write_text(cfg + extra)
     result = run("--root", str(dest), "check", "all")
     assert result.returncode == 1 and all(m in result.stdout for m in messages), result.stdout
@@ -230,23 +243,20 @@ def test_instance_keeps_jev_off(tmp_path, monkeypatch, jev_line):
 
 
 @pytest.mark.parametrize("settings, brain", [
-    ("env_paths: false\nbrain: ../inst-brain\n", "inst-brain"),
-    ("env_paths: false\n", None),
-    ("", None),
-    ("env_paths: true\n", "hq-brain"),
+    ("brain: ../inst-brain\n", "inst-brain"),
+    ("", None),  # #285 row 3: $HQ_BRAIN and ../hq-brain are never read
 ])
 def test_brain_lookup_follows_hq_yml(tmp_path, monkeypatch, settings, brain):
     for name in ("hq-brain", "inst-brain"):
         (tmp_path / name / "raw").mkdir(parents=True)
     monkeypatch.setenv("HQ_BRAIN", str(tmp_path / "hq-brain"))
     inst = init(tmp_path)
-    (inst / "hq.yml").write_text((inst / "hq.yml").read_text().replace("env_paths: false\n", "") + settings)
+    (inst / "hq.yml").write_text((inst / "hq.yml").read_text() + settings)
     if brain:
         assert hq.find_brain(None, inst) == (tmp_path / brain).resolve()
     else:
-        with pytest.raises(hq.HqError, match=r"pass --brain or set brain in hq\.yml \(env_paths") as e:
+        with pytest.raises(hq.HqError, match=r"brain not found; pass --brain or set brain in hq\.yml"):
             hq.find_brain(None, inst)
-        assert "work instance" not in str(e.value)
 
 
 def test_review_parse_needs_no_instance(tmp_path):

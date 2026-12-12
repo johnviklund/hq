@@ -56,8 +56,10 @@ data or their ways of working:
   factories or between repos. Moving knowledge up happens only through a reviewed pull request.
   Each factory keeps its own read-write brain in a `brain/` folder of its own repo, scaffolded by
   `hq brain init`, and no factory reads another's. A connected repo may keep a repo brain in its
-  own `brain/` folder, and no repo reads a sibling repo's. The hq factory's separate `~/hq-brain`
-  checkout remains supported until the brain-home migration (#285) lands.
+  own `brain/` folder, and no repo reads a sibling repo's. A factory's `brain/` may be a git
+  submodule: hq is public, so its brain is a submodule of the private `johnviklund/hq-brain`, with
+  `ignore = all` and `branch = main`. hq never bumps the pointer, `brain/` follows hq-brain's
+  `main`, and hq-brain keeps its own issues and pull requests (#285).
 - **The HQ repo.** An HQ is its own git repo, described under [The HQ](#the-hq) below. It holds
   config and steering docs for its factories, and no brain.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
@@ -86,11 +88,18 @@ may leave the machine. `brain` names the instance's brain folder, relative to th
 `writer` and `pruner` model settings (`harness`, `model`, `effort`) that `hq brain dream` passes to
 `brain.py`. `hq brain dream --all-factories` loops over every factory in the HQ's `org.yml`
 `factories`, found as [The HQ](#the-hq) says. It gives each factory its own bookmark file under
-`~/.local/state/hq/dream/` so factories never mix sessions, repos or bookmarks, carries over the
-legacy `~/.local/state/hq-brain/dream.json` once for the hq factory, skips factories with no brain,
-and exits non-zero if any factory fails or has no local checkout. `systemd/hq-dream.{service,timer}` runs
+`~/.local/state/hq/dream/` so factories never mix sessions, repos or bookmarks, skips factories
+with no brain, and exits non-zero if any factory fails or has no local checkout. The bookmark file
+is named for the factory's main checkout, not its brain, so a brain that moves keeps its bookmarks.
+`brain.py dream` counts another checkout of the brain's own GitHub repo, and a session started
+through a symlink into the brain, as the brain itself, so their sessions keep the brain's
+bookmarks. `systemd/hq-dream.{service,timer}` runs
 `hq brain dream --all-factories --open-prs` nightly.
-`env_paths` says whether `hq brain` may also read `$HQ_BRAIN` and `../hq-brain`.
+`hq brain` reads only `--brain` and `hq.yml` `brain`, inside the factory checkout or, from a run's
+linked worktree, which has no submodule checkout, inside its main checkout. `env_paths` is retired
+(#285): `hq check all` rejects it with a migration message, and `$HQ_BRAIN` and `../hq-brain` are
+never read. A `brain/` submodule is the factory's brain, never a repo brain: dream writes the
+factory repo's memory notes to its top-level `memory/`.
 `hq` names the HQ repo the instance belongs to, as `owner/name`; without a local HQ checkout
 `hq check all` checks only its syntax, so CI needs no HQ checkout. `upstream_brains` is retired, and
 `hq check all` rejects it with a migration error.
@@ -761,7 +770,7 @@ repo without the flag.
 A repo's lesson becomes an instance lesson when a second repo meets it, with links to both.
 
 jflow reads the brain through `hq brain recall`, its knowledge provider. `hq`'s generated
-`JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain` or `env_paths: true`,
+`JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain`,
 and `JFLOW_CONFIG` sets `knowledge` to `null` without a brain so stale repo
 configs never leak. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
 request on stdin and returns the factory brain's `wiki/` sections, meaning lessons and research, and
@@ -1008,9 +1017,8 @@ waits for the access-control decision in `PRODUCT.md`:
     its rendered text. Decisions lists `scores/decisions.jsonl` grouped by day: the time, the linked
     issue or pull request, Approved, Rejected, Closed or the option answered, and the full reason.
   - Settings edits `hq.yml` as a form in plain-language groups: the name, repos with their local checkouts,
-    the escalation label and column, Jev and hosted agents, the brain folder and shared paths with the
-    brain checkout in use and where it was found (`hq.yml`, `$HQ_BRAIN` or `../hq-brain`, or why none
-    was). HQ edits `hq.yml` `hq` and shows, read-only, the HQ that applies on this host with its
+    the escalation label and column, Jev and hosted agents, the brain folder with the brain in use,
+    or why none was found. HQ edits `hq.yml` `hq` and shows, read-only, the HQ that applies on this host with its
     `org.yml` policy, owners, docs and vault names, each HQ rule the factory breaks, or a warning
     when it declares an HQ this host has no checkout of. Owners edits `hq.yml` `owners` (the GitHub
     logins allowed to approve, reject or remove the gate label). People follows: each `people` login

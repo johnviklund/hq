@@ -38,10 +38,10 @@ def console(web_client, *extra: Path) -> hq_web.Console:
 @pytest.fixture
 def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     """Factory A, `inst`, with a roster, lanes, a workflow and decisions holding a secret, benchmarks, a scores index
-    and a brain from $HQ_BRAIN; factory B, `two`, with .jflow/config.json only, env_paths false and no brain."""
+    and its hq.yml brain; factory B, `two`, with .jflow/config.json only and no brain."""
     a = web.root
     cfg = yaml.safe_load((a / "hq.yml").read_text())
-    cfg.update(env_paths=True, jev=False, lanes={"jflow": {"description": "code", "steps": ["spec", "done"]}},
+    cfg.update(brain=str(tmp_path / "brain"), jev=False, lanes={"jflow": {"description": "code", "steps": ["spec", "done"]}},
                default_lane="jflow")
     (a / "hq.yml").write_text(yaml.safe_dump(cfg))
     (a / "PRODUCT.md").write_text("# Inst\n\nA factory that ships the demo app.\n")
@@ -63,10 +63,9 @@ def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     (brain / "wiki" / "lessons" / "small-diffs.md").write_text(
         "---\ntitle: Small diffs\nsummary: Big diffs hide defects.\ncreated: 2026-10-13\nstatus: promoted\n"
         "promoted-to: skills/jflow/SKILL.md\n---\n# Small diffs\n\nKeep diffs small.\n")
-    monkeypatch.setenv("HQ_BRAIN", str(brain))
+    monkeypatch.setenv("HQ_BRAIN", str(brain))  # B must not read it
     b = factory(a.parent, "two", "org/two")
     (b / "roster.yml").unlink()
-    (b / "hq.yml").write_text((b / "hq.yml").read_text() + "env_paths: false\n")
     (b / ".jflow").mkdir()
     (b / ".jflow" / "config.json").write_text(json.dumps(
         {"schema_version": 1, "seats": {"build": {"model": "m-b", "vendor": "anthropic", "effort": "medium"}}}))
@@ -109,7 +108,7 @@ def test_setup_and_settings_read_roster_lanes_repos_and_workflows(two):
     assert b["lanes"]["source"].startswith("engine defaults")
     s = c.view("inst", "settings", False, False)
     assert s["repos"] == [{"repo": "org/demo", "checkout": str(two.checkout.resolve()), "error": None}]
-    assert s["switches"]["env_paths"] is True and "repos" not in s["switches"]
+    assert "env_paths" not in s["switches"] and "repos" not in s["switches"]  # #285 row 8
     [flow] = s["workflows"]
     assert (flow["file"], flow["name"], flow["triggers"]) == ("ci.yml", "CI", ["push", "pull_request"])
     assert TOKEN not in json.dumps(s) and "[redacted]" in flow["yaml"]
@@ -512,7 +511,7 @@ def brain_at(path: Path) -> Path:
 
 @pytest.fixture
 def brains(tmp_path, monkeypatch):
-    """A work folder holding ../hq-brain and $HQ_BRAIN, and another factory's brain no setting may reach."""
+    """A work folder holding ../hq-brain and $HQ_BRAIN, which no factory reads (#285), and another factory's brain."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     work = tmp_path / "work"
     brain_at(work / "hq-brain")
@@ -530,17 +529,15 @@ def at(work: Path, name: str, **cfg) -> Path:
 
 @pytest.mark.parametrize("cfg, env, want", [
     ({"brain": "../own-brain"}, True, ("work/own-brain", "hq.yml")),
-    ({"env_paths": True}, True, ("env-brain", "$HQ_BRAIN")),
-    ({"env_paths": True}, False, ("work/hq-brain", "../hq-brain")),
-    ({"env_paths": False}, True, (None, None)),
-], ids=["hq.yml", "HQ_BRAIN", "sibling", "isolated"])
+    ({}, True, (None, None)),
+], ids=["hq.yml", "unset"])
 def test_settings_shows_where_the_factorys_own_brain_resolves(brains, monkeypatch, cfg, env, want):
     brain_at(brains / "work" / "own-brain")
     if not env:
         monkeypatch.delenv("HQ_BRAIN")
     own = hq_web.views.own_brain(hq, at(brains / "work", "f", **cfg))
     assert (own["path"], own["source"]) == ((str(brains / want[0]), want[1]) if want[0] else want)
-    if not want[0]:  # an isolated factory names neither shared place's path
+    if not want[0]:  # names neither retired place's path
         assert "env-brain" not in json.dumps(own) and "hq-brain" not in json.dumps(own) and own["missing"]
 
 
