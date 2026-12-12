@@ -293,7 +293,9 @@ factory's `origin`. A factory with neither is standalone and works as before. Un
   conductor gets. That file is `--config`, else the config hq writes from `roster.yml` or a pinned trial's, else
   an inherited `$JFLOW_CONFIG`.
 - Every factory `owners` login must be an HQ owner, when the HQ lists owners.
-- `--zero-human-merge` is refused under `zero_human_merge: false`.
+- Under `zero_human_merge: false`, hq refuses both `--zero-human-merge` and issues labelled
+  `zero-human-merge`. The CLI and web check current labels on every start and answer, including a
+  chat's Start run button. If hq cannot verify the labels, it leaves the run stopped.
 
 `hq check all`, `hq context`, `hq conduct`, `hq route --suggest` and hq web's run launch check these
 before they start anything, and name each broken rule. A factory that declares `hq:` on a host with
