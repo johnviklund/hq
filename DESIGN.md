@@ -266,7 +266,7 @@ brain. Its `org.yml` holds what code can check:
 - Optional `owners`, the GitHub logins a factory's own `owners` must come from.
 - Optional `docs`: Markdown paths inside the HQ repo, for rules only a model can follow, such as a
   brand voice.
-- Optional `vault`: secret entry names such as `STRIPE_KEY`, never values. Vault backends are #284.
+- Optional `vault`: secret entry names such as `STRIPE_KEY`, never values. [Vaults](#vaults) says how a run uses them.
 
 `hq org init DIR` writes `org.yml` with the strict defaults and runs `git init`. `hq org check`
 validates the schema. It also refuses a `brain/` folder or a `brain:` key, a doc path that leaves
@@ -303,6 +303,38 @@ doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch writ
 `<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
 No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
+
+## Vaults
+
+The HQ, each factory and each connected repo can have a vault: credentials that a run's tool needs, such as a
+deploy key. Config holds entry names only, and the values live in the Linux Secret Service.
+
+- **Names.** The HQ names its entries in `org.yml` `vault`. A factory names its own in `hq.yml` `vault`, and each
+  connected repo's in `hq.yml` `repo_vaults`, which maps a repo in `repos` to a list of names. A name is
+  `UPPER_SNAKE`. `hq check all` and `hq org check` refuse an inline value, a bad name, a duplicate, a name in both
+  `vault` and `repo_vaults`, and a repo that is not connected, and name each by its position, never its value.
+- **Scope.** A run in repo R under factory F and HQ H may select H's names, F's names and R's names in F, nothing
+  else. hq reads the grants from the HQ checkout and the factory's main checkout, never from a run's branch, so a
+  run cannot grant itself a name. A standalone factory has the factory and repo levels.
+- **Storage.** `secret-tool`, from libsecret, is the only backend. Each value is stored under the full scope of the
+  level that names it, as the attributes `service hq-vault`, `scope` and `name`. The same name in two factories,
+  or in two repos of one factory, holds two values. A name that two levels of one scope both list is ambiguous, and
+  a lookup refuses it.
+- **Runs.** `hq conduct` and hq web's run launch write the run's names to a record in
+  `~/.local/state/hq/vault/runs/`, outside the worktree, and give conductor only the record's id in
+  `$HQ_VAULT_RUN`. A launch replaces the worktree's earlier record, and the record goes when conductor exits.
+- **Use.** Inside the run, `hq vault names` lists the names with no lookup, and
+  `hq vault run NAME [NAME ...] -- TOOL [ARGS ...]` checks every name against the record, looks every value up, and
+  only then starts the tool with the values added to its environment. An unknown, ambiguous, unset or unavailable
+  entry stops before the tool starts. A run cannot pass `--root`, `--hq` or `--repo` to reach another scope, and
+  cannot set values.
+- **People.** `hq vault set NAME [--repo R]` stores or replaces a value read from stdin, never an argument, under the
+  level that names it. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+
+Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
+The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
+same user can read the keyring or unset `$HQ_VAULT_RUN` and act as a person, so a vault keeps runs from mixing
+scopes by mistake, not from a hostile tool.
 
 ## Scoreboard
 
