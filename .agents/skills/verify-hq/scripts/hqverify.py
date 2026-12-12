@@ -201,7 +201,8 @@ SEED_ISSUES = {
                  issue("org/demo", 30, "Decide the release date", ["needs-human"], ["tester"]),
                  issue("org/demo", 51, "Deploy to staging", ["ready-for-agent"]),
                  issue("org/demo", 61, "Write the onboarding guide", ["ready-for-agent"]),
-                 issue("org/demo", 91, "Migrate the database", ["ready-for-agent"])],
+                 issue("org/demo", 91, "Migrate the database", ["ready-for-agent"]),
+                 issue("org/demo", 92, "Rotate the logs", state="closed")],
     "org/two": [issue("org/two", 42, "Ship the second factory's first task", ["ready-for-agent"]),
                 issue("org/two", 43, "Review the release notes", ["status:review"], ["tester"])],
 }

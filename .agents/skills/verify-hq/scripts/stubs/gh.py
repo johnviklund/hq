@@ -85,6 +85,10 @@ if args[0] == "issue" and len(args) >= 3:
             issue["state"] = "closed"
             save_seed()
         sys.exit(0)
+    if sub == "view":  # hq conduct and hq web read the labels before a run under a strict HQ (#291)
+        if issue is None:
+            sys.exit(f"GraphQL: Could not resolve to an issue or pull request with the number of {target}.")
+        answer({k: issue.get(k) for k in (flag_value("--json") or "").split(",") if k})
     sys.exit(f"gh stub: unsupported issue subcommand {sub}")
 
 if args[0] == "workflow" and len(args) >= 2:
