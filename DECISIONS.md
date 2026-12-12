@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-12 — Vaults: names in config, values in the Secret Service, one scope per run
+- **By:** John, in the spec for #284, which approved `secret-tool` as the backend
+- **What:**
+  - **Names:** the HQ keeps `org.yml` `vault`. A factory names its own entries in `hq.yml` `vault` and each connected repo's in `repo_vaults`. `hq check all` refuses inline values, bad names, duplicates and unconnected repos without repeating a value.
+  - **Values:** `secret-tool` stores each value under the full scope of the level that names it, so siblings with the same name keep separate values. `hq vault set` reads the value from stdin.
+  - **Runs:** `hq conduct` and hq web write a run's names to a record under `~/.local/state/hq/vault/runs/` and pass conductor only its id in `$HQ_VAULT_RUN`. Grants come from the HQ checkout and the factory's main checkout, never the run's branch. A launch replaces the worktree's earlier record and the record goes when conductor exits.
+  - **Use:** `hq vault run NAME -- TOOL` checks every name and looks up every value before it starts the tool, and adds the values to the tool's environment alone. A run cannot pass `--root`, `--hq` or `--repo`, and cannot set values.
+- **Why:** an HQ could list vault names, but no tool could get a credential, and factory config took inline values and repos that were not connected. A run needs its own credentials without a model, conductor or sibling run seeing them.
+- **Limit:** same-user software can read the keyring or unset `$HQ_VAULT_RUN`; OS account isolation is out of scope.
+- **See:** Builds on [2026-12-12 — An HQ is its own repo with `org.yml`](#2026-12-12--an-hq-is-its-own-repo-with-orgyml-upstream-brains-and-the-host-factory-list-are-retired).
+
 ## 2026-12-12 — The hq factory's brain is a submodule at `hq/brain/`; `env_paths` is retired
 - **By:** John, in the spec for #285, which approved deleting `env_paths`
 - **What:**
