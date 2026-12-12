@@ -425,16 +425,23 @@ class Chat:
             self._changed()
         threading.Thread(target=self.turn, args=(text,), daemon=True).start()
 
-    def start_run(self, card_id: str):
+    def start_run(self, card_id: str, enforce_launch):
         """The human's Start run on a waiting Start run card: settle the card and continue conductor in this chat,
         as its next turn. Busy, the card still waiting, while a turn runs; Busy for a card already started."""
-        with self.cond:
+        def waiting():
             c = self.cards.get(card_id)
             if not c or c["kind"] != "start" or c["state"] != "waiting":
                 raise Busy(f"{card_id} is not a waiting Start run card")
             if self.run_id is not None:
                 raise Busy(f"{self.id} is already answering: start the run once it is done")
-            repo, number = c["target"].rsplit("#", 1)
+            return c
+
+        with self.cond:
+            repo, number = waiting()["target"].rsplit("#", 1)
+        # Leave the chat responsive during GitHub I/O. A concurrent click may settle the card meanwhile.
+        enforce_launch(self.factory["root"], repo, int(number))
+        with self.cond:
+            c = waiting()
             self.send(f"conductor https://github.com/{repo}/issues/{number}")
             c["state"] = "started"
             self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs
