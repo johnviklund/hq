@@ -1,6 +1,5 @@
 """Repo brains (#282): a connected repo's own brain/, `--repo` on `hq brain`, and sibling isolation in recall,
 search, read, dream and `hq conduct`. These run the brain.py bundled with the engine."""
-import argparse
 import json
 import os
 import stat
@@ -112,7 +111,8 @@ def lock(root, writable=False):
 def test_init_repo_brain_moves_memory_and_refuses_twice(world, tmp_path):  # row 1
     f, repos = world(app={"memory/gotcha.md": "# Gotcha\n\n## Pricing\n\npricing gotcha\n",
                           "MEMORY.md": "- [gotcha](memory/gotcha.md) see [rules](AGENTS.md) and "
-                                       "[site](https://x.org/a)\n",
+                                       "[site](https://x.org/a), [old](MEMORY_ARCHIVE.md#top), [guide]\n\n"
+                                       "[guide]: AGENTS.md\n[ref]: ./memory/gotcha.md\n",
                           "MEMORY_ARCHIVE.md": "- [old](memory/gone.md)\n", "AGENTS.md": "a\n"})
     app, hq_yml = repos["app"], (f / "hq.yml").read_text()
     r = hq_cmd("brain", "init", "--repo", "o/app", cwd=f)
@@ -122,8 +122,9 @@ def test_init_repo_brain_moves_memory_and_refuses_twice(world, tmp_path):  # row
         "brain/raw/.gitkeep", "brain/wiki/index.md", "brain/wiki/log.md", "brain/memory/gotcha.md",
         "brain/MEMORY.md", "brain/MEMORY_ARCHIVE.md"}
     assert not any((app / n).exists() for n in ("memory", "MEMORY.md", "MEMORY_ARCHIVE.md"))
-    assert (brain_dir / "MEMORY.md").read_text() == ("- [gotcha](memory/gotcha.md) see [rules](../AGENTS.md) and "
-                                                 "[site](https://x.org/a)\n")
+    assert (brain_dir / "MEMORY.md").read_text() == (  # check-1 defect 1: what moved along keeps its link
+        "- [gotcha](memory/gotcha.md) see [rules](../AGENTS.md) and [site](https://x.org/a), "
+        "[old](MEMORY_ARCHIVE.md#top), [guide]\n\n[guide]: ../AGENTS.md\n[ref]: ./memory/gotcha.md\n")
     assert (f / "hq.yml").read_text() == hq_yml
     note = tmp_path / "note.txt"
     note.write_text("pricing note\n")
@@ -167,6 +168,50 @@ def test_recall_reads_its_own_repo_and_the_factory_alone(world, tmp_path):  # ro
         lock(tmp_path / "cache", writable=True)
     assert git(alpha, "status", "--porcelain") == git(repos["beta"], "status", "--porcelain") == ""
     assert git(tree, "status", "--porcelain") == ""
+
+
+def test_a_worktree_reads_its_own_pages(world, tmp_path):  # check-1 defect 2
+    _, repos = world(alpha=brain_files("alpha"))
+    alpha, tree = repos["alpha"], tmp_path / "alpha-tree"
+    recall(alpha, "spec", ["research"])  # warms main's index
+    git(alpha, "worktree", "add", "-q", str(tree))
+    write(tree, {"brain/wiki/research/tree-only.md": page("research", "Tree only", "pricing tree only")})
+    git(tree, "add", "-A")
+    git(tree, "commit", "-qm", "tree page")
+    ref = "alpha:brain/wiki/research/tree-only.md"
+    assert ("repo", "research", ref) in recall(tree, "spec", ["research"])
+    lock(tmp_path / "cache")
+    try:  # read-only, as in conductor's sandbox, with no index of this worktree
+        assert ("repo", "research", ref) in recall(tree, "spec", ["research"])
+    finally:
+        lock(tmp_path / "cache", writable=True)
+    assert ("repo", ref) in search(tree)
+    r = hq_cmd("brain", "read", f"{ref}#Body", cwd=tree)
+    assert r.returncode == 0 and "pricing tree only" in r.stdout, r.stderr
+    assert ref not in {h for _, h in search(alpha)}
+
+
+def test_unwarmed_recall_keeps_search_cutoffs(world, tmp_path):  # check-1 defect 3
+    _, repos = world(alpha={"brain/wiki/research/noise.md": page("research", "Noise", "alpha unrelated"),
+                            "brain/wiki/research/hit.md": page("research", "Hit", "alpha beta gamma"),
+                            **{f"brain/wiki/research/o{n}.md": page("research", f"O{n}", f"pad{n}") for n in range(4)}})
+    alpha, query = repos["alpha"], "alpha beta gamma delta"
+    (tmp_path / "cache").mkdir()
+    lock(tmp_path / "cache")
+    try:
+        req = {"v": 1, "step": "spec", "kinds": ["research"], "query": query, "repo": str(alpha)}
+        r = hq_cmd("brain", "recall", cwd=alpha, stdin=json.dumps(req))
+        assert r.returncode == 0, r.stderr
+        got = [e["ref"] for e in json.loads(r.stdout)["entries"]]
+    finally:
+        lock(tmp_path / "cache", writable=True)
+    index = tmp_path / "scratch"
+    index.mkdir()
+    out = subprocess.run([sys.executable, "-B", str(hq.BUNDLED_BRAIN_SCRIPT), "--root", str(index), "search", "--json",
+                          f"--project=alpha={alpha}", "--kind", "research", "--limit", str(hq.RECALL_LIMIT), "--",
+                          query], capture_output=True, text=True, check=True).stdout
+    assert got == [h["ref"] for h in json.loads(out)] == ["alpha:brain/wiki/research/hit.md#Body"]
+    assert git(alpha, "status", "--porcelain") == ""
 
 
 def search(cwd, *flags):
@@ -327,6 +372,5 @@ def test_conduct_warms_the_target_repo_alone(world, tmp_path, monkeypatch):  # r
         lock(tmp_path / "cache", writable=True)
     refs = {e["ref"].split("#")[0] for e in json.loads((tmp_path / "recall.json").read_text())["entries"]}
     assert "alpha:brain/wiki/research/new.md" in refs and not any("beta" in ref for ref in refs)
-    layers = hq.BrainLayers(argparse.Namespace(brain=None, brain_script=None), f, "o/beta")
-    assert not layers.repo_root("o/beta", create=False).exists()
+    assert not list((tmp_path / "cache").rglob("o__beta-*"))  # no index of beta written
     assert git(repos["beta"], "status", "--porcelain") == ""

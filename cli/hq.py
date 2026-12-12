@@ -1720,12 +1720,23 @@ def init_brain(a, root: Path) -> list[str]:
 
 
 REPO_MEMORY = ("memory", "MEMORY.md", "MEMORY_ARCHIVE.md")  # what hq brain init --repo moves into brain/
-MD_LINK_RE = re.compile(r"(\]\()(?!(?:[A-Za-z][A-Za-z0-9+.-]*:|#|/|<|memory/|\./memory/))([^)\s]+)")
+# An inline link's target, or a reference definition's: `](target` or `[label]: target`.
+MD_LINK_RE = re.compile(r"(\]\(\s*<?|^ {0,3}\[[^\]]+\]:[ \t]*<?)([^)\s>]+)", re.MULTILINE)
+
+
+def moved_link(m: re.Match) -> str:
+    """A relative link from a file moved into brain/ with ../ added, unless it points at something that moved too."""
+    target = m[2]
+    first = Path(target.split("#")[0]).parts[:1]
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:|[#/]", target) or (first and first[0] in REPO_MEMORY):
+        return m[0]
+    return f"{m[1]}../{target}"
 
 
 def init_repo_brain(a, root: Path, target: tuple[str, Path]) -> list[str]:
     """Scaffold <repo>/brain/ in a connected repo's checkout and move its memory/, MEMORY.md and MEMORY_ARCHIVE.md
-    into it (#282). Links in the two index files that point outside memory/ get a ../, so they still resolve.
+    into it (#282). Links in the two index files to anything that did not move with them get a ../, so they still
+    resolve.
     Refuses a non-empty brain/, writes nothing without brain.py, and never touches hq.yml."""
     repo, checkout = target
     if (a.dir or "brain") != "brain":
@@ -1748,7 +1759,7 @@ def init_repo_brain(a, root: Path, target: tuple[str, Path]) -> list[str]:
         page = dest / name
         if page.is_file():
             text = page.read_text(encoding="utf-8")
-            page.write_text(MD_LINK_RE.sub(r"\1../\2", text), encoding="utf-8")
+            page.write_text(MD_LINK_RE.sub(moved_link, text), encoding="utf-8")
     return out
 
 
@@ -1821,14 +1832,14 @@ class BrainLayers:
     """The brains one factory sees: its own read-write brain (or None) and its connected repos. With `repo`, an
     owner/name, its repo layer is that one repo; without, it reads no repo at all (#282)."""
 
-    def __init__(self, a, root: Path | None, repo: str | None = None):
+    def __init__(self, a, root: Path | None, repo: str | None = None, checkout: Path | None = None):
         self.root = root
         try:
             self.own, self.own_error = find_brain(a.brain, root), None
         except HqError as e:
             self.own, self.own_error = None, e
         self.explicit_script = a.brain_script
-        self.repo = repo
+        self.repo, self.checkout = repo, checkout  # the checkout or worktree the command works in, else the repo's
 
     def script(self) -> Path:
         return brain_script(self.explicit_script)
@@ -1846,22 +1857,29 @@ class BrainLayers:
     def local_root(self) -> Path:
         return self.own or self.repo_root()
 
-    def repo_root(self, repo: str | None = None, create: bool = True) -> Path:
-        """An empty brain folder of this factory's own, where brain.py keeps the index of one connected repo, a
-        folder per repo. Factories never share one, so one factory's index never holds another's private repos, and
-        repos never share one, so a lookup for one repo never opens a sibling's rows (#282)."""
+    def repo_root(self, checkout: Path | None = None, create: bool = True) -> Path:
+        """An empty brain folder of this factory's own, where brain.py keeps the index of one connected repo's
+        checkout or worktree, a folder per checkout. Factories never share one, so one factory's index never holds
+        another's private repos, and repos never share one, so a lookup for one repo never opens a sibling's rows
+        (#282). Two worktrees of one repo never overwrite each other's rows."""
         key = str(main_checkout(self.root)) if self.root else "no-factory"  # a run's worktree shares it
-        parts = (hashlib.sha256(key.encode()).hexdigest()[:16], *([repo.replace("/", "__")] if repo else []))
+        parts = [hashlib.sha256(key.encode()).hexdigest()[:16]]
+        if checkout and self.repo:
+            parts.append(f"{self.repo.replace('/', '__')}-{hashlib.sha256(str(checkout).encode()).hexdigest()[:12]}")
         return cache_dir("repos", *parts, create=create)
 
     def projects(self, require_memory: bool = True) -> list[str]:
         return [f"--project={name}={path}" for _, name, path in repo_entries(self.root, {self.own}, require_memory)]
 
     def target(self) -> tuple[str, Path] | None:
-        """(project name, checkout) of this command's one repo when it has memory/ or a repo brain, else None."""
-        found = [(name, path) for repo, name, path in repo_entries(self.root, {self.own})
+        """(project name, checkout) of this command's one repo, read from the checkout or worktree it works in,
+        when it has memory/ or a repo brain, else None."""
+        found = [(name, self.checkout or path) for repo, name, path in repo_entries(self.root, {self.own})
                  if self.repo and repo.casefold() == self.repo.casefold()]
-        return found[0] if found else None
+        name, path = found[0] if found else (None, None)
+        if not path or not ((path / "memory").is_dir() or (path / "brain").is_dir()):
+            return None
+        return name, path
 
     def repo_hit(self, name: str, path: Path, ref: str) -> bool:
         """Whether a repo-layer hit belongs to the repo itself. When a repo's brain/ is the factory brain, its wiki
@@ -1898,7 +1916,7 @@ class BrainLayers:
         target = self.target() if brain_search and keep("repo") else None
         if target:
             name, path = target
-            found = hits(self.repo_root(self.repo), [f"--project={name}={path}"], "repo")
+            found = hits(self.repo_root(path), [f"--project={name}={path}"], "repo")
             local.append([hit for hit in found if self.repo_hit(name, path, hit.get("ref", ""))])
         return [hit for group in itertools.zip_longest(*local) for hit in group if hit]  # alternate the two
 
@@ -1934,7 +1952,10 @@ def brain_read(layers: BrainLayers, ref: str) -> int:
         if layers.repo and (not target or target[0] != origin):
             raise HqError(f"{ref}: {origin} is not {layers.repo}; this command reads only {layers.repo} and the "
                           "factory brain")
-        return run_brain(layers.script(), layers.repo_root(layers.repo), "read", *projects, "--", ref).returncode
+        if target:  # from the checkout or worktree the command works in
+            projects = [f"--project={target[0]}={target[1]}"]
+        return run_brain(layers.script(), layers.repo_root(target[1] if target else None), "read", *projects, "--",
+                         ref).returncode
     if not layers.own:
         raise layers.own_error
     return run_brain(layers.script(), layers.own, "read", "--", ref).returncode
@@ -1991,8 +2012,8 @@ def warm_brains(layers: BrainLayers) -> str | None:
         # disconnected or remapped since (check-1 defect 2).
         target = layers.target()
         if target:
-            (layers.repo_root(layers.repo) / INDEXED_REPOS).write_text(json.dumps({target[0]: str(target[1])}),
-                                                                       encoding="utf-8")
+            (layers.repo_root(target[1]) / INDEXED_REPOS).write_text(json.dumps({target[0]: str(target[1])}),
+                                                                     encoding="utf-8")
     except (HqError, OSError) as e:
         return str(e).splitlines()[0] if str(e) else type(e).__name__
     return None
@@ -2077,37 +2098,21 @@ def matched(words: list[str], text: str) -> int:
     return sum(w.lower() in low for w in words)
 
 
-def worktree_pages(repo: Path, name: str, words: list[str], kinds: list[str]) -> list[dict]:
-    """A connected repo's memory/ pages and its repo brain's memory/ and wiki/ pages of the asked kinds, read
-    straight from its checkout or worktree, for when the index does not hold that checkout: sections holding the most
-    query words first."""
-    wiki = repo / "brain" / "wiki"
-    found = [(page, "memory") for folder in (repo / "memory", repo / "brain" / "memory")
-             for page in sorted(folder.rglob("*.md"))]
-    found += [(page, None) for page in sorted(wiki.rglob("*.md"))
-              if page.name != "README.md" and page.relative_to(wiki).as_posix() not in ("index.md", "log.md")]
-    scored = []
-    for page, kind in found:
-        try:
-            text = page.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        try:
-            fm = split_front_matter(text)[0] or {}
-        except yaml.YAMLError:
-            fm = {}
-        fm = fm if isinstance(fm, dict) else {}
-        kind = kind or str(fm.get("kind", ""))
-        if kind not in kinds or fm.get("status") == "retired":  # as the index leaves them out (check-2 defect 1)
-            continue
-        rel = page.relative_to(repo).as_posix()
-        for heading, body in page_sections(text):
-            n = matched(words, body)
-            if n:
-                scored.append((-n, len(scored), {"ref": f"{name}:{rel}" + (f"#{heading}" if heading else ""),
-                                                  "kind": kind, "title": f"{page.stem}: {heading}".rstrip(": "),
-                                                  "text": body[:ENTRY_CHARS]}))
-    return [hit for *_, hit in sorted(scored, key=lambda x: x[:2])[:RECALL_LIMIT]]
+def scratch_hits(layers: BrainLayers, name: str, path: Path, words: list[str], kinds: list[str]) -> list[dict]:
+    """A repo's sections for a checkout no index holds, as in a sandboxed worktree nobody warmed: brain.py indexes
+    it in a temporary folder, and index_hits queries that, so matching and cutoffs stay search's own (check-1
+    defect 3). None when that fails."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hq-recall-") as tmp:
+            r = run_brain(layers.script(), Path(tmp), "search", "--json", f"--project={name}={path}", "--", "warm",
+                          capture=True)
+            if r.returncode:
+                print(f"hq: brain recall skips {name}: {(r.stderr.strip().splitlines() or [''])[-1]}", file=sys.stderr)
+                return []
+            return index_hits(Path(tmp) / ".hq" / "brain.db", words, kinds, [name])
+    except OSError as e:
+        print(f"hq: brain recall skips {name}: {e}", file=sys.stderr)
+        return []
 
 
 def preference_entries(layers: BrainLayers, person: str, words: list[str]) -> list[dict]:
@@ -2149,8 +2154,9 @@ def brain_recall(a) -> None:
     repo = Path(req.get("repo") or ".").expanduser()
     repo = repo.resolve() if repo.is_dir() else Path.cwd()
     root = brain_root(a.root, repo)
-    # The requesting repo is the one connected repo whose layer it reads, the factory repo itself included (#282).
-    layers = BrainLayers(a, root, connected_match(root, repo) if root else None)
+    # The requesting repo is the one connected repo whose layer it reads, the factory repo itself included, from the
+    # checkout or worktree that asks (#282).
+    layers = BrainLayers(a, root, connected_match(root, repo) if root else None, git_top(repo))
     warm_brains(layers)
     words, kinds = re.findall(r"\w+", req["query"]), [k for k in req["kinds"] if k not in ("raw", "preference")]
 
@@ -2164,15 +2170,15 @@ def brain_recall(a) -> None:
     target = layers.target()
     if target:
         name, path = target
-        cache = layers.repo_root(layers.repo, create=False)
+        cache = layers.repo_root(path, create=False)
         try:
             indexed = json.loads((cache / INDEXED_REPOS).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             indexed = {}
         if isinstance(indexed, dict) and indexed.get(name) == str(path):
             found = index_hits(cache / ".hq" / "brain.db", words, kinds, [name])
-        else:  # not indexed from this checkout: read it now, from this worktree, which is that repo
-            found = worktree_pages(git_top(repo) or repo, name, words, kinds)
+        else:  # no index of this checkout: brain.py builds one for this lookup alone
+            found = scratch_hits(layers, name, path, words, kinds)
         connected = labelled([hit for hit in found if layers.repo_hit(name, path, hit["ref"])], "repo")
     local = [hit for pair in itertools.zip_longest(own, connected) for hit in pair if hit]
     entries = local[:RECALL_LIMIT]
@@ -3103,8 +3109,8 @@ def cmd_conduct(a):
         if pin:
             print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
         # Steps run sandboxed, where `hq brain recall` can only read the indexes, so bring them up to date first:
-        # the factory brain's and the target repo's, no sibling's (#282).
-        error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root, repo))
+        # the factory brain's and the run worktree's of the target repo, no sibling's (#282).
+        error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root, repo, Path(worktree).resolve()))
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         sys.stdout.flush()
@@ -6518,7 +6524,7 @@ def cmd_brain(a):
         if code:
             raise SystemExit(code)
         return
-    layers = BrainLayers(a, root, target[0] if target else None)
+    layers = BrainLayers(a, root, *(target or (None, None)))
     if a.brain_cmd == "fetch":
         fetch_root = target[1] / "brain" if target and (target[1] / "brain").is_dir() else layers.local_root()
         code = run_brain(layers.script(), fetch_root, "fetch", *a.rest).returncode
