@@ -11,8 +11,8 @@ a change to `PRODUCT.md` or `DESIGN.md` waits for the human's yes, and in a pull
 in the diff so merging is the yes.
 
 Decisions and their reasons are logged in [DECISIONS.md](DECISIONS.md), newest first; a changed
-decision is a new entry that links the old one. Commit and push straight to `main`; this repo uses
-no pull requests.
+decision is a new entry that links the old one. Push direct changes to `main`. For `hq conduct`,
+leave the pull request for human review.
 
 ## Work in another connected repo
 
