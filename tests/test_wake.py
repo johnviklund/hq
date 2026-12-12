@@ -330,7 +330,6 @@ class WakeEnv:
             "gate_column": "Escalated",
             "jev": False,
             "hosted_agents": False,
-            "env_paths": False,
             "repos": repos,
             "lanes": hq.DEFAULT_LANES,
             "default_lane": "jflow",

@@ -452,7 +452,7 @@ def layered(tmp_path, monkeypatch, stub_brain):
     f = tmp_path / "f"
     (f / ".hq").mkdir(parents=True)
     (f / ".hq" / "repos.yml").write_text(f"o/app: {app}\n")
-    (f / "hq.yml").write_text(f"schema_version: 1\nname: f\ngate_label: g\ngate_column: c\nenv_paths: false\n"
+    (f / "hq.yml").write_text(f"schema_version: 1\nname: f\ngate_label: g\ngate_column: c\n"
                               f"brain: {stub_brain}\nrepos: [o/app]\n")
     before = {p: p.stat().st_mtime_ns for p in host.rglob("*")}
     for p in [*sorted(host.rglob("*"), reverse=True), host]:

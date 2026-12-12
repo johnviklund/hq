@@ -5,7 +5,7 @@ gate_label: needs-human
 gate_column: Escalated
 jev: true
 hosted_agents: true
-env_paths: true  # hq brain may use $HQ_BRAIN and ../hq-brain
+brain: brain  # a submodule of the private johnviklund/hq-brain; it follows hq-brain's main (#285)
 owners: [johnviklund]
 people:  # GitHub login: brain person handle, for the preferences `hq brain recall` gives a spec
   johnviklund: john
