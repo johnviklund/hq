@@ -386,9 +386,11 @@ def enforce_labels(h: ModuleType, hq: dict | None, repo: str, number: int) -> No
     except ValueError:
         raise h.HqError(f"{unread} gh's answer was not JSON; try again") from None
     labels = data.get("labels") if isinstance(data, dict) else None
-    if not isinstance(labels, list) or not all(isinstance(x, dict) and isinstance(x.get("name"), str) for x in labels):
+    if not isinstance(labels, list) or not all(
+        isinstance(x, dict) and isinstance(x.get("name"), str) and x["name"].strip() for x in labels
+    ):
         raise h.HqError(f"{unread} gh's answer had no list of labels; try again")
-    if any(x["name"].casefold() == h.ZERO_HUMAN_MERGE for x in labels):
+    if any(x["name"].strip().casefold() == h.ZERO_HUMAN_MERGE for x in labels):
         raise h.HqError(f"HQ rule: {issue} has the {h.ZERO_HUMAN_MERGE} label, but HQ {name} sets "
                         f"zero_human_merge: false, so every merge waits for a human; remove the label to run it")
 

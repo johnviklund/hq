@@ -2616,11 +2616,17 @@ class Console:
             raise self.h.HqError(f"cannot signal {t.id} (pid {pid}): {e}") from None
         return t
 
+    def enforce_launch(self, root: Path, repo: str, number: int) -> dict | None:
+        """Check the factory and current issue before a Queue launch or a chat's Start run turn."""
+        h = self.h
+        hq = h.org.enforce(h, root, getattr(self.a, "hq", None))
+        h.org.enforce_labels(h, hq, repo, number)
+        return hq
+
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
         checkout = h.find_checkout(root, repo)
-        hq = h.org.enforce(h, root, getattr(self.a, "hq", None))  # an HQ rule the factory breaks stops the run here
-        h.org.enforce_labels(h, hq, repo, number)
+        hq = self.enforce_launch(root, repo, number)
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
@@ -2822,7 +2828,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif chat_m[2] == "close":
                     live.close()
                 elif chat_m[2] == "start":
-                    live.start_run(str(body.get("card") or ""))
+                    live.start_run(str(body.get("card") or ""), c.enforce_launch)
                 elif chat_m[2] == "permissions":
                     live.set_permissions(chat.validate_permissions(c.h, str(body.get("mode") or ""), "mode"))
                 else:
