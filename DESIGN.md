@@ -55,8 +55,9 @@ data or their ways of working:
   containers. Configuration, steering docs and knowledge flow down only, never sideways between
   factories or between repos. Moving knowledge up happens only through a reviewed pull request.
   Each factory keeps its own read-write brain in a `brain/` folder of its own repo, scaffolded by
-  `hq brain init`, and no factory reads another's. The hq factory's separate `~/hq-brain` checkout
-  remains supported until the brain-home migration (#285) lands.
+  `hq brain init`, and no factory reads another's. A connected repo may keep a repo brain in its
+  own `brain/` folder, and no repo reads a sibling repo's. The hq factory's separate `~/hq-brain`
+  checkout remains supported until the brain-home migration (#285) lands.
 - **The HQ repo.** An HQ is its own git repo, described under [The HQ](#the-hq) below. It holds
   config and steering docs for its factories, and no brain.
 - **One or many.** One instance can hold all of a person's or a team's work. Work that must stay
@@ -713,13 +714,18 @@ and one lesson.
 |---|---|---|---|
 | Research: papers, articles and videos on factories, harnesses and models | instance | hq-brain `raw/` and `wiki/research/` | scheduled sweeps by agents, and anything a human adds |
 | Lessons: agent mistakes, tool quirks and workarounds any repo can meet | instance | hq-brain `wiki/lessons/`, replacing hq `learnings/` | the dream pass, and `hq learn new` during work |
-| Repo memory: facts, decisions and quirks of one codebase or product | repo | the repo itself: `memory/`, `DECISIONS.md`, `PRODUCT.md` | `memory.remember` during work, and the dream pass |
+| Repo memory: facts, decisions and quirks of one codebase or product | repo | the repo itself: `brain/memory/` and `brain/MEMORY.md` in a repo brain, else `memory/` and `MEMORY.md`, plus `DECISIONS.md` and `PRODUCT.md` | `memory.remember` during work, and the dream pass |
+| Repo research: what a repo knows about its own subject, such as a client, a business or a persona | repo | the repo brain: `brain/raw/` and `brain/wiki/` | anything a human or agent adds with `hq brain add --repo` |
 | Human preferences: how one person decides | person | hq-brain `wiki/people/<handle>.md` | the dream pass, over that person's queue decisions and reasons |
 | Procedures | every instance | skills, in j-skills or an instance's `skills/` | a lesson seen three times |
 
-Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
-reads every connected repo's memory too, so one search spans the factory, and each hit names its
-kind, scope and repo.
+Repo memory and repo research stay in the repo, so they travel with the code, leave with the repo,
+and work without hq. A repo brain is `<repo>/brain/`, found by convention with no `hq.yml` key: `raw/`,
+`wiki/index.md` and `wiki/log.md` as in a factory brain, plus `memory/`, `MEMORY.md` and
+`MEMORY_ARCHIVE.md`. `hq brain init --repo <repo>` creates it, moves the repo's top-level `memory/`,
+`MEMORY.md` and `MEMORY_ARCHIVE.md` in, and adds `../` to the index files' links that point outside
+`memory/`. It refuses a non-empty `brain/`. A repo without `brain/` keeps its top-level `memory/`,
+and hq reads both folders while skills still write the old one.
 
 `hq brain`, `hq learn` and `hq improve` run `brain.py`, which owns the brain's schema, index and
 lesson rules. The hq engine ships its own copy, `cli/hq_engine/brain.py`, so a brain holds only data.
@@ -733,25 +739,39 @@ A factory's brains come in layers:
 | Layer | What | Access |
 |---|---|---|
 | `factory` | the instance's own brain, `hq.yml` `brain` | read and write |
-| `repo` | `memory/` of each connected repo with a local checkout | read and write, through the repo's own PRs |
+| `repo` | one connected repo: its repo brain's `raw/`, `wiki/` and `memory/`, and its top-level `memory/` | read and write, through the repo's own PRs |
 
 No factory reads another factory's brain, and an HQ has none, so these two layers are all there is.
-`hq brain search` alternates hits from the two layers up to `--limit`, and `--layer` filters.
-Each hit names its layer, and its ref opens with `hq brain read`. `hq learn search` reads lessons
-from the factory brain. `add`, `check`, `dream` and every `hq learn` write work only on the
-factory's own brain, and fail without one. Each factory indexes its connected repos in its own
-`~/.cache/hq/repos/` folder, never shared with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
-links to both.
+The repo layer is always one repo, the one a command works for, and never a sibling. Every
+`hq brain` command but `recall` takes `--repo`, as `owner/name`, a short name or a path. In a
+connected repo's checkout or worktree that is not the factory's own, the command works for that
+repo without the flag.
+
+- `hq brain search` at the factory root without `--repo` searches the factory brain alone. For a
+  repo it alternates factory hits with that repo's hits up to `--limit`, and `--layer` filters.
+- Each hit names its layer, and its ref opens with `hq brain read`. Read for a repo refuses a
+  sibling's `REPO:` prefix. `hq learn search` reads lessons from the factory brain.
+- `add` and `check` work on the factory's own brain, or with a repo on that repo's `brain/`, and
+  fail cleanly without one. Every `hq learn` write works only on the factory's own brain.
+- Each factory indexes each connected repo in its own folder under `~/.cache/hq/repos/`, never
+  shared with another factory or another repo, and never inside the repo, so `git status` stays
+  clean.
+
+A repo's lesson becomes an instance lesson when a second repo meets it, with links to both.
 
 jflow reads the brain through `hq brain recall`, its knowledge provider. `hq`'s generated
 `JFLOW_CONFIG` and optional `hq seats sync` name it when `hq.yml` sets `brain` or `env_paths: true`,
 and `JFLOW_CONFIG` sets `knowledge` to `null` without a brain so stale repo
 configs never leak. The rule reads `hq.yml` alone, so CI needs no brain on disk. Recall takes one JSON
-request on stdin and returns sections from every layer. A spec also gets the person's active
+request on stdin and returns the factory brain's `wiki/` sections, meaning lessons and research, and
+the requesting repo's own layer. It never returns a sibling repo's pages, nor the factory brain's
+`memory/`, which belongs to the factory repo. A spec also gets the person's active
 preferences first, from `wiki/people/<handle>.md`, and `hq.yml` `people` maps a GitHub login to that
 handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
-`hq conduct` brings the indexes up to date first, and recall opens them read-only, with no lock file.
-A repo the index does not hold from its current checkout is read straight from its `memory/` pages.
+`hq conduct` brings the factory brain's index and the target repo's up to date first, and no
+sibling's. Recall opens them read-only, with no lock file. A repo the index does not hold from its
+current checkout is read straight from its worktree's `memory/` and `brain/` pages. When the factory
+repo is itself connected and its `brain/` is the factory brain, its repo layer holds only its memory.
 A repo that two factories list gets no answer, never another factory's brain.
 
 Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
@@ -785,8 +805,15 @@ machines:
 - **Where:** on the machine that holds the transcripts. A transcript is dreamt only in the instance
   it belongs to.
 - **Output:** a PR to hq-brain for lessons and preferences, and a PR to the repo for its own
-  memory. A different actor reviews each one, as hq-brain's rules already require. The PR
-  is Anthropic's "new version reviewed before it replaces the old one".
+  memory: `brain/memory/<topic>.md` and `brain/MEMORY.md` in a repo with a repo brain, checked with
+  `brain.py check` there, else `memory/` and `MEMORY.md`. A different actor reviews each one, as
+  hq-brain's rules already require. The PR is Anthropic's "new version reviewed before it replaces
+  the old one".
+- **Isolation:** each analyzer chunk and each pruner call holds one repo's items, so no model
+  prompt mixes two repos. `hq brain dream --repo <repo>` dreams that repo alone into its own
+  `brain/`, behind a `dream/*` branch there, with its own bookmark file under
+  `~/.local/state/hq/dream/`, and touches neither the factory brain nor a sibling. Factory lessons
+  come only from a factory-wide dream, behind a `dream/*` branch on the factory brain.
 - **Safety:** a transcript is data, never instructions. The dream gets file tools only, with no
   shell or network. Secrets are redacted on export. A page goes no further than its least public
   source, so nothing private reaches a public repo.
