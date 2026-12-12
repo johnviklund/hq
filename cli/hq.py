@@ -3050,6 +3050,7 @@ def cmd_conduct(a):
     repo, number = resolve_target(root, a.target)
     checkout = find_checkout(root, repo)
     hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge)  # before anything starts
+    org.enforce_labels(sys.modules[__name__], hq, repo, number)  # after the flag, which needs no GitHub
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
