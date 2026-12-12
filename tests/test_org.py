@@ -8,7 +8,7 @@ import hq
 import pytest
 import test_conduct
 import yaml
-from test_conduct import HQ, conduct, instance, run, stub_calls, target_repo
+from test_conduct import HQ, add_roster, conduct, instance, run, stub_calls, target_repo
 
 ws = test_conduct.ws  # the workspace fixture: an instance folder, a stub conductor and its log
 
@@ -164,6 +164,35 @@ def test_no_jflow_config_a_run_reads_may_turn_different_vendors_off(ws, org, whe
         assert stub_calls(ws) == []
     out = result.stdout + result.stderr
     assert result.returncode == 1 and "different_vendors: false, but HQ acme/hq sets different_vendors: true" in out, out
+
+
+@pytest.mark.parametrize("pinned, code", [(None, 0), (False, 1), (True, 0)])  # check-2 defect 1
+def test_a_run_is_judged_by_the_config_hq_hands_it(ws, org, pinned, code):
+    """Under roster.yml, hq's own JFLOW_CONFIG sets different_vendors, so a stale repo config of false never counts;
+    a pinned trial config that says false does, even after the roster says true."""
+    inst, _ = org
+    add_roster(inst)  # different_vendors unset: the runtime config hq writes says true
+    demo = ws / "work" / "demo"
+    (demo / ".jflow").mkdir()
+    (demo / ".jflow" / "config.json").write_text(json.dumps({"schema_version": 1, "different_vendors": False}))
+    git(demo, "add", ".")
+    git(demo, "commit", "-qm", "stale repo config")
+    assert run("check", "all", cwd=inst).returncode == 0
+    if pinned is not None:  # a trial pinned this run before; its config is what conductor gets on a rerun
+        worktree, _ = hq.jflow_worktree(demo, "acme/demo", 5)
+        folder = hq.run_dir(worktree, 5)
+        folder.mkdir(parents=True)
+        (folder / hq.TRIAL_PIN).write_text(json.dumps({"trial_id": "t1", "arm": "challenger", "reason": "r",
+                                                       "lane": "jflow", "selection_policy": "challenger"}))
+        config = hq.runtime_jflow_config(yaml.safe_load((inst / "roster.yml").read_text()), "acme/demo", inst)
+        (folder / hq.TRIAL_CONFIG).write_text(json.dumps({**config, "different_vendors": pinned}))
+    result = conduct(ws, inst, "acme/demo#5")
+    out = result.stdout + result.stderr
+    assert result.returncode == code, out
+    if code:
+        assert f"{hq.TRIAL_CONFIG}: different_vendors: false, but HQ acme/hq" in out and stub_calls(ws) == []
+    else:
+        assert len(stub_calls(ws)) == 1
 
 
 def test_a_linked_worktree_beside_the_hq_is_a_factory_checkout(ws, org):  # check-1 defect 3

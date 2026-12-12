@@ -2619,14 +2619,12 @@ class Console:
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
         checkout = h.find_checkout(root, repo)
-        hq = h.org.enforce(h, root, getattr(self.a, "hq", None), checkout=checkout,
-                           config=self.a.config)  # an HQ rule the factory breaks stops the run here
+        hq = h.org.enforce(h, root, getattr(self.a, "hq", None))  # an HQ rule the factory breaks stops the run here
         roster = h.load_valid_roster(root)
         conductor = h.find_conductor(self.a.conductor)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         try:
             worktree, _ = h.jflow_worktree(checkout, repo, number)
-            h.org.enforce_worktree(h, root, hq, worktree, self.a.config)
             args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                     "--events", "json"]
             for flag in ("config", "jflow"):
@@ -2636,6 +2634,8 @@ class Console:
                 args += ["--answer", answer.strip()]
             # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
             _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
+            h.org.enforce_run(h, root, hq, worktree,
+                              self.a.config or env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG"))
             args += extra
 
             def done(new, code):

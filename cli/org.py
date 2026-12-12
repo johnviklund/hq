@@ -293,31 +293,39 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
             "declared": declared, "listed": listed}
 
 
-def vendors_off(h: ModuleType, root: Path, checkout: Path | None = None, config: str | None = None) -> Path | None:
-    """The jflow config file that leaves different_vendors false for a run in `checkout`, or None. jflow reads the
-    repo's own .jflow/config.json, then one file on top whose keys win: --config, else the config hq writes from
-    roster.yml, else an inherited $JFLOW_CONFIG. `hq check all`, with no run, reads the factory's own
-    .jflow/config.json and roster.yml."""
-    layers = [(checkout or root) / ".jflow" / "config.json"]
-    if config:
-        layers.append(Path(config))
-    elif (root / "roster.yml").is_file():
-        layers.append(root / "roster.yml")
-    elif checkout and os.environ.get("JFLOW_CONFIG"):
-        layers.append(Path(os.environ["JFLOW_CONFIG"]))
+def read_config(h: ModuleType, path: Path) -> dict | None:
+    """A jflow config or roster.yml as a map, None when absent or unreadable: jflow and `hq check all` report those."""
+    try:
+        data = h.yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None  # JSON is YAML
+    except (OSError, UnicodeError, h.yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def vendors_off(h: ModuleType, root: Path, run: tuple[Path, str | None] | None = None) -> Path | None:
+    """The file that leaves different_vendors false, or None.
+
+    For a run about to start, `run` is (its worktree, the file conductor gets through --config or JFLOW_CONFIG):
+    jflow reads the worktree's .jflow/config.json, then that file, whose keys win. hq writes that file from
+    roster.yml, or keeps a pinned trial's, and both always set different_vendors.
+    With no run (`hq check all`, `hq context`, `hq route --suggest`) it is the factory's setting: roster.yml when it
+    has one, where the key defaults to true, else the factory's own .jflow/config.json."""
+    if run is None:
+        roster = root / "roster.yml"
+        layers = [roster if roster.is_file() else root / ".jflow" / "config.json"]
+    else:
+        worktree, top = run
+        layers = [worktree / ".jflow" / "config.json", *([Path(top)] if top else [])]
     off = None
     for path in layers:
-        try:
-            data = h.yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None  # JSON is YAML
-        except (OSError, UnicodeError, h.yaml.YAMLError):
-            data = None  # jflow and `hq check all` report an unreadable config themselves
-        if isinstance(data, dict) and "different_vendors" in data:
+        data = read_config(h, path)
+        if data and "different_vendors" in data:
             off = path if data["different_vendors"] is False else None
     return off
 
 
-def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = False, checkout: Path | None = None,
-               config: str | None = None) -> list[str]:
+def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = False,
+               run: tuple[Path, str | None] | None = None) -> list[str]:
     """Each way the factory at `root` breaks its HQ: a mismatched or missing link, a data rule or principle it
     loosens, or owners its HQ does not have."""
     org, name = hq["org"], hq["repo"] or str(hq["path"])
@@ -334,7 +342,7 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
     cfg = h.load_instance(root)
     errors += [f"hq.yml: {key}: true, but HQ {name} sets {key}: false; a factory cannot loosen its HQ's data rules"
                for key in DATA_RULES if org[key] is False and cfg.get(key) is True]
-    off = vendors_off(h, root, checkout, config) if org["different_vendors"] else None
+    off = vendors_off(h, root, run) if org["different_vendors"] else None
     if off:
         errors.append(f"{off}: different_vendors: false, but HQ {name} sets different_vendors: true; a factory "
                       "cannot loosen its HQ's principles")
@@ -349,24 +357,23 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
 
 
 def enforce(h: ModuleType, root: Path, explicit: str | None = None, zero_human_merge: bool = False,
-            need_checkout: bool = True, host: dict | None = None, checkout: Path | None = None,
-            config: str | None = None) -> dict | None:
-    """The factory's HQ after checking it keeps every HQ rule, or None for a standalone factory. A run passes the
-    repo `checkout` it runs in and any --config, so the jflow config it will read is checked too. Raises HqError
-    naming each broken rule, before the caller starts anything."""
+            need_checkout: bool = True, host: dict | None = None) -> dict | None:
+    """The factory's HQ after checking it keeps every HQ rule, or None for a standalone factory. Raises HqError
+    naming each broken rule, before the caller starts anything. A run calls `enforce_run` too, once its config
+    exists."""
     hq = resolve(h, root, explicit, need_checkout, host)
     if hq is None:
         return None
-    errors = violations(h, root, hq, zero_human_merge, checkout, config)
+    errors = violations(h, root, hq, zero_human_merge)
     if errors:
         raise h.HqError("\n".join(f"HQ rule: {e}" for e in errors))
     return hq
 
 
-def enforce_worktree(h: ModuleType, root: Path, hq: dict | None, worktree: Path, config: str | None = None) -> None:
-    """Check the run's own jflow/N worktree once it exists: a commit on its branch can change the .jflow/config.json
-    jflow reads there, which the main checkout `enforce` saw does not show."""
-    errors = violations(h, root, hq, checkout=worktree, config=config) if hq else []
+def enforce_run(h: ModuleType, root: Path, hq: dict | None, worktree: Path, top: str | None) -> None:
+    """Check the jflow config a run will read, just before conductor starts: its jflow/N worktree's
+    .jflow/config.json under `top`, the file conductor gets through --config or JFLOW_CONFIG."""
+    errors = violations(h, root, hq, run=(worktree, top)) if hq else []
     if errors:
         raise h.HqError("\n".join(f"HQ rule: {e}" for e in errors))
 

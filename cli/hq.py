@@ -2824,7 +2824,7 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
 def target_context(root: Path, target: str, hq: str | None = None) -> dict:
     repo, number = resolve_target(root, target)
     checkout = find_checkout(root, repo)
-    hq_ctx = org.context(sys.modules[__name__], org.enforce(sys.modules[__name__], root, hq, checkout=checkout))
+    hq_ctx = org.context(sys.modules[__name__], org.enforce(sys.modules[__name__], root, hq))
     roster = load_valid_roster(root)
     worktree, _ = jflow_worktree(checkout, repo, number, create=False)
     jflow_cfg = None
@@ -2954,8 +2954,7 @@ def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
     checkout = find_checkout(root, repo)
-    hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge, checkout=checkout,
-                     config=a.config)  # before anything starts
+    hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge)  # before anything starts
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
@@ -2963,7 +2962,6 @@ def cmd_conduct(a):
     conductor = find_conductor(a.conductor)
     with worktrees.hold_conduct_lock(checkout, number):
         worktree, created = jflow_worktree(checkout, repo, number)
-        org.enforce_worktree(sys.modules[__name__], root, hq, worktree, a.config)
         worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
@@ -2975,6 +2973,8 @@ def cmd_conduct(a):
             if getattr(a, flag) is not None:
                 args += [f"--{flag}", getattr(a, flag)]
         pin, extra, env = conduct_launch(root, repo, number, worktree, a.lane, a.zero_human_merge, roster=roster)
+        org.enforce_run(sys.modules[__name__], root, hq, worktree,
+                        a.config or env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG"))
         args += extra
         if pin:
             print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
