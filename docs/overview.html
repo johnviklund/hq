@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>bb0f497</code>, 2026-12-12.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>9d27d5d</code>, 2026-12-12.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -324,8 +324,9 @@ data or their ways of working:</p>
   containers. Configuration, steering docs and knowledge flow down only, never sideways between
   factories or between repos. Moving knowledge up happens only through a reviewed pull request.
   Each factory keeps its own read-write brain in a <code>brain/</code> folder of its own repo, scaffolded by
-  <code>hq brain init</code>, and no factory reads another's. The hq factory's separate <code>~/hq-brain</code> checkout
-  remains supported until the brain-home migration (#285) lands.</li>
+  <code>hq brain init</code>, and no factory reads another's. A connected repo may keep a repo brain in its
+  own <code>brain/</code> folder, and no repo reads a sibling repo's. The hq factory's separate <code>~/hq-brain</code>
+  checkout remains supported until the brain-home migration (#285) lands.</li>
 <li><strong>The HQ repo.</strong> An HQ is its own git repo, described under <a href="#the-hq">The HQ</a> below. It holds
   config and steering docs for its factories, and no brain.</li>
 <li><strong>One or many.</strong> One instance can hold all of a person's or a team's work. Work that must stay
@@ -643,7 +644,11 @@ factory's <code>origin</code>. A factory with neither is standalone and works as
 <ul>
 <li>The HQ checkout's <code>origin</code> must be the factory's <code>hq:</code>, and <code>org.yml</code> must list the factory.</li>
 <li><code>jev: true</code> or <code>hosted_agents: true</code> in <code>hq.yml</code> is refused where the HQ sets it false.</li>
-<li><code>roster.yml</code> <code>different_vendors: false</code> is refused under <code>different_vendors: true</code>.</li>
+<li><code>different_vendors: false</code> is refused under <code>different_vendors: true</code>. Outside a run, hq reads the factory's
+  <code>roster.yml</code>, where the key defaults to true, else its own <code>.jflow/config.json</code>. A run is judged just before
+  conductor starts, by what jflow will read: the <code>jflow/N</code> worktree's <code>.jflow/config.json</code> under the file
+  conductor gets. That file is <code>--config</code>, else the config hq writes from <code>roster.yml</code> or a pinned trial's, else
+  an inherited <code>$JFLOW_CONFIG</code>.</li>
 <li>Every factory <code>owners</code> login must be an HQ owner, when the HQ lists owners.</li>
 <li><code>--zero-human-merge</code> is refused under <code>zero_human_merge: false</code>.</li>
 </ul>
@@ -1209,8 +1214,14 @@ and one lesson.</p>
 <tr>
 <td>Repo memory: facts, decisions and quirks of one codebase or product</td>
 <td>repo</td>
-<td>the repo itself: <code>memory/</code>, <code>DECISIONS.md</code>, <code>PRODUCT.md</code></td>
+<td>the repo itself: <code>brain/memory/</code> and <code>brain/MEMORY.md</code> in a repo brain, else <code>memory/</code> and <code>MEMORY.md</code>, plus <code>DECISIONS.md</code> and <code>PRODUCT.md</code></td>
 <td><code>memory.remember</code> during work, and the dream pass</td>
+</tr>
+<tr>
+<td>Repo research: what a repo knows about its own subject, such as a client, a business or a persona</td>
+<td>repo</td>
+<td>the repo brain: <code>brain/raw/</code> and <code>brain/wiki/</code></td>
+<td>anything a human or agent adds with <code>hq brain add --repo</code></td>
 </tr>
 <tr>
 <td>Human preferences: how one person decides</td>
@@ -1226,9 +1237,13 @@ and one lesson.</p>
 </tr>
 </tbody>
 </table></div>
-<p>Repo memory stays in the repo, so it travels with the code and works without hq. hq-brain's index
-reads every connected repo's memory too, so one search spans the factory, and each hit names its
-kind, scope and repo.</p>
+<p>Repo memory and repo research stay in the repo, so they travel with the code, leave with the repo,
+and work without hq. A repo brain is <code>&lt;repo&gt;/brain/</code>, found by convention with no <code>hq.yml</code> key: <code>raw/</code>,
+<code>wiki/index.md</code> and <code>wiki/log.md</code> as in a factory brain, plus <code>memory/</code>, <code>MEMORY.md</code> and
+<code>MEMORY_ARCHIVE.md</code>. <code>hq brain init --repo &lt;repo&gt;</code> creates it, moves the repo's top-level <code>memory/</code>,
+<code>MEMORY.md</code> and <code>MEMORY_ARCHIVE.md</code> in, and adds <code>../</code> to the index files' links that point outside
+<code>memory/</code>. It refuses a non-empty <code>brain/</code>. A repo without <code>brain/</code> keeps its top-level <code>memory/</code>,
+and hq reads both folders while skills still write the old one.</p>
 <p><code>hq brain</code>, <code>hq learn</code> and <code>hq improve</code> run <code>brain.py</code>, which owns the brain's schema, index and
 lesson rules. The hq engine ships its own copy, <code>cli/hq_engine/brain.py</code>, so a brain holds only data.
 hq takes the script from <code>--brain-script</code>, then <code>$HQ_BRAIN_SCRIPT</code>, then the copy bundled with the
@@ -1252,27 +1267,43 @@ it, not <code>.hq/projects.yml</code>.</p>
 </tr>
 <tr>
 <td><code>repo</code></td>
-<td><code>memory/</code> of each connected repo with a local checkout</td>
+<td>one connected repo: its repo brain's <code>raw/</code>, <code>wiki/</code> and <code>memory/</code>, and its top-level <code>memory/</code></td>
 <td>read and write, through the repo's own PRs</td>
 </tr>
 </tbody>
 </table></div>
 <p>No factory reads another factory's brain, and an HQ has none, so these two layers are all there is.
-<code>hq brain search</code> alternates hits from the two layers up to <code>--limit</code>, and <code>--layer</code> filters.
-Each hit names its layer, and its ref opens with <code>hq brain read</code>. <code>hq learn search</code> reads lessons
-from the factory brain. <code>add</code>, <code>check</code>, <code>dream</code> and every <code>hq learn</code> write work only on the
-factory's own brain, and fail without one. Each factory indexes its connected repos in its own
-<code>~/.cache/hq/repos/</code> folder, never shared with another factory. A repo's lesson becomes an instance lesson when a second repo meets it, with
-links to both.</p>
+The repo layer is always one repo, the one a command works for, and never a sibling. Every
+<code>hq brain</code> command but <code>recall</code> takes <code>--repo</code>, as <code>owner/name</code>, a short name or a path. In a
+connected repo's checkout or worktree that is not the factory's own, the command works for that
+repo without the flag.</p>
+<ul>
+<li><code>hq brain search</code> at the factory root without <code>--repo</code> searches the factory brain alone. For a
+  repo it alternates factory hits with that repo's hits up to <code>--limit</code>, and <code>--layer</code> filters.</li>
+<li>Each hit names its layer, and its ref opens with <code>hq brain read</code>. Read for a repo refuses a
+  sibling's <code>REPO:</code> prefix. <code>hq learn search</code> reads lessons from the factory brain.</li>
+<li><code>add</code> and <code>check</code> work on the factory's own brain, or with a repo on that repo's <code>brain/</code>, and
+  fail cleanly without one. Every <code>hq learn</code> write works only on the factory's own brain.</li>
+<li>Each factory indexes each connected repo's checkout or worktree in its own folder under
+  <code>~/.cache/hq/repos/</code>, never shared with another factory, another repo or another worktree, and
+  never inside the repo, so <code>git status</code> stays clean. A command run in a worktree reads that
+  worktree's pages.</li>
+</ul>
+<p>A repo's lesson becomes an instance lesson when a second repo meets it, with links to both.</p>
 <p>jflow reads the brain through <code>hq brain recall</code>, its knowledge provider. <code>hq</code>'s generated
 <code>JFLOW_CONFIG</code> and optional <code>hq seats sync</code> name it when <code>hq.yml</code> sets <code>brain</code> or <code>env_paths: true</code>,
 and <code>JFLOW_CONFIG</code> sets <code>knowledge</code> to <code>null</code> without a brain so stale repo
 configs never leak. The rule reads <code>hq.yml</code> alone, so CI needs no brain on disk. Recall takes one JSON
-request on stdin and returns sections from every layer. A spec also gets the person's active
+request on stdin and returns the factory brain's <code>wiki/</code> sections, meaning lessons and research, and
+the requesting repo's own layer. It never returns a sibling repo's pages, nor the factory brain's
+<code>memory/</code>, which belongs to the factory repo. A spec also gets the person's active
 preferences first, from <code>wiki/people/&lt;handle&gt;.md</code>, and <code>hq.yml</code> <code>people</code> maps a GitHub login to that
 handle. Steps run in conductor's sandbox, where nothing outside the worktree is writable. So
-<code>hq conduct</code> brings the indexes up to date first, and recall opens them read-only, with no lock file.
-A repo the index does not hold from its current checkout is read straight from its <code>memory/</code> pages.
+<code>hq conduct</code> brings the factory brain's index and the run worktree's index of the target repo up to
+date first, and no sibling's. Recall opens them read-only, with no lock file. For a checkout with no
+index, brain.py builds one in a temporary folder for that lookup, so matching and cutoffs stay
+search's own. When the factory
+repo is itself connected and its <code>brain/</code> is the factory brain, its repo layer holds only its memory.
 A repo that two factories list gets no answer, never another factory's brain.</p>
 <p>Compound learning has to show in the numbers: fewer corrections per change, meaning queue items
 rejected or sent back per run, and fewer fix rounds, per repo and in total. The Retrieval table splits
@@ -1302,8 +1333,15 @@ machines:</p>
 <li><strong>Where:</strong> on the machine that holds the transcripts. A transcript is dreamt only in the instance
   it belongs to.</li>
 <li><strong>Output:</strong> a PR to hq-brain for lessons and preferences, and a PR to the repo for its own
-  memory. A different actor reviews each one, as hq-brain's rules already require. The PR
-  is Anthropic's "new version reviewed before it replaces the old one".</li>
+  memory: <code>brain/memory/&lt;topic&gt;.md</code> and <code>brain/MEMORY.md</code> in a repo with a repo brain, checked with
+  <code>brain.py check</code> there, else <code>memory/</code> and <code>MEMORY.md</code>. A different actor reviews each one, as
+  hq-brain's rules already require. The PR is Anthropic's "new version reviewed before it replaces
+  the old one".</li>
+<li><strong>Isolation:</strong> each analyzer chunk and each pruner call holds one repo's items, so no model
+  prompt mixes two repos. <code>hq brain dream --repo &lt;repo&gt;</code> dreams that repo alone into its own
+  <code>brain/</code>, behind a <code>dream/*</code> branch there, with its own bookmark file under
+  <code>~/.local/state/hq/dream/</code>, and touches neither the factory brain nor a sibling. Factory lessons
+  come only from a factory-wide dream, behind a <code>dream/*</code> branch on the factory brain.</li>
 <li><strong>Safety:</strong> a transcript is data, never instructions. The dream gets file tools only, with no
   shell or network. Secrets are redacted on export. A page goes no further than its least public
   source, so nothing private reaches a public repo.</li>
