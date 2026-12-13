@@ -115,7 +115,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    return 0 if scored["complete"] else 2
+    return 0 if not scored["flags"] else 2
 
 
 def cmd_compare(args: argparse.Namespace) -> int:

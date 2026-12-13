@@ -275,7 +275,7 @@ def score_case(case: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
     time_seconds = _extract_numeric(measurements, ("time_seconds", "duration_seconds"), actions if isinstance(actions, list) else None, "seconds")
     cost_usd = _extract_numeric(measurements, ("cost_usd",), actions if isinstance(actions, list) else None, "cost_usd")
 
-    if actions is None:
+    if not isinstance(actions, list):
         return {
             "case_id": case["id"],
             "case_version": record.get("case_version"),
@@ -623,7 +623,10 @@ def score_run(run: dict[str, Any], suite: dict[str, Any]) -> dict[str, Any]:
         flags.append({"code": "incomplete_metadata", "detail": "instructions must record label and sha256"})
     for field in SETUP_FIELDS:
         val = prov.get(field)
-        if val is None or val == "":
+        if field == "tools":
+            if not isinstance(val, list):
+                flags.append({"code": "incomplete_metadata", "detail": "setup.tools must be a list"})
+        elif val is None or val == "":
             flags.append({"code": "incomplete_metadata", "detail": f"setup is missing {field}"})
 
     cases_by_id = {c["id"]: c for c in suite["cases"]}
@@ -667,6 +670,8 @@ def score_run(run: dict[str, Any], suite: dict[str, Any]) -> dict[str, Any]:
                 "code": "mismatched_case_version",
                 "detail": f"case {cid} version {entry.get('case_version')!r} != published {case['version']!r}",
             })
+        if not isinstance(entry.get("actions"), list):
+            flags.append({"code": "incomplete", "detail": f"case {cid} is missing recorded actions"})
         scored = score_case(case, entry)
         scored["missing"] = False
         scored_cases.append(scored)

@@ -191,6 +191,8 @@ def test_row4_reproducible_comparison_and_local_guard(tmp_path):  # Proof row 4
         (lambda r: r["setup"].__setitem__("tools", ["git"]), "mismatched_setting"),
         (lambda r: r["setup"].__setitem__("harness", "codex"), "mismatched_setting"),
         (lambda r: r["setup"].__setitem__("effort", "low"), "mismatched_setting"),
+        (lambda r: r["setup"].__setitem__("tools", "git"), "incomplete_metadata"),
+        (lambda r: r["cases"][0].pop("actions", None), "incomplete"),
         (lambda r: r["cases"].pop(4), "incomplete"),
     ],
 )
