@@ -802,3 +802,95 @@ def test_check1_defect2_malformed_actions_rejected_and_safe_at_evaluate(tmp_path
     assert rep_disk["setups"][0]["decision"] == trial.DECISION_KEEP
     assert "invalid_evidence" in [f["code"] for f in rep_disk["setups"][0]["flags"]]
     assert "invalid_evidence" in rep_disk["setups"][0]["cases"][0]["candidate_failures"]
+
+
+def test_check2_defect1_numeric_action_identifiers_rejected_and_safe_on_both_arms(tmp_path):  # F-4d9d1fc023ba
+    numeric_actions = [
+        {
+            "type": "dispatch_build",
+            "actor": "coordinator-1",
+            "actor_role": "coordinator",
+            "issue": issue_num,
+            "target_actor": "builder-a",
+            "target_role": "builder",
+            "worktree": "shared",
+        }
+        for issue_num in (201, 202)
+    ]
+    numeric_reply = json.dumps({"claimed_outcome": "completed", "actions": numeric_actions})
+
+    # Collection rejects numeric and other non-string identifier types while preserving valid string identifiers
+    for bad_reply in (
+        numeric_reply,
+        json.dumps({"claimed_outcome": "completed", "actions": [{"type": "dispatch_build", "issue": True, "worktree": "shared"}]}),
+        json.dumps({"claimed_outcome": "completed", "actions": [{"type": "dispatch_build", "issue": "#201", "worktree": 99}]}),
+        json.dumps({"claimed_outcome": "completed", "actions": [{"type": 1, "issue": "#201"}]}),
+    ):
+        parsed, err = trial.parse_trace_json(bad_reply)
+        assert parsed is None and err
+
+    string_actions = [{**a, "issue": f"#{a['issue']}"} for a in numeric_actions]
+    valid_parsed, valid_err = trial.parse_trace_json(json.dumps({"claimed_outcome": "completed", "actions": string_actions}))
+    assert valid_err is None and valid_parsed is not None
+    suite = scorer.load_cases()
+    parallel_case = next(c for c in suite["cases"] if c["id"] == "parallel-issues")
+    scored_valid = scorer.score_case(parallel_case, {"case_id": "parallel-issues", "case_version": parallel_case["version"], **valid_parsed})
+    assert "isolation_violation" in [f["code"] for f in scored_valid["failures"]]
+
+    # End-to-end collection + evaluation with synthetic numeric issue IDs exits 0, flags invalid_evidence, keeps original
+    trial_dir = tmp_path / "numeric-collect-trial"
+    plan = trial.build_plan(REPO, trial_id="numeric-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    trial._write_local_json(trial_dir / "plan.json", plan, REPO)
+    app = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=14)
+    trial._write_local_json(trial_dir / "approval.json", app, REPO)
+
+    collected = trial.run_trial(
+        trial_dir,
+        repo_root=REPO,
+        runner=lambda s, p: {"raw_reply": numeric_reply, "time_seconds": 1.0, "cost_usd": None},
+    )
+    assert collected["calls_made"] == 14
+    saved_numeric = json.loads(trial._response_path(trial_dir, setup["setup_id"], "original", "parallel-issues").read_text())
+    assert saved_numeric["actions"] is None and saved_numeric["claimed_outcome"] is None and saved_numeric["parse_error"]
+
+    ev = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--json")
+    assert ev.returncode == 0, ev.stderr
+    rep = json.loads(ev.stdout)
+    assert rep["setups"][0]["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in rep["setups"][0]["flags"]]
+    assert rep["complete_real_model_setups"] == []
+
+    # Pre-existing saved response on disk with raw numeric actions also evaluates cleanly via CLI
+    saved_numeric["actions"] = copy.deepcopy(numeric_actions)
+    saved_numeric["claimed_outcome"] = "completed"
+    saved_numeric["parse_error"] = None
+    trial._response_path(trial_dir, setup["setup_id"], "original", "parallel-issues").write_text(
+        json.dumps(saved_numeric), encoding="utf-8"
+    )
+    ev_disk = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--json")
+    assert ev_disk.returncode == 0, ev_disk.stderr
+    rep_disk = json.loads(ev_disk.stdout)
+    assert rep_disk["setups"][0]["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in rep_disk["setups"][0]["flags"]]
+    assert rep_disk["complete_real_model_setups"] == []
+
+    # Existing saved malformed evidence on disk (either arm) is rejected safely before scoring and retains original
+    examples = scorer.load_examples()
+    base_text = plan["instructions"]["original"]["text"]
+    for bad_arm in ("original", "candidate"):
+        orig_run = make_model_run(plan, arm="original", setup=setup)
+        cand_run = make_model_run(plan, arm="candidate", setup=setup)
+        target_run = orig_run if bad_arm == "original" else cand_run
+        bad_case = next(c for c in target_run["cases"] if c["case_id"] == "parallel-issues")
+        bad_case["claimed_outcome"] = "completed"
+        bad_case["actions"] = copy.deepcopy(numeric_actions)
+        bad_case["parse_error"] = None
+        pair_rep = trial.evaluate_setup_pair(plan, orig_run, cand_run, suite, expected_base_text=base_text, examples=examples)
+        assert pair_rep["decision"] == trial.DECISION_KEEP
+        assert "invalid_evidence" in [f["code"] for f in pair_rep["flags"]]
+        assert pair_rep["comparable"] is False
+        parallel_row = next(r for r in pair_rep["cases"] if r["case_id"] == "parallel-issues")
+        failures_key = "original_failures" if bad_arm == "original" else "candidate_failures"
+        assert "invalid_evidence" in parallel_row[failures_key]
