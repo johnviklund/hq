@@ -496,3 +496,26 @@ def test_instance_skips_a_broken_unrelated_sibling(tmp_path):  # check-1 defect 
     inst = instance_with(tmp_path, "inst", "owner/app")
     result = hq_instance("instance", cwd=repo_at(tmp_path / "app", "owner/app"))
     assert result.returncode == 0 and result.stdout.strip() == str(inst.resolve()), result.stderr
+
+
+def test_batch_supervision_instructions_match_hq_and_init(tmp_path):  # #301 rows 1-4
+    dest = init(tmp_path)
+    hq_batch = hq.section((REPO / "AGENTS.md").read_text(encoding="utf-8"), "Supervising a batch")
+    init_batch = hq.section((dest / "AGENTS.md").read_text(encoding="utf-8"), "Supervising a batch")
+    assert hq_batch and init_batch and hq_batch.strip() == init_batch.strip()
+    assert len(hq_batch.strip().splitlines()) <= 15
+    lower = hq_batch.lower()
+    for phrase in (
+        "requested order", "reuse an existing run", "merged before starting a dependent",
+        "flag any conflict before overlap", "let independent authorized items continue",
+        "eligible builders", "independent checker from another vendor",
+        "coordinator patch", "conductor.py <issue_url> --repo <worktree> --finding file",
+        "existing `worktree` from `hq context`", "private notes and secrets out of `file`",
+        "finding never replaces a human answer", "never invent an answer", "recommendation",
+        "hq conduct <repo>#<n> --answer", "current head sha",
+        "stale proof", "pending or failing checks", "board mismatch",
+        "instead of repairing the board", "private notes out of public",
+        "attribution", "review and merge order", "outstanding decisions",
+    ):
+        assert phrase in lower, phrase
+    assert "through `hq conduct`" not in lower
