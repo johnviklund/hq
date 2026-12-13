@@ -33,6 +33,16 @@ Connected repos are the `owner/name` entries in `hq.yml` `repos`, and `hq repos`
 in the gitignored `.hq/repos.yml` (`owner/repo: /path`), else a folder beside this repo whose
 `origin` is the repo. hq never clones: a missing checkout fails with the command to run.
 
+## Supervising a batch
+
+When supervising two or more issues across connected repos, keep single-issue isolation and follow these rules:
+
+1. **Order, dependencies and resume.** Work issues in the requested order. Before starting or restarting an issue, check active runs, `jflow/<N>` worktrees, branches and open pull requests. Reuse an existing run or worktree instead of starting a duplicate. Wait until a prerequisite pull request is merged before starting a dependent issue, because review is not merge.
+2. **Parallel work and conflicts.** Run issues in parallel only when authorized. Before overlapping issues, check for likely code or file conflicts, flag any conflict before overlap, and sequence conflicting items. When one run fails or exits 2, let independent authorized items continue.
+3. **Seats, builder ownership and decisions.** Use only eligible builders from the configured seats and an independent checker from another vendor. If no eligible builder or independent checker is available, stop that item and report why. Never write a coordinator patch or edit a run worktree directly, even if offered. Route failures and review findings back to the builder through `hq conduct` so every change stays built and independently checked. Keep each decision with its owner. When `hq conduct` exits 2 or a human choice is needed, never invent an answer. Relay the question with one recommendation and reason, then resume the same worktree with `--answer` after the human replies.
+4. **Pull request head, board and privacy checks.** Match the latest proof receipt and CI checks to each pull request's current head SHA. Treat commits after the receipt as stale proof, and treat missing proof or pending or failing checks as unverified. Never report stale, pending or unverified work as ready or complete, and never report an open review pull request as merged. Check the board card against the pull request state. Report any board mismatch, such as a `Ready` card for a review pull request, or any unknown board state instead of repairing the board. Keep private notes out of public issues, pull requests and proof comments.
+5. **Batch handoff.** Separate `merged`, `ready for review`, `in progress`, `blocked` and `unknown` for every item. Report head-matched proof, check and board evidence, builder and checker attribution, and any material changes. End with the review and merge order, outstanding decisions for their owner, and remaining work or next actions.
+
 ## Verifying your work
 
 ```sh
