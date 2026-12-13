@@ -604,6 +604,14 @@ def test_global_settings_reads_the_hq_fresh(two, tmp_path, monkeypatch):  # #283
     (path / "org.yml").write_text("schema_version: 1\nbrain: x\n")
     s = c.settings()["hq"]
     assert s["path"] == str(path) and "an HQ has no brain" in s["warning"]
+    bad = yaml.safe_load((path / "org.yml").read_text())
+    bad.pop("brain", None)
+    bad.update(name="acme", factories=["org/two"], jev=False, hosted_agents=False,
+               different_vendors=True, zero_human_merge=False, vault=["bad-name", TOKEN])
+    (path / "org.yml").write_text(yaml.safe_dump(bad, sort_keys=False))
+    for got in (c.settings()["hq"], hq_web.views.factory_hq(hq, two.two)):
+        assert got["warning"] and "UPPER_SNAKE" in got["warning"] and "[redacted]" in got["warning"]
+        assert "bad-name" not in json.dumps(got) and TOKEN not in json.dumps(got)
 
 
 def test_settings_shows_each_persons_preference_page_by_brain_layer(brains):
@@ -621,3 +629,63 @@ def test_settings_shows_each_persons_preference_page_by_brain_layer(brains):
         "Ann-1": ("ann", [("factory", str(work / "own" / "wiki" / "people" / "ann.md"))]),
         "bo": ("bo", []),  # another factory's brain holds bo.md, and no factory reads it (#283)
         "cy": ("cy", []), "dee": ("../ann", [])}
+
+
+def test_improvement_reads_local_brain_submodule_ignores_decoys_and_shows_missing_message(tmp_path, monkeypatch):  # #299 row 3
+    for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}.items():
+        monkeypatch.setenv(key, value)
+    work = tmp_path / "work"
+    decoy = work / "hq-brain"
+    (decoy / "raw").mkdir(parents=True)
+    (decoy / "wiki" / "lessons").mkdir(parents=True)
+    (decoy / "wiki" / "lessons" / "2026-12-09-decoy.md").write_text(
+        "---\ntitle: Decoy lesson\nsummary: Wrong brain.\ncreated: 2026-12-09\n---\n# Decoy lesson\n\nIgnore me.\n")
+    monkeypatch.setenv("HQ_BRAIN", str(decoy))
+
+    src = tmp_path / "brain-src"
+    (src / "raw").mkdir(parents=True)
+    (src / "raw" / ".gitkeep").write_text("")
+    (src / "wiki" / "lessons").mkdir(parents=True)
+    (src / "wiki" / "lessons" / "2026-12-10-submodule-lesson.md").write_text(
+        "---\ntitle: Submodule lesson\nsummary: Configured brain only.\ncreated: 2026-12-10\n"
+        "status: promoted\npromoted-to: skills/jflow/SKILL.md\n---\n# Submodule lesson\n\n"
+        "Read only the configured submodule brain.\n")
+    bare = tmp_path / "brain.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "brain"],
+                 ["push", "-q", str(bare), "main"]):
+        subprocess.run(["git", "-C", str(src), *args], check=True)
+
+    fac = at(work, "fac", brain="brain", gate_label="g", gate_column="c")
+    for args in (["init", "-q", "-b", "main"],
+                 ["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(bare), "brain"],
+                 ["add", "."], ["commit", "-qm", "fac"]):
+        subprocess.run(["git", "-C", str(fac), *args], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(fac), "worktree", "add", "-q", str(wt)], check=True)
+    assert not any((wt / "brain").iterdir())  # worktree resolves the main checkout's submodule
+
+    empty_gh = {"items": [], "errors": []}
+    for target in (fac, wt):
+        imp = hq_web.views.improvement(hq, target, proposals_data=empty_gh,
+                                       dreaming_data={"repo": None, **empty_gh})
+        got = imp["lessons"]
+        assert got["brain"] == str((fac / "brain").resolve())
+        assert got["lessons"] == [{
+            "name": "2026-12-10-submodule-lesson",
+            "title": "Submodule lesson",
+            "text": "Read only the configured submodule brain.",
+            "summary": "Configured brain only.",
+            "created": "2026-12-10",
+            "status": "promoted",
+            "promoted_to": "skills/jflow/SKILL.md",
+        }]
+        assert "decoy" not in json.dumps(imp).lower()
+
+    cfg = yaml.safe_load((fac / "hq.yml").read_text())
+    cfg.pop("brain")
+    (fac / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    missing = hq_web.views.lessons(hq, fac)
+    assert missing == {"brain": None, "lessons": [],
+                       "missing": "No brain for this factory: set `brain` in its hq.yml."}

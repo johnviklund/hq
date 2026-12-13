@@ -324,3 +324,92 @@ def test_web_run_launch_passes_roster_jflow_config(fac, monkeypatch):  # #238 ro
     [entry] = [json.loads(line) for line in log.read_text().splitlines()]
     assert entry["config"]["seats"]["build"]["model"] == "gemini-4-neon"
     assert json.loads((demo / ".jflow" / "config.json").read_text()) == stale
+
+
+def commit_hq_yml(fac: Path, patch: dict) -> None:
+    cfg = yaml.safe_load((fac / "hq.yml").read_text())
+    cfg.update(patch)
+    (fac / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    git(fac, "add", "hq.yml")
+    git(fac, "commit", "-qm", "update hq.yml")
+
+
+def test_settings_save_preserves_vault_scopes_and_blocks_direct_vault_edits(fac):  # #299 row 2
+    commit_hq_yml(fac, {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["R_KEY", "DEMO_KEY"]}})
+    assert hq.check_root(fac, "all")[0] == []
+    view = hq_web.views.settings(hq, fac, wake_live={}, workflows_live={})
+    assert "vault" not in view["switches"] and "repo_vaults" not in view["switches"]
+
+    call = serve(fac)
+    try:
+        code, body = call("inst", {"edits": {"hq.yml": {"gate_label": "waits-on-human",
+                                                        "repos": ["org/inst", "org/demo", "org/extra"]}},
+                                   "mode": "commit"})
+        assert code == 200 and body["files"] == ["hq.yml"], body
+        saved = yaml.safe_load(git(fac, "show", "HEAD:hq.yml"))
+        assert saved["gate_label"] == "waits-on-human" and saved["repos"] == ["org/inst", "org/demo", "org/extra"]
+        assert saved["vault"] == ["FACTORY_KEY"] and saved["repo_vaults"] == {"org/demo": ["R_KEY", "DEMO_KEY"]}
+        assert hq.check_root(fac, "all")[0] == []
+
+        before = state(fac)
+        for direct in ({"vault": [TOKEN]}, {"repo_vaults": {"org/demo": [TOKEN]}}):
+            code, body = call("inst", {"edits": {"hq.yml": direct}, "mode": "commit"})
+            assert code == 400 and "hq web cannot edit" in body["error"], body
+            assert TOKEN not in json.dumps(body) and state(fac) == before
+    finally:
+        call.server.shutdown()
+        call.server.server_close()
+
+
+PLAIN_SECRET = "hunter2 is the password"
+
+
+@pytest.mark.parametrize(("patch", "edits", "error", "hidden"), [
+    ({"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}},
+     {"hq.yml": {"repos": ["org/inst"]}},
+     "hq.yml: repo_vaults org/demo: org/demo is not in repos", None),
+    ({"vault": ["bad-name"]},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: vault entry 1 must be an UPPER_SNAKE name", "bad-name"),
+    ({"repo_vaults": {"org/demo": ["bad-repo-entry"]}},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: repo_vaults org/demo entry 1 must be an UPPER_SNAKE name", "bad-repo-entry"),
+    ({"vault": [TOKEN]},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "looks like a secret value ([redacted])", TOKEN),
+    ({"vault": PLAIN_SECRET, "repo_vaults": PLAIN_SECRET},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: vault must be a list of entry names", PLAIN_SECRET),
+    ({"repo_vaults": {"org/other": ["OTHER_KEY"]}},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: repo_vaults org/other: org/other is not in repos", None),
+    ({"repo_vaults": {"not a repo": ["OTHER_KEY"]}},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: repo_vaults key 1 must be a connected repo as owner/name", "not a repo"),
+    ({"vault": ["SHARED_KEY"], "repo_vaults": {"org/demo": ["SHARED_KEY"]}},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "name an entry at one level", None),
+], ids=["remove-scoped-repo", "malformed-vault-name", "malformed-repo-vault-name", "secret-vault-value",
+        "scalar-vault-value", "unconnected-repo-vault", "malformed-repo-key", "duplicate-vault-level"])
+def test_settings_save_rejects_invalid_vault_config_without_leaking_values(fac, patch, edits, error, hidden):
+    commit_hq_yml(fac, patch)
+    if patch == {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}}:
+        view = hq_web.views.settings(hq, fac, wake_live={}, workflows_live={})
+        assert "vault" not in view["switches"] and "repo_vaults" not in view["switches"]
+    else:
+        with pytest.raises(hq.HqError) as exc:
+            hq_web.views.settings(hq, fac, wake_live={}, workflows_live={})
+        assert error in str(exc.value)
+        if hidden:
+            assert hidden not in str(exc.value)
+    before = state(fac)
+    call = serve(fac)
+    try:
+        code, body = call("inst", {"edits": edits, "mode": "commit"})
+        assert code == 400 and any(error in e for e in body["errors"]), body
+        if hidden:
+            assert hidden not in json.dumps(body)
+        assert state(fac) == before
+    finally:
+        call.server.shutdown()
+        call.server.server_close()
