@@ -5,6 +5,8 @@ defects are known, counts how many of those defects it finds, and gates every ch
 seat on the result. Moved here from the private `j-skills-evals/replay/` folder (DECISIONS.md,
 2026-11-27).
 
+The separate offline supervision replay benchmark lives in [supervision/README.md](supervision/README.md). It does not change `hq check benchmarks` or the check-seat gate below.
+
 | File | Holds |
 |---|---|
 | `seed.jsonl` | 39 lines in 19 groups: 36 known defects and 3 clean runs |
