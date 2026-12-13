@@ -509,10 +509,13 @@ def test_batch_supervision_instructions_match_hq_and_init(tmp_path):  # #301 row
         "requested order", "reuse an existing run", "merged before starting a dependent",
         "flag any conflict before overlap", "let independent authorized items continue",
         "eligible builders", "independent checker from another vendor",
-        "coordinator patch", "route failures and review findings back to the builder",
-        "never invent an answer", "recommendation", "current head sha",
+        "coordinator patch", "conductor.py <issue_url> --repo <worktree> --finding file",
+        "existing `worktree` from `hq context`", "private notes and secrets out of `file`",
+        "finding never replaces a human answer", "never invent an answer", "recommendation",
+        "hq conduct <repo>#<n> --answer", "current head sha",
         "stale proof", "pending or failing checks", "board mismatch",
         "instead of repairing the board", "private notes out of public",
         "attribution", "review and merge order", "outstanding decisions",
     ):
         assert phrase in lower, phrase
+    assert "through `hq conduct`" not in lower
