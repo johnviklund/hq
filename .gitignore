@@ -4,3 +4,4 @@ build/
 .pytest_cache/
 .hq/
 .verify-evidence/
+benchmarks/supervision/local/
