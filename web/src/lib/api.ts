@@ -231,7 +231,16 @@ export type ViewData<T> = { factory: { id: string; name: string; root: string } 
 
 export async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path)
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`)
+  if (!res.ok) {
+    let message = `${path}: HTTP ${res.status}`
+    try {
+      const data = (await res.json()) as { error?: unknown }
+      if (typeof data?.error === "string" && data.error.trim()) message = data.error
+    } catch {
+      // non-JSON error body keeps the status message
+    }
+    throw new Error(message)
+  }
   return res.json() as Promise<T>
 }
 
