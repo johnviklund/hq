@@ -335,18 +335,20 @@ def commit_hq_yml(fac: Path, patch: dict) -> None:
 
 
 def test_settings_save_preserves_vault_scopes_and_blocks_direct_vault_edits(fac):  # #299 row 2
-    commit_hq_yml(fac, {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}})
+    commit_hq_yml(fac, {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["R_KEY", "DEMO_KEY"]}})
     assert hq.check_root(fac, "all")[0] == []
     view = hq_web.views.settings(hq, fac, wake_live={}, workflows_live={})
     assert "vault" not in view["switches"] and "repo_vaults" not in view["switches"]
 
     call = serve(fac)
     try:
-        code, body = call("inst", {"edits": {"hq.yml": {"gate_label": "waits-on-human"}}, "mode": "commit"})
+        code, body = call("inst", {"edits": {"hq.yml": {"gate_label": "waits-on-human",
+                                                        "repos": ["org/inst", "org/demo", "org/extra"]}},
+                                   "mode": "commit"})
         assert code == 200 and body["files"] == ["hq.yml"], body
         saved = yaml.safe_load(git(fac, "show", "HEAD:hq.yml"))
-        assert saved["gate_label"] == "waits-on-human"
-        assert saved["vault"] == ["FACTORY_KEY"] and saved["repo_vaults"] == {"org/demo": ["DEMO_KEY"]}
+        assert saved["gate_label"] == "waits-on-human" and saved["repos"] == ["org/inst", "org/demo", "org/extra"]
+        assert saved["vault"] == ["FACTORY_KEY"] and saved["repo_vaults"] == {"org/demo": ["R_KEY", "DEMO_KEY"]}
         assert hq.check_root(fac, "all")[0] == []
 
         before = state(fac)
@@ -369,6 +371,9 @@ PLAIN_SECRET = "hunter2 is the password"
     ({"vault": ["bad-name"]},
      {"hq.yml": {"gate_label": "waits-on-human"}},
      "hq.yml: vault entry 1 must be an UPPER_SNAKE name", "bad-name"),
+    ({"repo_vaults": {"org/demo": ["bad-repo-entry"]}},
+     {"hq.yml": {"gate_label": "waits-on-human"}},
+     "hq.yml: repo_vaults org/demo entry 1 must be an UPPER_SNAKE name", "bad-repo-entry"),
     ({"vault": [TOKEN]},
      {"hq.yml": {"gate_label": "waits-on-human"}},
      "looks like a secret value ([redacted])", TOKEN),
@@ -384,8 +389,8 @@ PLAIN_SECRET = "hunter2 is the password"
     ({"vault": ["SHARED_KEY"], "repo_vaults": {"org/demo": ["SHARED_KEY"]}},
      {"hq.yml": {"gate_label": "waits-on-human"}},
      "name an entry at one level", None),
-], ids=["remove-scoped-repo", "malformed-vault-name", "secret-vault-value", "scalar-vault-value",
-        "unconnected-repo-vault", "malformed-repo-key", "duplicate-vault-level"])
+], ids=["remove-scoped-repo", "malformed-vault-name", "malformed-repo-vault-name", "secret-vault-value",
+        "scalar-vault-value", "unconnected-repo-vault", "malformed-repo-key", "duplicate-vault-level"])
 def test_settings_save_rejects_invalid_vault_config_without_leaking_values(fac, patch, edits, error, hidden):
     commit_hq_yml(fac, patch)
     if patch == {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}}:

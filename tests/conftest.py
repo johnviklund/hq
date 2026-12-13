@@ -27,7 +27,8 @@ def copy_roster(src, dest):
 
 @pytest.fixture(autouse=True)
 def _no_host_config(monkeypatch, tmp_path_factory):
-    """Each test starts with an empty ~/.config/hq: this machine's factories.yml, its HQ and its paths never reach a
-    test. A test that sets XDG_CONFIG_HOME itself overrides this."""
+    """Each test starts with an empty ~/.config/hq: this machine's factories.yml, its HQ, its paths, and any outer
+    hq conduct vault run never reach a test. A test that sets XDG_CONFIG_HOME itself overrides this."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     monkeypatch.delenv("HQ_ORG", raising=False)
+    monkeypatch.delenv("HQ_VAULT_RUN", raising=False)

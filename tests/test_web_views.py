@@ -648,7 +648,7 @@ def test_improvement_reads_local_brain_submodule_ignores_decoys_and_shows_missin
     (src / "raw" / ".gitkeep").write_text("")
     (src / "wiki" / "lessons").mkdir(parents=True)
     (src / "wiki" / "lessons" / "2026-12-10-submodule-lesson.md").write_text(
-        "---\ntitle: Submodule lesson\nsummary: Configured brain beats decoys.\ncreated: 2026-12-10\n"
+        "---\ntitle: Submodule lesson\nsummary: Configured brain only.\ncreated: 2026-12-10\n"
         "status: promoted\npromoted-to: skills/jflow/SKILL.md\n---\n# Submodule lesson\n\n"
         "Read only the configured submodule brain.\n")
     bare = tmp_path / "brain.git"
@@ -676,12 +676,12 @@ def test_improvement_reads_local_brain_submodule_ignores_decoys_and_shows_missin
             "name": "2026-12-10-submodule-lesson",
             "title": "Submodule lesson",
             "text": "Read only the configured submodule brain.",
-            "summary": "Configured brain beats decoys.",
+            "summary": "Configured brain only.",
             "created": "2026-12-10",
             "status": "promoted",
             "promoted_to": "skills/jflow/SKILL.md",
         }]
-        assert "Decoy lesson" not in json.dumps(imp)
+        assert "decoy" not in json.dumps(imp).lower()
 
     cfg = yaml.safe_load((fac / "hq.yml").read_text())
     cfg.pop("brain")
