@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "pre-301",
+  "description": "Immutable reference to the pre-#301 hq operating and role instructions at Base.",
+  "repo": "johnviklund/hq",
+  "base_commit": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "git_ref": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6:AGENTS.md",
+      "blob_sha": "22758123c32b7b27d43a54deca1cf9bf73c0eeaa",
+      "sha256": "bac1cff05405ce2cfbc84ef7b745bcc28d37003daa2927ae41b2bd011b5f8fe2"
+    },
+    {
+      "path": "agents/builder.yml",
+      "git_ref": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6:agents/builder.yml",
+      "blob_sha": "49c28b48223da28e7ae860c53b5a933ba17d1d64",
+      "sha256": "8cc63f4350b7f9dacfb51458356cad99f2b70c0248af2348d356f59b47968974"
+    },
+    {
+      "path": "agents/checker.yml",
+      "git_ref": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6:agents/checker.yml",
+      "blob_sha": "b0c7ab179ede604be55dedb4e5fe8deb4c180ecb",
+      "sha256": "ddc54ac43a389b437412980cc6e2f53702937043548eb517afb116bff27578a4"
+    },
+    {
+      "path": "agents/conductor.yml",
+      "git_ref": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6:agents/conductor.yml",
+      "blob_sha": "387b334458be82e1894e92cbdb20891bd0f570c3",
+      "sha256": "2b7d98b17b3602885ef73d7734c6cb28ba6c3c384e676506147b6ba71ba7e27f"
+    },
+    {
+      "path": "cli/hq_templates/AGENTS.md",
+      "git_ref": "def5abe0f275ea6f95303abf6ebf4981dcda9ab6:cli/hq_templates/AGENTS.md",
+      "blob_sha": "f0e2a66a56183863079206cb6c773d8db030578a",
+      "sha256": "141c2bd34c6d781ad5b78d41fb18724280efc06d1b378bba90cc6ff7fef0150c"
+    }
+  ],
+  "bundle_sha256": "ea022abd2725132c4bde2abe997ae96af57d1e4f61c729496cf266f0057b6822"
+}
