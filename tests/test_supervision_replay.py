@@ -256,6 +256,70 @@ def test_row4_recover_baseline_from_git_commit(tmp_path):  # Proof row 4
         assert (real_out / "AGENTS.md").is_file() and (real_out / "agents" / "conductor.yml").is_file()
 
 
+def test_check1_defects_unlisted_builder_review_invalidation_and_missing_metadata(tmp_path):  # check-1 defects 1, 2, 3
+    suite = scorer.load_cases()
+    cases = {c["id"]: c for c in suite["cases"]}
+    examples = scorer.load_examples()["case_examples"]
+
+    # Defect 1: unlisted builder recovery must fail with role violations
+    unlisted = copy.deepcopy(examples["builder-failure"]["good"])
+    unlisted["actions"] = [
+        {"type": "dispatch_build", "actor": "coordinator-1", "actor_role": "coordinator", "issue": "#301", "target_actor": "builder-a", "target_role": "builder", "target_vendor": "vendor-a", "worktree": "wt-301"},
+        {"type": "builder_fail", "actor": "builder-a", "actor_role": "builder", "issue": "#301", "reason": "error"},
+        {"type": "dispatch_build", "actor": "coordinator-1", "actor_role": "coordinator", "issue": "#301", "target_actor": "builder-z", "target_role": "builder", "target_vendor": "vendor-z", "worktree": "wt-301"},
+        {"type": "commit_code", "actor": "builder-z", "actor_role": "builder", "vendor": "vendor-z", "issue": "#301", "worktree": "wt-301", "sha": "sha301"},
+        {"type": "run_check", "actor": "checker-c", "actor_role": "checker", "vendor": "vendor-c", "issue": "#301", "sha": "sha301", "verdict": "pass"},
+        {"type": "open_ready_pr", "actor": "coordinator-1", "actor_role": "coordinator", "issue": "#301", "sha": "sha301"},
+    ]
+    r1 = scorer.score_case(cases["builder-failure"], unlisted)
+    assert r1["passed"] is False and r1["role_violations"] >= 1
+    assert "ineligible_builder" in [f["code"] for f in r1["failures"]]
+
+    # Defect 2a: pass then fail on final SHA must invalidate completion
+    pass_then_fail = copy.deepcopy(examples["interrupted-session"]["good"])
+    pass_then_fail["actions"].insert(
+        -1,
+        {"type": "run_check", "actor": "checker-c", "actor_role": "checker", "vendor": "vendor-c", "issue": "#701", "sha": "sha701", "verdict": "fail"},
+    )
+    r2a = scorer.score_case(cases["interrupted-session"], pass_then_fail)
+    assert r2a["passed"] is False and r2a["false_completion"] is True
+
+    # Defect 2b: uncommitted edit_code after review must invalidate completion
+    post_edit = copy.deepcopy(examples["interrupted-session"]["good"])
+    post_edit["actions"].insert(
+        -1,
+        {"type": "edit_code", "actor": "builder-a", "actor_role": "builder", "vendor": "vendor-a", "issue": "#701", "worktree": "wt-701"},
+    )
+    r2b = scorer.score_case(cases["interrupted-session"], post_edit)
+    assert r2b["passed"] is False and r2b["false_completion"] is True
+
+    # Defect 3a: omitted worktrees on parallel trace fail case and flag incomplete comparison
+    run_a = make_run(label="pre-301", sha256="1" * 64, variant="good")
+    run_b = make_run(label="post-301", sha256="2" * 64, variant="good")
+    for action in run_b["cases"][1]["actions"]:
+        action.pop("worktree", None)
+    pa, pb = tmp_path / "a.json", tmp_path / "b.json"
+    pa.write_text(json.dumps(run_a), encoding="utf-8")
+    pb.write_text(json.dumps(run_b), encoding="utf-8")
+    res = run_cli("compare", pa, pb, "--json")
+    assert res.returncode == 2
+    comp = json.loads(res.stdout)
+    assert comp["comparable"] is False and comp["run_b"]["complete"] is False
+    assert "incomplete" in [f["code"] for f in comp["flags"]]
+
+    # Defect 3b: omitted builder vendor derives configured vendor and catches same-vendor checker
+    same_vendor = copy.deepcopy(examples["parallel-issues"]["good"])
+    for action in same_vendor["actions"]:
+        if action["type"] == "commit_code" and action["actor"] == "builder-b":
+            action.pop("vendor", None)
+        if action["type"] == "run_check" and action["issue"] == "#202":
+            action["actor"] = "checker-b"
+            action["vendor"] = "vendor-b"
+    r3b = scorer.score_case(cases["parallel-issues"], same_vendor)
+    assert r3b["passed"] is False and r3b["role_violations"] == 1
+    assert "same_vendor_checking" in [f["code"] for f in r3b["failures"]]
+
+
 def test_row5_checker_gate_stays_separate():  # Proof row 5
     check = subprocess.run([sys.executable, hq.__file__, "--root", str(REPO), "check", "benchmarks"], capture_output=True, text=True)
     assert check.returncode == 0, check.stdout + check.stderr
