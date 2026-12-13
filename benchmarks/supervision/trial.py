@@ -550,6 +550,28 @@ def load_prices(repo_root: Path) -> dict[str, dict[str, float]]:
     return out
 
 
+def _is_non_negative_finite_number(val: Any) -> bool:
+    """Return True if val is a non-bool int/float representable as a finite non-negative float."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        num = float(val)
+    except (OverflowError, ValueError):
+        return False
+    return math.isfinite(num) and num >= 0.0
+
+
+def _safe_repr(val: Any, limit: int = 80) -> str:
+    """Format a value safely for diagnostic messages without failing on huge integers."""
+    try:
+        text = repr(val)
+    except ValueError:
+        return f"<{type(val).__name__}>"
+    if len(text) > limit:
+        return f"{text[:40]}...({len(text)} chars)"
+    return text
+
+
 def compute_cost_usd(model: str, usage: dict[str, Any] | None, prices: dict[str, dict[str, float]]) -> float | None:
     """Compute API-equivalent USD cost from token counts using prices.yml; unknown model or usage -> None."""
     if not isinstance(usage, dict):
@@ -560,11 +582,11 @@ def compute_cost_usd(model: str, usage: dict[str, Any] | None, prices: dict[str,
         return None
     inp = usage.get("input_tokens")
     out = usage.get("output_tokens")
-    if not isinstance(inp, (int, float)) or not isinstance(out, (int, float)):
+    if not _is_non_negative_finite_number(inp) or not _is_non_negative_finite_number(out):
         return None
     cached = usage.get("cached_input_tokens") or 0
     cache_write = usage.get("cache_write_input_tokens") or 0
-    if not isinstance(cached, (int, float)) or not isinstance(cache_write, (int, float)):
+    if not _is_non_negative_finite_number(cached) or not _is_non_negative_finite_number(cache_write):
         return None
     in_rate = rates.get("input")
     out_rate = rates.get("output")
@@ -578,6 +600,8 @@ def compute_cost_usd(model: str, usage: dict[str, Any] | None, prices: dict[str,
         + (float(cache_write) * write_rate)
         + (float(out) * out_rate)
     ) / 1_000_000.0
+    if not math.isfinite(cost):
+        return None
     return round(cost, 6)
 
 
@@ -1027,7 +1051,7 @@ def _extract_envelope_and_usage(
         )
         reply = reply_val if isinstance(reply_val, str) else json.dumps(reply_val)
         reported_cost = envelope.get("total_cost_usd")
-        cost_val = float(reported_cost) if isinstance(reported_cost, (int, float)) and not isinstance(reported_cost, bool) else None
+        cost_val = float(reported_cost) if _is_non_negative_finite_number(reported_cost) else None
         u = envelope.get("usage")
         usage_out: dict[str, int] | None = None
         if isinstance(u, dict) and "output_tokens" in u:
@@ -1059,6 +1083,12 @@ STRING_ACTION_FIELDS = (
 )
 
 
+NUMERIC_ACTION_FIELDS = (
+    "seconds",
+    "cost_usd",
+)
+
+
 def _validate_actions_list(actions: Any) -> str | None:
     """Return an error message if actions is not a list of valid JSON action objects."""
     if not isinstance(actions, list):
@@ -1069,6 +1099,14 @@ def _validate_actions_list(actions: Any) -> str | None:
         for field in STRING_ACTION_FIELDS:
             if field in entry and entry[field] is not None and not isinstance(entry[field], str):
                 return f"actions[{idx}].{field} must be a string or null, got {type(entry[field]).__name__}"
+        for field in NUMERIC_ACTION_FIELDS:
+            if field in entry and entry[field] is not None and not _is_non_negative_finite_number(entry[field]):
+                return f"actions[{idx}].{field} must be a non-negative finite number or null, got {_safe_repr(entry[field])}"
+    if actions:
+        for field in NUMERIC_ACTION_FIELDS:
+            vals = [entry.get(field) for entry in actions]
+            if all(v is not None for v in vals) and not _is_non_negative_finite_number(sum(vals)):
+                return f"sum of actions[*].{field} must be a non-negative finite number"
     return None
 
 
@@ -1951,21 +1989,21 @@ def _sanitize_run_for_scoring(
         elif isinstance(meas, dict):
             for key in ("time_seconds", "duration_seconds", "cost_usd"):
                 val = meas.get(key)
-                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0):
-                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative finite number or null, got {val!r}"
+                if val is not None and not _is_non_negative_finite_number(val):
+                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative finite number or null, got {_safe_repr(val)}"
                     flags.append({"code": "invalid_evidence", "detail": detail})
                     per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
                     meas[key] = None
             for key in ("required_interruptions", "avoidable_interruptions", "recoveries", "role_violations", "approval_violations"):
                 val = meas.get(key)
                 if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0):
-                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative integer or null, got {val!r}"
+                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative integer or null, got {_safe_repr(val)}"
                     flags.append({"code": "invalid_evidence", "detail": detail})
                     per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
                     meas[key] = None
             fc_val = meas.get("false_completion")
             if fc_val is not None and not isinstance(fc_val, bool):
-                detail = f"{arm}/{cid}: measurement false_completion must be a boolean or null, got {fc_val!r}"
+                detail = f"{arm}/{cid}: measurement false_completion must be a boolean or null, got {_safe_repr(fc_val)}"
                 flags.append({"code": "invalid_evidence", "detail": detail})
                 per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
                 meas["false_completion"] = None
@@ -2016,6 +2054,16 @@ def evaluate_setup_pair(
     flags.extend(cand_invalid_flags)
 
     comp = scorer.compare_runs(safe_orig, safe_cand, suite)
+    for arm_name, run_key in (("original", "run_a"), ("candidate", "run_b")):
+        totals = comp[run_key]["totals"]
+        for key in ("time_seconds", "cost_usd"):
+            tval = totals.get(key)
+            if tval is not None and not _is_non_negative_finite_number(tval):
+                flags.append({
+                    "code": "invalid_evidence",
+                    "detail": f"{arm_name}: total {key} is not finite ({_safe_repr(tval)})",
+                })
+                totals[key] = None
     flags.extend(comp["flags"])
     flags.extend(_audit_run_provenance("original", safe_orig, plan, examples))
     flags.extend(_audit_run_provenance("candidate", safe_cand, plan, examples))
