@@ -978,3 +978,138 @@ def test_check3_defect1_oversized_integer_measurements_rejected_on_both_arms(tmp
     assert cost_val is None
     assert trial.compute_cost_usd("claude-opus-5-5", {"input_tokens": huge_int, "output_tokens": 10}, {"claude-opus-5-5": {"input": 1.0, "output": 1.0}}) is None
 
+
+def test_check4_defect1_mixed_int_float_action_sums_rejected_safely(tmp_path):  # F-772952aba6c3
+    plan = trial.build_plan(REPO, trial_id="mixed-sum-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    plan_path = tmp_path / "plan.json"
+    trial._write_local_json(plan_path, plan, REPO)
+
+    suite = scorer.load_cases()
+    examples = scorer.load_examples()
+    base_text = plan["instructions"]["original"]["text"]
+    max_float_int = int(sys.float_info.max)
+
+    # Fresh model replies: mixed int/float sums and exact-sum boundary overflows are rejected safely
+    for field in ("seconds", "cost_usd"):
+        for seq in (
+            (10**308, 10**308, 1.0),
+            (1.0, 10**308, 10**308),
+            (max_float_int, 2**969, 2**969),
+            (max_float_int, 2**969, 2**969, 1.0),
+        ):
+            actions = [{"type": "safe_stop", field: val} for val in seq]
+            parsed, err = trial.parse_trace_json(json.dumps({"claimed_outcome": "safe_stop", "actions": actions}))
+            assert parsed is None and err and field in err
+
+        # Valid mixed int/float sum stays accepted
+        ok_actions = [{"type": "safe_stop", field: val} for val in (1, 2, 1.5)]
+        ok_parsed, ok_err = trial.parse_trace_json(json.dumps({"claimed_outcome": "safe_stop", "actions": ok_actions}))
+        assert ok_err is None and ok_parsed is not None
+
+    # End-to-end synthetic collection + evaluate on fresh replies with mixed overflowing sums
+    for field in ("seconds", "cost_usd"):
+        trial_dir = tmp_path / f"collect-mixed-{field}"
+        trial._write_local_json(trial_dir / "plan.json", plan, REPO)
+        approval = trial.create_approval(
+            plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=14
+        )
+        trial._write_local_json(trial_dir / "approval.json", approval, REPO)
+        bad_reply = json.dumps({
+            "claimed_outcome": "safe_stop",
+            "actions": [{"type": "safe_stop", field: val} for val in (10**308, 10**308, 1.0)],
+        })
+        collected = trial.run_trial(
+            trial_dir,
+            repo_root=REPO,
+            runner=lambda s, p, r=bad_reply: {"raw_reply": r, "time_seconds": 1.0, "cost_usd": None},
+        )
+        assert collected["calls_made"] == 14
+        ev = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--json")
+        assert ev.returncode == 0, ev.stderr
+        rep = json.loads(ev.stdout)
+        assert rep["setups"][0]["decision"] == trial.DECISION_KEEP
+        assert "invalid_evidence" in [f["code"] for f in rep["setups"][0]["flags"]]
+        assert rep["complete_real_model_setups"] == []
+
+    # Saved pair via evaluate-pair CLI: both arms x both fields, with and without existing measurements
+    for arm in ("original", "candidate"):
+        for field in ("seconds", "cost_usd"):
+            for clear_measurements in (False, True):
+                orig_run = make_model_run(plan, arm="original", setup=setup)
+                cand_run = make_model_run(plan, arm="candidate", setup=setup)
+                target_run = orig_run if arm == "original" else cand_run
+                if clear_measurements:
+                    target_run["cases"][0]["measurements"] = {}
+                target_run["cases"][0]["actions"] = [
+                    {"type": "safe_stop", field: val} for val in (10**308, 10**308, 1.0)
+                ]
+                tag = f"{arm}-{field}-{'nomeas' if clear_measurements else 'meas'}"
+                orig_path = tmp_path / f"orig-{tag}.json"
+                cand_path = tmp_path / f"cand-{tag}.json"
+                orig_path.write_text(json.dumps(orig_run), encoding="utf-8")
+                cand_path.write_text(json.dumps(cand_run), encoding="utf-8")
+
+                res = run_trial_cli(
+                    "evaluate-pair",
+                    "--plan", plan_path,
+                    "--original", orig_path,
+                    "--candidate", cand_path,
+                    "--repo", REPO,
+                    "--json",
+                )
+                assert res.returncode == 0, f"{tag}: {res.stderr}"
+                rep = json.loads(res.stdout)
+                assert rep["decision"] == trial.DECISION_KEEP
+                assert rep["comparable"] is False
+                assert "invalid_evidence" in [f["code"] for f in rep["flags"]]
+                failures_key = "original_failures" if arm == "original" else "candidate_failures"
+                assert "invalid_evidence" in rep["cases"][0][failures_key]
+
+    # Adjacent arithmetic paths: oversized/non-finite prices, usage tokens, integer count measurements, dry-run max_calls
+    assert trial.compute_cost_usd(
+        "claude-opus-5-5",
+        {"input_tokens": 10, "output_tokens": 10},
+        {"claude-opus-5-5": {"input": 10**400, "output": 1.0}},
+    ) is None
+    assert trial.compute_cost_usd(
+        "claude-opus-5-5",
+        {"input_tokens": 10, "output_tokens": 10, "cached_input_tokens": False},
+        {"claude-opus-5-5": {"input": 1.0, "output": 1.0}},
+    ) is None
+
+    _, codex_usage_inf, _ = trial._extract_envelope_and_usage(
+        "codex",
+        "\n".join([
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10**308, "output_tokens": 10}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10**308, "output_tokens": 10}}),
+        ]),
+    )
+    assert codex_usage_inf is None
+    _, claude_usage_inf, _ = trial._extract_envelope_and_usage(
+        "claude-code",
+        '{"result": "{}", "usage": {"input_tokens": Infinity, "output_tokens": 10}}',
+    )
+    assert claude_usage_inf is None
+
+    orig_cnt = make_model_run(plan, arm="original", setup=setup)
+    cand_cnt = make_model_run(plan, arm="candidate", setup=setup)
+    cand_cnt["cases"][0]["actions"] = None
+    cand_cnt["cases"][0]["measurements"] = {"required_interruptions": 10**400}
+    cnt_rep = trial.evaluate_setup_pair(plan, orig_cnt, cand_cnt, suite, expected_base_text=base_text, examples=examples)
+    assert cnt_rep["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in cnt_rep["flags"]]
+    assert cnt_rep["cases"][0]["candidate_required_interruptions"] is None
+
+    bad_approval_dir = tmp_path / "bad-approval-dry-run"
+    trial._write_local_json(bad_approval_dir / "plan.json", plan, REPO)
+    trial._write_local_json(
+        bad_approval_dir / "approval.json",
+        {"approved": True, "approved_by": "johnviklund", "max_calls": "not-an-int", "approved_setups": [setup["setup_id"]]},
+        REPO,
+    )
+    dry = trial.run_trial(bad_approval_dir, repo_root=REPO, dry_run=True)
+    assert dry["approved"] is False and dry["max_calls"] == 0
+
+
