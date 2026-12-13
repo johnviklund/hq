@@ -10,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Switch } from "@/components/ui/switch"
 import { ApiError, post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, PlayIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type DreamConfig, type FactoryHq, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type WakeConfig, type WakeStatus } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type DreamConfig, type FactoryHq, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type SettingsSwitches, type WakeConfig, type WakeStatus } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
@@ -42,7 +42,7 @@ type WorkflowItem = {
 }
 type Settings = {
   repos: RepoCheckout[]
-  switches: Record<string, unknown>
+  switches: SettingsSwitches
   /** hq.yml `hq` and the HQ that applies, with its read-only org.yml policy, docs and vault names. */
   hq: FactoryHq
   owners: string[]

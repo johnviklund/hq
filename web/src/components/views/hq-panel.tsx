@@ -39,7 +39,7 @@ const POLICY: { key: keyof HqPolicy; label: string; on: string; off: string }[] 
     key: "zero_human_merge",
     label: "Zero-human merge",
     on: "Work may merge with no human.",
-    off: "Every merge waits for a human: hq refuses --zero-human-merge.",
+    off: "Every merge waits for a human: hq refuses --zero-human-merge and issues with the zero-human-merge label.",
   },
 ]
 

@@ -262,6 +262,15 @@ export type WakeStatus = {
   errors: string[]
 }
 
+/** The scalar hq.yml keys Settings edits; list, map, and uneditable keys are never returned here. */
+export type SettingsSwitches = {
+  name?: string
+  gate_label?: string
+  gate_column?: string
+  jev?: boolean
+  hosted_agents?: boolean
+  brain?: string | null
+}
 /** A connected repo and where hq found its checkout. */
 export type RepoCheckout = { repo: string; checkout: string | null; error: string | null }
 /** Where the factory's own brain resolves. */
@@ -481,7 +490,7 @@ function WakeStatusCard({
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
 export function SettingsForm({ switches, repos, hq, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
-  switches: Record<string, unknown>
+  switches: SettingsSwitches
   repos: RepoCheckout[]
   hq: FactoryHq
   owners: string[]

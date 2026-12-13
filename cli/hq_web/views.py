@@ -649,11 +649,14 @@ def dream_config(h, root: Path) -> dict:
     return {"values": values, "harnesses": list(h.DREAM_HARNESSES), "efforts": list(h.DREAM_EFFORTS)}
 
 
+SWITCH_KEYS = ("name", "gate_label", "gate_column", "jev", "hosted_agents", "brain")
+
+
 def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None,
              hq: str | None = None) -> dict:
     """A factory's Settings; `hq` is hq web's --hq, so the HQ shown is the one runs and saves check against."""
     cfg = h.load_instance(root)
-    switches = {k: v for k, v in cfg.items() if not isinstance(v, (dict, list))}
+    switches = {k: cfg[k] for k in SWITCH_KEYS if k in cfg and not isinstance(cfg[k], (dict, list))}
     know = knowledge(h, root)
     wf_gh = workflows_live if workflows_live is not None else workflows_github(h, root)
     w_status = wake_live if wake_live is not None else wake_status(h, root)
