@@ -109,13 +109,13 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>b259113</code>, 2026-12-12.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>404a940</code>, 2026-12-12.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
 <div class="shell">
   <nav class="rail" aria-label="Contents">
-    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#the-hq">The HQ</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
+    <details id="toc"><summary>Contents</summary><div class="nav-group"><a class="nav-head" href="#product">Product</a><a href="#the-desired-state">The desired state</a><a href="#how-we-know-it-works">How we know it works</a><a href="#principles">Principles</a><a href="#not-building">Not building</a><a href="#open-decisions">Open decisions</a></div><div class="nav-group"><a class="nav-head" href="#design">Design</a><a href="#the-three-parts">The three parts</a><a href="#factory-as-code-engine-and-instance">Factory as code</a><a href="#two-jflow-modes-file-mode-and-github-issuepr-mode">Two jflow modes</a><a href="#code-owns-the-flow-markdown-owns-the-craft">Code owns the flow, markdown owns the craft</a><a href="#the-interfaces-between-jflow-conductor-and-hq">The interfaces between jflow, conductor and hq</a><a href="#lanes">Lanes</a><a href="#instance-and-repos">Instance and repos</a><a href="#the-hq">The HQ</a><a href="#vaults">Vaults</a><a href="#scoreboard">Scoreboard</a><a href="#skills-as-parts-with-a-lifecycle">Skills as parts with a lifecycle</a><a href="#jev">Jev</a><a href="#how-a-jflow-run-maps-onto-hq">How a jflow run maps onto hq</a><a href="#target-state-one-factory-one-conductor">Target state</a><a href="#ui">UI</a><a href="#risks">Risks</a></div></details>
   </nav>
   <main>
     <section class="group" id="product" aria-labelledby="product-h"><p class="eyebrow" id="product-h">Product</p><figure class="diagram" aria-label="You talk to one conductor per factory; it reads the instance config and works across every connected repo">
@@ -634,7 +634,7 @@ brain. Its <code>org.yml</code> holds what code can check:</p>
 <li>Optional <code>owners</code>, the GitHub logins a factory's own <code>owners</code> must come from.</li>
 <li>Optional <code>docs</code>: Markdown paths inside the HQ repo, for rules only a model can follow, such as a
   brand voice.</li>
-<li>Optional <code>vault</code>: secret entry names such as <code>STRIPE_KEY</code>, never values. Vault backends are #284.</li>
+<li>Optional <code>vault</code>: secret entry names such as <code>STRIPE_KEY</code>, never values. <a href="#vaults">Vaults</a> says how a run uses them.</li>
 </ul>
 <p><code>hq org init DIR</code> writes <code>org.yml</code> with the strict defaults and runs <code>git init</code>. <code>hq org check</code>
 validates the schema. It also refuses a <code>brain/</code> folder or a <code>brain:</code> key, a doc path that leaves
@@ -659,7 +659,9 @@ factory's <code>origin</code>. A factory with neither is standalone and works as
   conductor gets. That file is <code>--config</code>, else the config hq writes from <code>roster.yml</code> or a pinned trial's, else
   an inherited <code>$JFLOW_CONFIG</code>.</li>
 <li>Every factory <code>owners</code> login must be an HQ owner, when the HQ lists owners.</li>
-<li><code>--zero-human-merge</code> is refused under <code>zero_human_merge: false</code>.</li>
+<li>Under <code>zero_human_merge: false</code>, hq refuses both <code>--zero-human-merge</code> and issues labelled
+  <code>zero-human-merge</code>. The CLI and web check current labels on every start and answer, including a
+  chat's Start run button. If hq cannot verify the labels, it leaves the run stopped.</li>
 </ul>
 <p><code>hq check all</code>, <code>hq context</code>, <code>hq conduct</code>, <code>hq route --suggest</code> and hq web's run launch check these
 before they start anything, and name each broken rule. A factory that declares <code>hq:</code> on a host with
@@ -668,7 +670,35 @@ say how to point at the HQ. <code>hq context</code> prints <code>hq: &lt;path&gt
 doc, and <code>--json</code> adds an <code>hq</code> object. <code>hq conduct</code> and hq web's run launch write the resolved HQ to
 <code>&lt;git-dir&gt;/jflow/&lt;N&gt;/hq-context.json</code>: its repo, path, <code>HEAD</code>, policy, owners, docs and vault names.
 No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
-conductor and j-skills to add.</p><h2 id="scoreboard">Scoreboard</h2><h3 id="storage">Storage</h3>
+conductor and j-skills to add.</p><h2 id="vaults">Vaults</h2><p>The HQ, each factory and each connected repo can have a vault: credentials that a run's tool needs, such as a
+deploy key. Config holds entry names only, and the values live in the Linux Secret Service.</p>
+<ul>
+<li><strong>Names.</strong> The HQ names its entries in <code>org.yml</code> <code>vault</code>. A factory names its own in <code>hq.yml</code> <code>vault</code>, and each
+  connected repo's in <code>hq.yml</code> <code>repo_vaults</code>, which maps a repo in <code>repos</code> to a list of names. A name is
+  <code>UPPER_SNAKE</code>. <code>hq check all</code> and <code>hq org check</code> refuse an inline value, a bad name, a duplicate, a name in both
+  <code>vault</code> and <code>repo_vaults</code>, and a repo that is not connected, and name each by its position, never its value.</li>
+<li><strong>Scope.</strong> A run in repo R under factory F and HQ H may select H's names, F's names and R's names in F, nothing
+  else. hq reads the grants from the HQ checkout and the factory's main checkout, never from a run's branch, so a
+  run cannot grant itself a name. A standalone factory has the factory and repo levels.</li>
+<li><strong>Storage.</strong> <code>secret-tool</code>, from libsecret, is the only backend. Each value is stored under the full scope of the
+  level that names it, as the attributes <code>service hq-vault</code>, <code>scope</code> and <code>name</code>. The same name in two factories,
+  or in two repos of one factory, holds two values. A name that two levels of one scope both list is ambiguous, and
+  a lookup refuses it.</li>
+<li><strong>Runs.</strong> <code>hq conduct</code> and hq web's run launch write the run's names to a record in
+  <code>~/.local/state/hq/vault/runs/</code>, outside the worktree, and give conductor only the record's id in
+  <code>$HQ_VAULT_RUN</code>. A launch replaces the worktree's earlier record, and the record goes when conductor exits.</li>
+<li><strong>Use.</strong> Inside the run, <code>hq vault names</code> lists the names with no lookup, and
+  <code>hq vault run NAME [NAME ...] -- TOOL [ARGS ...]</code> checks every name against the record, looks every value up, and
+  only then starts the tool with the values added to its environment. An unknown, ambiguous, unset or unavailable
+  entry stops before the tool starts. A run cannot pass <code>--root</code>, <code>--hq</code> or <code>--repo</code> to reach another scope, and
+  cannot set values.</li>
+<li><strong>People.</strong> <code>hq vault set NAME [--repo R]</code> stores or replaces a value read from stdin, never an argument, under the
+  level that names it. Outside a run, <code>hq vault names</code> and <code>hq vault run</code> take <code>--repo</code> for a repo's names.</li>
+</ul>
+<p>Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
+The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
+same user can read the keyring or unset <code>$HQ_VAULT_RUN</code> and act as a person, so a vault keeps runs from mixing
+scopes by mistake, not from a hostile tool.</p><h2 id="scoreboard">Scoreboard</h2><h3 id="storage">Storage</h3>
 <p>The same pattern hq chose for the hq brain on 14 Oct: facts in git, plus a SQLite index on each
 machine that can be rebuilt at any time.</p>
 <ul>
