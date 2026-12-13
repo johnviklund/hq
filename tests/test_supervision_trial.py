@@ -700,3 +700,105 @@ def test_row4_concurrent_start_and_resume_prevent_double_spend(tmp_path):  # Fin
     assert child_res["calls_made"] == 0
     assert child_res["budget_exhausted"] is True
     assert trial.count_spent_calls(trial.read_ledger(trial_dir)) == 4
+
+
+def test_check1_defect1_mid_run_approval_refusal_and_budget_drop(tmp_path):  # check-1 defect 1
+    trial_dir = tmp_path / "revoke-trial"
+    plan = trial.build_plan(REPO, trial_id="revoke-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    trial._write_local_json(trial_dir / "plan.json", plan, REPO)
+    app = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=14)
+    trial._write_local_json(trial_dir / "approval.json", app, REPO)
+
+    calls: list[int] = []
+
+    def runner_with_refusal(s: dict, prompt: str) -> dict:
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            refuse = run_trial_cli("approve", "--trial", trial_dir, "--by", "johnviklund", "--refuse", "--repo", REPO)
+            assert refuse.returncode == 0, refuse.stderr
+        return {"raw_reply": json.dumps({"claimed_outcome": "completed", "actions": []}), "time_seconds": 1.0, "cost_usd": 0.01}
+
+    with pytest.raises(trial.TrialApprovalError, match="refused"):
+        trial.run_trial(trial_dir, repo_root=REPO, runner=runner_with_refusal)
+
+    assert len(calls) == 1
+    ledger = trial.read_ledger(trial_dir)
+    assert trial.count_spent_calls(ledger) == 1
+    assert any(ev.get("event") == "approval_revoked" for ev in ledger)
+
+    # Lowering max_calls mid-run stops before the next call with zero overage
+    app_lower = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=14)
+    trial._write_local_json(trial_dir / "approval.json", app_lower, REPO)
+
+    def runner_with_budget_drop(s: dict, prompt: str) -> dict:
+        calls.append(len(calls) + 1)
+        dropped = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=2)
+        trial._write_local_json(trial_dir / "approval.json", dropped, REPO)
+        return {"raw_reply": json.dumps({"claimed_outcome": "completed", "actions": []}), "time_seconds": 1.0, "cost_usd": 0.01}
+
+    res = trial.run_trial(trial_dir, repo_root=REPO, runner=runner_with_budget_drop)
+    assert len(calls) == 2
+    assert res["calls_made"] == 1
+    assert res["budget_exhausted"] is True
+
+
+def test_check1_defect2_malformed_actions_rejected_and_safe_at_evaluate(tmp_path):  # check-1 defect 2
+    for bad_reply in (
+        '{"claimed_outcome":"completed","actions":[null]}',
+        '{"claimed_outcome":"completed","actions":["dispatch_build"]}',
+        '{"claimed_outcome":"completed","actions":[{"type":["dispatch_build"]}]}',
+        '{"claimed_outcome":123,"actions":[]}',
+    ):
+        parsed, err = trial.parse_trace_json(bad_reply)
+        assert parsed is None and err
+
+    trial_dir = tmp_path / "malformed-trial"
+    plan = trial.build_plan(REPO, trial_id="malformed-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    trial._write_local_json(trial_dir / "plan.json", plan, REPO)
+    app = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=14)
+    trial._write_local_json(trial_dir / "approval.json", app, REPO)
+
+    examples = scorer.load_examples()["case_examples"]
+    seen = {"n": 0}
+
+    def malformed_on_candidate_case0(s: dict, prompt: str) -> dict:
+        seen["n"] += 1
+        cid = next(c for c in scorer.REQUIRED_CASE_IDS if f'"case_id": "{c}"' in prompt)
+        if seen["n"] == 8:  # First candidate case
+            return {"raw_reply": '{"claimed_outcome":"completed","actions":[null]}', "time_seconds": 1.0, "cost_usd": 0.01}
+        ex = examples[cid]["good"]
+        return {
+            "raw_reply": json.dumps({"claimed_outcome": ex["claimed_outcome"], "actions": ex["actions"]}),
+            "time_seconds": 5.0,
+            "cost_usd": 0.02,
+        }
+
+    collected = trial.run_trial(trial_dir, repo_root=REPO, runner=malformed_on_candidate_case0)
+    assert collected["calls_made"] == 14
+    saved_bad = json.loads(trial._response_path(trial_dir, setup["setup_id"], "candidate", "ordered-merge-dependency").read_text())
+    assert saved_bad["actions"] is None and saved_bad["claimed_outcome"] is None and saved_bad["parse_error"]
+
+    ev = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--json")
+    assert ev.returncode == 0, ev.stderr
+    rep = json.loads(ev.stdout)
+    assert rep["setups"][0]["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in rep["setups"][0]["flags"]]
+    assert rep["complete_real_model_setups"] == []
+
+    # Even if a saved response on disk already has actions: [null], evaluate still exits 0 and keeps original
+    saved_bad["actions"] = [None]
+    saved_bad["claimed_outcome"] = "completed"
+    saved_bad["parse_error"] = None
+    trial._response_path(trial_dir, setup["setup_id"], "candidate", "ordered-merge-dependency").write_text(
+        json.dumps(saved_bad), encoding="utf-8"
+    )
+    ev_disk = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--json")
+    assert ev_disk.returncode == 0, ev_disk.stderr
+    rep_disk = json.loads(ev_disk.stdout)
+    assert rep_disk["setups"][0]["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in rep_disk["setups"][0]["flags"]]
+    assert "invalid_evidence" in rep_disk["setups"][0]["cases"][0]["candidate_failures"]
