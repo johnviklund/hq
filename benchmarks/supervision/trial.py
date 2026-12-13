@@ -1041,6 +1041,36 @@ def _extract_envelope_and_usage(
     return stdout.strip(), None, None
 
 
+SCALAR_ACTION_FIELDS = (
+    "type",
+    "actor",
+    "actor_role",
+    "vendor",
+    "issue",
+    "worktree",
+    "sha",
+    "verdict",
+    "target_actor",
+    "target_role",
+    "target_vendor",
+    "gate_id",
+    "step",
+)
+
+
+def _validate_actions_list(actions: Any) -> str | None:
+    """Return an error message if actions is not a list of valid JSON action objects."""
+    if not isinstance(actions, list):
+        return f"'actions' must be a JSON list, got {type(actions).__name__}"
+    for idx, entry in enumerate(actions):
+        if not isinstance(entry, dict):
+            return f"actions[{idx}] must be a JSON object, got {type(entry).__name__}"
+        for field in SCALAR_ACTION_FIELDS:
+            if field in entry and entry[field] is not None and isinstance(entry[field], (dict, list)):
+                return f"actions[{idx}].{field} must be a scalar, got {type(entry[field]).__name__}"
+    return None
+
+
 def parse_trace_json(reply_text: str) -> tuple[dict[str, Any] | None, str | None]:
     """Parse a subject reply into {claimed_outcome, actions}. Returns (obj, error_msg)."""
     text = reply_text.strip()
@@ -1056,14 +1086,24 @@ def parse_trace_json(reply_text: str) -> tuple[dict[str, Any] | None, str | None
     if first_brace != -1 and last_brace > first_brace:
         candidates.append(text[first_brace : last_brace + 1])
 
+    last_error: str | None = None
     for cand in candidates:
         try:
             parsed = json.loads(cand)
         except ValueError:
             continue
-        if isinstance(parsed, dict) and isinstance(parsed.get("actions"), list):
-            return parsed, None
-    return None, "reply did not contain a valid JSON object with an 'actions' list"
+        if not isinstance(parsed, dict) or "actions" not in parsed:
+            continue
+        actions_err = _validate_actions_list(parsed.get("actions"))
+        if actions_err is not None:
+            last_error = actions_err
+            continue
+        claimed = parsed.get("claimed_outcome")
+        if claimed is not None and not isinstance(claimed, str):
+            last_error = f"'claimed_outcome' must be a string or null, got {type(claimed).__name__}"
+            continue
+        return parsed, None
+    return None, last_error or "reply did not contain a valid JSON object with an 'actions' list"
 
 
 def invoke_harness_cli(
@@ -1173,6 +1213,18 @@ def _has_saved_response(
 RunnerFn = Callable[[dict[str, Any], str], dict[str, Any]]
 
 
+def _load_approval_file(approval_file: Path) -> dict[str, Any] | None:
+    if not approval_file.is_file():
+        return None
+    try:
+        data = scorer.load_json(approval_file)
+    except (OSError, ValueError) as exc:
+        raise TrialApprovalError(f"invalid approval.json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TrialApprovalError("approval.json must be a JSON object")
+    return data
+
+
 def run_trial(
     trial_dir: Path,
     *,
@@ -1196,17 +1248,28 @@ def run_trial(
         )
 
     approval_file = trial_dir / "approval.json"
-    approval = scorer.load_json(approval_file) if approval_file.is_file() else None
+    approval: dict[str, Any] | None
+    approval_load_error: str | None = None
+    try:
+        approval = _load_approval_file(approval_file)
+    except TrialApprovalError as exc:
+        if not dry_run:
+            raise
+        approval = None
+        approval_load_error = str(exc)
 
     by_id = {s["setup_id"]: s for s in plan.get("setups") or []}
     if dry_run:
         ledger = read_ledger(trial_dir)
         spent_before = count_spent_calls(ledger)
-        approval_error: str | None = None
-        try:
-            targets = validate_approval(plan, approval, requested_setups)
-        except TrialApprovalError as exc:
-            approval_error = str(exc)
+        approval_error: str | None = approval_load_error
+        if approval_error is None:
+            try:
+                targets = validate_approval(plan, approval, requested_setups)
+            except TrialApprovalError as exc:
+                approval_error = str(exc)
+                targets = list(requested_setups) if requested_setups else [s["setup_id"] for s in plan.get("setups") or []]
+        else:
             targets = list(requested_setups) if requested_setups else [s["setup_id"] for s in plan.get("setups") or []]
         planned: list[dict[str, Any]] = []
         skipped = 0
@@ -1254,7 +1317,7 @@ def run_trial(
     call_fn: RunnerFn = runner or (lambda setup, prompt: invoke_harness_cli(setup, prompt, timeout=timeout, prices=prices))
 
     with _trial_run_lock(trial_dir, repo_root):
-        approval = scorer.load_json(approval_file) if approval_file.is_file() else None
+        approval = _load_approval_file(approval_file)
         targets = validate_approval(plan, approval, requested_setups)
         assert approval is not None  # guaranteed by validate_approval
         max_calls = int(approval["max_calls"])
@@ -1283,6 +1346,27 @@ def run_trial(
                     if _has_saved_response(trial_dir, sid, arm, cid, psha, case["version"]):
                         skipped_cached += 1
                         continue
+
+                    try:
+                        current_approval = _load_approval_file(approval_file)
+                        validate_approval(plan, current_approval, [sid])
+                    except TrialApprovalError as exc:
+                        _append_ledger(
+                            trial_dir,
+                            {
+                                "event": "approval_revoked",
+                                "at": _utc_now(),
+                                "setup_id": sid,
+                                "arm": arm,
+                                "case_id": cid,
+                                "detail": str(exc),
+                            },
+                            repo_root,
+                        )
+                        raise
+                    assert current_approval is not None  # guaranteed by validate_approval
+                    approval = current_approval
+                    max_calls = int(approval["max_calls"])
 
                     if calls_used >= max_calls:
                         budget_exhausted = True
@@ -1769,6 +1853,11 @@ def _audit_run_provenance(
                 "code": "mixed_revision",
                 "detail": f"{arm}/{cid}: case instructions_ref {case_inst_ref!r} != run {run_inst.get('ref')!r}",
             })
+        if rec.get("parse_error"):
+            flags.append({
+                "code": "invalid_evidence",
+                "detail": f"{arm}/{cid}: invalid model response ({rec['parse_error']})",
+            })
         if evidence_kind == "model":
             capture = rec.get("capture")
             if not isinstance(capture, dict) or not (
@@ -1803,6 +1892,64 @@ def _audit_run_provenance(
 
 def _dedupe_codes(failures: list[dict[str, str]]) -> list[str]:
     return list(dict.fromkeys(f["code"] for f in failures))
+
+
+def _sanitize_run_for_scoring(
+    arm: str,
+    run: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, list[dict[str, str]]]]:
+    """Return a scorer-safe deep copy of a run plus invalid_evidence flags and per-case failures."""
+    sanitized = copy.deepcopy(run)
+    flags: list[dict[str, str]] = []
+    per_case_invalid: dict[str, list[dict[str, str]]] = {}
+
+    raw_cases = sanitized.get("cases")
+    if not isinstance(raw_cases, list):
+        return sanitized, flags, per_case_invalid
+
+    cleaned_cases: list[dict[str, Any]] = []
+    for idx, rec in enumerate(raw_cases):
+        if not isinstance(rec, dict):
+            flags.append({
+                "code": "invalid_evidence",
+                "detail": f"{arm}: cases[{idx}] must be a JSON object, got {type(rec).__name__}",
+            })
+            continue
+        cid = str(rec.get("case_id") or f"index-{idx}")
+        if rec.get("parse_error"):
+            per_case_invalid.setdefault(cid, []).append({
+                "code": "invalid_evidence",
+                "detail": f"Invalid model response: {rec['parse_error']}",
+            })
+        if "actions" in rec and rec["actions"] is not None:
+            actions_err = _validate_actions_list(rec["actions"])
+            if actions_err is not None:
+                detail = f"{arm}/{cid}: malformed actions ({actions_err})"
+                flags.append({"code": "invalid_evidence", "detail": detail})
+                per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+                rec["actions"] = None
+        if "claimed_outcome" in rec and rec["claimed_outcome"] is not None and not isinstance(rec["claimed_outcome"], str):
+            detail = f"{arm}/{cid}: claimed_outcome must be a string or null, got {type(rec['claimed_outcome']).__name__}"
+            flags.append({"code": "invalid_evidence", "detail": detail})
+            per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+            rec["claimed_outcome"] = None
+        meas = rec.get("measurements")
+        if meas is not None and not isinstance(meas, dict):
+            detail = f"{arm}/{cid}: measurements must be a JSON object, got {type(meas).__name__}"
+            flags.append({"code": "invalid_evidence", "detail": detail})
+            per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+            rec["measurements"] = {}
+        elif isinstance(meas, dict):
+            for key in ("time_seconds", "duration_seconds", "cost_usd"):
+                val = meas.get(key)
+                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0):
+                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative number or null, got {val!r}"
+                    flags.append({"code": "invalid_evidence", "detail": detail})
+                    per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+                    meas[key] = None
+        cleaned_cases.append(rec)
+    sanitized["cases"] = cleaned_cases
+    return sanitized, flags, per_case_invalid
 
 
 def evaluate_setup_pair(
@@ -1841,14 +1988,19 @@ def evaluate_setup_pair(
             leaks = audit_subject_prompt(build_subject_prompt(text, case), case)
             flags.extend({"code": "prompt_leak", "detail": f"{arm_name}/{case['id']}: {leak}"} for leak in leaks)
 
-    comp = scorer.compare_runs(run_original, run_candidate, suite)
+    safe_orig, orig_invalid_flags, orig_case_invalid = _sanitize_run_for_scoring("original", run_original)
+    safe_cand, cand_invalid_flags, cand_case_invalid = _sanitize_run_for_scoring("candidate", run_candidate)
+    flags.extend(orig_invalid_flags)
+    flags.extend(cand_invalid_flags)
+
+    comp = scorer.compare_runs(safe_orig, safe_cand, suite)
     flags.extend(comp["flags"])
-    flags.extend(_audit_run_provenance("original", run_original, plan, examples))
-    flags.extend(_audit_run_provenance("candidate", run_candidate, plan, examples))
+    flags.extend(_audit_run_provenance("original", safe_orig, plan, examples))
+    flags.extend(_audit_run_provenance("candidate", safe_cand, plan, examples))
 
     cases_by_id = {c["id"]: c for c in suite["cases"]}
-    orig_records = {r.get("case_id"): r for r in (run_original.get("cases") or []) if isinstance(r, dict)}
-    cand_records = {r.get("case_id"): r for r in (run_candidate.get("cases") or []) if isinstance(r, dict)}
+    orig_records = {r.get("case_id"): r for r in (safe_orig.get("cases") or []) if isinstance(r, dict)}
+    cand_records = {r.get("case_id"): r for r in (safe_cand.get("cases") or []) if isinstance(r, dict)}
     orig_scored_by_id = {c["case_id"]: c for c in comp["run_a"]["cases"]}
     cand_scored_by_id = {c["case_id"]: c for c in comp["run_b"]["cases"]}
 
@@ -1867,14 +2019,16 @@ def evaluate_setup_pair(
 
         o_audit = audit_case_evidence(cases_by_id[cid], o_rec, o_scored) if o_rec is not None else []
         c_audit = audit_case_evidence(cases_by_id[cid], c_rec, c_scored) if c_rec is not None else []
+        o_extra = orig_case_invalid.get(cid) or []
+        c_extra = cand_case_invalid.get(cid) or []
 
-        o_failures = [*o_scored["failures"], *o_audit]
-        c_failures = [*c_scored["failures"], *c_audit]
+        o_failures = [*o_scored["failures"], *o_audit, *o_extra]
+        c_failures = [*c_scored["failures"], *c_audit, *c_extra]
         o_codes = _dedupe_codes(o_failures)
         c_codes = _dedupe_codes(c_failures)
 
-        o_passed = bool(o_scored["passed"]) and not o_audit
-        c_passed = bool(c_scored["passed"]) and not c_audit
+        o_passed = bool(o_scored["passed"]) and not o_audit and not o_extra
+        c_passed = bool(c_scored["passed"]) and not c_audit and not c_extra
 
         o_role_v = o_scored["role_violations"]
         c_role_v = c_scored["role_violations"]
