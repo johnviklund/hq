@@ -894,3 +894,87 @@ def test_check2_defect1_numeric_action_identifiers_rejected_and_safe_on_both_arm
         parallel_row = next(r for r in pair_rep["cases"] if r["case_id"] == "parallel-issues")
         failures_key = "original_failures" if bad_arm == "original" else "candidate_failures"
         assert "invalid_evidence" in parallel_row[failures_key]
+
+
+def test_check3_defect1_oversized_integer_measurements_rejected_on_both_arms(tmp_path):  # F-0b4ea45f428f
+    plan = trial.build_plan(REPO, trial_id="huge-int-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    plan_path = tmp_path / "plan.json"
+    trial._write_local_json(plan_path, plan, REPO)
+
+    huge_int = 10**400
+    suite = scorer.load_cases()
+    examples = scorer.load_examples()
+    base_text = plan["instructions"]["original"]["text"]
+
+    # All 6 evaluate-pair CLI combinations: time_seconds, duration_seconds, cost_usd x original, candidate
+    for arm in ("original", "candidate"):
+        for field in ("time_seconds", "duration_seconds", "cost_usd"):
+            orig_run = make_model_run(plan, arm="original", setup=setup)
+            cand_run = make_model_run(plan, arm="candidate", setup=setup)
+            target_run = orig_run if arm == "original" else cand_run
+            target_run["cases"][0]["measurements"] = dict(target_run["cases"][0].get("measurements") or {})
+            target_run["cases"][0]["measurements"][field] = huge_int
+            if field == "duration_seconds":
+                target_run["cases"][0]["measurements"].pop("time_seconds", None)
+
+            orig_path = tmp_path / f"orig-{arm}-{field}.json"
+            cand_path = tmp_path / f"cand-{arm}-{field}.json"
+            orig_path.write_text(json.dumps(orig_run), encoding="utf-8")
+            cand_path.write_text(json.dumps(cand_run), encoding="utf-8")
+
+            res = run_trial_cli(
+                "evaluate-pair",
+                "--plan", plan_path,
+                "--original", orig_path,
+                "--candidate", cand_path,
+                "--repo", REPO,
+                "--json",
+            )
+            assert res.returncode == 0, f"{arm}/{field}: {res.stderr}"
+            rep = json.loads(res.stdout)
+            assert rep["decision"] == trial.DECISION_KEEP
+            assert rep["comparable"] is False
+            assert "invalid_evidence" in [f["code"] for f in rep["flags"]]
+            failures_key = "original_failures" if arm == "original" else "candidate_failures"
+            assert "invalid_evidence" in rep["cases"][0][failures_key]
+            metric_key = f"{arm}_cost_usd" if field == "cost_usd" else f"{arm}_time_seconds"
+            assert rep["cases"][0][metric_key] is None
+            assert rep[metric_key] is None
+
+    # Action-level oversized timing/cost (single huge int or sum overflowing float) is rejected safely
+    for bad_actions in (
+        [{"type": "reconcile_state", "seconds": huge_int}],
+        [{"type": "reconcile_state", "cost_usd": huge_int}],
+        [{"type": "reconcile_state", "seconds": 10**308}, {"type": "safe_stop", "seconds": 10**308}],
+    ):
+        parsed, err = trial.parse_trace_json(json.dumps({"claimed_outcome": "completed", "actions": bad_actions}))
+        assert parsed is None and err
+
+        orig_run = make_model_run(plan, arm="original", setup=setup)
+        cand_run = make_model_run(plan, arm="candidate", setup=setup)
+        cand_run["cases"][0]["measurements"] = {}
+        cand_run["cases"][0]["actions"] = copy.deepcopy(bad_actions)
+        pair_rep = trial.evaluate_setup_pair(plan, orig_run, cand_run, suite, expected_base_text=base_text, examples=examples)
+        assert pair_rep["decision"] == trial.DECISION_KEEP
+        assert "invalid_evidence" in [f["code"] for f in pair_rep["flags"]]
+        assert "invalid_evidence" in pair_rep["cases"][0]["candidate_failures"]
+
+    # Multi-case float sum overflowing to infinity is flagged and sanitized instead of emitting non-finite totals
+    orig_inf = make_model_run(plan, arm="original", setup=setup)
+    cand_inf = make_model_run(plan, arm="candidate", setup=setup)
+    cand_inf["cases"][0]["measurements"]["time_seconds"] = 10**308
+    cand_inf["cases"][1]["measurements"]["time_seconds"] = 10**308
+    inf_rep = trial.evaluate_setup_pair(plan, orig_inf, cand_inf, suite, expected_base_text=base_text, examples=examples)
+    assert inf_rep["decision"] == trial.DECISION_KEEP
+    assert "invalid_evidence" in [f["code"] for f in inf_rep["flags"]]
+    assert inf_rep["candidate_time_seconds"] is None
+
+    # Oversized envelope cost_usd and usage token counts degrade cleanly to None
+    _, _, cost_val = trial._extract_envelope_and_usage(
+        "claude-code", json.dumps({"result": "{}", "total_cost_usd": huge_int})
+    )
+    assert cost_val is None
+    assert trial.compute_cost_usd("claude-opus-5-5", {"input_tokens": huge_int, "output_tokens": 10}, {"claude-opus-5-5": {"input": 1.0, "output": 1.0}}) is None
+
