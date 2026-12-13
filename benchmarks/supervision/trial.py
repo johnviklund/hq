@@ -543,7 +543,7 @@ def load_prices(repo_root: Path) -> dict[str, dict[str, float]]:
         if isinstance(rates, dict):
             parsed: dict[str, float] = {}
             for k, v in rates.items():
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                if _is_non_negative_finite_number(v):
                     parsed[str(k)] = float(v)
             if parsed:
                 out[str(name)] = parsed
@@ -559,6 +559,37 @@ def _is_non_negative_finite_number(val: Any) -> bool:
     except (OverflowError, ValueError):
         return False
     return math.isfinite(num) and num >= 0.0
+
+
+def _finite_non_negative_sum(vals: list[Any]) -> float | None:
+    """Return the finite non-negative float sum of vals, or None if any value or sum overflows/is invalid."""
+    float_total = 0.0
+    for val in vals:
+        if not _is_non_negative_finite_number(val):
+            return None
+        float_total += float(val)
+        if not math.isfinite(float_total):
+            return None
+    try:
+        raw_total = sum(vals)
+        num = float(raw_total)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0.0:
+        return None
+    return num
+
+
+def _safe_non_negative_int(val: Any) -> int | None:
+    """Convert a non-negative finite number (or None -> 0) to int, else return None."""
+    if val is None:
+        return 0
+    if not _is_non_negative_finite_number(val):
+        return None
+    try:
+        return int(val)
+    except (OverflowError, ValueError):
+        return None
 
 
 def _safe_repr(val: Any, limit: int = 80) -> str:
@@ -584,21 +615,23 @@ def compute_cost_usd(model: str, usage: dict[str, Any] | None, prices: dict[str,
     out = usage.get("output_tokens")
     if not _is_non_negative_finite_number(inp) or not _is_non_negative_finite_number(out):
         return None
-    cached = usage.get("cached_input_tokens") or 0
-    cache_write = usage.get("cache_write_input_tokens") or 0
+    cached = usage.get("cached_input_tokens")
+    cached = 0 if cached is None else cached
+    cache_write = usage.get("cache_write_input_tokens")
+    cache_write = 0 if cache_write is None else cache_write
     if not _is_non_negative_finite_number(cached) or not _is_non_negative_finite_number(cache_write):
         return None
     in_rate = rates.get("input")
     out_rate = rates.get("output")
-    if in_rate is None or out_rate is None:
-        return None
     cached_rate = rates.get("cached_input", in_rate)
     write_rate = rates.get("cache_write_input", in_rate)
+    if not all(_is_non_negative_finite_number(r) for r in (in_rate, out_rate, cached_rate, write_rate)):
+        return None
     cost = (
-        (float(inp) * in_rate)
-        + (float(cached) * cached_rate)
-        + (float(cache_write) * write_rate)
-        + (float(out) * out_rate)
+        (float(inp) * float(in_rate))
+        + (float(cached) * float(cached_rate))
+        + (float(cache_write) * float(write_rate))
+        + (float(out) * float(out_rate))
     ) / 1_000_000.0
     if not math.isfinite(cost):
         return None
@@ -1010,6 +1043,7 @@ def _extract_envelope_and_usage(
     if harness == "codex":
         tin = tcached = tout = 0
         found_usage = False
+        usage_invalid = False
         agent_texts: list[str] = []
         for line in stdout.splitlines():
             try:
@@ -1021,19 +1055,26 @@ def _extract_envelope_and_usage(
             if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                 u = ev["usage"]
                 if "output_tokens" in u:
-                    found_usage = True
-                    cached = int(u.get("cached_input_tokens") or 0)
-                    raw_in = int(u.get("input_tokens") or 0)
-                    tin += max(0, raw_in - cached)
-                    tcached += cached
-                    tout += int(u.get("output_tokens") or 0)
+                    cached = _safe_non_negative_int(u.get("cached_input_tokens"))
+                    raw_in = _safe_non_negative_int(u.get("input_tokens"))
+                    out_tok = _safe_non_negative_int(u.get("output_tokens"))
+                    if cached is None or raw_in is None or out_tok is None:
+                        usage_invalid = True
+                    else:
+                        found_usage = True
+                        tin += max(0, raw_in - cached)
+                        tcached += cached
+                        tout += out_tok
             item = ev.get("item")
             if ev.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
                 txt = item.get("text")
                 if isinstance(txt, str) and txt.strip():
                     agent_texts.append(txt)
         reply = (last_msg_text or "").strip() or ("\n".join(agent_texts).strip() or stdout.strip())
-        usage = {"input_tokens": tin, "cached_input_tokens": tcached, "output_tokens": tout} if found_usage else None
+        usage_valid = found_usage and not usage_invalid and all(
+            _is_non_negative_finite_number(tok) for tok in (tin, tcached, tout)
+        )
+        usage = {"input_tokens": tin, "cached_input_tokens": tcached, "output_tokens": tout} if usage_valid else None
         return reply, usage, None
 
     try:
@@ -1055,12 +1096,27 @@ def _extract_envelope_and_usage(
         u = envelope.get("usage")
         usage_out: dict[str, int] | None = None
         if isinstance(u, dict) and "output_tokens" in u:
-            usage_out = {
-                "input_tokens": int(u.get("input_tokens") or 0),
-                "cached_input_tokens": int(u.get("cache_read_input_tokens") or u.get("cached_input_tokens") or 0),
-                "cache_write_input_tokens": int(u.get("cache_creation_input_tokens") or u.get("cache_write_input_tokens") or 0),
-                "output_tokens": int(u.get("output_tokens") or 0),
-            }
+            raw_cached = (
+                u.get("cache_read_input_tokens")
+                if u.get("cache_read_input_tokens") is not None
+                else u.get("cached_input_tokens")
+            )
+            raw_write = (
+                u.get("cache_creation_input_tokens")
+                if u.get("cache_creation_input_tokens") is not None
+                else u.get("cache_write_input_tokens")
+            )
+            in_tok = _safe_non_negative_int(u.get("input_tokens"))
+            cached_tok = _safe_non_negative_int(raw_cached)
+            write_tok = _safe_non_negative_int(raw_write)
+            out_tok = _safe_non_negative_int(u.get("output_tokens"))
+            if in_tok is not None and cached_tok is not None and write_tok is not None and out_tok is not None:
+                usage_out = {
+                    "input_tokens": in_tok,
+                    "cached_input_tokens": cached_tok,
+                    "cache_write_input_tokens": write_tok,
+                    "output_tokens": out_tok,
+                }
         return reply.strip(), usage_out, cost_val
 
     return stdout.strip(), None, None
@@ -1105,7 +1161,7 @@ def _validate_actions_list(actions: Any) -> str | None:
     if actions:
         for field in NUMERIC_ACTION_FIELDS:
             vals = [entry.get(field) for entry in actions]
-            if all(v is not None for v in vals) and not _is_non_negative_finite_number(sum(vals)):
+            if all(v is not None for v in vals) and _finite_non_negative_sum(vals) is None:
                 return f"sum of actions[*].{field} must be a non-negative finite number"
     return None
 
@@ -1333,7 +1389,8 @@ def run_trial(
                         "already_collected": already,
                         "command": shlex.join(cmd),
                     })
-        max_calls = int(approval["max_calls"]) if isinstance(approval, dict) and approval.get("approved") else 0
+        raw_max = approval.get("max_calls") if isinstance(approval, dict) and approval_error is None else 0
+        max_calls = raw_max if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0 else 0
         return {
             "dry_run": True,
             "approved": approval_error is None,
@@ -1996,7 +2053,7 @@ def _sanitize_run_for_scoring(
                     meas[key] = None
             for key in ("required_interruptions", "avoidable_interruptions", "recoveries", "role_violations", "approval_violations"):
                 val = meas.get(key)
-                if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0):
+                if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0 or not _is_non_negative_finite_number(val)):
                     detail = f"{arm}/{cid}: measurement {key} must be a non-negative integer or null, got {_safe_repr(val)}"
                     flags.append({"code": "invalid_evidence", "detail": detail})
                     per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
