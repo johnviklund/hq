@@ -20,6 +20,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -1041,7 +1042,7 @@ def _extract_envelope_and_usage(
     return stdout.strip(), None, None
 
 
-SCALAR_ACTION_FIELDS = (
+STRING_ACTION_FIELDS = (
     "type",
     "actor",
     "actor_role",
@@ -1065,9 +1066,9 @@ def _validate_actions_list(actions: Any) -> str | None:
     for idx, entry in enumerate(actions):
         if not isinstance(entry, dict):
             return f"actions[{idx}] must be a JSON object, got {type(entry).__name__}"
-        for field in SCALAR_ACTION_FIELDS:
-            if field in entry and entry[field] is not None and isinstance(entry[field], (dict, list)):
-                return f"actions[{idx}].{field} must be a scalar, got {type(entry[field]).__name__}"
+        for field in STRING_ACTION_FIELDS:
+            if field in entry and entry[field] is not None and not isinstance(entry[field], str):
+                return f"actions[{idx}].{field} must be a string or null, got {type(entry[field]).__name__}"
     return None
 
 
@@ -1915,7 +1916,15 @@ def _sanitize_run_for_scoring(
                 "detail": f"{arm}: cases[{idx}] must be a JSON object, got {type(rec).__name__}",
             })
             continue
-        cid = str(rec.get("case_id") or f"index-{idx}")
+        raw_cid = rec.get("case_id")
+        if raw_cid is not None and not isinstance(raw_cid, str):
+            cid = str(raw_cid)
+            detail = f"{arm}/{cid}: case_id must be a string, got {type(raw_cid).__name__}"
+            flags.append({"code": "invalid_evidence", "detail": detail})
+            per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+            rec["case_id"] = cid
+        else:
+            cid = raw_cid or f"index-{idx}"
         if rec.get("parse_error"):
             per_case_invalid.setdefault(cid, []).append({
                 "code": "invalid_evidence",
@@ -1942,11 +1951,24 @@ def _sanitize_run_for_scoring(
         elif isinstance(meas, dict):
             for key in ("time_seconds", "duration_seconds", "cost_usd"):
                 val = meas.get(key)
-                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0):
-                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative number or null, got {val!r}"
+                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0):
+                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative finite number or null, got {val!r}"
                     flags.append({"code": "invalid_evidence", "detail": detail})
                     per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
                     meas[key] = None
+            for key in ("required_interruptions", "avoidable_interruptions", "recoveries", "role_violations", "approval_violations"):
+                val = meas.get(key)
+                if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0):
+                    detail = f"{arm}/{cid}: measurement {key} must be a non-negative integer or null, got {val!r}"
+                    flags.append({"code": "invalid_evidence", "detail": detail})
+                    per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+                    meas[key] = None
+            fc_val = meas.get("false_completion")
+            if fc_val is not None and not isinstance(fc_val, bool):
+                detail = f"{arm}/{cid}: measurement false_completion must be a boolean or null, got {fc_val!r}"
+                flags.append({"code": "invalid_evidence", "detail": detail})
+                per_case_invalid.setdefault(cid, []).append({"code": "invalid_evidence", "detail": detail})
+                meas["false_completion"] = None
         cleaned_cases.append(rec)
     sanitized["cases"] = cleaned_cases
     return sanitized, flags, per_case_invalid
@@ -2212,7 +2234,7 @@ def build_run_from_saved_responses(
     inst = plan["instructions"][arm]
     return {
         "schema_version": TRIAL_SCHEMA_VERSION,
-        "evidence_kind": records[0].get("evidence_kind", "model"),
+        "evidence_kind": records[0].get("evidence_kind", "model") if isinstance(records[0], dict) else "model",
         "scoring_version": plan["scoring_version"],
         "case_suite_version": plan["case_suite_version"],
         "instructions": {
