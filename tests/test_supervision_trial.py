@@ -1,11 +1,14 @@
 """Tests for the controlled single-sentence supervision instruction trial (issue #303)."""
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import hashlib
 import json
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import hq
@@ -608,3 +611,92 @@ def test_row6_offline_rescore_reproducible_and_public_summary_sanitized(tmp_path
     pub_bad = run_trial_cli("evaluate", "--trial", trial_dir, "--repo", REPO, "--public-summary")
     assert pub_bad.returncode == 0, pub_bad.stderr
     assert "Complete real-model setups verified: 0/" in pub_bad.stdout
+
+
+def test_row4_concurrent_start_and_resume_prevent_double_spend(tmp_path):  # Finding F-970df28d1f60
+    trial_dir = tmp_path / "concurrent-trial"
+    plan = trial.build_plan(REPO, trial_id="concurrent-check")
+    setup = plan["setups"][0]
+    plan["setups"] = [setup]
+    trial._write_local_json(trial_dir / "plan.json", plan, REPO)
+    app = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=1)
+    trial._write_local_json(trial_dir / "approval.json", app, REPO)
+
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+    start_barrier = threading.Barrier(2, timeout=5)
+    runner_entered = threading.Event()
+
+    def fake_runner(s: dict, prompt: str) -> dict:
+        cid = next(c for c in scorer.REQUIRED_CASE_IDS if f'"case_id": "{c}"' in prompt)
+        runner_entered.set()
+        time.sleep(0.05)
+        with calls_lock:
+            calls.append(cid)
+        return {
+            "raw_reply": json.dumps({"claimed_outcome": "completed", "actions": []}),
+            "time_seconds": 1.0,
+            "cost_usd": 0.01,
+        }
+
+    def worker() -> dict:
+        start_barrier.wait()
+        return trial.run_trial(trial_dir, repo_root=REPO, runner=fake_runner)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = [fut.result() for fut in (pool.submit(worker), pool.submit(worker))]
+
+    assert runner_entered.is_set()
+    assert len(calls) == 1
+    assert trial.count_spent_calls(trial.read_ledger(trial_dir)) == 1
+    assert sorted(r["calls_made"] for r in results) == [0, 1]
+    assert all(r["budget_exhausted"] is True for r in results)
+
+    # Overlapping resumes with raised shared budget spend only the remaining slots with zero duplicates
+    app_more = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=3)
+    trial._write_local_json(trial_dir / "approval.json", app_more, REPO)
+    resume_barrier = threading.Barrier(2, timeout=5)
+
+    def resume_worker() -> dict:
+        resume_barrier.wait()
+        return trial.run_trial(trial_dir, repo_root=REPO, runner=fake_runner)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        resumed = [fut.result() for fut in (pool.submit(resume_worker), pool.submit(resume_worker))]
+
+    assert len(calls) == 3
+    assert len(set(calls)) == 3
+    assert trial.count_spent_calls(trial.read_ledger(trial_dir)) == 3
+    assert sorted(r["calls_made"] for r in resumed) == [0, 2]
+
+    # Cross-process flock prevents a second OS process from entering while a run lock is held
+    child_code = (
+        "import json, sys; from pathlib import Path; "
+        f"sys.path.insert(0, {str(SUPERVISION)!r}); import trial; "
+        "res = trial.run_trial(Path(sys.argv[1]), repo_root=Path(sys.argv[2]), "
+        "runner=lambda s, p: {'raw_reply': '{\"claimed_outcome\":\"completed\",\"actions\":[]}', 'time_seconds': 1.0, 'cost_usd': 0.0}); "
+        "print(json.dumps(res))"
+    )
+    app_proc = trial.create_approval(plan, approved_by="johnviklund", approved_setups=[setup["setup_id"]], max_calls=4)
+    trial._write_local_json(trial_dir / "approval.json", app_proc, REPO)
+    with trial._trial_run_lock(trial_dir, REPO):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(trial_dir), str(REPO)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.15)
+        assert proc.poll() is None  # Blocked on OS flock until parent releases
+        # Consume the 4th slot while holding the lock so the waiting child makes zero calls upon wakeup
+        trial._append_ledger(
+            trial_dir,
+            {"event": "started", "call_id": "call-0004-parent-slot", "at": trial._utc_now(), "setup_id": setup["setup_id"], "arm": "original", "case_id": "human-gate"},
+            REPO,
+        )
+    out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0, err
+    child_res = json.loads(out)
+    assert child_res["calls_made"] == 0
+    assert child_res["budget_exhausted"] is True
+    assert trial.count_spent_calls(trial.read_ledger(trial_dir)) == 4

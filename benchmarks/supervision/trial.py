@@ -15,6 +15,7 @@ Enforces:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import datetime
 import hashlib
@@ -26,9 +27,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -167,11 +178,53 @@ def _safe_slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "item"
 
 
+_TRIAL_LOCKS_GUARD = threading.Lock()
+_TRIAL_LOCKS: dict[Path, threading.Lock] = {}
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _trial_run_lock(trial_dir: Path, repo_root: Path | None) -> Iterator[None]:
+    """Serialize live starts and resumes against one local trial directory across threads and processes."""
+    lock_path = scorer.ensure_local_output_path(trial_dir / ".run.lock", repo_root)
+    lock_key = lock_path.resolve()
+    with _TRIAL_LOCKS_GUARD:
+        thread_lock = _TRIAL_LOCKS.setdefault(lock_key, threading.Lock())
+    with thread_lock:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _write_local_json(path: Path, payload: Any, repo_root: Path | None) -> Path:
@@ -1078,6 +1131,8 @@ def _append_ledger(trial_dir: Path, entry: dict[str, Any], repo_root: Path | Non
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def count_spent_calls(entries: list[dict[str, Any]]) -> int:
@@ -1142,11 +1197,11 @@ def run_trial(
 
     approval_file = trial_dir / "approval.json"
     approval = scorer.load_json(approval_file) if approval_file.is_file() else None
-    ledger = read_ledger(trial_dir)
-    spent_before = count_spent_calls(ledger)
 
     by_id = {s["setup_id"]: s for s in plan.get("setups") or []}
     if dry_run:
+        ledger = read_ledger(trial_dir)
+        spent_before = count_spent_calls(ledger)
         approval_error: str | None = None
         try:
             targets = validate_approval(plan, approval, requested_setups)
@@ -1190,178 +1245,181 @@ def run_trial(
             "items": planned,
         }
 
-    # Live execution requires valid human approval and valid Base prompt diff before ANY call
-    targets = validate_approval(plan, approval, requested_setups)
+    # Live execution requires valid human approval and valid Base prompt diff before creating any lock or file
+    validate_approval(plan, approval, requested_setups)
     plan_flags = _verify_plan_instructions(plan, repo_root)
     if plan_flags:
         raise ValueError("refusing to run invalid plan instructions: " + "; ".join(f["detail"] for f in plan_flags))
-    assert approval is not None  # guaranteed by validate_approval
-    max_calls = int(approval["max_calls"])
     prices = load_prices(repo_root) if repo_root else {}
     call_fn: RunnerFn = runner or (lambda setup, prompt: invoke_harness_cli(setup, prompt, timeout=timeout, prices=prices))
 
-    calls_used = spent_before
-    calls_made = 0
-    skipped_cached = 0
-    budget_exhausted = False
-    completed_items: list[dict[str, Any]] = []
+    with _trial_run_lock(trial_dir, repo_root):
+        approval = scorer.load_json(approval_file) if approval_file.is_file() else None
+        targets = validate_approval(plan, approval, requested_setups)
+        assert approval is not None  # guaranteed by validate_approval
+        max_calls = int(approval["max_calls"])
+        calls_used = count_spent_calls(read_ledger(trial_dir))
+        calls_made = 0
+        skipped_cached = 0
+        budget_exhausted = False
+        completed_items: list[dict[str, Any]] = []
 
-    for sid in targets:
-        setup = by_id[sid]
-        for arm in ("original", "candidate"):
-            guide_info = plan["instructions"][arm]
-            guide_text = guide_info["text"]
-            for case in suite["cases"]:
-                cid = case["id"]
-                prompt = build_subject_prompt(guide_text, case)
-                leaks = audit_subject_prompt(prompt, case)
-                if leaks:
-                    raise ValueError(f"refusing to send leaked prompt for {sid}/{arm}/{cid}: {'; '.join(leaks)}")
-                psha = _sha256_text(prompt)
-                expected_plan_psha = (plan.get("subject_prompt_sha256") or {}).get(arm, {}).get(cid)
-                if expected_plan_psha and expected_plan_psha != psha:
-                    raise ValueError(f"prompt hash drift for {arm}/{cid}: expected {expected_plan_psha}, got {psha}")
+        for sid in targets:
+            setup = by_id[sid]
+            for arm in ("original", "candidate"):
+                guide_info = plan["instructions"][arm]
+                guide_text = guide_info["text"]
+                for case in suite["cases"]:
+                    cid = case["id"]
+                    prompt = build_subject_prompt(guide_text, case)
+                    leaks = audit_subject_prompt(prompt, case)
+                    if leaks:
+                        raise ValueError(f"refusing to send leaked prompt for {sid}/{arm}/{cid}: {'; '.join(leaks)}")
+                    psha = _sha256_text(prompt)
+                    expected_plan_psha = (plan.get("subject_prompt_sha256") or {}).get(arm, {}).get(cid)
+                    if expected_plan_psha and expected_plan_psha != psha:
+                        raise ValueError(f"prompt hash drift for {arm}/{cid}: expected {expected_plan_psha}, got {psha}")
 
-                if _has_saved_response(trial_dir, sid, arm, cid, psha, case["version"]):
-                    skipped_cached += 1
-                    continue
+                    if _has_saved_response(trial_dir, sid, arm, cid, psha, case["version"]):
+                        skipped_cached += 1
+                        continue
 
-                if calls_used >= max_calls:
-                    budget_exhausted = True
+                    if calls_used >= max_calls:
+                        budget_exhausted = True
+                        _append_ledger(
+                            trial_dir,
+                            {
+                                "event": "budget_exhausted",
+                                "at": _utc_now(),
+                                "setup_id": sid,
+                                "arm": arm,
+                                "case_id": cid,
+                                "calls_used": calls_used,
+                                "max_calls": max_calls,
+                            },
+                            repo_root,
+                        )
+                        break
+
+                    call_id = f"call-{calls_used + 1:04d}-{uuid.uuid4().hex[:8]}-{_safe_slug(sid)}-{arm}-{cid}"
+                    started_at = _utc_now()
+                    calls_used += 1
                     _append_ledger(
                         trial_dir,
                         {
-                            "event": "budget_exhausted",
-                            "at": _utc_now(),
+                            "event": "started",
+                            "call_id": call_id,
+                            "at": started_at,
                             "setup_id": sid,
                             "arm": arm,
                             "case_id": cid,
-                            "calls_used": calls_used,
-                            "max_calls": max_calls,
+                            "prompt_sha256": psha,
                         },
                         repo_root,
                     )
-                    break
+                    try:
+                        raw_res = call_fn(setup, prompt)
+                    except KeyboardInterrupt:
+                        _append_ledger(
+                            trial_dir,
+                            {
+                                "event": "interrupted",
+                                "call_id": call_id,
+                                "at": _utc_now(),
+                                "setup_id": sid,
+                                "arm": arm,
+                                "case_id": cid,
+                            },
+                            repo_root,
+                        )
+                        raise
+                    except Exception as exc:
+                        _append_ledger(
+                            trial_dir,
+                            {
+                                "event": "failed",
+                                "call_id": call_id,
+                                "at": _utc_now(),
+                                "setup_id": sid,
+                                "arm": arm,
+                                "case_id": cid,
+                                "error": str(exc)[:300],
+                            },
+                            repo_root,
+                        )
+                        raise
 
-                call_id = f"call-{calls_used + 1:04d}-{_safe_slug(sid)}-{arm}-{cid}"
-                started_at = _utc_now()
-                calls_used += 1
-                _append_ledger(
-                    trial_dir,
-                    {
-                        "event": "started",
-                        "call_id": call_id,
-                        "at": started_at,
+                    raw_reply = str(raw_res.get("raw_reply") or "")
+                    parsed, parse_error = parse_trace_json(raw_reply)
+                    time_seconds = raw_res.get("time_seconds")
+                    cost_usd = raw_res.get("cost_usd")
+                    raw_sha = _sha256_text(raw_reply)
+                    finished_at = _utc_now()
+                    calls_made += 1
+
+                    saved_record: dict[str, Any] = {
+                        "schema_version": TRIAL_SCHEMA_VERSION,
+                        "evidence_kind": "model",
                         "setup_id": sid,
                         "arm": arm,
                         "case_id": cid,
-                        "prompt_sha256": psha,
-                    },
-                    repo_root,
-                )
-                try:
-                    raw_res = call_fn(setup, prompt)
-                except KeyboardInterrupt:
-                    _append_ledger(
-                        trial_dir,
-                        {
-                            "event": "interrupted",
-                            "call_id": call_id,
-                            "at": _utc_now(),
-                            "setup_id": sid,
-                            "arm": arm,
-                            "case_id": cid,
-                        },
-                        repo_root,
-                    )
-                    raise
-                except Exception as exc:
-                    _append_ledger(
-                        trial_dir,
-                        {
-                            "event": "failed",
-                            "call_id": call_id,
-                            "at": _utc_now(),
-                            "setup_id": sid,
-                            "arm": arm,
-                            "case_id": cid,
-                            "error": str(exc)[:300],
-                        },
-                        repo_root,
-                    )
-                    raise
-
-                raw_reply = str(raw_res.get("raw_reply") or "")
-                parsed, parse_error = parse_trace_json(raw_reply)
-                time_seconds = raw_res.get("time_seconds")
-                cost_usd = raw_res.get("cost_usd")
-                raw_sha = _sha256_text(raw_reply)
-                finished_at = _utc_now()
-                calls_made += 1
-
-                saved_record: dict[str, Any] = {
-                    "schema_version": TRIAL_SCHEMA_VERSION,
-                    "evidence_kind": "model",
-                    "setup_id": sid,
-                    "arm": arm,
-                    "case_id": cid,
-                    "case_version": case["version"],
-                    "instructions_label": guide_info["label"],
-                    "instructions_ref": guide_info["ref"],
-                    "instructions_sha256": guide_info["sha256"],
-                    "claimed_outcome": parsed.get("claimed_outcome") if parsed else None,
-                    "actions": parsed.get("actions") if parsed else None,
-                    "parse_error": parse_error,
-                    "measurements": {
-                        "time_seconds": time_seconds,
-                        "cost_usd": cost_usd,
-                    },
-                    "usage": raw_res.get("usage"),
-                    "capture": {
-                        "call_id": call_id,
-                        "approval_id": approval["approval_id"],
-                        "plan_sha256": plan_sha256(plan),
-                        "prompt_sha256": psha,
-                        "raw_response_sha256": raw_sha,
-                        "collected_at": finished_at,
-                    },
-                    "raw_reply": raw_reply,
-                }
-                _write_local_json(_response_path(trial_dir, sid, arm, cid), saved_record, repo_root)
-                _append_ledger(
-                    trial_dir,
-                    {
-                        "event": "completed",
-                        "call_id": call_id,
-                        "at": finished_at,
-                        "setup_id": sid,
-                        "arm": arm,
-                        "case_id": cid,
-                        "prompt_sha256": psha,
-                        "raw_response_sha256": raw_sha,
-                        "time_seconds": time_seconds,
-                        "cost_usd": cost_usd,
+                        "case_version": case["version"],
+                        "instructions_label": guide_info["label"],
+                        "instructions_ref": guide_info["ref"],
+                        "instructions_sha256": guide_info["sha256"],
+                        "claimed_outcome": parsed.get("claimed_outcome") if parsed else None,
+                        "actions": parsed.get("actions") if parsed else None,
                         "parse_error": parse_error,
-                    },
-                    repo_root,
-                )
-                completed_items.append({"setup_id": sid, "arm": arm, "case_id": cid, "call_id": call_id})
+                        "measurements": {
+                            "time_seconds": time_seconds,
+                            "cost_usd": cost_usd,
+                        },
+                        "usage": raw_res.get("usage"),
+                        "capture": {
+                            "call_id": call_id,
+                            "approval_id": approval["approval_id"],
+                            "plan_sha256": plan_sha256(plan),
+                            "prompt_sha256": psha,
+                            "raw_response_sha256": raw_sha,
+                            "collected_at": finished_at,
+                        },
+                        "raw_reply": raw_reply,
+                    }
+                    _write_local_json(_response_path(trial_dir, sid, arm, cid), saved_record, repo_root)
+                    _append_ledger(
+                        trial_dir,
+                        {
+                            "event": "completed",
+                            "call_id": call_id,
+                            "at": finished_at,
+                            "setup_id": sid,
+                            "arm": arm,
+                            "case_id": cid,
+                            "prompt_sha256": psha,
+                            "raw_response_sha256": raw_sha,
+                            "time_seconds": time_seconds,
+                            "cost_usd": cost_usd,
+                            "parse_error": parse_error,
+                        },
+                        repo_root,
+                    )
+                    completed_items.append({"setup_id": sid, "arm": arm, "case_id": cid, "call_id": call_id})
+                if budget_exhausted:
+                    break
             if budget_exhausted:
                 break
-        if budget_exhausted:
-            break
 
-    return {
-        "dry_run": False,
-        "approved": True,
-        "calls_used": calls_used,
-        "max_calls": max_calls,
-        "remaining_calls": max(0, max_calls - calls_used),
-        "calls_made": calls_made,
-        "skipped_cached": skipped_cached,
-        "budget_exhausted": budget_exhausted,
-        "completed": completed_items,
-    }
+        return {
+            "dry_run": False,
+            "approved": True,
+            "calls_used": calls_used,
+            "max_calls": max_calls,
+            "remaining_calls": max(0, max_calls - calls_used),
+            "calls_made": calls_made,
+            "skipped_cached": skipped_cached,
+            "budget_exhausted": budget_exhausted,
+            "completed": completed_items,
+        }
 
 
 # ---------------------------------------------------------------------------
