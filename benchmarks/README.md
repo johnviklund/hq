@@ -91,6 +91,13 @@ or without a complete grade, so a gap never counts as a miss.
 
 ## The seed
 
+The private source uses the alias `private/vehicle-app`. Maintainers with access can link
+the checkout at `.hq/vehicle-app` in the factory root. Git ignores that folder.
+The privacy cleanup updated this alias and the J Skills commit references, including the
+corresponding result filenames and seed checksum. It preserved all 39 cases, expected
+findings, grades, and measurements. The original seed checksum was
+`dd36f52d723d2fd9cf2d614c338394db5547e89d75aec602c398f1904f950866`.
+
 `python3 benchmarks/check_seed.py` checks the fields, the commits, the answer key at `found_at`,
 the jflow receipt headers, the clean lines and that no work data entered. It rejects any line from a
 repo outside the seed's three personal repos, so no work repo enters. It looks for the source repos in the home folder's `Work` folder, then in the home folder,

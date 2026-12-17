@@ -1,6 +1,6 @@
 # engine-split
 Status: done
-Base: b6c3ae4
+Base: fe82b79
 Serves: A team instance at work
 
 ## Problem
@@ -47,6 +47,6 @@ Serves: A team instance at work
 - Review the `work` and `personal` starter files produced by `hq init` and confirm they are clean for open-source release with zero personal or employer details.
 
 ## Accepted
-- Defect 1 · a work brain index built before the upgrade with inherited `HQ_CODE_DIRS` keeps returning personal code on search until `--reindex` · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
-- Defect 2 · `brain` commands swallow an invalid explicit `--root`, so `brain add` writes into `$HQ_BRAIN` · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
-- Defect 3 · `routing.yml` with `task_types: {}` now fails `check all` and `route --list` where it passed before · "option A." · 2026-11-23 · c21ede1d7b86e6350daea61b6a1df4cde31f97e2
+- Defect 1 · a work brain index built before the upgrade with inherited `HQ_CODE_DIRS` keeps returning personal code on search until `--reindex` · "option A." · 2026-11-23 · d0f3e10e72ec07b6becb52652f89d4d12bfcaa53
+- Defect 2 · `brain` commands swallow an invalid explicit `--root`, so `brain add` writes into `$HQ_BRAIN` · "option A." · 2026-11-23 · d0f3e10e72ec07b6becb52652f89d4d12bfcaa53
+- Defect 3 · `routing.yml` with `task_types: {}` now fails `check all` and `route --list` where it passed before · "option A." · 2026-11-23 · d0f3e10e72ec07b6becb52652f89d4d12bfcaa53

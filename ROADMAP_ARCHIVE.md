@@ -63,7 +63,7 @@ hq's [open issues](https://github.com/johnviklund/hq/issues).
 
 ### kanban-queue · GitHub Project Kanban replaces ROADMAP.md for live multiplayer queues · new
 
-- **Status:** done 2026-11-25 860a01c
+- **Status:** done 2026-11-25 b2304dd
 - **Problem:** `ROADMAP.md` holds `Next up` and sections in one file per repo, which causes merge
   conflicts with multiple humans and cannot span multiple repos, while `hq board` still maps only
   the old venture columns and `needs-john`.
@@ -145,7 +145,7 @@ hq's [open issues](https://github.com/johnviklund/hq/issues).
 
 ### hq-py39 · hq runs on the work laptop's Python · 5.2
 
-- **Status:** done 2026-11-23 d46761e
+- **Status:** done 2026-11-23 f9539b6
 - **Problem:** `pyproject.toml` requires Python 3.10 or later, and the work laptop runs 3.9.6.
 - **Impact:** lets `hq` run on the work laptop's Python 3.9.6 instead of failing on the 3.10
   requirement.
@@ -158,7 +158,7 @@ hq's [open issues](https://github.com/johnviklund/hq/issues).
 
 ### engine-split · the hq CLI installs as a versioned, code-configured engine · 5.1
 
-- **Status:** done 2026-11-23 e8af062
+- **Status:** done 2026-11-23 95ce383
 - **Problem:** hq's engine and personal instance data (including venture workflows and personal
   projects) share one repo, so a work instance means a fork.
 - **Impact:** lets both personal and work instances install one versioned, deterministic engine from
@@ -242,12 +242,12 @@ seat table left `SKILL.md`. Done in j-skills: 10 of 10 Proof rows proved; 83 net
 49,905 bytes.
 
 ### project-files · hq knows its projects · 2.3
-Status: done 2026-11-08 ab581f9
+Status: done 2026-11-08 4a165dd
 `projects/<name>/project.yml` with repos, owners, available models, data rules, lanes and seat
 overrides, for vehicle-app and oma-space-launch. Done in hq: 8 of 8 Proof rows proved.
 
 ### scores-v0 · hq scores prints a table per run and per seat · 0.9
-Status: done 2026-11-08 3810e3d
+Status: done 2026-11-08 1aeff49
 Reads `run.jsonl` from a plain list of repos, with no database. Done in hq: 10 of 10 Proof rows
 proved.
 

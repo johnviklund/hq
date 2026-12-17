@@ -230,8 +230,8 @@ def test_replay_resumes_only_a_missing_receipt(tmp_path):  # row 3, on a stand-i
 def test_quick_runs_four_fixed_groups():  # row 3, --quick
     result = run(BENCH / "replay.py", "--quick", "--arm", "o=openai:gpt-6.2-sol:high", "--dry-run")
     groups = [line for line in result.stdout.splitlines() if line.startswith("Group ")]
-    assert groups == ["Group corrections-bad-records@24e45af: jflow, 1 clean", "Group danger-scope@38d8436: jflow, 1 live",
-                      "Group safety-triage@22e6160: workflow-review, 1 static", "Group drive-py-at-done@04beb5f: jflow, 1 static"]
+    assert groups == ["Group corrections-bad-records@aadfcae: jflow, 1 clean", "Group danger-scope@38d8436: jflow, 1 live",
+                      "Group safety-triage@22e6160: workflow-review, 1 static", "Group drive-py-at-done@78c17f0: jflow, 1 static"]
 
 
 @pytest.mark.parametrize("where", ["seats", "override"])

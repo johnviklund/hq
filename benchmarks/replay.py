@@ -60,8 +60,8 @@ PRESETS = {
 }
 JUDGE = ["claude", "-p", "--output-format", "json", "--model", "claude-opus-5-5", "--effort", "high"]
 # --quick: one clean run, one with a live line, one workflow-review group, one static jflow group.
-QUICK = ["corrections-bad-records@24e45af", "danger-scope@38d8436", "safety-triage@22e6160",
-         "drive-py-at-done@04beb5f"]
+QUICK = ["corrections-bad-records@aadfcae", "danger-scope@38d8436", "safety-triage@22e6160",
+         "drive-py-at-done@78c17f0"]
 
 CHECK_PROMPT = """You are the checker in a replay of a past check. Read {check_md} and follow it, with these changes:
 - The key is `{key}`. Base is `{base}`. HEAD ({found_at}) is the code under test. {key_note}
@@ -146,6 +146,10 @@ def spend(out, arm, group, role, text, seconds):
 
 
 def find_repo(repo, roots):
+    if repo == "private/vehicle-app":
+        local = os.path.join(os.path.dirname(SEED), "..", ".hq", "vehicle-app")
+        if os.path.isdir(os.path.join(local, ".git")):
+            return os.path.realpath(local)
     name = repo.split("/")[-1]
     return next((os.path.join(r, name) for r in roots if os.path.isdir(os.path.join(r, name, ".git"))), None)
 

@@ -1088,7 +1088,7 @@ def test_link_check_throttles_retries_and_keeps_its_exclusions():
     excludes = [re.compile(b) for a, b in zip(args, args[1:]) if a == "--exclude"]
     checked = ["https://github.com/johnviklund/j-skills/blob/main/ROADMAP.md", "https://github.com/johnviklund/j-skills/commit/43121e6"]
     private = ["https://github.com/johnviklund/hq-brain", "https://github.com/johnviklund/conductor/issues/1",
-               "https://github.com/private/vehicle-app", "https://github.com/johnviklund/private-product#x",
+               "https://github.com/johnviklund/vehicle-app", "https://github.com/johnviklund/private-product#x",
                "https://github.com/users/johnviklund/projects/4", "https://claude.ai/artifact/abc", "https://cursor.com/canvas/abc",
                "https://github.com/johnviklund/hq-brain/blob/main/README.md", "https://github.com/johnviklund/conductor/blob/main/a.md"]
     assert [u for u in checked + [remap(u) for u in checked] if any(e.search(u) for e in excludes)] == []

@@ -1,4 +1,4 @@
-# check-1 @ 24a0e60 · claude-opus-5-5 high
+# check-1 @ c23ccf6 · claude-opus-5-5 high
 | # | Verdict | Evidence |
 |---|---|---|
 | 1 | PROVED | `uv run hq check projects` → `projects check passed`, exit 0; both files match goal 1 field by field, model ids per TEAM.md, Grok as `grok` |
@@ -7,7 +7,7 @@
 | 4 | PROVED | same drive.py, case `ALL: missing field` → `check all exit=1`, `projects/vehicle-app/project.yml: missing 'owners'` |
 | 5 | PROVED | `uv run hq projects` → `vehicle-app: private/vehicle-app` and `oma-space-launch: johnviklund/oma-space-launch` |
 | 6 | PROVED | `uv run hq projects --repo johnviklund/oma-space-launch` → `oma-space-launch` exit 0; `--repo johnviklund/nope` → `hq: unknown repo 'johnviklund/nope'` exit 1 |
-| 7 | PROVED | `git diff --numstat e641bde -- cli/` → `84  2  cli/hq.py`, 82 net |
+| 7 | PROVED | `git diff --numstat 056dccd -- cli/` → `84  2  cli/hq.py`, 82 net |
 | 8 | PROVED | `uv run hq check all` → `all check passed` exit 0; `uv run hq route ui` → JSON for `ui`, exit 0 |
 
 ## Defects

@@ -1,6 +1,6 @@
 # scores-v0
 Status: done
-Base: dfeb793
+Base: 139f1a3
 
 ## Problem
 The trial verdict on 14 Nov needs session counts and check results per run and per seat. Today
@@ -45,7 +45,7 @@ Roadmap item 0.9.
 | 6 | Goal 6, skipped runs | CLI on vehicle-app | `hq scores ~/Work/vehicle-app` | a line saying 4 runs were skipped for having no `run.jsonl` | new | red |
 | 7 | Goal 7, bad input does not stop it | CLI on a temp repo | one missing repo path, one run with a garbage line, one run with a `decision` step and an unknown key | warnings name the path and the file with its line number; the good runs print with the same numbers as without the bad parts; exit 0 | new | red |
 | 8 | Read-only | the 4 repos and hq | `git status --porcelain` and a file listing of `.hq/` before and after rows 1 and 5 | no change in any repo, no new file | new | red |
-| 9 | Within budget | git | `git diff --numstat dfeb793 -- cli/` | at most 150 net lines added | new | red |
+| 9 | Within budget | git | `git diff --numstat 139f1a3 -- cli/` | at most 150 net lines added | new | red |
 | 10 | Other commands still work | CLI | `python3 cli/hq.py route ui` and `scorecard --help` | both exit 0 | keep | green |
 
 ## Human checks

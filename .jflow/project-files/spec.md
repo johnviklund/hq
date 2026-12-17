@@ -1,6 +1,6 @@
 # project-files
 Status: done
-Base: e641bde
+Base: 056dccd
 
 ## Problem
 hq has no record of which repos form a project or what each project may use. Roadmap items 2.4,
@@ -52,7 +52,7 @@ hq has no record of which repos form a project or what each project may use. Roa
 | 4 | Goal 2, `check all` includes it | same temp copy | one broken project file, then `hq check all` | exit 1, the message names the project file | new | red |
 | 5 | Goal 3, the list | CLI in hq | `hq projects` | both projects, each with its repo | new | red |
 | 6 | Goal 3, the lookup | CLI in hq | `hq projects --repo johnviklund/oma-space-launch`, then `--repo johnviklund/nope` | first prints `oma-space-launch`, exit 0; second exits non-zero with a message | new | red |
-| 7 | Within budget | git | `git diff --numstat e641bde -- cli/` | at most 120 net lines added | new | red |
+| 7 | Within budget | git | `git diff --numstat 056dccd -- cli/` | at most 120 net lines added | new | red |
 | 8 | Nothing else breaks | CLI in hq | `hq check all` and `hq route ui` | both exit 0 | keep | green |
 
 ## Human checks

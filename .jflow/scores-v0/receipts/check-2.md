@@ -1,4 +1,4 @@
-# check-2 @ 3810e3d · Opus 5.5 · high
+# check-2 @ 1aeff49 · Opus 5.5 · high
 | # | Verdict | Evidence |
 |---|---|---|
 | 1 | PROVED | `python3 cli/hq.py scores ~/j-skills ~/j-skills-evals ~/oma-space-launch ~/Work/vehicle-app` → 7 done rows match each done summary on all 8 columns; jflow-config and model-grader open with seats, empty numbers |
@@ -9,7 +9,7 @@
 | 6 | PROVED | `python3 cli/hq.py scores ~/Work/vehicle-app \| tail -1` → "Skipped 4 runs with no run.jsonl" |
 | 7 | PROVED | `python3 .jflow/scores-v0/drive.py row7` → "warning: …/missing-repo: repo is missing…", "warning: …/bad/.jflow/noisy/run.jsonl:2: Expecting property name…"; tables match clean repo; exit 0 |
 | 8 | PROVED | git status in 5 repos, `ls -la .hq` and `find .jflow -newer` before and after a scores run → `diff b2.txt a2.txt` empty |
-| 9 | PROVED | `git diff --numstat dfeb793 -- cli/` → "125 0 cli/hq.py" |
+| 9 | PROVED | `git diff --numstat 139f1a3 -- cli/` → "125 0 cli/hq.py" |
 | 10 | PROVED | `python3 cli/hq.py route ui` → exit 0; `python3 cli/hq.py scorecard --help` → exit 0 |
 
 ## Defects

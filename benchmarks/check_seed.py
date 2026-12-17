@@ -35,6 +35,10 @@ def git(path, *args):
 
 
 def find_repo(repo, roots):
+    if repo == "private/vehicle-app":
+        local = os.path.join(os.path.dirname(SEED), "..", ".hq", "vehicle-app")
+        if os.path.isdir(os.path.join(local, ".git")):
+            return os.path.realpath(local)
     name = repo.split("/")[-1]
     for root in roots:
         if os.path.isdir(os.path.join(root, name, ".git")):

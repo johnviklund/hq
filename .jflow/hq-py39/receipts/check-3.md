@@ -1,4 +1,4 @@
-# check-3 @ d46761e · gpt-6.2-sol high
+# check-3 @ f9539b6 · gpt-6.2-sol high
 | # | Verdict | Evidence |
 |---|---|---|
 | 1 | PROVED | `python3.14 .jflow/hq-py39/drive.py 1` → Python 3.9.25: install and five CLI commands passed, hq 0.1.0, Needs Human |

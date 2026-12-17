@@ -55,4 +55,4 @@ more), is proved with its commands, their stdout, stderr and exit code, and the 
 - [Views](views.md): Inbox, Activity, Settings and the six views of each factory, on desktop and phone.
 - [T3 Code](t3.md): T3-backed live chats, Open in T3 Code, and the OAuth sign-in.
 
-Last maintained: 2026-12-02 @ f4e0761
+Last maintained: 2026-12-02 @ 22bbddf

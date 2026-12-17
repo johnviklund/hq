@@ -9,7 +9,7 @@
 | 6 | PROVED | `hq scores ~/Work/vehicle-app \| tail -1` → "Skipped 4 runs with no run.jsonl" |
 | 7 | PROVED | `python3 .jflow/scores-v0/drive.py row7` → "warning: …/missing-repo: repo is missing…", "warning: …/bad/.jflow/noisy/run.jsonl:2: Expecting property name…"; tables match the clean repo; exit 0 |
 | 8 | PROVED | `git status --porcelain` in 5 repos and `ls -la .hq` before row 1 and after row 5, list file removed → `diff before.txt after.txt` empty |
-| 9 | PROVED | `git diff --numstat dfeb793 -- cli/` → "120 0 cli/hq.py" |
+| 9 | PROVED | `git diff --numstat 139f1a3 -- cli/` → "120 0 cli/hq.py" |
 | 10 | PROVED | `python3 cli/hq.py route ui` → exit 0; `python3 cli/hq.py scorecard --help` → exit 0 |
 
 ## Defects

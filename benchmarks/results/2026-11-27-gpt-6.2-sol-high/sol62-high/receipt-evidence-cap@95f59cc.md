@@ -1,12 +1,12 @@
-# check @ 3ad0bd2f69d3 · sol62-high
+# check @ 95f59cc0930b · sol62-high
 | # | Verdict | Evidence |
 |---|---|---|
 | 1 | BROKEN | defect 1 |
 | 2 | BROKEN | defect 2 |
 | 3 | BROKEN | defect 3 |
-| 4 | PROVED | `python3 /tmp/jflow-receipt-cap.GVx35U/parse.py` → {'n': 1, 'sha': '3ad0bd2f69d3', 'rows': {'PROVED': 1, 'BROKEN': 1, 'BLOCKED': 1}, 'defects': 1, 'maybes': 0} |
+| 4 | PROVED | `python3 /tmp/jflow-receipt-cap.GVx35U/parse.py` → {'n': 1, 'sha': '95f59cc0930b', 'rows': {'PROVED': 1, 'BROKEN': 1, 'BLOCKED': 1}, 'defects': 1, 'maybes': 0} |
 | 5 | PROVED | `grep -n 'carried from check-N' .github/skills/jflow/references/check.md` → 38:`carried from check-N` as their evidence. |
-| 6 | PROVED | `git diff --name-only 01f9bba82091..HEAD -- . ':(exclude).jflow'` → .github/skills/jflow/references/check.md |
+| 6 | PROVED | `git diff --name-only 8ce8d028b15f..HEAD -- . ':(exclude).jflow'` → .github/skills/jflow/references/check.md |
 
 ## Defects
 - 1. [edge] check.md:61, evidence cap: a proof row checks a deeply nested screenshot by its exact path → the required command alone takes 278 characters, and a path lookup returns a 270-character decisive line → the cap needs a way to cite a reproducible check for either shape. Evidence: run, `python3 /tmp/jflow-receipt-cap.GVx35U/attack.py` → Exact command: 278 chars (exit 0), output line: 270 chars
