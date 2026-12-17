@@ -1,66 +1,39 @@
-# hq
+# HQ
 
-A code-defined factory for teams and solo builders working with AI agents across multiple repositories. People decide what to make and what ships. Agents specify, create, check independently, and learn across runs.
+HQ gives you one place to manage work that AI coding agents do across GitHub repositories. You can see which issues are ready, which changes need a decision, and what an independent reviewer tested before you merge.
 
-One `hq` instance is one factory. What a factory produces comes from its configuration: software and apps, research briefs, knowledge bases, reports, editorial writing, design systems, or media production. Every factory runs the same core loop: define what a pass looks like, produce the work, have a fresh agent from another model vendor check the real output, and stop for a human before anything ships or spends money.
+Suppose a customer reports that a CSV export includes rows they filtered out. From HQ you can open the issue in the right project, agree on a test, and start the work in a separate copy of the code. A second agent checks the downloaded file. You get a pull request with the results, including anything the reviewer couldn't verify.
 
-An hq host, a T3 Code server with the `hq` engine and the factories' repos cloned onto it, runs one or more factories. A person works with them in three ways: through a personal AI assistant acting as the operator (Grok Bot first), through T3 Code directly, or through `hq web`, the host's console. The operator manages the factories on every host through T3 Code's MCP endpoint and GitHub: it starts each factory's conductor in a T3 Code thread and follows it, while the agents in those threads run the `hq` CLI. The operator never approves merges, gates or anything public or paid. This is the target; it does not work end to end yet. See [DESIGN.md](DESIGN.md#the-operator-one-agent-across-hosts-and-factories).
+## What you can do
 
-## How the three repos fit together
+- **Find work that needs you.** Open the local web dashboard with `hq web`, or run `hq queue` for decisions and reviews across projects.
+- **Keep the rules with the code.** Choose which repositories belong together, which models build and review changes, and when work must stop for approval. The settings live in Git, so you can review changes to them.
+- **See how the process performs.** The [scorecard](docs/scorecard.md) tracks checks, time, estimated cost when available, and bugs found after a run finished.
 
-Three small repositories work together, and each can be used on its own:
+This repository contains both the Python tools and the configuration used to build HQ itself. A **factory** is a group of repositories that share those settings. You can create your own with the commands below.
 
-```text
-You (terminal, editor, or chat)
-  |
-  v
-hq  <-- factory config, Kanban sync, seats, scores, shared knowledge
-  |
-  v
-conductor  <-- runs build, check, fix, done unattended in each CLI's sandbox
-  |
-  v
-j-skills (jflow)  <-- one change: spec, build, independent check, done
-```
+## How the tools fit together
 
-| Repo | What it does | Use it alone? |
-|---|---|---|
-| [j-skills](https://github.com/johnviklund/j-skills) | Thirteen agent skills led by `jflow`, the four-step loop for one change: `spec`, `build`, `check`, and `done`. | Yes. Run `jflow` standalone on any single repo. |
-| [conductor](https://github.com/johnviklund/conductor) | Drives a `jflow` run from `build` through `done` headless across Claude Code, Codex, Copilot CLI, and Antigravity inside each CLI's sandbox. Stops whenever a human must decide. | Yes. Run `conductor` on any repo that uses `jflow`. |
-| **hq** | The factory engine CLI and instance template. Connects multiple repos, syncs one GitHub Kanban board, assigns models to roles, tracks scores and escaped defects, and searches shared knowledge. | Yes. Manage one or many connected repos from one instance. |
+| If you want to… | Start with |
+|---|---|
+| Guide one change from a written plan through testing | [J Skills](https://github.com/johnviklund/j-skills) provides the `jflow` instructions for your coding agent. |
+| Let agents work through those steps until a decision is needed | [Conductor](https://github.com/johnviklund/conductor) runs the steps and sends failed checks back to the builder. |
+| Manage that work across repositories | **HQ** connects the projects, starts isolated runs, and collects the results. |
 
-## Why a code-defined factory
-
-- **One loop for any kind of output.** Software, documentation, research, copy, and media all follow the same steps: spec, make, independent check, and ship. Configuration sets the repos, rubrics, lanes, and models.
-- **Independent checking by default.** The agent that makes the work never checks it. A fresh session on a different model vendor proves every item in the spec's Proof table on the real output, then looks for problems the spec never asked about.
-- **Agents hold no state.** Specs, decisions, proofs, scores, and lessons live in git and GitHub. If a session stops or a model changes tomorrow, nothing is lost.
-- **Human gates stay in code.** Anything public to end users or paid requires human approval. Ordinary pull requests wait for a human to review the spec, the proof receipt, and the attached evidence.
-- **Engine separate from your data.** The `hq` CLI installs as a versioned Python tool with zero personal or project data. Your own instance repo holds your connected repos, model roster, lanes, rubrics, and data rules.
-
-## How one item moves through the factory
-
-1. **Queue work.** Open a GitHub issue in any connected repository and assign it to the human owner. Add the `ready-for-agent` label when it is ready to start. The board workflow moves it from `Backlog` to `Ready`.
-2. **Write the spec together.** Start a live session and send `jflow spec #42`, or from your instance repo run `hq context <repo>#42` first. The agent asks clarifying questions, writes a one-page spec with a Proof table, and posts it to the issue after you confirm.
-3. **Run build, check, and fix unattended.** Hand the issue to `conductor` with `hq conduct <repo>#42`, or `conductor #42` inside the repo. Conductor creates an isolated git worktree on branch `jflow/42`, opens a draft pull request, runs the maker, runs a fresh checker on another vendor, and loops fixes until every Proof row passes.
-4. **Answer stops when needed.** If a check is blocked, hits its check cap, or reaches a live or paid gate, conductor stops with exit code 2 and the board marks the card `Escalated`. Reply once, then rerun with `--answer "<reply>"`.
-5. **Review and ship.** At `done`, the branch pushes, the proof receipt attaches to the pull request, and the card moves to `Review`. Read the spec, the proof receipt, and any screenshots or outputs, then merge.
+[Try HQ](#quickstart-for-humans) · [Follow an issue](#how-one-item-moves-through-the-factory) · [Browse commands](#core-cli-reference) · [See the longer-term plans](PRODUCT.md)
 
 ## Quickstart for humans
 
-Requires Python 3.9 or later, `git`, and the GitHub CLI `gh` for GitHub mode.
+### 1. Install HQ
 
-### 1. Install the three tools
+You'll need Python 3.9 or later, Git, and [pipx](https://pipx.pypa.io/). You can create and validate a local configuration before connecting a GitHub account or installing any agent tools.
 
 ```bash
-# Install the hq CLI
 pipx install git+https://github.com/johnviklund/hq
-
-# Install j-skills and conductor for your agent CLIs
-npx skills add johnviklund/j-skills -g -a claude-code codex github-copilot -s '*' -y
-npx skills add johnviklund/conductor -g -a claude-code codex github-copilot -s conductor -y
+hq --version
 ```
 
-To install `hq` from a local clone instead of `pipx`, run `pip install -e .` inside the clone.
+For an editable install, run `pip install -e .` inside a clone of this repository.
 
 ### 2. Create your factory instance
 
@@ -69,16 +42,20 @@ hq init my-factory
 hq --root my-factory check all
 ```
 
-`hq init` creates a clean declarative repository with no Python code:
+`hq init` creates a folder with configuration files and instructions:
 
 - `hq.yml`: your factory name, gate label and column, data privacy flags, connected `repos` list, and `lanes`.
 - `routing.yml` and `rubrics/`: who makes and checks each kind of work, and how non-code or UI work is judged.
 - `AGENTS.md` and `DECISIONS.md`: operating instructions and decision log for your factory.
-- `.github/workflows/board.yml`: deterministic Kanban sync for GitHub Projects.
+- `.github/workflows/board.yml`: keeps board cards in sync with GitHub issues and pull requests.
 
 All opt-in external features start disabled in a new `hq.yml`: `jev` and `hosted_agents` are `false`. Add your connected repositories under `repos` in `hq.yml` as `owner/name` entries. Map non-sibling local checkouts in the gitignored `.hq/repos.yml` file as `owner/repo: /path/to/checkout`.
 
+A successful check prints `all check passed`. To explore the local dashboard, run `hq --root my-factory web`. A new factory starts with an empty list of projects.
+
 ### 3. Connect a shared GitHub Kanban board
+
+For GitHub work, install the [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`.
 
 1. Create a GitHub Project under your user or organization with seven `Status` options: `Backlog`, `Next`, `Ready`, `In Progress`, `Review`, `Escalated`, and `Done`. If `hq.yml` sets another `gate_column`, name that option instead of `Escalated`. Optionally add single-select fields `Stage` and `Agent`, which `hq board` fills from `stage:` and `agent:` labels.
 2. Set the layout to Board grouped by `Status`, and save a `My Queue` view filtered by `assignee:@me`.
@@ -101,6 +78,16 @@ To order the `Next` column, put a line `Order: N` in the issue body, a whole num
 
 Do not drag cards by hand. Update labels or pull request state so GitHub stays the single source of truth.
 
+## How one item moves through the factory
+
+For automated runs, install [J Skills and Conductor](#install-and-verify) and follow [Conductor’s setup instructions](https://github.com/johnviklund/conductor#setup) for your chosen coding tools.
+
+1. Open an issue in a connected repository. Add `ready-for-agent` when the work is ready to start.
+2. From your factory directory, run `hq context app#42`, replacing `app#42` with your repository and issue number. Give your agent the issue URL with `jflow spec`. Agree on the expected behavior and how to test it.
+3. Run `hq conduct app#42`. HQ creates or reuses a separate Git worktree. Conductor runs the build and independent check, then returns any defects to the builder.
+4. If the run stops for a decision, read the question and resume with `hq conduct app#42 --answer "your reply"`.
+5. Review the pull request and its test evidence. Check that the evidence covers the latest commit before merging.
+
 ## For AI agents: clone, install, and use
 
 If a human asks you to install, set up, or run `hq`, follow these exact steps.
@@ -121,7 +108,7 @@ hq --version
 hq --help
 ```
 
-Install the companion skills so `jflow` and `conductor` are available:
+For automated runs, install the companion skills for the coding tools you use. Then follow [Conductor’s setup guide](https://github.com/johnviklund/conductor#setup) to install the adapters and check your environment.
 
 ```bash
 npx skills add johnviklund/j-skills -g -a claude-code codex github-copilot -s '*' -y
@@ -155,6 +142,7 @@ When working inside an `hq` instance repo, do not change directory into a target
 ## Core CLI reference
 
 ```bash
+hq web                                               # open the local dashboard
 hq init <dir>                                        # scaffold a new factory instance repo
 hq check all                                         # validate config, seats, routing, rubrics, benchmarks
 hq repos                                             # list connected repos from hq.yml
