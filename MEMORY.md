@@ -25,3 +25,4 @@
 - [j-skills-jflow-suite-needs-clean-clone](memory/j-skills-jflow-suite-needs-clean-clone.md) — A clean clone of the exact commit with run-specific JFlow variables unset avoids several misleading fixture failures. · occurrences 1 · 2026-12-15
 - [hq-board-todo-vs-status-todo-label](memory/hq-board-todo-vs-status-todo-label.md) — Use the todo label alone for follow-up issues that should stay in Backlog. · occurrences 1 · 2026-12-15
 - [conductor-claude-builder-commits-unattributed](memory/conductor-claude-builder-commits-unattributed.md) — A Claude builder made a valid test commit that conductor rejected because its attribution hook had not recorded it. · occurrences 1 · 2026-12-16
+- [hq-work-instances-never-inherit-personal-env](memory/hq-work-instances-never-inherit-personal-env.md) — The shares_env allowlist prevents work instances and mistyped instance kinds from inheriting personal brain and code paths. · occurrences 1 · 2026-12-18
