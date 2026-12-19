@@ -237,27 +237,21 @@ def classify_flow(h: ModuleType, source: Scope, dest: Scope, cache: dict) -> str
         return "permitted"
     if source.repo and dest.repo and source.repo.casefold() == dest.repo.casefold():
         return "permitted"
-    if source.visibility == "internal":
+    if source.visibility in ("private", "internal"):
+        src_aud = resolve_repo_audience(h, source, cache)
+        if src_aud is None:
+            return "unknown"
         if dest.visibility == "public":
             return "restricted"
         if dest.visibility == "internal":
+            if source.visibility == "private":
+                return "restricted"
             if source.owner and dest.owner:
                 return "permitted" if source.owner == dest.owner else "restricted"
             return "unknown"
         if dest.visibility == "private":
-            src_aud = resolve_repo_audience(h, source, cache)
             dst_aud = resolve_repo_audience(h, dest, cache)
-            if src_aud is None or dst_aud is None:
-                return "unknown"
-            return "permitted" if dst_aud <= src_aud else "restricted"
-        return "unknown"
-    if source.visibility == "private":
-        if dest.visibility in ("public", "internal"):
-            return "restricted"
-        if dest.visibility == "private":
-            src_aud = resolve_repo_audience(h, source, cache)
-            dst_aud = resolve_repo_audience(h, dest, cache)
-            if src_aud is None or dst_aud is None:
+            if dst_aud is None:
                 return "unknown"
             return "permitted" if dst_aud <= src_aud else "restricted"
         return "unknown"
@@ -479,6 +473,78 @@ def route_decisions(
     return wider_added, private_added
 
 
+def _authorize_local_reader(
+    h: ModuleType,
+    root: Path,
+    repos: list[str],
+    cache: dict,
+    *,
+    reader: str | None = None,
+) -> str:
+    """Verify the actual local gh login, optional --actor match, instance ownership, and repo read access."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise h.HqError("unauthorized: private ledger reads are not permitted in wider CI environments")
+    actual = viewer_login(h, cache)
+    if not actual:
+        raise h.HqError("unauthorized: could not verify local reader identity")
+    if reader is not None and reader.strip() and reader.strip().casefold() != actual.casefold():
+        raise h.HqError("unauthorized: requested actor does not match verified GitHub login")
+    owners = h.instance_owners(root)
+    if owners and actual.casefold() not in {o.casefold() for o in owners}:
+        raise h.HqError("unauthorized: local reader is not an instance owner")
+    checked: set[str] = set()
+    for repo in repos:
+        if not h.REPO_RE.fullmatch(repo):
+            raise h.HqError("unauthorized: private decision has unverified repository identity")
+        key = repo.casefold()
+        if key not in checked:
+            if not reader_has_repo_access(h, repo, actual, cache):
+                raise h.HqError("unauthorized: local reader lacks access to private ledger")
+            checked.add(key)
+    return actual
+
+
+def filter_tracked_decisions(
+    h: ModuleType,
+    root: Path,
+    records: list[dict],
+    cache: dict,
+    *,
+    check_membership: bool = True,
+) -> list[dict]:
+    """Filter tracked `scores/decisions.jsonl` records against current membership and verified scope."""
+    if not records:
+        return []
+    dest = resolve_destination_scope(h, root, cache)
+    if dest.repo is not None and (dest.visibility == "unknown" or dest.unknown_audience):
+        raise h.HqError(FAIL_CLOSED_MSG)
+    local_only_root = dest.repo is None and not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("GITHUB_REPOSITORY")
+    effective_dest = dest if dest.repo is not None else Scope(visibility="public")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in records:
+        repo = str(r.get("repo") or "")
+        if h.REPO_RE.fullmatch(repo):
+            if check_membership and not is_member_repo(h, root, repo):
+                continue
+            src = resolve_repo_scope(h, repo, cache)
+            verdict = classify_flow(h, src, effective_dest, cache)
+        elif local_only_root and repo == root.resolve().name:
+            verdict = "permitted"
+        else:
+            verdict = "unknown"
+        if verdict == "unknown":
+            raise h.HqError(FAIL_CLOSED_MSG)
+        if verdict == "permitted":
+            rid = r.get("id")
+            if isinstance(rid, str):
+                if rid in seen:
+                    continue
+                seen.add(rid)
+            out.append(r)
+    return out
+
+
 def read_authorized_decisions(
     h: ModuleType,
     root: Path,
@@ -507,6 +573,11 @@ def read_authorized_decisions(
         dest = resolve_repo_scope(h, audience_repo, cache)
         if dest.visibility == "unknown" or dest.unknown_audience:
             raise h.HqError(FAIL_CLOSED_MSG)
+        if include_private or dest.visibility in ("private", "internal"):
+            _authorize_local_reader(
+                h, root, [audience_repo] if dest.visibility in ("private", "internal") else [],
+                cache, reader=reader,
+            )
         raw = list(pub_records)
         if include_private:
             p_path = private_decisions_path(h, root, create=False)
@@ -521,59 +592,26 @@ def read_authorized_decisions(
             if verdict == "unknown":
                 raise h.HqError(FAIL_CLOSED_MSG)
             if verdict == "permitted" and r["id"] not in seen:
+                if src.visibility in ("private", "internal"):
+                    _authorize_local_reader(h, root, [repo], cache, reader=reader)
                 seen.add(r["id"])
                 out.append(r)
         return out
 
     if include_private:
-        if os.environ.get("GITHUB_ACTIONS") == "true" and not reader:
-            raise h.HqError("unauthorized: private ledger reads are not permitted in wider CI environments")
+        filtered_pub = filter_tracked_decisions(h, root, pub_records, cache, check_membership=check_membership)
         p_path = private_decisions_path(h, root, create=False)
         priv_records = [r for r in read_owner_only_jsonl(h, p_path) if not h.decision_errors(r)]
-        login = (reader or "").strip() or viewer_login(h, cache)
-        if not login:
-            raise h.HqError("unauthorized: could not verify local reader identity")
-        owners = h.instance_owners(root)
-        if owners and login.casefold() not in {o.casefold() for o in owners}:
-            raise h.HqError("unauthorized: local reader is not an instance owner")
-        checked_repos: set[str] = set()
-        for r in priv_records:
-            repo = str(r.get("repo") or "")
-            if not h.REPO_RE.fullmatch(repo):
-                raise h.HqError("unauthorized: private decision has unverified repository identity")
-            if repo.casefold() not in checked_repos:
-                if not reader_has_repo_access(h, repo, login, cache):
-                    raise h.HqError("unauthorized: local reader lacks access to private ledger")
-                checked_repos.add(repo.casefold())
+        _authorize_local_reader(h, root, [str(r.get("repo") or "") for r in priv_records], cache, reader=reader)
         out, seen = [], set()
-        for r in [*pub_records, *priv_records]:
+        for r in [*filtered_pub, *priv_records]:
             if r["id"] not in seen:
                 seen.add(r["id"])
                 out.append(r)
         return out
 
     # Wider / default read for `root`: filter to records permitted in `root`'s verified audience & membership.
-    dest = resolve_destination_scope(h, root, cache)
-    if not pub_records:
-        return []
-    out, seen = [], set()
-    for r in pub_records:
-        repo = str(r.get("repo") or "")
-        if check_membership and h.REPO_RE.fullmatch(repo) and not is_member_repo(h, root, repo):
-            continue
-        if h.REPO_RE.fullmatch(repo):
-            src = resolve_repo_scope(h, repo, cache)
-        elif not h.git_origin(root) and repo == root.resolve().name:
-            src = Scope(visibility="unknown", path=root.resolve())
-        else:
-            src = Scope(visibility="unknown")
-        verdict = classify_flow(h, src, dest, cache)
-        if verdict == "unknown":
-            raise h.HqError(FAIL_CLOSED_MSG)
-        if verdict == "permitted" and r["id"] not in seen:
-            seen.add(r["id"])
-            out.append(r)
-    return out
+    return filter_tracked_decisions(h, root, pub_records, cache, check_membership=check_membership)
 
 
 def repo_key_to_scope(h: ModuleType, key: str, cache: dict, root: Path | None = None) -> Scope:
@@ -607,6 +645,8 @@ def filter_scores_for_destination(
     if not rows and not repo_rows:
         return [], [], 0, 0
     dest_scope = dest if dest is not None else resolve_destination_scope(h, root, cache)
+    local_only_root = (dest is None and dest_scope.repo is None and not os.environ.get("GITHUB_ACTIONS")
+                       and not os.environ.get("GITHUB_REPOSITORY"))
     keys = list(dict.fromkeys([*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)]))
     verdicts: dict[str, str] = {}
     removed: set[str] = set()
@@ -616,7 +656,8 @@ def filter_scores_for_destination(
         if check_membership and nwo and not is_member_repo(h, root, nwo):
             removed.add(key)
             continue
-        verdict = classify_flow(h, src, dest_scope, cache)
+        effective_dest = Scope(visibility="public") if (local_only_root and src.repo is not None) else dest_scope
+        verdict = classify_flow(h, src, effective_dest, cache)
         if verdict == "unknown":
             raise h.HqError(FAIL_CLOSED_MSG)
         verdicts[key] = verdict

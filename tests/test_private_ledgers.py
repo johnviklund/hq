@@ -189,7 +189,8 @@ def test_row1_restricted_and_unknown_visibility_in_decisions_and_sweep(tmp_path,
                         "html_url": PRIVATE_URL}],
     }
     vis = {FACTORY_REPO: "public", PUBLIC_REPO: "public", PRIVATE_REPO: "private", UNKNOWN_REPO: "error"}
-    make_gh_stub(monkeypatch, visibility=vis, comments=gh_comments, access={(PRIVATE_REPO, "owner"): "admin"})
+    make_gh_stub(monkeypatch, visibility=vis, comments=gh_comments,
+                 collaborators={PRIVATE_REPO: ["owner"]}, access={(PRIVATE_REPO, "owner"): "admin"})
 
     markers = [PRIVATE_REPO, "private-app", str(priv), PRIVATE_TEXT, priv_shas["fix_sha"], priv_shas["fix_sha"][:7],
                PRIVATE_URL, "priv-run"]
@@ -236,7 +237,8 @@ def test_row2_normal_dry_run_error_retry_and_workflow_harness(tmp_path, monkeypa
     vis = {FACTORY_REPO: "public", PUBLIC_REPO: "public", PRIVATE_REPO: "private"}
 
     # 1. Dry-run + Normal + Retry across decisions, sweep, scores index, scorecard.
-    make_gh_stub(monkeypatch, visibility=vis, access={(PRIVATE_REPO, "owner"): "admin"})
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["owner"]},
+                 access={(PRIVATE_REPO, "owner"): "admin"})
     for argv in (
         ["decisions", "sync", "--dry-run"],
         ["sweep", "--dry-run", "--now", NOW.isoformat()],
@@ -253,7 +255,7 @@ def test_row2_normal_dry_run_error_retry_and_workflow_harness(tmp_path, monkeypa
     assert_zero_markers((factory / "docs" / "scorecard.md").read_text(encoding="utf-8"), markers)
 
     # 2. Error path on private source leaks zero markers.
-    make_gh_stub(monkeypatch, visibility=vis, fail_comments={PRIVATE_REPO})
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["owner"]}, fail_comments={PRIVATE_REPO})
     assert hq.main(["--root", str(factory), "decisions", "sync"]) == 1
     cap = capsys.readouterr()
     assert_zero_markers(cap.out + cap.err, markers)
@@ -287,6 +289,10 @@ def test_row2_normal_dry_run_error_retry_and_workflow_harness(tmp_path, monkeypa
         "    if path.startswith('repos/') and path.count('/') == 2:\n"
         "        v = vis[path[6:]]\n"
         "        print(json.dumps({'visibility': v, 'private': v != 'public', 'default_branch': 'main'}))\n"
+        "        sys.exit(0)\n"
+        "    if path.endswith('/collaborators'):\n"
+        "        item = [{'login': 'owner'}]\n"
+        "        print(json.dumps([item] if '--slurp' in a else item))\n"
         "        sys.exit(0)\n"
         "    if path.endswith('/issues/comments'):\n"
         "        nwo = '/'.join(path.split('/')[1:3])\n"
@@ -379,7 +385,7 @@ def test_row3_flipped_removed_inherited_and_gate_conduct_trials(tmp_path, monkey
 
     # 1. Start with both public, index them, then flip PRIVATE_REPO to private and remove PUBLIC_REPO from hq.yml.
     vis = {FACTORY_REPO: "public", PUBLIC_REPO: "public", PRIVATE_REPO: "public"}
-    make_gh_stub(monkeypatch, visibility=vis)
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["owner"]})
     assert hq.main(["--root", str(factory), "scores", "index"]) == 0
     capsys.readouterr()
 
@@ -390,15 +396,19 @@ def test_row3_flipped_removed_inherited_and_gate_conduct_trials(tmp_path, monkey
     assert hq.main(["--root", str(factory), "scores"]) == 0
     assert "pub-run" not in capsys.readouterr().out
 
-    # Flip PRIVATE_REPO to private -> live scores, decisions, sweep, gate, conduct, trials emit zero markers for it.
+    # Flip PRIVATE_REPO to private -> cached scores.db AND scorecard re-verify and drop it immediately (defect 1).
     vis[PRIVATE_REPO] = "private"
+    assert hq.main(["--root", str(factory), "scores"]) == 0
+    assert_zero_markers(capsys.readouterr().out, [PRIVATE_REPO, "priv-run"])
+    assert hq.main(["--root", str(factory), "scores", "scorecard"]) == 0
+    assert_zero_markers((factory / "docs" / "scorecard.md").read_text(encoding="utf-8"), [PRIVATE_REPO, "priv-run"])
     assert hq.main(["--root", str(factory), "scores", "--live"]) == 0
     assert_zero_markers(capsys.readouterr().out, [PRIVATE_REPO, "priv-run"])
     assert hq.main(["--root", str(factory), "scores", "index"]) == 0
     assert hq.main(["--root", str(factory), "scores", "scorecard"]) == 0
     assert_zero_markers((factory / "docs" / "scorecard.md").read_text(encoding="utf-8"), [PRIVATE_REPO, "priv-run"])
 
-    # Trials route fails closed on unknown visibility and excludes restricted sources.
+    # Trials route fails closed on unknown visibility and suppresses restricted targets completely (defect 4).
     trial = {"v": 1, "trial_id": "t1", "started_at": "2026-12-01T00:00:00+00:00", "status": "active",
              "skill_hash": "h1", "incumbent": {"harness": "claude-code", "model": "claude-opus-5-5", "vendor": "anthropic",
                                                "effort": "high"},
@@ -409,8 +419,9 @@ def test_row3_flipped_removed_inherited_and_gate_conduct_trials(tmp_path, monkey
     (factory / "scores" / "trials.jsonl").write_text(json.dumps(trial) + "\n", encoding="utf-8")
     capsys.readouterr()
     assert hq.main(["--root", str(factory), "trials", "route", f"{PRIVATE_REPO}#5", "--json"]) == 0
-    routed = json.loads(capsys.readouterr().out)
-    assert routed[0]["eligible"] is False and "restricted" in routed[0]["reason"]
+    out_trials = capsys.readouterr().out
+    assert json.loads(out_trials) == []
+    assert_zero_markers(out_trials, [PRIVATE_REPO, "#5", "private-app"])
     vis[PRIVATE_REPO] = "error"
     assert hq.main(["--root", str(factory), "trials", "route", f"{PRIVATE_REPO}#5"]) == 1
     capsys.readouterr()
@@ -456,7 +467,8 @@ def test_row4_local_ledger_permissions_authorization_and_downstream_reports(tmp_
     priv = make_repo(tmp_path / "work" / "private-app", PRIVATE_REPO)
     seed_file_run(priv, "priv-run", f"Fix {PRIVATE_TEXT}", f"sync {PRIVATE_TEXT}")
     vis = {FACTORY_REPO: "public", PUBLIC_REPO: "public", PRIVATE_REPO: "private", "example-org/j-skills": "public"}
-    make_gh_stub(monkeypatch, visibility=vis, user_login="alice", access={(PRIVATE_REPO, "alice"): "write"})
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["alice"]},
+                 user_login="alice", access={(PRIVATE_REPO, "alice"): "write"})
 
     # 1. Retried sync + direct writes (log_answer and gate --log pointing at factory scores/decisions.jsonl).
     assert hq.main(["--root", str(factory), "decisions", "sync"]) == 0
@@ -488,14 +500,15 @@ def test_row4_local_ledger_permissions_authorization_and_downstream_reports(tmp_
     assert len(web_auth["records"]) == 3 and "private_error" not in web_auth
 
     # 3. Unauthorized reader (non-owner / no repo access) fails closed on CLI and hq web!
-    make_gh_stub(monkeypatch, visibility=vis, user_login="mallory", access={})
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["alice"]}, user_login="mallory", access={})
     assert hq.main(["--root", str(factory), "decisions", "read", "--include-private", "--json"]) == 1
     capsys.readouterr()
     web_unauth = views.decisions(hq, factory, viewer="mallory")
     assert web_unauth["records"] == [] and "private_error" in web_unauth
 
     # Tampered permissions (0644) fail closed even for authorized owner!
-    make_gh_stub(monkeypatch, visibility=vis, user_login="alice", access={(PRIVATE_REPO, "alice"): "write"})
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={PRIVATE_REPO: ["alice"]},
+                 user_login="alice", access={(PRIVATE_REPO, "alice"): "write"})
     os.chmod(p_file, 0o644)
     assert hq.main(["--root", str(factory), "decisions", "read", "--include-private"]) == 1
     assert views.decisions(hq, factory, viewer="alice")["records"] == []
@@ -544,3 +557,93 @@ def test_row6_public_sync_redaction_idempotency_and_hq_checks(tmp_path, monkeypa
 
     assert hq.main(["--root", str(REPO), "check", "all"]) == 0
     assert hq.main(["--root", str(REPO), "check", "web"]) == 0
+
+
+def test_check1_defects_cache_web_identity_output_and_audience(tmp_path, monkeypatch, capsys):
+    """Regressions for check-1 defects 1-5: cached scores, web historical ledger, caller auth, gate/trials output, unknown audience."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    factory = make_factory(tmp_path, FACTORY_REPO, [PRIVATE_REPO], owners=["alice"])
+    priv = make_repo(tmp_path / "work" / "private-app", PRIVATE_REPO)
+    seed_file_run(priv, "cached-run", f"Fix {PRIVATE_TEXT}", f"reason {PRIVATE_TEXT}")
+    (factory / "scores").mkdir(exist_ok=True)
+    (factory / "scores" / "taste.jsonl").write_text(
+        json.dumps({"repo": PRIVATE_REPO, "slug": "cached-run", "scorer": "taste", "scorer_version": "1",
+                    "judge_model": "m", "score": 8.0, "at": "2026-12-10"}) + "\n",
+        encoding="utf-8",
+    )
+    vis = {FACTORY_REPO: "public", PRIVATE_REPO: "public"}
+    collabs: dict = {PRIVATE_REPO: ["alice"]}
+    make_gh_stub(monkeypatch, visibility=vis, collaborators=collabs, user_login="alice",
+                 access={(PRIVATE_REPO, "alice"): "read"})
+
+    # Defect 1: index while public, then flip to private or unknown -> scores, scorecard, judge_table, views.scorecard re-verify.
+    assert hq.main(["--root", str(factory), "scores", "index"]) == 0
+    capsys.readouterr()
+    vis[PRIVATE_REPO] = "private"
+    assert hq.main(["--root", str(factory), "scores"]) == 0
+    assert_zero_markers(capsys.readouterr().out, [PRIVATE_REPO, "cached-run"])
+    assert hq.main(["--root", str(factory), "scores", "scorecard"]) == 0
+    sc_text = (factory / "docs" / "scorecard.md").read_text(encoding="utf-8")
+    assert_zero_markers(sc_text, [PRIVATE_REPO, "cached-run", "Judge scores"])
+    assert views.scorecard(hq, factory)["runs"] == []
+    vis[PRIVATE_REPO] = "error"
+    assert hq.main(["--root", str(factory), "scores", "--anonymous-counts"]) == 1
+    cap = capsys.readouterr()
+    assert_zero_markers(cap.out + cap.err, [PRIVATE_REPO, "cached-run", "Anonymous counts"])
+    assert "error" in views.scorecard(hq, factory)
+
+    # Defect 2: historical decision in tracked scores/decisions.jsonl filtered by current scope in views.decisions.
+    rec = hq.decision_record(PRIVATE_REPO, "#42", "gate", "approve", PRIVATE_TEXT, "alice",
+                             {"line": f"/approve {PRIVATE_TEXT}"}, "synthetic")
+    hq.log_decisions(factory / hq.DECISIONS_LOG, [rec])
+    vis[PRIVATE_REPO] = "private"
+    res_priv = views.decisions(hq, factory, viewer="mallory")
+    assert_zero_markers(json.dumps(res_priv), [PRIVATE_REPO, PRIVATE_TEXT])
+    vis[PRIVATE_REPO] = "error"
+    res_unk = views.decisions(hq, factory, viewer="mallory")
+    assert_zero_markers(json.dumps(res_unk), [PRIVATE_REPO, PRIVATE_TEXT])
+    assert "private_error" in res_unk
+    (factory / hq.DECISIONS_LOG).unlink()
+
+    # Defect 3: denied local reader cannot spoof --actor or bypass via --include-private --audience.
+    vis[PRIVATE_REPO] = "private"
+    hq.record_decisions(factory, [rec])
+    make_gh_stub(monkeypatch, visibility=vis, collaborators=collabs, user_login="mallory",
+                 access={(PRIVATE_REPO, "alice"): "read"})
+    for argv in (
+        ["decisions", "read", "--include-private", "--json"],
+        ["decisions", "read", "--include-private", "--actor", "alice", "--json"],
+        ["decisions", "read", "--include-private", "--audience", PRIVATE_REPO, "--json"],
+        ["decisions", "read", "--audience", PRIVATE_REPO, "--json"],
+    ):
+        assert hq.main(["--root", str(factory), *argv]) == 1
+        assert_zero_markers(capsys.readouterr().out, [PRIVATE_TEXT, PRIVATE_REPO])
+
+    # Defect 4: gate suppresses restricted reply on stdout; trials route suppresses restricted repo/issue completely.
+    make_gh_stub(monkeypatch, visibility=vis, collaborators=collabs, user_login="alice",
+                 access={(PRIVATE_REPO, "alice"): "read"})
+    body = tmp_path / "gate.md"
+    body.write_text(f"/approve {PRIVATE_TEXT}", encoding="utf-8")
+    assert hq.main(["--root", str(factory), "gate", "--event", "comment", "--actor", "alice", "--owner", "alice",
+                    "--labels", "needs-human", "--repo", PRIVATE_REPO, "--number", "42",
+                    "--body-file", str(body), "--log", str(factory / hq.DECISIONS_LOG)]) == 0
+    gate_out = capsys.readouterr().out
+    assert_zero_markers(gate_out, [PRIVATE_TEXT, PRIVATE_REPO])
+    assert json.loads(gate_out)["reply"] is None and not (factory / hq.DECISIONS_LOG).exists()
+
+    monkeypatch.setattr(hq, "active_trial", lambda _: {"trial_id": "synthetic"})
+    assert hq.main(["--root", str(factory), "trials", "route", f"{PRIVATE_REPO}#42", "--json"]) == 0
+    trials_out = capsys.readouterr().out
+    assert json.loads(trials_out) == [] and PRIVATE_REPO not in trials_out and "42" not in trials_out
+
+    # Defect 5: private source + public destination + collaborator API unavailable fails closed even with --anonymous-counts.
+    make_gh_stub(monkeypatch, visibility=vis, collaborators={}, user_login="alice",
+                 access={(PRIVATE_REPO, "alice"): "read"})
+    for argv in (
+        ["decisions", "sync", "--anonymous-counts"],
+        ["sweep", "--now", NOW.isoformat(), "--anonymous-counts"],
+        ["scores", "--anonymous-counts"],
+    ):
+        assert hq.main(["--root", str(factory), *argv]) == 1
+        cap = capsys.readouterr()
+        assert_zero_markers(cap.out + cap.err, [PRIVATE_REPO, PRIVATE_TEXT, "cached-run", "anonymous counts", "Anonymous counts"])

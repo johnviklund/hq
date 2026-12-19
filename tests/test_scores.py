@@ -577,10 +577,15 @@ def test_scores_index_matches_live_without_gh(instance, scores, monkeypatch, cap
     assert sorted(p.name for p in (instance / ".hq").iterdir()) == ["repos.yml", "scores.db"]
 
     def no_gh(*args, **kwargs):
-        raise AssertionError("gh called")
+        if len(args) >= 2 and args[0] == "api" and args[1].startswith("repos/") and args[1].count("/") == 2:
+            return {"visibility": "public", "private": False, "default_branch": "main"}
+        raise AssertionError(f"gh called for run data: {args}")
+
+    def no_gh_paged(*args, **kwargs):
+        raise AssertionError(f"gh_paged called: {args}")
 
     monkeypatch.setattr(hq, "gh", no_gh)
-    monkeypatch.setattr(hq, "gh_paged", no_gh)
+    monkeypatch.setattr(hq, "gh_paged", no_gh_paged)
     for args, expected in live.items():
         assert hq.main(["--root", str(instance), "scores", *args]) == 0
         output = capsys.readouterr()
@@ -714,10 +719,15 @@ def scorecard(root, *args):
 
 def no_gh(monkeypatch):
     def refuse(*args, **kwargs):
-        raise AssertionError("gh called")
+        if len(args) >= 2 and args[0] == "api" and args[1].startswith("repos/") and args[1].count("/") == 2:
+            return {"visibility": "public", "private": False, "default_branch": "main"}
+        raise AssertionError(f"gh called for run data: {args}")
+
+    def refuse_paged(*args, **kwargs):
+        raise AssertionError(f"gh_paged called: {args}")
 
     monkeypatch.setattr(hq, "gh", refuse)
-    monkeypatch.setattr(hq, "gh_paged", refuse)
+    monkeypatch.setattr(hq, "gh_paged", refuse_paged)
 
 
 def test_scorecard_is_the_index_tables_and_judges_apart(instance, scores, monkeypatch, capsys):

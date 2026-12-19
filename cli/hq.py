@@ -3879,20 +3879,29 @@ def judge_rows(root: Path):
 
 
 def _filter_judge_tuples(root: Path, tuples: list[tuple], cache: dict) -> list[tuple]:
-    """Filter judge score rows to current membership and verified destination audience when root is GitHub-backed."""
+    """Filter judge score rows to current membership and verified destination audience."""
+    if not tuples:
+        return []
     h = sys.modules[__name__]
     dest = privacy.resolve_destination_scope(h, root, cache)
-    if dest.repo is None and not os.environ.get("GITHUB_REPOSITORY") and not os.environ.get("GITHUB_ACTIONS"):
+    local_only_root = dest.repo is None and not os.environ.get("GITHUB_REPOSITORY") and not os.environ.get("GITHUB_ACTIONS")
+    if local_only_root and not connected_repos(root):
         return tuples
-    if dest.visibility == "unknown" or dest.unknown_audience:
+    if not local_only_root and (dest.visibility == "unknown" or dest.unknown_audience):
         raise HqError(privacy.FAIL_CLOSED_MSG)
     out = []
     for row in tuples:
         repo = str(row[0] or "")
-        if REPO_RE.fullmatch(repo) and not privacy.is_member_repo(h, root, repo):
-            continue
-        src = privacy.resolve_repo_scope(h, repo, cache) if REPO_RE.fullmatch(repo) else privacy.Scope(visibility="unknown")
-        verdict = privacy.classify_flow(h, src, dest, cache)
+        if REPO_RE.fullmatch(repo):
+            if not privacy.is_member_repo(h, root, repo):
+                continue
+            src = privacy.resolve_repo_scope(h, repo, cache)
+            effective_dest = privacy.Scope(visibility="public") if local_only_root else dest
+            verdict = privacy.classify_flow(h, src, effective_dest, cache)
+        elif local_only_root:
+            verdict = "permitted"
+        else:
+            verdict = "unknown"
         if verdict == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
         if verdict == "permitted":
@@ -3937,15 +3946,8 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
             if check_membership and root is not None and not privacy.is_member_repo(h, root, target):
                 continue
             src = privacy.resolve_repo_scope(h, target, cache)
-            if dest is not None:
-                verdict = privacy.classify_flow(h, src, dest, cache)
-            else:
-                if src.visibility == "unknown" or src.unknown_audience:
-                    verdict = "unknown"
-                elif src.visibility == "public":
-                    verdict = "permitted"
-                else:
-                    verdict = "restricted"
+            effective_dest = dest if dest is not None else privacy.Scope(visibility="public")
+            verdict = privacy.classify_flow(h, src, effective_dest, cache)
             if verdict == "unknown":
                 raise HqError(privacy.FAIL_CLOSED_MSG)
             if verdict == "restricted":
@@ -3971,12 +3973,7 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
             if dest is not None:
                 verdict = privacy.classify_flow(h, src, dest, cache)
             elif origin:
-                if src.visibility == "unknown" or src.unknown_audience:
-                    verdict = "unknown"
-                elif src.visibility == "public":
-                    verdict = "permitted"
-                else:
-                    verdict = "restricted"
+                verdict = privacy.classify_flow(h, src, privacy.Scope(visibility="public"), cache)
             else:
                 verdict = "unknown" if (os.environ.get("GITHUB_ACTIONS") or os.environ.get("GITHUB_REPOSITORY")) else "permitted"
             if verdict == "unknown":
@@ -3988,42 +3985,25 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
     return permitted, len(restricted_keys)
 
 
-def _scores_db_meta(db: Path) -> dict:
-    """Return optional privacy_verified metadata stored in scores.db `meta`, or {}."""
+def _scores_db_explicit(db: Path) -> bool:
+    """True when `.hq/scores.db` was indexed with explicit target arguments rather than `hq.yml` repos."""
     try:
         con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
         try:
-            row = con.execute("SELECT value FROM meta WHERE key = 'privacy_verified'").fetchone()
-            return json.loads(row[0]) if row and isinstance(row[0], str) else {}
+            row = con.execute("SELECT value FROM meta WHERE key = 'scores_explicit'").fetchone()
+            return bool(row and str(row[0]) == "1")
         finally:
             con.close()
     except (sqlite3.Error, ValueError, TypeError):
-        return {}
+        return False
 
 
 def _filter_indexed_scores(root: Path, db: Path, rows: list[dict], repo_rows: list[dict],
                            cache: dict) -> tuple[list[dict], list[dict], int, int]:
-    """Filter rows from `.hq/scores.db` against current membership and verified visibility/audience.
-
-    When `.hq/scores.db` carries `privacy_verified` metadata matching this root and covering every
-    member repo in the db, offline reads (`hq scores`, `hq scores scorecard`) need no live `gh` call;
-    any removed repo is still dropped immediately. Unverified dbs verify live and fail closed on unknown.
-    """
+    """Reverify visibility, audience, and membership for rows read from `.hq/scores.db` before every report."""
     h = sys.modules[__name__]
-    meta = _scores_db_meta(db)
-    cur_dest = git_origin(root) or os.environ.get("GITHUB_REPOSITORY", "").strip().casefold() or None
-    verified_keys = set(meta.get("permitted_keys") or []) if meta.get("dest") == cur_dest and "permitted_keys" in meta else None
-    if verified_keys is not None:
-        all_keys = {*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)}
-        if all_keys <= verified_keys:
-            if meta.get("explicit"):
-                return rows, repo_rows, 0, 0
-            kept_repos = [r for r in repo_rows if not REPO_RE.fullmatch(str(r["key"])) or privacy.is_member_repo(h, root, r["key"])]
-            kept_keys = {r["key"] for r in kept_repos}
-            kept_rows = [r for r in rows if (not REPO_RE.fullmatch(str(r["grp"])) or privacy.is_member_repo(h, root, r["grp"]))
-                         and (not repo_rows or r["grp"] in kept_keys)]
-            return kept_rows, kept_repos, 0, 0
-    return privacy.filter_scores_for_destination(h, root, rows, repo_rows, cache)
+    explicit = _scores_db_explicit(db)
+    return privacy.filter_scores_for_destination(h, root, rows, repo_rows, cache, check_membership=not explicit)
 
 
 def cmd_scores(a):
@@ -4058,7 +4038,7 @@ def cmd_scores(a):
     swept = set(sweep_state(instance))
     collected = scores_collect(permitted, None if index else a.since, strict=index, swept=swept)
     if index:
-        scores_write(root, *collected, cache=cache, verified=True, explicit=bool(repos))
+        scores_write(root, *collected, cache=cache, explicit=bool(repos))
         if getattr(a, "anonymous_counts", False) and n_restricted:
             print(f"anonymous counts: {n_restricted} restricted source(s) excluded from wider index")
     else:
@@ -4068,7 +4048,7 @@ def cmd_scores(a):
 
 
 def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int, cache: dict | None = None, *,
-                 verified: bool = False, explicit: bool = False):
+                 explicit: bool = False):
     """Build .hq/scores.db in a temporary file and swap it in, so a failed build leaves the old one."""
     cache = {} if cache is None else cache
     judged_rows = _filter_judge_tuples(root, list(judge_rows(root)), cache)
@@ -4095,13 +4075,8 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
             con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
             con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
             con.execute("INSERT INTO meta VALUES ('skipped', ?)", (skipped,))
-            if verified:
-                dest_key = git_origin(root) or os.environ.get("GITHUB_REPOSITORY", "").strip().casefold() or None
-                permitted_keys = sorted({*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)})
-                permitted_judges = sorted({str(j[0]).casefold() for j in judged_rows if j[0]})
-                con.execute("INSERT INTO meta VALUES ('privacy_verified', ?)",
-                            (json.dumps({"dest": dest_key, "permitted_keys": permitted_keys,
-                                         "permitted_judges": permitted_judges, "explicit": explicit}),))
+            if explicit:
+                con.execute("INSERT INTO meta VALUES ('scores_explicit', '1')")
             # One row per judged run: scores are compared only within one judge_model and scorer_version.
             con.execute("CREATE TABLE judge_scores (repo TEXT, slug TEXT, scorer TEXT, scorer_version TEXT, "
                         "judge_model TEXT, score REAL, at TEXT, details TEXT)")
@@ -4295,13 +4270,7 @@ def judge_table(db: Path, since: dt.date | None, *, cache: dict | None = None) -
     except sqlite3.Error as e:
         raise HqError(f"{db} is unreadable ({e}); rebuild it with `hq scores index`") from e
     root = db.parent.parent
-    meta = _scores_db_meta(db)
-    cur_dest = git_origin(root) or os.environ.get("GITHUB_REPOSITORY", "").strip().casefold() or None
-    verified_judges = set(meta.get("permitted_judges") or []) if meta.get("dest") == cur_dest and "permitted_judges" in meta else None
-    if verified_judges is not None and {str(r[0]).casefold() for r in judged if r[0]} <= verified_judges:
-        judged = [r for r in judged if not REPO_RE.fullmatch(str(r[0] or "")) or privacy.is_member_repo(sys.modules[__name__], root, str(r[0]))]
-    else:
-        judged = _filter_judge_tuples(root, judged, {} if cache is None else cache)
+    judged = _filter_judge_tuples(root, judged, {} if cache is None else cache)
     groups = defaultdict(list)
     for _, scorer, version, model, score, at in judged:
         if not since or str(at)[:10] >= since.isoformat():
@@ -6063,10 +6032,6 @@ def cmd_trials(a):
             verdicts.append((repo, number, v))
         for repo, number, v in verdicts:
             if v == "restricted":
-                out.append({"repo": repo, "number": number, "arm": "incumbent", "eligible": False,
-                            "lane": a.lane or load_instance(root).get("default_lane", DEFAULT_LANE),
-                            "selection_policy": "incumbent",
-                            "reason": "restricted source: excluded from wider trial"})
                 continue
             out.append(route_trial(trial, repo, number, issue_facts(root, repo, number, a.lane, a.zero_human_merge)))
         if a.json:
@@ -6475,8 +6440,10 @@ def improve_docs(root: Path, c: dict, skills_repo: str | None) -> dict[str, str]
         if c["category"] == "skill":
             docs[f"{c['repo']} PRODUCT.md"] = read(find_checkout(root, c["repo"]) / "PRODUCT.md")
     docs["hq instance PRODUCT.md"] = read(root / "PRODUCT.md")
+    p_path = privacy.private_decisions_path(sys.modules[__name__], root, create=False)
+    has_private = p_path.exists() or p_path.is_symlink()
     permitted_decisions = privacy.read_authorized_decisions(
-        sys.modules[__name__], root, include_private=True, audience_repo=c["repo"],
+        sys.modules[__name__], root, include_private=has_private, audience_repo=c["repo"],
     )
     docs["The latest human decisions, scores/decisions.jsonl"] = "\n".join(
         json.dumps({k: d.get(k) for k in ("repo", "target", "kind", "decision", "reason")})
@@ -6691,6 +6658,7 @@ def cmd_gate(a):
     record = None
     gate_cache: dict = {}
     route_root = root
+    restricted_output = False
     if explicit_log is not None and root is not None:
         resolved_log = explicit_log.expanduser().resolve()
         resolved_root = root.expanduser().resolve()
@@ -6703,8 +6671,17 @@ def cmd_gate(a):
         record = decision_record(a.repo, f"#{a.number}", "gate", result["action"], reason, a.actor,
                                  {"line": body.strip().splitlines()[0], "labels": labels}, "hq gate")
         # Preflight verify source and destination visibility/audience before applying or printing.
-        record_decisions(route_root, [record], log_path=explicit_log, cache=gate_cache, dry_run=True)
-    print(json.dumps(result, indent=2))
+        _, priv_preview = record_decisions(route_root, [record], log_path=explicit_log, cache=gate_cache, dry_run=True)
+        restricted_output = bool(priv_preview)
+    elif a.repo and REPO_RE.fullmatch(a.repo) and root is not None and (git_origin(root) or os.environ.get("GITHUB_REPOSITORY")):
+        h = sys.modules[__name__]
+        v = privacy.classify_flow(h, privacy.resolve_repo_scope(h, a.repo, gate_cache),
+                                  privacy.resolve_destination_scope(h, root, gate_cache), gate_cache)
+        if v == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        restricted_output = v == "restricted"
+    printed = {**result, "reply": None} if restricted_output else result
+    print(json.dumps(printed, indent=2))
     if a.apply and (result["action"] != "none" or result["reply"]):
         if not (a.repo and a.number):
             raise HqError("--apply needs --repo and --number")

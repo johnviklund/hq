@@ -95,11 +95,13 @@ def scorecard(h, root: Path) -> dict:
     if not db.is_file():
         return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
     try:
+        cache: dict = {}
         rows, repo_rows, skipped = h.scores_read(db)
+        rows, repo_rows, _, _ = h._filter_indexed_scores(root, db, rows, repo_rows, cache)
         prices = h.load_prices(root)  # read now, so an edited prices.yml shows without `hq scores index`
         t = h.scores_tables(rows, repo_rows, None, prices)
         rows = h.priced(rows, prices)
-        judges = h.judge_table(db, None)
+        judges = h.judge_table(db, None, cache=cache)
     except h.HqError as e:
         return {"error": str(e)}
     tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Retrieval", "Runs")]
@@ -188,7 +190,9 @@ def trials(h, root: Path) -> dict:
                            "Setup, or to roster.yml seats.build.pool, to start one."}
     db, runs = root / ".hq" / "scores.db", []
     try:
-        runs = h.scores_read(db)[0] if db.is_file() else []
+        if db.is_file():
+            raw_rows, raw_repos, _ = h.scores_read(db)
+            runs = h._filter_indexed_scores(root, db, raw_rows, raw_repos, {})[0]
     except h.HqError as e:
         return {"error": str(e)}
     headers, rows = h.trials_table(h.trial_states(lines), runs, h.load_prices(root))
@@ -399,9 +403,9 @@ def lessons(h, root: Path) -> dict:
 
 
 def decisions(h, root: Path, *, viewer: str | None = None) -> dict:
-    """scores/decisions.jsonl plus authorized local private ledger decisions, deduplicated, newest first."""
+    """scores/decisions.jsonl (scope-filtered) plus authorized local private ledger decisions, deduplicated, newest first."""
     path = root / h.DECISIONS_LOG
-    records = []
+    raw_pub = []
     if path.is_file():
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
@@ -409,16 +413,25 @@ def decisions(h, root: Path, *, viewer: str | None = None) -> dict:
             except ValueError:
                 continue
             if isinstance(record, dict):
-                records.append(record)
+                raw_pub.append(record)
+    cache: dict = {}
+    records: list[dict] = []
     private_error = None
     has_private = False
+    try:
+        records = h.privacy.filter_tracked_decisions(h, root, raw_pub, cache)
+    except h.HqError as e:
+        private_error = str(e)
     try:
         p_path = h.privacy.private_decisions_path(h, root, create=False)
         if p_path.exists() or p_path.is_symlink():
             has_private = True
-            authorized = h.privacy.read_authorized_decisions(h, root, include_private=True, reader=viewer)
+            priv_records = [r for r in h.privacy.read_owner_only_jsonl(h, p_path) if not h.decision_errors(r)]
+            h.privacy._authorize_local_reader(
+                h, root, [str(r.get("repo") or "") for r in priv_records], cache, reader=viewer,
+            )
             seen = {r.get("id") for r in records if isinstance(r.get("id"), str)}
-            for r in authorized:
+            for r in priv_records:
                 rid = r.get("id")
                 if not isinstance(rid, str) or rid not in seen:
                     if isinstance(rid, str):
@@ -427,7 +440,7 @@ def decisions(h, root: Path, *, viewer: str | None = None) -> dict:
     except h.HqError as e:
         has_private = True
         private_error = str(e)
-    if not records and not path.is_file() and not has_private:
+    if not records and not path.is_file() and not has_private and not private_error:
         return {"records": [], "missing": "No scores/decisions.jsonl yet: answers and `hq decisions sync` write it."}
     records.reverse()  # the log appends, so the file's end is newest; the sort keeps that order within one time
     records.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
