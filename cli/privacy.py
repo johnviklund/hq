@@ -259,13 +259,10 @@ def classify_flow(h: ModuleType, source: Scope, dest: Scope, cache: dict) -> str
 
 
 def is_member_repo(h: ModuleType, root: Path | None, nwo: str | None) -> bool:
-    """True when `nwo` belongs to `root`'s current hq.yml repos (or root's own origin), or when hq.yml defines no repos."""
+    """True when `nwo` belongs to `root`'s current hq.yml repos or `root`'s own origin."""
     if root is None or not (root / "hq.yml").is_file() or not nwo:
         return True
-    connected = h.connected_repos(root)
-    if not connected:
-        return True
-    members = {r.casefold() for r in connected}
+    members = {r.casefold() for r in h.connected_repos(root)}
     for own in (h.own_repo(root), h.git_origin(root)):
         if own:
             members.add(own.casefold())
@@ -516,10 +513,12 @@ def filter_tracked_decisions(
     if not records:
         return []
     dest = resolve_destination_scope(h, root, cache)
-    if dest.repo is not None and (dest.visibility == "unknown" or dest.unknown_audience):
+    local_only_root = (dest.repo is None and not h.git_origin(root)
+                       and not os.environ.get("GITHUB_ACTIONS")
+                       and not os.environ.get("GITHUB_REPOSITORY"))
+    if not local_only_root and (dest.visibility == "unknown" or dest.unknown_audience):
         raise h.HqError(FAIL_CLOSED_MSG)
-    local_only_root = dest.repo is None and not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("GITHUB_REPOSITORY")
-    effective_dest = dest if dest.repo is not None else Scope(visibility="public")
+    effective_dest = Scope(visibility="public") if local_only_root else dest
     out: list[dict] = []
     seen: set[str] = set()
     for r in records:
@@ -645,8 +644,12 @@ def filter_scores_for_destination(
     if not rows and not repo_rows:
         return [], [], 0, 0
     dest_scope = dest if dest is not None else resolve_destination_scope(h, root, cache)
-    local_only_root = (dest is None and dest_scope.repo is None and not os.environ.get("GITHUB_ACTIONS")
+    local_only_root = (dest is None and root is not None and dest_scope.repo is None
+                       and not h.git_origin(root)
+                       and not os.environ.get("GITHUB_ACTIONS")
                        and not os.environ.get("GITHUB_REPOSITORY"))
+    if not local_only_root and (dest_scope.visibility == "unknown" or dest_scope.unknown_audience):
+        raise h.HqError(FAIL_CLOSED_MSG)
     keys = list(dict.fromkeys([*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)]))
     verdicts: dict[str, str] = {}
     removed: set[str] = set()

@@ -647,3 +647,51 @@ def test_check1_defects_cache_web_identity_output_and_audience(tmp_path, monkeyp
         assert hq.main(["--root", str(factory), *argv]) == 1
         cap = capsys.readouterr()
         assert_zero_markers(cap.out + cap.err, [PRIVATE_REPO, PRIVATE_TEXT, "cached-run", "anonymous counts", "Anonymous counts"])
+
+
+def test_check2_empty_membership_and_unknown_ci_destination(tmp_path, monkeypatch, capsys):
+    """Regressions for check-2 defects 1-2: empty hq.yml repos drops removed repos; mismatched CI destination fails closed."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    factory = make_factory(tmp_path, FACTORY_REPO, [PUBLIC_REPO], owners=["alice"])
+    pub = make_repo(tmp_path / "work" / "public-app", PUBLIC_REPO)
+    seed_file_run(pub, "pub-run", "Fix public", "ok pub")
+    (factory / "scores").mkdir(exist_ok=True)
+    (factory / "scores" / "taste.jsonl").write_text(
+        json.dumps({"repo": PUBLIC_REPO, "slug": "pub-run", "scorer": "taste", "scorer_version": "1",
+                    "judge_model": "m", "score": 8.0, "at": "2026-12-10"}) + "\n",
+        encoding="utf-8",
+    )
+    vis = {FACTORY_REPO: "public", PUBLIC_REPO: "public"}
+    make_gh_stub(monkeypatch, visibility=vis, user_login="alice")
+
+    assert hq.main(["--root", str(factory), "scores", "index"]) == 0
+    rec = hq.decision_record(PUBLIC_REPO, "#42", "gate", "approve", PRIVATE_TEXT, "alice",
+                             {"line": f"/approve {PRIVATE_TEXT}"}, "synthetic")
+    hq.log_decisions(factory / hq.DECISIONS_LOG, [rec])
+    capsys.readouterr()
+
+    # Check-2 defect 2: mismatched GITHUB_REPOSITORY in CI yields unknown destination and fails closed.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/other-factory")
+    assert hq.main(["--root", str(factory), "decisions", "read", "--json"]) == 1
+    assert_zero_markers(capsys.readouterr().out, [PUBLIC_REPO, PRIVATE_TEXT])
+    assert hq.main(["--root", str(factory), "scores"]) == 1
+    assert_zero_markers(capsys.readouterr().out, [PUBLIC_REPO, "pub-run"])
+    web_ci = views.decisions(hq, factory, viewer="alice")
+    assert web_ci["records"] == [] and "private_error" in web_ci
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    monkeypatch.delenv("GITHUB_REPOSITORY")
+
+    # Check-2 defect 1: removing the last connected repo (repos: []) drops it from scores, judges, decisions, and web views.
+    cfg = yaml.safe_load((factory / "hq.yml").read_text(encoding="utf-8"))
+    cfg["repos"] = []
+    (factory / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    assert hq.main(["--root", str(factory), "scores"]) == 0
+    assert_zero_markers(capsys.readouterr().out, [PUBLIC_REPO, "pub-run"])
+    assert hq.main(["--root", str(factory), "scores", "scorecard"]) == 0
+    capsys.readouterr()
+    assert_zero_markers((factory / "docs" / "scorecard.md").read_text(encoding="utf-8"), [PUBLIC_REPO, "pub-run", "Judge scores"])
+    assert hq.main(["--root", str(factory), "decisions", "read", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert views.decisions(hq, factory, viewer="alice")["records"] == []
+    assert views.scorecard(hq, factory)["runs"] == []

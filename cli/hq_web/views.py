@@ -95,13 +95,11 @@ def scorecard(h, root: Path) -> dict:
     if not db.is_file():
         return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
     try:
-        cache: dict = {}
         rows, repo_rows, skipped = h.scores_read(db)
-        rows, repo_rows, _, _ = h._filter_indexed_scores(root, db, rows, repo_rows, cache)
         prices = h.load_prices(root)  # read now, so an edited prices.yml shows without `hq scores index`
         t = h.scores_tables(rows, repo_rows, None, prices)
         rows = h.priced(rows, prices)
-        judges = h.judge_table(db, None, cache=cache)
+        judges = h.judge_table(db, None)
     except h.HqError as e:
         return {"error": str(e)}
     tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Retrieval", "Runs")]
@@ -190,9 +188,7 @@ def trials(h, root: Path) -> dict:
                            "Setup, or to roster.yml seats.build.pool, to start one."}
     db, runs = root / ".hq" / "scores.db", []
     try:
-        if db.is_file():
-            raw_rows, raw_repos, _ = h.scores_read(db)
-            runs = h._filter_indexed_scores(root, db, raw_rows, raw_repos, {})[0]
+        runs = h.scores_read(db)[0] if db.is_file() else []
     except h.HqError as e:
         return {"error": str(e)}
     headers, rows = h.trials_table(h.trial_states(lines), runs, h.load_prices(root))

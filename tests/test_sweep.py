@@ -314,7 +314,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     repo, _ = project
     (repo / "scores").mkdir()
     (repo / "scores" / "judge.jsonl").write_text(json.dumps(dict(
-        repo="o/r", slug="alpha", scorer="s", scorer_version="1", judge_model="j", score=7, at="2026-11-27")) + "\n")
+        repo=repo.name, slug="alpha", scorer="s", scorer_version="1", judge_model="j", score=7, at="2026-11-27")) + "\n")
     assert sweep(repo) == 0
     capsys.readouterr()
     assert hq.main(["--root", str(repo), "scores", "index"]) == 0
