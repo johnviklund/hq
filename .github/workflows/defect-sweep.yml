@@ -51,9 +51,14 @@ jobs:
         if: ${{ !cancelled() && env.GH_TOKEN != '' }}
         run: |
           for path in scores/sweeps.jsonl scores/decisions.jsonl scores/trials.jsonl .jflow; do [ -e "$path" ] && git add -A -- "$path"; done
-          if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "defect-sweep: nothing to commit" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "Record the daily defect sweep, decisions and trials"
           # main may have moved during the sweep.
           git pull --rebase --quiet
           git push
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "defect-sweep: committed verified public ledger updates" >> "$GITHUB_STEP_SUMMARY"

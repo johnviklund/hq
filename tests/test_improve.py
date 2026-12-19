@@ -29,7 +29,9 @@ with open(os.environ["STUB_GH_LOG"], "a") as out:
     out.write(json.dumps(a) + "\\n")
 env = lambda k, d: json.loads(os.environ.get(k) or d)
 repo = a[a.index("--repo") + 1] if "--repo" in a else ""
-if a[1:2] == ["list"] and os.environ.get("STUB_GH_FAIL_LIST"):
+if a[:1] == ["api"] and len(a) >= 2 and a[1].startswith("repos/") and a[1].count("/") == 2:
+    print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
+elif a[1:2] == ["list"] and os.environ.get("STUB_GH_FAIL_LIST"):
     sys.exit(print("HTTP 502", file=sys.stderr) or 1)
 elif a[1:2] == ["list"]:
     print(json.dumps(env("STUB_OPEN_PRS", "{}").get(repo, []) if a[0] == "pr" else env("STUB_ISSUES", "[]")))
@@ -104,7 +106,7 @@ def fac(tmp_path, monkeypatch):
         "schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
         "brain": "../brain", "default_lane": "jflow",
         "lanes": {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"}},
-        "repos": ["org/inst", "org/j-skills", "org/brain"]}, sort_keys=False))
+        "repos": ["org/inst", "org/j-skills", "org/brain", "org/demo"]}, sort_keys=False))
     for name in ("agents", "harnesses", "benchmarks", "prices.yml"):
         (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)
     copy_roster(REPO / "roster.yml", root / "roster.yml")

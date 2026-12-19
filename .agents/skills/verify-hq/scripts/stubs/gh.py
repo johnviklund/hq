@@ -127,6 +127,12 @@ if parts == ["user"]:
     answer({"login": seed.get("login", "tester")})
 if len(parts) >= 3 and parts[0] == "repos":
     repo, tail = f"{parts[1]}/{parts[2]}", parts[3:]
+    if not tail:
+        vis_map = seed.get("visibility") or {}
+        vis = vis_map.get(repo, "public")
+        if vis == "unknown":
+            sys.exit("gh: Not Found (HTTP 404)")
+        answer({"visibility": vis, "private": vis != "public", "default_branch": "main"})
     issues = seed.get("issues", {}).get(repo, [])
     pulls = seed.get("pulls", {}).get(repo, [])
     comments = seed.get("comments", {}).get(repo, [])

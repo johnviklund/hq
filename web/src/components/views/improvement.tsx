@@ -57,7 +57,7 @@ export type Improvement = {
   proposals: { items: ProposalItem[]; errors: string[]; missing?: string }
   dreaming: { repo: string | null; items: DreamingItem[]; errors: string[]; missing?: string }
   lessons: { brain: string | null; lessons: Lesson[]; missing?: string }
-  decisions: { records: Decision[]; total?: number; missing?: string }
+  decisions: { records: Decision[]; total?: number; missing?: string; private_error?: string }
   read_at?: string | null
 }
 
@@ -604,11 +604,12 @@ function Decisions({ data }: { data: Improvement["decisions"] }) {
     <section className="space-y-3" aria-labelledby="decisions-heading">
       <SectionHead id="decisions-heading" title="Decisions">
         Every approval, rejection, closure, and answer, newest first, from{" "}
-        <code className="font-mono text-xs">scores/decisions.jsonl</code>
+        <code className="font-mono text-xs">scores/decisions.jsonl</code> and any authorized local private ledger
         {data.total != null && data.total > data.records.length
           ? `: the latest ${data.records.length} of ${data.total}.`
           : "."}
       </SectionHead>
+      {data.private_error && <Warnings title="Local private ledger" items={[data.private_error]} />}
       {data.records.length ? (
         <div className="space-y-6">
           {days.map((day) => (

@@ -2787,14 +2787,22 @@ def open_pr(repo, branch, base, title, cands, args):
     return out.stdout.strip()
 
 
-def is_private(path, slug=None):
-    """True unless gh says the repo is public, so a repo whose visibility is unknown stays private."""
+def repo_visibility(path, slug=None):
+    """Return 'PUBLIC', 'PRIVATE', 'INTERNAL', or 'UNKNOWN' from gh repo view."""
     try:
         out = subprocess.run(['gh', 'repo', 'view', *([slug] if slug else []), '--json', 'visibility', '-q',
                               '.visibility'], cwd=path, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
-        return True
-    return out.returncode != 0 or out.stdout.strip().upper() != 'PUBLIC'
+        return 'UNKNOWN'
+    if out.returncode != 0:
+        return 'UNKNOWN'
+    vis = out.stdout.strip().upper()
+    return vis if vis in ('PUBLIC', 'PRIVATE', 'INTERNAL') else 'UNKNOWN'
+
+
+def is_private(path, slug=None):
+    """True unless gh says the repo is public, so a repo whose visibility is unknown stays restricted."""
+    return repo_visibility(path, slug) != 'PUBLIC'
 
 
 def prune_state(state, projects):
@@ -3094,11 +3102,11 @@ def dream(root, args):
                 print(f'dream: rejected preference {topic}: {exc}', file=sys.stderr)
                 continue
             if any(private(i) for i in cited) and not args.allow_public_lessons:
-                if 'repo:hq-brain' not in visibility:
-                    visibility['repo:hq-brain'] = is_private(brain_repo)
-                if not visibility['repo:hq-brain']:
-                    print(f'dream: skipped preference {person}/{slug}: it cites a private repo and hq-brain is public; '
-                          'pass --allow-public-lessons to keep it', file=sys.stderr)
+                if 'vis:hq-brain' not in visibility:
+                    visibility['vis:hq-brain'] = repo_visibility(brain_repo)
+                if visibility['vis:hq-brain'] != 'PRIVATE':
+                    print(f'dream: skipped preference {person}/{slug}: it cites a private repo and destination '
+                          'visibility is not verified private; pass --allow-public-lessons to keep it', file=sys.stderr)
                     continue
             c, topic = {**c, 'person': person, 'topic': slug}, f'people-{person}'
         if kind == 'lesson' and any(private(i) for i in cited) and not args.allow_public_lessons:

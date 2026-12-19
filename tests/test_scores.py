@@ -265,6 +265,8 @@ def github(monkeypatch):
                 for i, (n, who, body) in enumerate(comments.get(nwo, []))]
 
     def gh(*args, parse_json=False):
+        if len(args) >= 2 and args[0] == "api" and args[1].startswith("repos/") and args[1].count("/") == 2:
+            return {"visibility": "public", "private": False, "default_branch": "main"}
         if "/compare/" in args[1] or "/contents/" in args[1]:
             if args[1] not in diffs:
                 raise hq.HqError("gh api failed: HTTP 406")
@@ -312,6 +314,10 @@ def test_scores_github_failures_and_strangers_leave_healthy_runs(github, scores,
 
 
 def test_scores_list_overrides_hq_yml_repos_and_counts_repos_once(github, scores, tmp_path, capsys):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "remote", "add", "origin", "https://github.com/owner/inst")
+    git(scores, "init", "-q")
+    git(scores, "remote", "add", "origin", "https://github.com/owner/scores")
     (tmp_path / "routing.yml").write_text("{}")
     (tmp_path / "learnings").mkdir()
     (tmp_path / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/bad]\n")
@@ -328,6 +334,8 @@ def test_scores_default_reads_instance_and_hq_yml_repos(github, tmp_path, capsys
     subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "https://github.com/owner/bad"], check=True)
     root = tmp_path / "hq"
     root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://github.com/owner/hq"], check=True)
     (root / "hq.yml").write_text("schema_version: 1\nname: hq\ngate_label: g\ngate_column: c\n"
                                  "repos: [owner/good, work/fork]\n")
     (root / "projects" / "demo").mkdir(parents=True)  # a leftover projects/ file is ignored
@@ -535,6 +543,8 @@ def instance(github, scores, tmp_path):
     """An instance connected to owner/good (GitHub runs), owner/mapped (a checkout far from it) and owner/absent."""
     root = tmp_path / "far" / "inst"
     root.mkdir(parents=True)
+    git(root, "init", "-q")
+    git(root, "remote", "add", "origin", "https://github.com/owner/inst")
     (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\n"
                                  "repos: [owner/good, owner/mapped, owner/absent]\n")
     git(tmp_path, "init", "-q", str(scores))
@@ -818,13 +828,13 @@ LOOKUPS = {"on": [lookup("ok", 250, ["a.md"])], "empty": [lookup("ok", 0)], "err
 
 def retrieval_factory(tmp_path, runs):
     """An instance scoring one file-mode repo whose finished runs each have (slug, retrieval state, fix rounds, clean)."""
-    root, repo = tmp_path / "inst", tmp_path / "repo"
+    root = tmp_path / "inst"
     root.mkdir()
     (root / "hq.yml").write_text("schema_version: 1\nname: t\n")
     (root / ".hq").mkdir()
-    (root / ".hq" / "scores-repos.txt").write_text(f"{repo}\n")
+    (root / ".hq" / "scores-repos.txt").write_text(f"{root}\n")
     for slug, state, fix_rounds, clean in runs:
-        write_run(repo, slug, [step("spec"), *LOOKUPS[state], step("build", tokens=100), step("check", tokens=10),
+        write_run(root, slug, [step("spec"), *LOOKUPS[state], step("build", tokens=100), step("check", tokens=10),
                                step("done", summary=dict(sessions=1, fix_rounds=fix_rounds, first_check_clean=clean))])
     return root
 
@@ -855,7 +865,7 @@ def test_scores_retrieval_table(tmp_path, capsys, runs, want):
 
 def test_retrieval_records_leave_health_and_tokens_alone(tmp_path, capsys):  # row 7
     root = retrieval_factory(tmp_path, [("a", "off", 0, True)])
-    path = root.parent / "repo" / ".jflow" / "a" / "run.jsonl"
+    path = root / ".jflow" / "a" / "run.jsonl"
     lines = path.read_text().splitlines()
     path.write_text("\n".join([lines[0], json.dumps(lookup("error", 0)), json.dumps(lookup("ok", 250, ["x.md"])),
                                *lines[1:]]) + "\n")

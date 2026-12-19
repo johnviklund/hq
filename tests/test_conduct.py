@@ -43,9 +43,22 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """A workspace folder holding an instance repo `inst` and whatever target repos a test adds."""
+    bins = tmp_path / "gh-bin"
+    bins.mkdir()
+    (bins / "gh").write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "a = sys.argv[1:]\n"
+        "if a[:1] == ['api'] and len(a) >= 2 and a[1].startswith('repos/') and a[1].count('/') == 2:\n"
+        "    print(json.dumps({'visibility': 'public', 'private': False, 'default_branch': 'main'}))\n"
+        "    sys.exit(0)\n"
+        "sys.exit('gh: offline stub')\n"
+    )
+    (bins / "gh").chmod(0o755)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
-                       "STUB_LOG": str(tmp_path / "stub.jsonl")}.items():
+                       "STUB_LOG": str(tmp_path / "stub.jsonl"), "GITHUB_REPOSITORY": "org/inst",
+                       "PATH": f"{bins}{os.pathsep}{os.environ['PATH']}"}.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("HQ_ROOT", raising=False)
     monkeypatch.delenv("HQ_CONDUCTOR", raising=False)
@@ -161,8 +174,10 @@ def test_checkout_lookup(ws):
 
 def linked_worktree(ws, inst):
     """`inst` as a committed git repo of org/inst, plus a linked worktree of it outside its folder."""
-    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:org/inst.git"],
-                 ["add", "."], ["commit", "-qm", "init"]):
+    if not (inst / ".git").exists():
+        subprocess.run(["git", "-C", str(inst), "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", str(inst), "remote", "add", "origin", "git@github.com:org/inst.git"], check=True)
+    for args in (["add", "."], ["commit", "-qm", "init"]):
         subprocess.run(["git", "-C", str(inst), *args], check=True)
     wt = ws / "state" / "worktrees" / "inst" / "1"
     subprocess.run(["git", "-C", str(inst), "worktree", "add", "-q", "--detach", str(wt)], check=True)

@@ -21,6 +21,9 @@ with open(os.environ["STUB_GH_LOG"], "a") as out:
     out.write(json.dumps(sys.argv[1:]) + "\\n")
 if os.environ.get("STUB_GH_FAIL"):
     sys.exit(os.environ["STUB_GH_FAIL"])
+if sys.argv[1:2] == ["api"] and len(sys.argv) >= 3 and sys.argv[2].startswith("repos/") and sys.argv[2].count("/") == 2:
+    print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
+    sys.exit(0)
 if sys.argv[1:3] != ["issue", "view"]:
     sys.exit("gh stub: only issue view")
 got = json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"labels": []})
@@ -75,7 +78,7 @@ def org(ws, monkeypatch):
     (ws / "bin" / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{ws / 'bin'}:{os.environ['PATH']}")
     monkeypatch.setenv("STUB_GH_LOG", str(ws / "gh.jsonl"))
-    for key in ("STUB_ISSUES", "STUB_GH_FAIL"):
+    for key in ("STUB_ISSUES", "STUB_GH_FAIL", "GITHUB_REPOSITORY"):
         monkeypatch.delenv(key, raising=False)
     inst = factory(ws)
     git(inst, "init", "-q", "-b", "main")
