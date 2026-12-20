@@ -637,3 +637,102 @@ def test_trusted_host_metadata_disambiguates_and_catches_conflicts(env, monkeypa
     header = json.loads((sessions / "claude-code" / "with-meta-a.jsonl").read_text().splitlines()[0])
     assert header["scope"]["factory"] == "org/fac-a"
     assert header["scope"]["host_metadata"] is True
+
+
+def test_check1_defect1_shared_repo_factory_filter_on_search_and_read(env, monkeypatch):
+    """Factory B's scoped search and read never expose a shared-repo session assigned to Factory A."""
+    tmp_path, home, bare = env
+    shared = make_git_repo(tmp_path / "shared", "org/shared", {"memory/.gitkeep": ""}, bare)
+    fac_a = make_factory(tmp_path, bare, "fac-a", {"org/shared": shared})
+    fac_b = make_factory(tmp_path, bare, "fac-b", {"org/shared": shared})
+    register_org(tmp_path, {"org/fac-a": fac_a, "org/fac-b": fac_b})
+    sessions = tmp_path / "sessions"
+
+    write_claude_raw(home, "shared-a", [
+        claude_msg("user", str(shared), "SHARED_A_ONLY_MARKER work for factory A"),
+        claude_msg("assistant", str(shared), "dream-mock: " + json.dumps(note("shared-a-note"))),
+    ])
+    meta_file = home / ".local" / "state" / "hq" / "session-metadata.json"
+    meta_file.parent.mkdir(parents=True, exist_ok=True)
+    meta_file.write_text(json.dumps({
+        "claude-code/shared-a": {"factory": "org/fac-a", "repo": "org/shared"},
+    }), encoding="utf-8")
+    meta_file.chmod(0o600)
+    monkeypatch.setenv("HQ_BRAIN_HOST_METADATA", str(meta_file))
+
+    exp = brain_cmd(fac_a / "brain", "export", "--out", str(sessions), "--quiet", "0")
+    assert exp.returncode == 0, exp.stderr
+    assert (sessions / "claude-code" / "shared-a.jsonl").is_file()
+
+    # Factory A sees it in search (with and without --project) and read.
+    for extra in ((), ("--project", "shared")):
+        sa = brain_cmd(fac_a / "brain", "sessions", "search", "--sessions", str(sessions), *extra, "--json", "SHARED_A_ONLY_MARKER")
+        assert sa.returncode == 0 and len(json.loads(sa.stdout)) == 1, sa.stdout + sa.stderr
+    ra = brain_cmd(fac_a / "brain", "sessions", "read", "shared-a", "--turn", "1", "--sessions", str(sessions), "--json")
+    assert ra.returncode == 0 and "SHARED_A_ONLY_MARKER" in ra.stdout, ra.stderr
+
+    # Factory B must NOT see it in search (with or without --project), unscoped --project org/fac-b, or read.
+    for root, extra in ((fac_b / "brain", ()), (fac_b / "brain", ("--project", "shared")), (None, ("--project", "org/fac-b"))):
+        sb = brain_cmd(root, "sessions", "search", "--sessions", str(sessions), *extra, "--json", "SHARED_A_ONLY_MARKER")
+        assert sb.returncode == 0 and json.loads(sb.stdout) == [], (root, extra, sb.stdout)
+    rb = brain_cmd(fac_b / "brain", "sessions", "read", "shared-a", "--turn", "1", "--sessions", str(sessions), "--json")
+    assert rb.returncode != 0 and "SHARED_A_ONLY_MARKER" not in rb.stdout + rb.stderr
+
+
+def test_check1_defect2_cache_revalidates_conflicting_host_metadata(env, monkeypatch):
+    """Adding conflicting trusted host metadata invalidates cached search, cached read, and re-export."""
+    tmp_path, home, bare = env
+    fac_a = make_factory(tmp_path, bare, "fac-a")
+    fac_b = make_factory(tmp_path, bare, "fac-b")
+    register_org(tmp_path, {"org/fac-a": fac_a, "org/fac-b": fac_b})
+    sessions = tmp_path / "sessions"
+    db_path = sessions.with_name(sessions.name + ".search.sqlite")
+
+    write_claude_raw(home, "fac-a-1", [
+        claude_msg("user", str(fac_a), "CACHED_A_MARKER valid factory A turn"),
+        claude_msg("assistant", str(fac_a), "ok"),
+    ])
+    exp1 = brain_cmd(fac_a / "brain", "export", "--out", str(sessions), "--quiet", "0")
+    assert exp1.returncode == 0 and (sessions / "claude-code" / "fac-a-1.jsonl").is_file(), exp1.stderr
+
+    # Warm the search index and verify both search and read succeed.
+    s1 = brain_cmd(fac_a / "brain", "sessions", "search", "--sessions", str(sessions), "--json", "CACHED_A_MARKER")
+    assert s1.returncode == 0 and len(json.loads(s1.stdout)) == 1
+    r1 = brain_cmd(fac_a / "brain", "sessions", "read", "fac-a-1", "--turn", "1", "--sessions", str(sessions), "--json")
+    assert r1.returncode == 0 and "CACHED_A_MARKER" in r1.stdout
+
+    # Add conflicting trusted host metadata naming Factory B for the Factory A session.
+    meta_file = home / ".local" / "state" / "hq" / "session-metadata.json"
+    meta_file.parent.mkdir(parents=True, exist_ok=True)
+    meta_file.write_text(json.dumps({"claude-code/fac-a-1": {"factory": "org/fac-b"}}), encoding="utf-8")
+    meta_file.chmod(0o600)
+    monkeypatch.setenv("HQ_BRAIN_HOST_METADATA", str(meta_file))
+
+    # Cached search (no --reindex) must reject and purge it from .search.sqlite.
+    s2 = brain_cmd(fac_a / "brain", "sessions", "search", "--sessions", str(sessions), "--json", "CACHED_A_MARKER")
+    assert s2.returncode == 0 and json.loads(s2.stdout) == []
+    assert "skipped claude-code/fac-a-1: conflicting_metadata" in s2.stderr
+    assert "CACHED_A_MARKER" not in s2.stderr
+    assert not sqlite_contains(db_path, "CACHED_A_MARKER")
+
+    # Re-warm without host metadata, then verify cached sessions read (no --reindex) also rejects and purges it.
+    monkeypatch.delenv("HQ_BRAIN_HOST_METADATA")
+    meta_file.unlink()
+    s3 = brain_cmd(fac_a / "brain", "sessions", "search", "--sessions", str(sessions), "--json", "CACHED_A_MARKER")
+    assert s3.returncode == 0 and len(json.loads(s3.stdout)) == 1
+    meta_file.write_text(json.dumps({"claude-code/fac-a-1": {"factory": "org/fac-b"}}), encoding="utf-8")
+    meta_file.chmod(0o600)
+    monkeypatch.setenv("HQ_BRAIN_HOST_METADATA", str(meta_file))
+    r2 = brain_cmd(fac_a / "brain", "sessions", "read", "fac-a-1", "--turn", "1", "--sessions", str(sessions), "--json")
+    assert r2.returncode != 0 and "CACHED_A_MARKER" not in r2.stdout + r2.stderr
+    assert "skipped claude-code/fac-a-1: conflicting_metadata" in r2.stderr
+    assert not sqlite_contains(db_path, "CACHED_A_MARKER")
+
+    # Re-export with unchanged raw fingerprint must revalidate, skip, and unlink the stale export.
+    exp2 = brain_cmd(fac_a / "brain", "export", "--out", str(sessions), "--quiet", "0")
+    assert exp2.returncode == 0
+    assert "unchanged 0" in exp2.stdout and "skipped 1 out-of-scope" in exp2.stdout
+    assert "skipped claude-code/fac-a-1: conflicting_metadata" in exp2.stderr
+    assert "CACHED_A_MARKER" not in exp2.stderr
+    assert not (sessions / "claude-code" / "fac-a-1.jsonl").exists()
+

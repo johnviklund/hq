@@ -638,10 +638,12 @@ class ScopeRegistry:
             else:
                 gid = self.resolver.git_identity(resolved)
                 if gid is not None:
-                    # Check if this root is a connected repo already registered under a host factory.
+                    # Check if this root is a connected repo already registered under a single host factory.
                     existing = self.owners_for_git(gid)
                     if existing:
-                        root_factory = existing[0].factory
+                        facs = {o.factory for o in existing if o.factory}
+                        if len(facs) == 1:
+                            root_factory = next(iter(facs))
                     else:
                         self._add_owner(None, gid.github, 'standalone', 'hq-brain', resolved)
             # Load .hq/projects.yml under root if present.
@@ -681,19 +683,24 @@ class ScopeRegistry:
     def factory_for_git(self, gid: GitIdentity) -> set[str]:
         return {o.factory for o in self.owners_for_git(gid) if o.factory}
 
-    def resolve_project_target(self, value: str, root: Path | None = None,
-                               allowed_gids: list[GitIdentity] | None = None) -> list[GitIdentity]:
-        """Resolve a `sessions search --project NAME_OR_PATH` value into verified GitIdentity target(s)."""
+    def resolve_project_scope(self, value: str, root: Path | None = None,
+                              allowed_gids: list[GitIdentity] | None = None) -> tuple[list[GitIdentity], str | None]:
+        """Resolve `sessions search --project NAME_OR_PATH` into (verified GitIdentities, optional factory filter)."""
         raw = value.strip()
         if not raw:
-            return []
+            return [], None
         matches: list[GitIdentity] = []
+        matched_factories: set[str] = set()
         # 1. Explicit path: verify via live Git identity ONLY (never string-match a non-git or missing path).
         candidate = Path(raw).expanduser()
         if candidate.exists():
             gid = self.resolver.git_identity(candidate)
             if gid is not None:
                 matches.append(gid)
+                owners = self.owners_for_git(gid)
+                facs = {o.factory for o in owners if o.factory}
+                if len(facs) == 1:
+                    matched_factories |= facs
         # 2. Match by configured repo nwo, short project name, or factory name/key.
         low = raw.casefold()
         for owner in self.owners:
@@ -704,11 +711,20 @@ class ScopeRegistry:
                 or (owner.factory and owner.factory.casefold() == low)
                 or owner.checkout.name.casefold() == low
             )
-            if name_hit and not any(same_git_repo(owner.git, m) for m in matches):
-                matches.append(owner.git)
+            if name_hit:
+                if owner.factory:
+                    matched_factories.add(owner.factory)
+                if not any(same_git_repo(owner.git, m) for m in matches):
+                    matches.append(owner.git)
         if allowed_gids is not None:
             matches = [m for m in matches if any(same_git_repo(m, a) for a in allowed_gids)]
-        return matches
+        target_factory = next(iter(matched_factories)) if len(matched_factories) == 1 else None
+        return matches, target_factory
+
+    def resolve_project_target(self, value: str, root: Path | None = None,
+                               allowed_gids: list[GitIdentity] | None = None) -> list[GitIdentity]:
+        """Resolve a `sessions search --project NAME_OR_PATH` value into verified GitIdentity target(s)."""
+        return self.resolve_project_scope(value, root=root, allowed_gids=allowed_gids)[0]
 
 
 def _extract_structured_paths(obj: object, ws_out: list[str], file_out: list[str]) -> None:
@@ -1017,8 +1033,8 @@ def verify_session_scope(
     matches = registry.owners_for_git(gid)
 
     # Gather optional trusted host metadata: <git-dir>/jflow/<N>/hq-context.json + optional host metadata file.
-    meta_factory: str | None = None
-    meta_repo: str | None = None
+    live_meta_factory: str | None = None
+    live_meta_repo: str | None = None
     meta_remote: str | None = None
     used_host_meta = False
 
@@ -1028,9 +1044,9 @@ def verify_session_scope(
             cf = ctx.get('factory')
             if isinstance(cf, str) and cf.strip():
                 cf_low = cf.strip().casefold()
-                if meta_factory and meta_factory != cf_low:
+                if live_meta_factory and live_meta_factory != cf_low:
                     return ScopeResult(ok=False, reason='conflicting_metadata')
-                meta_factory = cf_low
+                live_meta_factory = cf_low
                 used_host_meta = True
 
     hmeta = _lookup_host_metadata(header, registry)
@@ -1038,28 +1054,28 @@ def verify_session_scope(
         used_host_meta = True
         if isinstance(hmeta.get('factory'), str) and hmeta['factory'].strip():
             hf = hmeta['factory'].strip().casefold()
-            if meta_factory and meta_factory != hf:
+            if live_meta_factory and live_meta_factory != hf:
                 return ScopeResult(ok=False, reason='conflicting_metadata')
-            meta_factory = hf
+            live_meta_factory = hf
         if isinstance(hmeta.get('repo'), str) and hmeta['repo'].strip():
-            meta_repo = hmeta['repo'].strip().casefold()
+            live_meta_repo = hmeta['repo'].strip().casefold()
         if isinstance(hmeta.get('git_remote'), str) and hmeta['git_remote'].strip():
             meta_remote, _ = normalize_remote(hmeta['git_remote'])
 
-    # Cross-check recorded_scope factory/repo if present.
+    # Cross-check recorded_scope factory/repo against live host metadata; stale recorded scope never overrides ambiguity.
+    recorded_factory: str | None = None
+    recorded_repo: str | None = None
     if recorded_scope is not None:
         rf = recorded_scope.get('factory')
         rr = recorded_scope.get('repo')
         if isinstance(rf, str) and rf.strip():
-            rf_low = rf.strip().casefold()
-            if meta_factory and meta_factory != rf_low:
+            recorded_factory = rf.strip().casefold()
+            if live_meta_factory and live_meta_factory != recorded_factory:
                 return ScopeResult(ok=False, reason='conflicting_metadata')
-            meta_factory = meta_factory or rf_low
         if isinstance(rr, str) and rr.strip():
-            rr_low = rr.strip().casefold()
-            if meta_repo and meta_repo != rr_low:
+            recorded_repo = rr.strip().casefold()
+            if live_meta_repo and live_meta_repo != recorded_repo:
                 return ScopeResult(ok=False, reason='conflicting_metadata')
-            meta_repo = meta_repo or rr_low
 
     if meta_remote and gid.remote and meta_remote != gid.remote:
         return ScopeResult(ok=False, reason='conflicting_metadata')
@@ -1067,14 +1083,14 @@ def verify_session_scope(
     if not matches:
         return ScopeResult(ok=False, reason='unknown_owner')
 
-    if meta_repo:
-        narrowed = [m for m in matches if m.repo and m.repo.casefold() == meta_repo]
+    if live_meta_repo:
+        narrowed = [m for m in matches if m.repo and m.repo.casefold() == live_meta_repo]
         if not narrowed:
             return ScopeResult(ok=False, reason='conflicting_metadata')
         matches = narrowed
 
-    if meta_factory:
-        narrowed = [m for m in matches if m.factory and m.factory.casefold() == meta_factory]
+    if live_meta_factory:
+        narrowed = [m for m in matches if m.factory and m.factory.casefold() == live_meta_factory]
         if not narrowed:
             return ScopeResult(ok=False, reason='conflicting_metadata')
         matches = narrowed
@@ -1082,6 +1098,18 @@ def verify_session_scope(
     distinct_factories = {m.factory for m in matches if m.factory}
     if len(distinct_factories) > 1:
         return ScopeResult(ok=False, reason='ambiguous_owner')
+
+    if recorded_repo:
+        narrowed = [m for m in matches if m.repo and m.repo.casefold() == recorded_repo]
+        if not narrowed:
+            return ScopeResult(ok=False, reason='conflicting_metadata')
+        matches = narrowed
+
+    if recorded_factory:
+        narrowed = [m for m in matches if m.factory and m.factory.casefold() == recorded_factory]
+        if not narrowed:
+            return ScopeResult(ok=False, reason='conflicting_metadata')
+        matches = narrowed
 
     # Prefer repo / factory_brain / factory_repo over standalone when choosing canonical record.
     priority = {'repo': 0, 'factory_brain': 1, 'factory_repo': 2, 'standalone': 3}

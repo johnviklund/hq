@@ -1592,10 +1592,7 @@ def build_scope_registry(root, projects=None, *, explicit_root=True, aliases=())
     return registry, root_factory
 
 
-def write_session(target, session, meta, events):
-    header = {'type': 'session', 'schema': EXPORT_SCHEMA, 'harness': session.harness,
-              'session_id': session.session_id, 'source_fingerprint': session.fingerprint,
-              **{k: v for k, v in meta.items() if v is not None}}
+def _write_session_lines(target, header, events):
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name('.' + target.name + '.tmp')
     try:
@@ -1605,6 +1602,13 @@ def write_session(target, session, meta, events):
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_session(target, session, meta, events):
+    header = {'type': 'session', 'schema': EXPORT_SCHEMA, 'harness': session.harness,
+              'session_id': session.session_id, 'source_fingerprint': session.fingerprint,
+              **{k: v for k, v in meta.items() if v is not None}}
+    _write_session_lines(target, header, events)
 
 
 def export_sessions(root, args):
@@ -1626,7 +1630,21 @@ def export_sessions(root, args):
                 if session.active or now - session.modified < args.quiet:
                     counts['active'] += 1
                 elif exported_scoped_fingerprint(target) == session.fingerprint:
-                    counts['unchanged'] += 1
+                    # Revalidate current ownership (config + trusted host metadata) while preserving moved Git identity.
+                    existing_header, existing_events = read_exported_session(target)
+                    scope = session_scope.verify_session_scope(existing_header, existing_events, registry,
+                                                               allow_exported_scope=True)
+                    if not scope.ok:
+                        target.unlink(missing_ok=True)
+                        print(f'skipped {source_id}: {scope.reason}', file=sys.stderr)
+                        counts['skipped'] += 1
+                        continue
+                    new_scope = scope.to_header_scope()
+                    if existing_header.get('scope') != new_scope:
+                        _write_session_lines(target, {**existing_header, 'scope': new_scope}, existing_events)
+                        counts['exported'] += 1
+                    else:
+                        counts['unchanged'] += 1
                 else:
                     try:
                         meta, events = session.load()
@@ -1745,7 +1763,7 @@ def open_session_index(folder, reindex=False, registry=None):
     on_disk = {p.relative_to(folder).as_posix(): p for p in sorted(folder.glob('*/*.jsonl'))
                if not p.name.startswith('.')}
     known = {row[0]: row[1:] for row in con.execute(
-        'SELECT path, fingerprint, scope_source, scope_git FROM files')}
+        'SELECT path, fingerprint, scope_source, scope_git, scope_factory, scope_repo FROM files')}
     for rel in known.keys() - on_disk.keys():
         with con:
             drop_session_file(con, rel)
@@ -1755,13 +1773,6 @@ def open_session_index(folder, reindex=False, registry=None):
         except OSError:
             continue
         prev = known.get(rel)
-        if prev and prev[0] == fingerprint and prev[1] == 'exported' and prev[2]:
-            try:
-                stored_git = session_scope.GitIdentity.from_dict(json.loads(prev[2]))
-            except ValueError:
-                stored_git = None
-            if stored_git is not None and registry.owners_for_git(stored_git):
-                continue
         header, events = read_exported_session(file_path)
         scope = session_scope.verify_session_scope(header, events, registry, allow_exported_scope=True)
         if not scope.ok:
@@ -1772,7 +1783,13 @@ def open_session_index(folder, reindex=False, registry=None):
             continue
         scope_source = 'exported' if isinstance(header.get('scope'), dict) else 'live'
         scope_git_json = json.dumps(scope.git.to_dict(), sort_keys=True)
-        if prev and prev == (fingerprint, scope_source, scope_git_json):
+        current = (fingerprint, scope_source, scope_git_json, scope.factory, scope.repo)
+        if prev == current:
+            continue
+        if prev and prev[0] == fingerprint:
+            with con:
+                con.execute('UPDATE files SET scope_source = ?, scope_git = ?, scope_factory = ?, scope_repo = ? '
+                            'WHERE path = ?', (scope_source, scope_git_json, scope.factory, scope.repo, rel))
             continue
         with con:
             drop_session_file(con, rel)
@@ -1898,11 +1915,14 @@ def find_session_turns(folder, words, harness=(), project=None, since=None, unti
         print(f'no sessions folder at {folder}; run brain.py export first', file=sys.stderr)
         return []
     filter_gids = allowed_gids
+    filter_factory = root_factory
     if project:
-        filter_gids = registry.resolve_project_target(project, root=root, allowed_gids=allowed_gids)
+        filter_gids, project_factory = registry.resolve_project_scope(project, root=root, allowed_gids=allowed_gids)
         if not filter_gids:
             con.close()
             return []
+        if filter_factory is None:
+            filter_factory = project_factory
     if filter_gids is not None and not filter_gids:
         con.close()
         return []
@@ -1910,6 +1930,9 @@ def find_session_turns(folder, words, harness=(), project=None, since=None, unti
     if filter_gids is not None:
         con.create_function('scope_matches', 1, _scope_matcher(filter_gids), deterministic=True)
         conditions.append('scope_matches(f.scope_git)')
+    if filter_factory:
+        conditions.append("(f.scope_factory IS NULL OR f.scope_factory = '' OR lower(f.scope_factory) = ?)")
+        params.append(filter_factory.casefold())
     if harness:
         conditions.append(f'f.harness IN ({", ".join("?" * len(harness))})')
         params += list(harness)
@@ -1970,6 +1993,9 @@ def read_session_window(folder, session_id, harness=None, first=1, last=1, max_c
             else:
                 con.create_function('scope_matches', 1, _scope_matcher(allowed_gids), deterministic=True)
                 clauses.append('scope_matches(scope_git)')
+                if root_factory:
+                    clauses.append("(scope_factory IS NULL OR scope_factory = '' OR lower(scope_factory) = ?)")
+                    params.append(root_factory.casefold())
                 found = con.execute('SELECT path, harness, cwd, title, turn_count FROM files WHERE '
                                     + ' AND '.join(clauses) + ' ORDER BY path', params).fetchall()
         else:
