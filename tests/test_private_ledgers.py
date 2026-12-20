@@ -679,8 +679,15 @@ def test_check2_empty_membership_and_unknown_ci_destination(tmp_path, monkeypatc
     assert_zero_markers(capsys.readouterr().out, [PUBLIC_REPO, "pub-run"])
     web_ci = views.decisions(hq, factory, viewer="alice")
     assert web_ci["records"] == [] and "private_error" in web_ci
-    monkeypatch.delenv("GITHUB_ACTIONS")
     monkeypatch.delenv("GITHUB_REPOSITORY")
+    # Remote-less local scores targets still fail closed under explicit GITHUB_ACTIONS=true.
+    local_only = tmp_path / "local-only"
+    local_only.mkdir()
+    git(local_only, "init", "-q", "-b", "main")
+    seed_file_run(local_only, "local-run", "Local fix", "ok local")
+    assert hq.main(["scores", str(local_only)]) == 1
+    assert_zero_markers(capsys.readouterr().out, ["local-run"])
+    monkeypatch.delenv("GITHUB_ACTIONS")
 
     # Check-2 defect 1: removing the last connected repo (repos: []) drops it from scores, judges, decisions, and web views.
     cfg = yaml.safe_load((factory / "hq.yml").read_text(encoding="utf-8"))
