@@ -1480,3 +1480,65 @@ def test_ambiguous_short_repo_name_in_after_prerequisite(tmp_path):
     assert out["claimed"] is None
     assert out["refused"][0]["reason"] == "prerequisite_ambiguous"
     assert "org1/shared" in out["refused"][0]["detail"] and "org2/shared" in out["refused"][0]["detail"]
+
+
+def test_qualified_and_url_pr_links_enforced_for_open_prs_and_merged_after(tmp_path):
+    """#310 check-1 regression: repo-qualified and URL PR links refuse open review PRs and unblock merged After:."""
+    w = WakeEnv(tmp_path, ["org/demo"], wake_cfg={"enabled": True})
+    now = dt.datetime(2026, 12, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
+    past = (now - dt.timedelta(minutes=5)).isoformat()
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [
+        make_issue(1, "Open qualified PR on feature branch", ["ready-for-agent"]),
+        make_issue(2, "Open URL PR on due followup", ["ready-for-agent"]),
+        make_issue(3, "Live recheck qualified PR", ["ready-for-agent"]),
+        make_issue(4, "URL-merged prerequisite", [], state="closed"),
+        make_issue(5, "Unblocked by URL-merged PR and unaffected by other-repo PR", ["ready-for-agent"], body="After: #4\n"),
+    ]
+    st["repos"]["org/demo"]["pulls"] = [
+        make_pr(10, "Feature review PR for #1", ref="feature/export", body="Closes org/demo#1"),
+        make_pr(20, "URL review PR for #2", ref="feature/url-link", body="Closes https://github.com/org/demo/issues/2"),
+        make_pr(40, "Merged URL PR for #4", ref="feature/prereq-4",
+                body="Closes https://github.com/org/demo/issues/4",
+                state="closed", base_ref="main", merged_at="2026-12-20T11:00:00Z", merged=True),
+        make_pr(50, "Unrelated cross-repo ref PR", ref="feature/other", body="Closes org/other#5"),
+    ]
+    st["repos"]["org/demo"]["comments"] = [
+        *[c for n in (1, 2, 3, 5) for c in make_spec_comments(n * 10, "org/demo", n)],
+        make_comment(202, "org/demo", 2, wake.format_followup_comment({
+            "v": 1, "state": "pending", "due_at": past, "reason": "check-url-pr",
+        })),
+    ]
+    st["mutate_on_get"] = {
+        "org/demo#3": {
+            "inject_pr": make_pr(30, "Late qualified review PR", ref="feature/late", body="Fixes: org/demo#3"),
+        },
+    }
+    w.write_gh_state(st)
+
+    # Dry-run refuses #1 and #2 (open_pr), plans #3 (before live mutation), zero writes.
+    dry = w.run("wake", "--dry-run", "--now", now.isoformat(), "--json")
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    dj = json.loads(dry.stdout)
+    assert dj["claimed"]["number"] == 3
+    assert {r["number"]: r["reason"] for r in dj["refused"]} == {1: "open_pr", 2: "open_pr"}
+    assert w.read_gh_state().get("writes", []) == []
+
+    # Live tick refuses #1, #2 (followup stays pending), #3 (live recheck open_pr), and claims #5 once.
+    live = w.run("wake", "--now", now.isoformat(), "--json")
+    assert live.returncode == 0, live.stderr + live.stdout
+    lo = json.loads(live.stdout)
+    assert lo["claimed"]["number"] == 5
+    assert {r["number"]: r["reason"] for r in lo["refused"]} == {1: "open_pr", 2: "open_pr", 3: "open_pr"}
+    assert len(w.conductor_calls()) == 1
+
+    # Due follow-up #2 remained pending with zero writes to #1, #2, #3.
+    after = w.read_gh_state()["repos"]["org/demo"]
+    by_id = {c["id"]: c["body"] for c in after["comments"]}
+    assert wake.parse_marker_comment(by_id[202], "followup")["state"] == "pending"
+    writes = w.read_gh_state().get("writes", [])
+    for n in (1, 2, 3):
+        assert not any(
+            wr["path"].endswith(f"/issues/{n}") or f"/issues/{n}/" in wr["path"]
+            for wr in writes
+        )

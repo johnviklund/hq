@@ -65,8 +65,14 @@ RECORD_MARK_RE = re.compile(r"^<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n")
 JSON_FENCE_RE = re.compile(r"```json\n(.*?)\n```", re.S)
 FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 AFTER_LINE_RE = re.compile(r"(?im)^[\s#>*-]*\**After\**\s*:\**\s*(.+?)\s*$")
-CLOSE_ISSUE_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b",
+PR_ISSUE_REF_RE = re.compile(
+    r"\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s*<?"
+    r"(?:"
+    r"https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+)(?:/|\b)"
+    r"|\[[^\]]+\]\(https?://github\.com/(?P<md_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<md_num>\d+)(?:[/?#][^)]*)?\)"
+    r"|(?P<qual_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<qual_num>\d+)\b"
+    r"|#(?P<local_num>\d+)\b"
+    r")",
     re.I,
 )
 ISSUE_URL_REF_RE = re.compile(
@@ -309,9 +315,30 @@ def is_fork_pr(nwo: str, pr: dict) -> bool:
     return bool(full) and full.casefold() != nwo.casefold()
 
 
+def _pr_linked_issue_numbers(nwo: str, pr: dict, *, closing_only: bool = False) -> list[int]:
+    """Issue numbers in `nwo` linked by `pr` via `#N`, `owner/repo#N`, GitHub issue URL, or branch `jflow/N`."""
+    seen: list[int] = []
+    for m in PR_ISSUE_REF_RE.finditer(pr.get("body") or ""):
+        if closing_only and m.group("kw").lower().startswith("ref"):
+            continue
+        ref_repo = m.group("url_repo") or m.group("md_repo") or m.group("qual_repo")
+        num_str = m.group("url_num") or m.group("md_num") or m.group("qual_num") or m.group("local_num")
+        if ref_repo is not None and ref_repo.casefold() != nwo.casefold():
+            continue
+        n = int(num_str)
+        if n not in seen:
+            seen.append(n)
+    branch = re.fullmatch(r"jflow/(\d+)", (pr.get("head") or {}).get("ref") or "")
+    if branch and (not closing_only or not is_fork_pr(nwo, pr)):
+        n = int(branch.group(1))
+        if n not in seen:
+            seen.append(n)
+    return seen
+
+
 def linked_pr_refusal(h: ModuleType, nwo: str, num: int, issue: dict, pulls: list[dict]) -> str | None:
     """Return refusal reason if `issue` has a linked open fork or draft pull request."""
-    linked = [p for p in pulls if num in h.pr_links(p, {num: issue})]
+    linked = [p for p in pulls if num in _pr_linked_issue_numbers(nwo, p)]
     if any(is_fork_pr(nwo, p) for p in linked):
         return "fork_pr"
     if any(p.get("draft") for p in linked):
@@ -449,13 +476,8 @@ def parse_after_refs(current_nwo: str, texts: list[str],
 
 
 def _pr_closes_issue(nwo: str, pr: dict, num: int) -> bool:
-    """True when `pr` closes `nwo#num` via Closes/Fixes/Resolves or a non-fork `jflow/<num>` branch."""
-    for m in CLOSE_ISSUE_RE.finditer(pr.get("body") or ""):
-        ref_repo = m.group(1)
-        if int(m.group(2)) == num and (ref_repo is None or ref_repo.casefold() == nwo.casefold()):
-            return True
-    ref = (pr.get("head") or {}).get("ref") or ""
-    return not is_fork_pr(nwo, pr) and ref == f"jflow/{num}"
+    """True when `pr` closes `nwo#num` via Closes/Fixes/Resolves (`#N`, `owner/repo#N`, URL) or non-fork `jflow/<num>`."""
+    return num in _pr_linked_issue_numbers(nwo, pr, closing_only=True)
 
 
 def _is_pr_merged_to_default(pr: dict, default_branch: str) -> bool:
@@ -579,7 +601,7 @@ class DispatchContext:
             if merged_prs:
                 return True, "", ""
             return False, "prerequisite_closed_unmerged", f"prerequisite {nwo}#{num} is closed without a PR merged into {branch}"
-        open_linked = [p for p in pulls if p.get("state") == "open" and num in self.h.pr_links(p, {num: issue})]
+        open_linked = [p for p in pulls if p.get("state") == "open" and num in _pr_linked_issue_numbers(nwo, p)]
         if open_linked or "status:review" in set(self.h.label_names(issue)):
             return False, "prerequisite_review_pr", f"prerequisite {nwo}#{num} is in review, not merged into {branch}"
         return False, "prerequisite_not_merged", f"prerequisite {nwo}#{num} is open and not merged into {branch}"
@@ -686,7 +708,7 @@ def check_dispatch_eligibility(
     if "stage:idea" in labels:
         return "stage_idea", "stage:idea issues are never dispatched"
 
-    linked = [p for p in open_pulls if num in h.pr_links(p, {num: issue})]
+    linked = [p for p in open_pulls if num in _pr_linked_issue_numbers(nwo, p)]
     if any(is_fork_pr(nwo, p) for p in linked):
         return "fork_pr", "linked open fork pull request"
     if any(p.get("draft") for p in linked):
@@ -1094,8 +1116,9 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
     open_pulls = {int(p["number"]): p for p in pulls}
     linked_prs: dict[int, list[dict]] = defaultdict(list)
     for pr in pulls:
-        for num in h.pr_links(pr, open_issues):
-            linked_prs[num].append(pr)
+        for num in _pr_linked_issue_numbers(nwo, pr):
+            if num in open_issues:
+                linked_prs[num].append(pr)
 
     leases: list[dict] = []
     followups: list[dict] = []
