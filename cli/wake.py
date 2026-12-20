@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -43,9 +44,46 @@ WAKE_KEYS = frozenset(("enabled", *WAKE_INT_KEYS))
 HEARTBEAT_TITLE = "hq-wake-heartbeat"
 STATE_REL = Path(".hq") / "wake-state.json"
 WAKE_LOCK_REL = Path(".hq") / "wake.lock"
-READY_LABELS = frozenset(("ready-for-agent", "status:todo"))
+READY_LABELS = frozenset(("ready-for-agent",))
+PR_TARGET_LABELS = frozenset(("ready-for-agent", "status:todo"))
 ACTIVE_LABELS = frozenset(("in-progress", "status:doing"))
+INSPECT_LABELS = frozenset((
+    "ready-for-agent",
+    "status:todo",
+    "todo",
+    "next",
+    "status:next",
+    "status:blocked",
+    "gate:fail",
+    "gate:pass",
+    "stage:idea",
+))
+NON_INTENT_LABELS = frozenset(("status:todo", "todo", "next", "status:next", "gate:pass"))
 DURATION_RE = re.compile(r"^\+(\d+)([smhd])$", re.IGNORECASE)
+SPEC_MARK_RE = re.compile(r"^<!-- jflow:spec v1(?: [a-z]+=[\w.#-]+)* -->\n")
+RECORD_MARK_RE = re.compile(r"^<!-- jflow:record v1(?: [a-z]+=[\w.#-]+)* -->\n")
+JSON_FENCE_RE = re.compile(r"```json\n(.*?)\n```", re.S)
+FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+AFTER_LINE_RE = re.compile(r"(?im)^[\s#>*-]*\**After\**\s*:\**\s*(.+?)\s*$")
+PR_ISSUE_REF_RE = re.compile(
+    r"\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s*<?"
+    r"(?:"
+    r"https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+)(?:/|\b)"
+    r"|\[[^\]]+\]\(https?://github\.com/(?P<md_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<md_num>\d+)(?:[/?#][^)]*)?\)"
+    r"|(?P<qual_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<qual_num>\d+)\b"
+    r"|#(?P<local_num>\d+)\b"
+    r")",
+    re.I,
+)
+ISSUE_URL_REF_RE = re.compile(
+    r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$",
+    re.I,
+)
+FULL_REPO_REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)$")
+SHORT_REPO_REF_RE = re.compile(r"^([A-Za-z0-9_.-]+)#(\d+)$")
+LOCAL_ISSUE_REF_RE = re.compile(r"^#(\d+)$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-—.]+|<[^>]+>|tbd|todo)$", re.I)
 
 
 # ---------------------------------------------------------------- config
@@ -277,14 +315,494 @@ def is_fork_pr(nwo: str, pr: dict) -> bool:
     return bool(full) and full.casefold() != nwo.casefold()
 
 
+def _pr_linked_issue_numbers(nwo: str, pr: dict, *, closing_only: bool = False) -> list[int]:
+    """Issue numbers in `nwo` linked by `pr` via `#N`, `owner/repo#N`, GitHub issue URL, or branch `jflow/N`."""
+    seen: list[int] = []
+    for m in PR_ISSUE_REF_RE.finditer(pr.get("body") or ""):
+        if closing_only and m.group("kw").lower().startswith("ref"):
+            continue
+        ref_repo = m.group("url_repo") or m.group("md_repo") or m.group("qual_repo")
+        num_str = m.group("url_num") or m.group("md_num") or m.group("qual_num") or m.group("local_num")
+        if ref_repo is not None and ref_repo.casefold() != nwo.casefold():
+            continue
+        n = int(num_str)
+        if n not in seen:
+            seen.append(n)
+    branch = re.fullmatch(r"jflow/(\d+)", (pr.get("head") or {}).get("ref") or "")
+    if branch and (not closing_only or not is_fork_pr(nwo, pr)):
+        n = int(branch.group(1))
+        if n not in seen:
+            seen.append(n)
+    return seen
+
+
 def linked_pr_refusal(h: ModuleType, nwo: str, num: int, issue: dict, pulls: list[dict]) -> str | None:
     """Return refusal reason if `issue` has a linked open fork or draft pull request."""
-    linked = [p for p in pulls if num in h.pr_links(p, {num: issue})]
+    linked = [p for p in pulls if num in _pr_linked_issue_numbers(nwo, p)]
     if any(is_fork_pr(nwo, p) for p in linked):
         return "fork_pr"
     if any(p.get("draft") for p in linked):
         return "draft_pr"
     return None
+
+
+# ---------------------------------------------------------------- approved dispatch & prerequisites
+
+def _add_refusal(refused: list[dict], seen: set[tuple[str, int, str]],
+                 repo: str, number: int, kind: str, reason: str, detail: str | None = None) -> None:
+    key = (repo.casefold(), int(number), kind)
+    if key in seen:
+        return
+    seen.add(key)
+    entry: dict[str, object] = {"repo": repo, "number": int(number), "kind": kind, "reason": reason}
+    if detail:
+        entry["detail"] = detail
+    refused.append(entry)
+
+
+def parse_spec_comment(body: str) -> tuple[str, str] | None:
+    """Parse a `<!-- jflow:spec v1 ... -->` comment into (normalized_full_body, spec_markdown) or None."""
+    norm = (body or "").replace("\r\n", "\n")
+    m = SPEC_MARK_RE.match(norm)
+    if not m:
+        return None
+    return norm, norm[m.end():]
+
+
+def parse_record_comment(body: str) -> dict | None:
+    """Parse a `<!-- jflow:record v1 ... -->` JSON fence comment into a dict or None."""
+    norm = (body or "").replace("\r\n", "\n")
+    m = RECORD_MARK_RE.match(norm)
+    if not m:
+        return None
+    block = JSON_FENCE_RE.match(norm[m.end():])
+    if not block:
+        return None
+    try:
+        parsed = json.loads(block.group(1))
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def parse_proof_rows(spec_text: str) -> list[list[str]]:
+    """Return non-empty numbered Proof table rows from `spec_text`."""
+    m = re.search(r"^## Proof\s*$(.*?)(?=^## |\Z)", spec_text or "", re.M | re.S)
+    if not m:
+        return []
+    rows: list[list[str]] = []
+    for raw in m.group(1).splitlines():
+        line = raw.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 5 or not cells[0].isdigit() or int(cells[0]) < 1:
+            continue
+        if any(not cell or PLACEHOLDER_CELL_RE.match(cell) for cell in cells[1:5]):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _resolve_after_token(current_nwo: str, raw: str, repos: list[str]) -> tuple[tuple[str, int] | None, tuple[str, str] | None]:
+    """Resolve one `After:` token to (nwo, number) or return (None, (reason, detail))."""
+    token = raw.strip().strip("`*").rstrip(".,;")
+    if not token:
+        return None, None
+    m = LOCAL_ISSUE_REF_RE.fullmatch(token)
+    if m:
+        return (current_nwo, int(m.group(1))), None
+    m = ISSUE_URL_REF_RE.fullmatch(token) or FULL_REPO_REF_RE.fullmatch(token)
+    if m:
+        target_repo, num = m.group(1), int(m.group(2))
+        matched = next((r for r in repos if r.casefold() == target_repo.casefold()), None)
+        if matched is None:
+            return None, ("prerequisite_missing", f"prerequisite repo {target_repo!r} is not a connected repo")
+        return (matched, num), None
+    m = SHORT_REPO_REF_RE.fullmatch(token)
+    if m:
+        short, num = m.group(1), int(m.group(2))
+        hits = [r for r in repos if r.split("/", 1)[1].casefold() == short.casefold()]
+        if len(hits) == 1:
+            return (hits[0], num), None
+        if len(hits) > 1:
+            return None, ("prerequisite_ambiguous", f"ambiguous After: repo {short!r} matches {', '.join(hits)}")
+        return None, ("prerequisite_missing", f"unknown prerequisite repo {short!r} in After:")
+    return None, ("prerequisite_ambiguous", f"ambiguous After: reference {token!r}")
+
+
+def parse_after_refs(current_nwo: str, texts: list[str],
+                     repos: list[str]) -> tuple[list[tuple[str, int]], tuple[str, str] | None]:
+    """Extract deduplicated `After:` issue references from `texts`, or return a refusal error."""
+    refs: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for text in texts:
+        cleaned = FENCED_CODE_RE.sub("", (text or "").replace("\r\n", "\n"))
+        for match in AFTER_LINE_RE.finditer(cleaned):
+            val = match.group(1).strip().strip("`*")
+            if not val or val.lower() in ("none", "none.", "n/a", "-", "—"):
+                continue
+            for chunk in re.split(r"[,;]+", val):
+                part = chunk.strip()
+                if not part or part.lower() in ("none", "none.", "n/a", "-", "—"):
+                    continue
+                resolved, err = _resolve_after_token(current_nwo, part, repos)
+                if err is None and resolved is not None:
+                    key = (resolved[0].casefold(), resolved[1])
+                    if key not in seen:
+                        seen.add(key)
+                        refs.append(resolved)
+                    continue
+                # Allow whitespace/`and`-separated exact refs only when every piece is an exact ref.
+                pieces = [p for p in re.split(r"(?i)\s+and\s+|\s+", part) if p]
+                if len(pieces) >= 2:
+                    piece_refs: list[tuple[str, int]] = []
+                    piece_err: tuple[str, str] | None = None
+                    for piece in pieces:
+                        p_res, p_err = _resolve_after_token(current_nwo, piece, repos)
+                        if p_err is not None or p_res is None:
+                            piece_err = p_err or ("prerequisite_ambiguous", f"ambiguous After: reference {part!r}")
+                            break
+                        piece_refs.append(p_res)
+                    if piece_err is None:
+                        for p_res in piece_refs:
+                            key = (p_res[0].casefold(), p_res[1])
+                            if key not in seen:
+                                seen.add(key)
+                                refs.append(p_res)
+                        continue
+                return [], err or ("prerequisite_ambiguous", f"ambiguous After: reference {part!r}")
+    return refs, None
+
+
+def _pr_closes_issue(nwo: str, pr: dict, num: int) -> bool:
+    """True when `pr` closes `nwo#num` via Closes/Fixes/Resolves (`#N`, `owner/repo#N`, URL) or non-fork `jflow/<num>`."""
+    return num in _pr_linked_issue_numbers(nwo, pr, closing_only=True)
+
+
+def _is_pr_merged_to_default(pr: dict, default_branch: str) -> bool:
+    merged = bool(pr.get("merged_at")) or pr.get("merged") is True
+    base_ref = (pr.get("base") or {}).get("ref") or ""
+    return pr.get("state") == "closed" and merged and base_ref == default_branch
+
+
+class DispatchContext:
+    """Caches per-tick repo metadata, default-branch tips, issues, and PRs, with live refresh support."""
+
+    def __init__(self, h: ModuleType, repos: list[str],
+                 open_issues_by_repo: dict[str, dict[int, dict]] | None = None,
+                 comments_by_repo: dict[str, dict[int, list[dict]]] | None = None):
+        self.h = h
+        self.repos = list(repos)
+        self._default_branch: dict[str, str] = {}
+        self._tip_sha: dict[str, tuple[str, str]] = {}
+        self._issues: dict[tuple[str, int], dict | None] = {}
+        self._comments: dict[tuple[str, int], list[dict]] = {}
+        self._all_pulls: dict[str, list[dict]] = {}
+        for nwo, by_num in (open_issues_by_repo or {}).items():
+            for num, issue in by_num.items():
+                self._issues[(nwo.casefold(), int(num))] = issue
+        for nwo, by_num in (comments_by_repo or {}).items():
+            for num, cs in by_num.items():
+                self._comments[(nwo.casefold(), int(num))] = list(cs)
+
+    def default_branch(self, nwo: str, *, refresh: bool = False) -> str | None:
+        key = nwo.casefold()
+        if refresh or key not in self._default_branch:
+            info = self.h.gh("api", f"repos/{nwo}", parse_json=True)
+            branch = (info.get("default_branch") or "").strip() if isinstance(info, dict) else ""
+            if not branch:
+                return None
+            self._default_branch[key] = branch
+        return self._default_branch[key]
+
+    def default_branch_tip(self, nwo: str, *, refresh: bool = False) -> tuple[str | None, str | None]:
+        key = nwo.casefold()
+        if not refresh and key in self._tip_sha:
+            return self._tip_sha[key]
+        branch = self.default_branch(nwo, refresh=refresh)
+        if not branch:
+            return None, None
+        commit = self.h.gh("api", f"repos/{nwo}/commits/{quote(branch, safe='')}", parse_json=True)
+        sha = (commit.get("sha") or "").strip() if isinstance(commit, dict) else ""
+        if not sha:
+            return branch, None
+        self._tip_sha[key] = (branch, sha)
+        return branch, sha
+
+    def get_issue(self, nwo: str, num: int, *, refresh: bool = False) -> dict | None:
+        key = (nwo.casefold(), int(num))
+        if refresh or key not in self._issues:
+            try:
+                issue = self.h.gh("api", f"repos/{nwo}/issues/{num}", parse_json=True)
+                self._issues[key] = issue if isinstance(issue, dict) else None
+            except self.h.HqError as exc:
+                if "404" in str(exc):
+                    self._issues[key] = None
+                else:
+                    raise
+        return self._issues[key]
+
+    def get_issue_comments(self, nwo: str, num: int, *, refresh: bool = False) -> list[dict]:
+        key = (nwo.casefold(), int(num))
+        if refresh or key not in self._comments:
+            self._comments[key] = self.h.gh_paged(f"repos/{nwo}/issues/{num}/comments", "per_page=100")
+        return self._comments[key]
+
+    def get_all_pulls(self, nwo: str, *, refresh: bool = False) -> list[dict]:
+        key = nwo.casefold()
+        if refresh or key not in self._all_pulls:
+            self._all_pulls[key] = self.h.gh_paged(f"repos/{nwo}/pulls", "state=all", "per_page=100")
+        return self._all_pulls[key]
+
+    def _issue_after_texts(self, nwo: str, issue: dict, trust: TrustCache, *, refresh: bool = False) -> list[str]:
+        texts = [issue.get("body") or ""]
+        num = int(issue["number"])
+        key = (nwo.casefold(), num)
+        comments = None if refresh else self._comments.get(key)
+        if comments is None and issue.get("state") == "open":
+            comments = self.get_issue_comments(nwo, num, refresh=refresh)
+        if comments:
+            ordered = sorted(comments, key=lambda c: (str(c.get("created_at") or ""), int(c.get("id") or 0)))
+            latest_spec_text: str | None = None
+            for c in ordered:
+                parsed = parse_spec_comment(c.get("body") or "")
+                if parsed is None:
+                    continue
+                login = (c.get("user") or {}).get("login") or ""
+                if trust.is_trusted(nwo, login):
+                    latest_spec_text = parsed[1]
+            if latest_spec_text:
+                texts.append(latest_spec_text)
+        return texts
+
+    def _is_issue_merged(self, nwo: str, issue: dict, *, refresh: bool = False) -> tuple[bool, str, str]:
+        """Return (is_merged, reason_if_not, detail_if_not) for prerequisite issue `nwo#num`."""
+        num = int(issue["number"])
+        branch = self.default_branch(nwo, refresh=refresh)
+        if not branch:
+            return False, "prerequisite_unreadable", f"could not read default branch for {nwo}"
+        pulls = self.get_all_pulls(nwo, refresh=refresh)
+        if "pull_request" in issue:
+            pr = next((p for p in pulls if int(p["number"]) == num), None)
+            if pr is None:
+                try:
+                    pr = self.h.gh("api", f"repos/{nwo}/pulls/{num}", parse_json=True)
+                except self.h.HqError:
+                    pr = None
+            if pr is not None and _is_pr_merged_to_default(pr, branch):
+                return True, "", ""
+            if pr is not None and pr.get("state") == "open":
+                return False, "prerequisite_review_pr", f"prerequisite PR {nwo}#{num} is open for review, not merged into {branch}"
+            return False, "prerequisite_closed_unmerged", f"prerequisite PR {nwo}#{num} is closed without merging into {branch}"
+
+        merged_prs = [p for p in pulls if _pr_closes_issue(nwo, p, num) and _is_pr_merged_to_default(p, branch)]
+        if issue.get("state") == "closed":
+            if merged_prs:
+                return True, "", ""
+            return False, "prerequisite_closed_unmerged", f"prerequisite {nwo}#{num} is closed without a PR merged into {branch}"
+        open_linked = [p for p in pulls if p.get("state") == "open" and num in _pr_linked_issue_numbers(nwo, p)]
+        if open_linked or "status:review" in set(self.h.label_names(issue)):
+            return False, "prerequisite_review_pr", f"prerequisite {nwo}#{num} is in review, not merged into {branch}"
+        return False, "prerequisite_not_merged", f"prerequisite {nwo}#{num} is open and not merged into {branch}"
+
+    def _find_cycle(self, nwo: str, issue: dict, trust: TrustCache, visiting: set[tuple[str, int]],
+                    checked: set[tuple[str, int]], *, refresh: bool = False) -> tuple[str, str] | None:
+        node_key = (nwo.casefold(), int(issue["number"]))
+        if node_key in checked:
+            return None
+        texts = self._issue_after_texts(nwo, issue, trust, refresh=refresh)
+        refs, _ = parse_after_refs(nwo, texts, self.repos)
+        for dep_nwo, dep_num in refs:
+            dep_key = (dep_nwo.casefold(), dep_num)
+            if dep_key in visiting:
+                return "prerequisite_cycle", f"cyclic After: prerequisite {dep_nwo}#{dep_num}"
+        for dep_nwo, dep_num in refs:
+            dep_key = (dep_nwo.casefold(), dep_num)
+            if dep_key in checked:
+                continue
+            try:
+                dep_issue = self.get_issue(dep_nwo, dep_num, refresh=refresh)
+            except self.h.HqError:
+                continue
+            if dep_issue is None or "pull_request" in dep_issue:
+                continue
+            try:
+                merged, _, _ = self._is_issue_merged(dep_nwo, dep_issue, refresh=refresh)
+            except self.h.HqError:
+                merged = False
+            if merged:
+                continue
+            found = self._find_cycle(dep_nwo, dep_issue, trust, visiting | {dep_key}, checked, refresh=refresh)
+            if found is not None:
+                return found
+        checked.add(node_key)
+        return None
+
+    def check_prerequisites(self, nwo: str, num: int, texts: list[str], trust: TrustCache,
+                            *, refresh: bool = False) -> tuple[str | None, str | None]:
+        refs, parse_err = parse_after_refs(nwo, texts, self.repos)
+        if parse_err is not None:
+            return parse_err
+        if not refs:
+            return None, None
+        visiting = {(nwo.casefold(), int(num))}
+        checked: set[tuple[str, int]] = set()
+        for dep_nwo, dep_num in refs:
+            dep_key = (dep_nwo.casefold(), dep_num)
+            if dep_key in visiting:
+                return "prerequisite_cycle", f"cyclic After: prerequisite {dep_nwo}#{dep_num}"
+            dep_issue = self.get_issue(dep_nwo, dep_num, refresh=refresh)
+            if dep_issue is None:
+                return "prerequisite_missing", f"prerequisite {dep_nwo}#{dep_num} does not exist"
+            if "pull_request" not in dep_issue:
+                cycle = self._find_cycle(dep_nwo, dep_issue, trust, visiting | {dep_key}, checked, refresh=refresh)
+                if cycle is not None:
+                    return cycle
+            merged, reason, detail = self._is_issue_merged(dep_nwo, dep_issue, refresh=refresh)
+            if not merged:
+                return reason, detail
+        return None, None
+
+
+def check_dispatch_eligibility(
+    h: ModuleType,
+    root: Path,
+    nwo: str,
+    issue: dict,
+    *,
+    repos: list[str],
+    gate_label: str,
+    comments: list[dict],
+    open_pulls: list[dict],
+    trust: TrustCache,
+    now: dt.datetime,
+    ctx: DispatchContext,
+    live: bool = False,
+) -> tuple[str | None, str | None]:
+    """Single dispatch gate for selection and live pre-claim re-check of scheduled and due work."""
+    if not any(r.casefold() == nwo.casefold() for r in repos):
+        return "unconnected_repo", f"{nwo} is not in connected repos"
+    num = int(issue["number"])
+    if issue.get("title") == HEARTBEAT_TITLE:
+        return "heartbeat_issue", "internal heartbeat issue"
+    if "pull_request" in issue:
+        try:
+            pr = next((p for p in open_pulls if int(p["number"]) == num), None)
+            if pr is None:
+                pr = h.gh("api", f"repos/{nwo}/pulls/{num}", parse_json=True)
+            reason = "fork_pr" if is_fork_pr(nwo, pr) else ("draft_pr" if pr.get("draft") else "pull_request_target")
+        except h.HqError:
+            reason = "pull_request_target"
+        return reason, "pull requests are not dispatchable targets"
+    if issue.get("state") != "open":
+        return "closed", f"issue state is {issue.get('state') or 'unknown'}"
+
+    labels = set(h.label_names(issue))
+    if gate_label in labels:
+        return "needs_human", f"issue has {gate_label} label"
+    if "status:blocked" in labels:
+        return "status_blocked", "issue has status:blocked label"
+    if "gate:fail" in labels:
+        return "gate_failed", "issue has gate:fail label"
+    if "stage:idea" in labels:
+        return "stage_idea", "stage:idea issues are never dispatched"
+
+    linked = [p for p in open_pulls if num in _pr_linked_issue_numbers(nwo, p)]
+    if any(is_fork_pr(nwo, p) for p in linked):
+        return "fork_pr", "linked open fork pull request"
+    if any(p.get("draft") for p in linked):
+        return "draft_pr", "linked open draft pull request"
+    if linked:
+        return "open_pr", f"open pull request #{linked[0]['number']} already exists"
+    if "status:review" in labels:
+        return "in_review", "issue has status:review label"
+
+    if has_active_conductor_lock(h, root, nwo, num):
+        return "conductor_lock_active", "active local conductor.lock"
+    lease_marker = latest_trusted_marker(comments, nwo, "lease", trust)
+    if lease_marker is not None and lease_marker[1].get("state") == "active":
+        expires_raw = lease_marker[1].get("expires_at")
+        if expires_raw:
+            try:
+                if now < h.parse_time(str(expires_raw)):
+                    return "already_leased", "issue already has an active lease"
+            except ValueError:
+                pass
+    if ACTIVE_LABELS & labels:
+        return "active_run", f"issue has active label ({', '.join(sorted(ACTIVE_LABELS & labels))})"
+
+    if "ready-for-agent" not in labels:
+        found = sorted(labels & NON_INTENT_LABELS)
+        detail = f"requires ready-for-agent label (found: {', '.join(found)})" if found else "requires ready-for-agent label"
+        return "missing_intent", detail
+
+    # Verify trusted GitHub-mode JFlow spec + matching trusted spec record + exact default-branch Base:.
+    ordered = sorted(comments, key=lambda c: (str(c.get("created_at") or ""), int(c.get("id") or 0)))
+    any_spec = False
+    latest_spec: tuple[dict, str, str] | None = None
+    any_spec_record = False
+    latest_record: tuple[dict, dict] | None = None
+    for c in ordered:
+        body = c.get("body") or ""
+        login = (c.get("user") or {}).get("login") or ""
+        parsed_spec = parse_spec_comment(body)
+        if parsed_spec is not None:
+            any_spec = True
+            if trust.is_trusted(nwo, login):
+                latest_spec = (c, parsed_spec[0], parsed_spec[1])
+            continue
+        parsed_rec = parse_record_comment(body)
+        if parsed_rec is not None and parsed_rec.get("step") == "spec":
+            any_spec_record = True
+            if trust.is_trusted(nwo, login):
+                latest_record = (c, parsed_rec)
+
+    if latest_spec is None:
+        if any_spec:
+            return "spec_untrusted", "no jflow:spec comment from a trusted repo writer"
+        return "spec_missing", "no jflow:spec comment found"
+
+    if latest_record is None:
+        if any_spec_record:
+            return "spec_record_untrusted", "no jflow:record spec comment from a trusted repo writer"
+        return "spec_record_missing", "no trusted jflow:record spec comment found"
+
+    _, spec_body_norm, spec_text = latest_spec
+    expected_sha256 = str(latest_record[1].get("spec_sha256") or "").strip()
+    if not expected_sha256:
+        return "spec_sha256_missing", "trusted jflow:record spec comment is missing spec_sha256"
+    actual_sha256 = hashlib.sha256(spec_body_norm.encode("utf-8")).hexdigest()
+    if actual_sha256.casefold() != expected_sha256.casefold():
+        return "spec_edited", "jflow:spec body does not match trusted jflow:record spec_sha256"
+
+    header = re.split(r"^##\s+", spec_text, maxsplit=1, flags=re.M)[0]
+    status_m = re.search(r"^Status:\s*(.+?)\s*$", header, re.M)
+    if not status_m or status_m.group(1).strip().lower() != "ready":
+        got = status_m.group(1).strip() if status_m else "missing"
+        return "spec_not_ready", f"spec Status is {got!r}, expected 'ready'"
+
+    base_m = re.search(r"^Base:\s*(\S+)\s*$", header, re.M)
+    if not base_m or not SHA_RE.fullmatch(base_m.group(1).strip()):
+        return "spec_missing_base", "spec is missing a valid Base: commit SHA"
+    base_sha = base_m.group(1).strip()
+
+    if not parse_proof_rows(spec_text):
+        return "spec_missing_proof", "spec ## Proof table has no valid proof rows"
+
+    branch, tip_sha = ctx.default_branch_tip(nwo, refresh=live)
+    if not tip_sha:
+        return "base_tip_unknown", f"could not determine current default-branch commit for {nwo}"
+    if base_sha.casefold() != tip_sha.casefold():
+        return "spec_stale_base", f"spec Base {base_sha} does not match {nwo} {branch} tip {tip_sha}"
+
+    prereq_reason, prereq_detail = ctx.check_prerequisites(
+        nwo, num, [issue.get("body") or "", spec_text], trust, refresh=live,
+    )
+    if prereq_reason is not None:
+        return prereq_reason, prereq_detail
+
+    return None, None
 
 
 @contextlib.contextmanager
@@ -598,8 +1116,9 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
     open_pulls = {int(p["number"]): p for p in pulls}
     linked_prs: dict[int, list[dict]] = defaultdict(list)
     for pr in pulls:
-        for num in h.pr_links(pr, open_issues):
-            linked_prs[num].append(pr)
+        for num in _pr_linked_issue_numbers(nwo, pr):
+            if num in open_issues:
+                linked_prs[num].append(pr)
 
     leases: list[dict] = []
     followups: list[dict] = []
@@ -672,25 +1191,28 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
                     "due": due,
                     "reason": payload.get("reason") or "",
                     "issue_state": target_state,
+                    "issue": target_issue,
                     "is_pr": pr is not None or (target_issue is not None and "pull_request" in target_issue),
                     "pr": pr,
                     "labels": target_labels,
                     "linked_prs": linked_prs.get(num, []),
+                    "comments": list(issue_comments),
                 })
 
     # Inspect open PRs that were labelled ready-for-agent or status:todo so fork/draft PR targets are explicitly refused.
     for pr in pulls:
         labels = set(h.label_names(pr))
-        if READY_LABELS & labels:
+        if PR_TARGET_LABELS & labels:
             reason = "fork_pr" if is_fork_pr(nwo, pr) else ("draft_pr" if pr.get("draft") else "pull_request_target")
             refused.append({
                 "repo": nwo,
                 "number": int(pr["number"]),
                 "kind": "pr",
                 "reason": reason,
+                "detail": "pull requests are not dispatchable targets",
             })
 
-    # Collect ordinary Ready issue candidates.
+    # Collect ordinary Ready issue candidates (lightweight view; host wake runs full check_dispatch_eligibility).
     top_order = max(5, len(issues))
     for issue in issues:
         num = int(issue["number"])
@@ -700,19 +1222,11 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
         label_set = set(labels)
         if not (READY_LABELS & label_set):
             continue
-        if gate_label in label_set or "status:blocked" in label_set:
-            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "needs_human"})
+        if gate_label in label_set or "status:blocked" in label_set or "gate:fail" in label_set or "stage:idea" in label_set:
             continue
         if ACTIVE_LABELS & label_set or "status:review" in label_set:
             continue
-        prs = linked_prs.get(num, [])
-        if any(is_fork_pr(nwo, p) for p in prs):
-            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "fork_pr"})
-            continue
-        if any(p.get("draft") for p in prs):
-            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "draft_pr"})
-            continue
-        if prs:
+        if linked_prs.get(num, []):
             continue
         col = h.board_fields(labels, False, False, False, gate_label, gate_column)["Status"]
         if col != "Ready":
@@ -728,7 +1242,9 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
     return {
         "repo": nwo,
         "issues": issues,
+        "open_issues": open_issues,
         "pulls": pulls,
+        "by_issue_comments": dict(by_issue_comments),
         "leases": leases,
         "followups": followups,
         "ready": ready_candidates,
@@ -852,7 +1368,10 @@ def process_followups(h: ModuleType, followups: list[dict], gate_label: str,
         if fu["is_pr"]:
             pr = fu.get("pr") or {}
             reason = "fork_pr" if is_fork_pr(nwo, pr) else ("draft_pr" if pr.get("draft") else "pull_request_target")
-            refused.append({"repo": nwo, "number": num, "kind": "pr", "reason": reason})
+            refused.append({
+                "repo": nwo, "number": num, "kind": "pr", "reason": reason,
+                "detail": "pull requests are not dispatchable targets",
+            })
             continue
         if fu["issue_state"] != "open":
             cancel_reason = "closed"
@@ -878,19 +1397,14 @@ def process_followups(h: ModuleType, followups: list[dict], gate_label: str,
             continue
         if not fu["due"]:
             continue
-        linked_prs = fu.get("linked_prs") or []
-        if any(is_fork_pr(nwo, p) for p in linked_prs):
-            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "fork_pr"})
-            continue
-        if any(p.get("draft") for p in linked_prs):
-            refused.append({"repo": nwo, "number": num, "kind": "issue", "reason": "draft_pr"})
-            continue
         due_candidates.append({
             "repo": nwo,
             "number": num,
             "title": fu["title"],
             "source": "followup",
             "due_at": fu["due_at"],
+            "issue": fu.get("issue"),
+            "comments": fu.get("comments") or [],
             "followup_comment_id": fu["comment_id"],
             "followup_payload": fu["payload"],
         })
@@ -900,62 +1414,67 @@ def process_followups(h: ModuleType, followups: list[dict], gate_label: str,
 
 # ---------------------------------------------------------------- claim, renew, conduct, release
 
-def _live_recheck_candidate(h: ModuleType, root: Path, cand: dict, gate_label: str,
-                            trust: TrustCache, now: dt.datetime) -> tuple[str | None, dict | None, dict | None, dict | None]:
-    """Re-verify a candidate right before claiming.
+def _live_recheck_candidate(
+    h: ModuleType,
+    root: Path,
+    cand: dict,
+    repos: list[str],
+    gate_label: str,
+    trust: TrustCache,
+    now: dt.datetime,
+    ctx: DispatchContext,
+) -> tuple[str | None, str | None, dict | None, tuple[dict, dict] | None, tuple[dict, dict] | None]:
+    """Re-verify a candidate right before claiming using the unified dispatch check.
 
-    Returns (refusal_reason, live_issue, lease_marker_tuple_or_None, followup_marker_tuple_or_None).
+    Returns (refusal_reason, refusal_detail, live_issue, lease_marker, followup_marker).
     """
     nwo, num = cand["repo"], cand["number"]
     if has_active_conductor_lock(h, root, nwo, num):
-        return "conductor_lock_active", None, None, None
+        return "conductor_lock_active", "active local conductor.lock", None, None, None
     live_issue = h.gh("api", f"repos/{nwo}/issues/{num}", parse_json=True)
     if live_issue.get("state") != "open":
-        return "closed", live_issue, None, None
+        return "closed", f"issue state is {live_issue.get('state') or 'unknown'}", live_issue, None, None
     if "pull_request" in live_issue:
         try:
             pr = h.gh("api", f"repos/{nwo}/pulls/{num}", parse_json=True)
             reason = "fork_pr" if is_fork_pr(nwo, pr) else ("draft_pr" if pr.get("draft") else "pull_request_target")
         except h.HqError:
             reason = "pull_request_target"
-        return reason, live_issue, None, None
-    labels = set(h.label_names(live_issue))
-    if gate_label in labels or "status:blocked" in labels:
-        return "needs_human", live_issue, None, None
+        return reason, "pull requests are not dispatchable targets", live_issue, None, None
 
     live_pulls = h.gh_paged(f"repos/{nwo}/pulls", "state=open", "per_page=100")
-    pr_reason = linked_pr_refusal(h, nwo, num, live_issue, live_pulls)
-    if pr_reason is not None:
-        return pr_reason, live_issue, None, None
-    if cand["source"] == "ready" and any(num in h.pr_links(p, {num: live_issue}) for p in live_pulls):
-        return "no_longer_ready", live_issue, None, None
-
     comments = h.gh_paged(f"repos/{nwo}/issues/{num}/comments", "per_page=100")
     lease_marker = latest_trusted_marker(comments, nwo, "lease", trust)
-    if lease_marker is not None and (ACTIVE_LABELS & labels):
-        _, ldata = lease_marker
-        if ldata.get("state") == "active":
-            try:
-                if ldata.get("expires_at") and now < h.parse_time(str(ldata["expires_at"])):
-                    return "already_leased", live_issue, lease_marker, None
-            except ValueError:
-                pass
-
     fu_marker = latest_trusted_marker(comments, nwo, "followup", trust)
+
     if cand["source"] == "followup":
         if fu_marker is None or fu_marker[1].get("state") != "pending":
-            return "followup_changed", live_issue, lease_marker, fu_marker
+            return "followup_changed", "follow-up is no longer pending", live_issue, lease_marker, fu_marker
         due_raw = fu_marker[1].get("due_at")
         try:
             if not due_raw or now < h.parse_time(str(due_raw)):
-                return "followup_not_due", live_issue, lease_marker, fu_marker
+                return "followup_not_due", "follow-up is not due yet", live_issue, lease_marker, fu_marker
         except ValueError:
-            return "followup_changed", live_issue, lease_marker, fu_marker
-    else:
-        if not (READY_LABELS & labels) or (ACTIVE_LABELS & labels) or "status:review" in labels:
-            return "no_longer_ready", live_issue, lease_marker, fu_marker
+            return "followup_changed", "follow-up due_at is invalid", live_issue, lease_marker, fu_marker
 
-    return None, live_issue, lease_marker, fu_marker
+    reason, detail = check_dispatch_eligibility(
+        h,
+        root,
+        nwo,
+        live_issue,
+        repos=repos,
+        gate_label=gate_label,
+        comments=comments,
+        open_pulls=live_pulls,
+        trust=trust,
+        now=now,
+        ctx=ctx,
+        live=True,
+    )
+    if reason is not None:
+        return reason, detail, live_issue, lease_marker, fu_marker
+
+    return None, None, live_issue, lease_marker, fu_marker
 
 
 def _claim_lease(h: ModuleType, cand: dict, live_issue: dict,
@@ -1341,11 +1860,12 @@ def cmd_wake(h: ModuleType, a) -> None:
     all_leases: list[dict] = []
     other_active_leases: list[dict] = []
     all_followups: list[dict] = []
-    all_ready: list[dict] = []
     refused: list[dict] = []
+    refused_seen: set[tuple[str, int, str]] = set()
     errors: list[str] = []
     failed_repos: set[str] = set()
     open_by_repo: dict[str, list[dict]] = {}
+    scanned_by_repo: dict[str, dict] = {}
 
     # Serialize admission, factory capacity check, live recheck, and lease claim on host wakes
     # so concurrent `hq wake` invocations cannot claim the same issue or exceed max_active.
@@ -1372,11 +1892,15 @@ def cmd_wake(h: ModuleType, a) -> None:
                 errors.append(msg)
                 print(f"hq wake: {msg}", file=sys.stderr)
                 continue
+            scanned_by_repo[nwo] = scanned
             open_by_repo[nwo] = scanned["issues"]
             all_leases.extend(scanned["leases"])
             all_followups.extend(scanned["followups"])
-            all_ready.extend(scanned["ready"])
-            refused.extend(scanned["refused"])
+            for item in scanned["refused"]:
+                _add_refusal(
+                    refused, refused_seen,
+                    item["repo"], item["number"], item["kind"], item["reason"], item.get("detail"),
+                )
 
         # For host wakes filtered by --repo, still count active leases across the rest of the factory.
         if not reclaim_only:
@@ -1392,6 +1916,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                     errors.append(msg)
                     print(f"hq wake: {msg}", file=sys.stderr)
                     continue
+                scanned_by_repo[nwo] = scanned
                 open_by_repo[nwo] = scanned["issues"]
                 other_active_leases.extend(
                     lease for lease in scanned["leases"] if not lease["expired"] or lease["locked"]
@@ -1406,7 +1931,11 @@ def cmd_wake(h: ModuleType, a) -> None:
         due_followups, followups_cancelled, fu_refused = process_followups(
             h, all_followups, gate_label, now, dry_run,
         )
-        refused.extend(fu_refused)
+        for item in fu_refused:
+            _add_refusal(
+                refused, refused_seen,
+                item["repo"], item["number"], item["kind"], item["reason"], item.get("detail"),
+            )
 
         # Step 3: Read heartbeat state (skip if the instance repo already failed to read).
         if hb_repo and hb_repo not in failed_repos:
@@ -1465,19 +1994,123 @@ def cmd_wake(h: ModuleType, a) -> None:
             skipped.append({"action": "claim", "reason": "at_capacity", "active": factory_active,
                             "max_active": int(cfg["max_active"])})
         else:
+            ctx = DispatchContext(
+                h,
+                repos,
+                open_issues_by_repo={r: sc["open_issues"] for r, sc in scanned_by_repo.items()},
+                comments_by_repo={r: sc["by_issue_comments"] for r, sc in scanned_by_repo.items()},
+            )
+            eligible_followups: list[dict] = []
+            eligible_ready: list[dict] = []
+            due_followup_keys: set[tuple[str, int]] = set()
+            cancelled_keys = {(c["repo"].casefold(), int(c["number"])) for c in followups_cancelled}
+
+            for cand in due_followups:
+                nwo, num = cand["repo"], int(cand["number"])
+                due_followup_keys.add((nwo.casefold(), num))
+                sc = scanned_by_repo.get(nwo)
+                issue = cand.get("issue") or (sc["open_issues"].get(num) if sc else None)
+                if issue is None:
+                    _add_refusal(refused, refused_seen, nwo, num, "issue", "issue_missing", "follow-up issue not found")
+                    continue
+                try:
+                    reason, detail = check_dispatch_eligibility(
+                        h,
+                        root,
+                        nwo,
+                        issue,
+                        repos=repos,
+                        gate_label=gate_label,
+                        comments=cand.get("comments") or (sc["by_issue_comments"].get(num, []) if sc else []),
+                        open_pulls=sc["pulls"] if sc else [],
+                        trust=trust,
+                        now=now,
+                        ctx=ctx,
+                        live=False,
+                    )
+                except h.HqError as exc:
+                    msg = h.redact(f"{nwo}#{num} dispatch check: {exc}")
+                    errors.append(msg)
+                    print(f"hq wake: {msg}", file=sys.stderr)
+                    continue
+                if reason is not None:
+                    _add_refusal(refused, refused_seen, nwo, num, "issue", reason, detail)
+                    continue
+                eligible_followups.append(cand)
+
+            for nwo in chosen:
+                sc = scanned_by_repo.get(nwo)
+                if not sc:
+                    continue
+                issues = sc["issues"]
+                pulls = sc["pulls"]
+                by_comments = sc["by_issue_comments"]
+                top_order = max(5, len(issues))
+                for issue in issues:
+                    num = int(issue["number"])
+                    if issue.get("title") == HEARTBEAT_TITLE:
+                        continue
+                    key = (nwo.casefold(), num)
+                    if key in due_followup_keys or key in cancelled_keys:
+                        continue
+                    labels = set(h.label_names(issue))
+                    issue_comments = by_comments.get(num, [])
+                    # Pure active-lease issues without ready-for-agent are already tracked in `leases`.
+                    if (ACTIVE_LABELS & labels) and "ready-for-agent" not in labels:
+                        continue
+                    has_spec = any(parse_spec_comment(c.get("body") or "") is not None for c in issue_comments)
+                    inspectable = bool(
+                        (labels & INSPECT_LABELS)
+                        or gate_label in labels
+                        or any(lbl.startswith("gate:") for lbl in labels)
+                        or has_spec
+                    )
+                    if not inspectable:
+                        continue
+                    try:
+                        reason, detail = check_dispatch_eligibility(
+                            h,
+                            root,
+                            nwo,
+                            issue,
+                            repos=repos,
+                            gate_label=gate_label,
+                            comments=issue_comments,
+                            open_pulls=pulls,
+                            trust=trust,
+                            now=now,
+                            ctx=ctx,
+                            live=False,
+                        )
+                    except h.HqError as exc:
+                        msg = h.redact(f"{nwo}#{num} dispatch check: {exc}")
+                        errors.append(msg)
+                        print(f"hq wake: {msg}", file=sys.stderr)
+                        continue
+                    if reason is not None:
+                        _add_refusal(refused, refused_seen, nwo, num, "issue", reason, detail)
+                        continue
+                    eligible_ready.append({
+                        "repo": nwo,
+                        "number": num,
+                        "title": issue.get("title") or "",
+                        "source": "ready",
+                        "order": h.issue_order(issue.get("body") or "", top_order),
+                    })
+
             repo_rank = {r: i for i, r in enumerate(repos)}
-            due_followups.sort(key=lambda c: (str(c.get("due_at") or ""), repo_rank.get(c["repo"], 999), c["number"]))
-            all_ready.sort(key=lambda c: (c.get("order") is None, c.get("order") or 0,
-                                          repo_rank.get(c["repo"], 999), c["number"]))
-            active_keys = {(lease["repo"], lease["number"]) for lease in active_leases}
-            ordered_candidates = [c for c in [*due_followups, *all_ready] if (c["repo"], c["number"]) not in active_keys]
+            eligible_followups.sort(
+                key=lambda c: (str(c.get("due_at") or ""), repo_rank.get(c["repo"], 999), c["number"]),
+            )
+            eligible_ready.sort(
+                key=lambda c: (c.get("order") is None, c.get("order") or 0,
+                               repo_rank.get(c["repo"], 999), c["number"]),
+            )
+            ordered_candidates = [*eligible_followups, *eligible_ready]
 
             if dry_run:
-                for cand in ordered_candidates:
-                    if has_active_conductor_lock(h, root, cand["repo"], cand["number"]):
-                        skipped.append({"repo": cand["repo"], "number": cand["number"],
-                                        "action": "claim", "reason": "conductor_lock_active"})
-                        continue
+                if ordered_candidates:
+                    cand = ordered_candidates[0]
                     claimed = {
                         "repo": cand["repo"],
                         "number": cand["number"],
@@ -1485,12 +2118,11 @@ def cmd_wake(h: ModuleType, a) -> None:
                         "planned": True,
                     }
                     wake_status = "dry_run"
-                    break
             else:
                 for cand in ordered_candidates:
                     try:
-                        refusal, live_issue, lease_marker, fu_marker = _live_recheck_candidate(
-                            h, root, cand, gate_label, trust, now,
+                        refusal, detail, live_issue, lease_marker, fu_marker = _live_recheck_candidate(
+                            h, root, cand, repos, gate_label, trust, now, ctx,
                         )
                     except h.HqError as exc:
                         msg = h.redact(f"{cand['repo']}#{cand['number']} recheck: {exc}")
@@ -1498,12 +2130,10 @@ def cmd_wake(h: ModuleType, a) -> None:
                         print(f"hq wake: {msg}", file=sys.stderr)
                         continue
                     if refusal is not None or live_issue is None:
-                        refused.append({
-                            "repo": cand["repo"],
-                            "number": cand["number"],
-                            "kind": "issue",
-                            "reason": refusal or "recheck_failed",
-                        })
+                        _add_refusal(
+                            refused, refused_seen,
+                            cand["repo"], cand["number"], "issue", refusal or "recheck_failed", detail,
+                        )
                         continue
                     try:
                         pending_claim = _claim_lease(
@@ -1627,9 +2257,8 @@ def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
     for item in out.get("skipped") or []:
         ref = f"{item['repo']}#{item['number']} " if item.get("repo") else ""
         lines.append(f"  skipped {ref}({item['reason']})")
-    lines.extend(
-        f"  refused {item['repo']}#{item['number']} ({item['reason']})"
-        for item in out.get("refused") or []
-    )
+    for item in out.get("refused") or []:
+        extra = f": {item['detail']}" if item.get("detail") else ""
+        lines.append(f"  refused {item['repo']}#{item['number']} ({item['reason']}{extra})")
     lines.extend(f"  error: {err}" for err in out.get("errors") or [])
     print(h.redact("\n".join(lines)))
