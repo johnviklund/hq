@@ -225,6 +225,7 @@ uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
 | [AGENTS.md](AGENTS.md) | How AI agents work inside this repository |
 | [benchmarks/README.md](benchmarks/README.md) | Replay benchmark that gates changes to the check seat |
 | [docs/scorecard.md](docs/scorecard.md) | Generated seat, repo, and run score summary |
+| [docs/private-ledgers.md](docs/private-ledgers.md) | Visibility verification, owner-only local ledgers, and pause, review, and resumption checklists |
 | [Open issues](https://github.com/johnviklund/hq/issues) | Live roadmap; the `next` label marks items to take first |
 
 ## License

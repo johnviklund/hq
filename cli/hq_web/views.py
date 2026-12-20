@@ -398,30 +398,61 @@ def lessons(h, root: Path) -> dict:
     return {"brain": brain, "lessons": pages}
 
 
-def decisions(h, root: Path) -> dict:
-    """scores/decisions.jsonl, newest first."""
+def decisions(h, root: Path, *, viewer: str | None = None) -> dict:
+    """scores/decisions.jsonl (scope-filtered) plus authorized local private ledger decisions, deduplicated, newest first."""
     path = root / h.DECISIONS_LOG
-    if not path.is_file():
+    raw_pub = []
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                raw_pub.append(record)
+    cache: dict = {}
+    records: list[dict] = []
+    private_error = None
+    has_private = False
+    try:
+        records = h.privacy.filter_tracked_decisions(h, root, raw_pub, cache)
+    except h.HqError as e:
+        private_error = str(e)
+    try:
+        p_path = h.privacy.private_decisions_path(h, root, create=False)
+        if p_path.exists() or p_path.is_symlink():
+            has_private = True
+            priv_records = [r for r in h.privacy.read_owner_only_jsonl(h, p_path) if not h.decision_errors(r)]
+            h.privacy._authorize_local_reader(
+                h, root, [str(r.get("repo") or "") for r in priv_records], cache, reader=viewer,
+            )
+            seen = {r.get("id") for r in records if isinstance(r.get("id"), str)}
+            for r in priv_records:
+                rid = r.get("id")
+                if not isinstance(rid, str) or rid not in seen:
+                    if isinstance(rid, str):
+                        seen.add(rid)
+                    records.append(r)
+    except h.HqError as e:
+        has_private = True
+        private_error = str(e)
+    if not records and not path.is_file() and not has_private and not private_error:
         return {"records": [], "missing": "No scores/decisions.jsonl yet: answers and `hq decisions sync` write it."}
-    records = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
     records.reverse()  # the log appends, so the file's end is newest; the sort keeps that order within one time
     records.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
-    return {"records": records[:DECISIONS_SHOWN], "total": len(records)}
+    out = {"records": records[:DECISIONS_SHOWN], "total": len(records)}
+    if private_error:
+        out["private_error"] = private_error
+    return out
 
 
-def improvement(h, root: Path, *, proposals_data: dict | None = None, dreaming_data: dict | None = None) -> dict:
+def improvement(h, root: Path, *, proposals_data: dict | None = None, dreaming_data: dict | None = None,
+                viewer: str | None = None) -> dict:
     return {
         "proposals": proposals_data if proposals_data is not None else proposals(h, root),
         "dreaming": dreaming_data if dreaming_data is not None else dreaming(h, root),
         "lessons": lessons(h, root),
-        "decisions": decisions(h, root),
+        "decisions": decisions(h, root, viewer=viewer),
     }
 
 

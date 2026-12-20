@@ -213,10 +213,12 @@ def test_proposals_ready_merge_reject_close_and_cache(env_web):
     assert by_num[12]["live_state"] == "open" and by_num[12]["draft"] is True
     assert by_num[14]["live_state"] == "open" and by_num[14]["category"] == "issue"
 
-    # Second load within 60s hits cache with zero extra gh calls.
+    # Second load within 60s hits proposals/dreaming cache with zero extra listing calls (visibility still re-verifies).
     env_web.clear_log()
     code, _ = env_web.call("GET", "/api/factories/inst/improvement")
-    assert code == 200 and env_web.gh_calls() == []
+    non_vis = [c for c in env_web.gh_calls()
+               if not (c[:1] == ["api"] and len(c) >= 2 and c[1].startswith("repos/") and c[1].count("/") == 2)]
+    assert code == 200 and non_vis == []
 
     # Manual refresh bypasses cache.
     code, _ = env_web.call("GET", "/api/factories/inst/improvement?refresh=1")
@@ -302,13 +304,14 @@ def test_dreaming_prs_actions_and_degradation(env_web):
     code, plain = env_web.call("GET", "/api/factories/plain/improvement")
     assert code == 200 and plain["dreaming"]["repo"] is None and plain["dreaming"]["missing"]
 
-    # Failing gh shows a redacted warning while Lessons and Decisions still render.
+    # Failing gh shows a redacted warning while Lessons still renders and Decisions fails closed on unknown visibility.
     env_web.write_seed({"login": "tester", "fail": f"network down with {TOKEN}"})
     code, offline = env_web.call("GET", "/api/factories/inst/improvement?refresh=1")
     assert code == 200
     assert offline["dreaming"]["errors"] and "***" in offline["dreaming"]["errors"][0]
     assert TOKEN not in json.dumps(offline)
-    assert len(offline["lessons"]["lessons"]) == 1 and len(offline["decisions"]["records"]) >= 1
+    assert len(offline["lessons"]["lessons"]) == 1
+    assert offline["decisions"]["records"] == [] and "private_error" in offline["decisions"]
 
 
 def test_wake_config_validation_and_save_commit_and_pr(env_web):

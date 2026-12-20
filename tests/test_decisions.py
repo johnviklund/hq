@@ -14,6 +14,9 @@ SPEC = "# demo\n\n## Accepted\n- Row 3 · 254 of 300 · \"fine for now\" · 2026
 def inst(tmp_path, monkeypatch):
     root = tmp_path / "inst"
     hq.init_instance(root)
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "git@github.com:org/inst.git"], check=True)
+    monkeypatch.setattr(hq, "gh", lambda *a, parse_json=False: {"visibility": "public", "private": False})
     monkeypatch.delenv("HQ_ROOT", raising=False)
     monkeypatch.chdir(root)
     return root

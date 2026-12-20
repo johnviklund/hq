@@ -2195,7 +2195,10 @@ class Console:
                 lambda: {"proposals": views.proposals(h, root), "dreaming": views.dreaming(h, root)},
             )
             data = {
-                **views.improvement(h, root, proposals_data=gh_data["proposals"], dreaming_data=gh_data["dreaming"]),
+                **views.improvement(
+                    h, root, proposals_data=gh_data["proposals"], dreaming_data=gh_data["dreaming"],
+                    viewer=self._actor(),
+                ),
                 "read_at": iso_utc(ts),
             }
         elif name == "settings":
@@ -2302,7 +2305,7 @@ class Console:
                 {"url": match["url"], "kind": match["kind"], "category": match["category"], "title": match["title"]},
                 "hq web",
             )
-            h.log_decisions(root / h.DECISIONS_LOG, [rec])
+            h.record_decisions(root, [rec])
         self._drop_cache_prefix(("improvement_gh", fid))
         return h.redact_data({"ok": True, "action": action, "repo": match["repo"], "number": match_num,
                               "kind": match["kind"]})
@@ -2375,7 +2378,7 @@ class Console:
                 {"url": pr_info["url"], "kind": "pr", "branch": pr_info["branch"], "title": pr_info["title"]},
                 "hq web",
             )
-            h.log_decisions(root / h.DECISIONS_LOG, [rec])
+            h.record_decisions(root, [rec])
         self._drop_cache_prefix(("improvement_gh", fid))
         return h.redact_data({"ok": True, "action": action, "repo": brain_repo, "number": raw_num})
 

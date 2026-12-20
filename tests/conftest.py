@@ -27,17 +27,22 @@ def copy_roster(src, dest):
 
 @pytest.fixture(scope="session", autouse=True)
 def _no_conductor_git_hooks():
-    """Keep an outer conductor run's git hook env out of disposable test repos (including module-scoped templates)."""
+    """Keep outer conductor hooks and CI destination env out of disposable test repos (including module-scoped templates)."""
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("GIT_CONFIG_PARAMETERS", raising=False)
         mp.delenv("CONDUCTOR_STEP_COMMITS", raising=False)
+        mp.delenv("GITHUB_ACTIONS", raising=False)
+        mp.delenv("GITHUB_REPOSITORY", raising=False)
         yield
 
 
 @pytest.fixture(autouse=True)
 def _no_host_config(monkeypatch, tmp_path_factory):
-    """Each test starts with an empty ~/.config/hq: this machine's factories.yml, its HQ, its paths, and any outer
-    hq conduct vault run never reach a test. A test that sets XDG_CONFIG_HOME itself overrides this."""
+    """Each test starts with an empty ~/.config/hq and local context: this machine's factories.yml, its HQ, its paths,
+    any outer hq conduct vault run, and outer GitHub Actions CI env never reach a test. A test that sets
+    XDG_CONFIG_HOME, GITHUB_ACTIONS, or GITHUB_REPOSITORY itself overrides this."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     monkeypatch.delenv("HQ_ORG", raising=False)
     monkeypatch.delenv("HQ_VAULT_RUN", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)

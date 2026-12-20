@@ -125,6 +125,8 @@ def github(tmp_path, monkeypatch):
     and merge m3, a day ago and after the window, brought in one dated inside it."""
     root = tmp_path / "inst"
     root.mkdir()
+    git(root, "init", "-q")
+    git(root, "remote", "add", "origin", "git@github.com:owner/inst.git")
     (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/r]\n")
     comments = []
     for issue, target in ((10, 20), (11, 11), (12, 12)):
@@ -162,7 +164,9 @@ def github(tmp_path, monkeypatch):
         if path.endswith("/permission"):
             return {"permission": "write"}
         if path == "repos/owner/r":
-            return {"default_branch": "main"}
+            return {"default_branch": "main", "visibility": "public", "private": False}
+        if path == "repos/owner/inst":
+            return {"default_branch": "main", "visibility": "public", "private": False}
         if path == "repos/owner/r/branches/main":
             return {"commit": {"sha": "m3", "commit": {"committer": {"date": ago(1)}}}}
         if path.endswith("...m1"):
@@ -208,6 +212,8 @@ def one_run_github(tmp_path, monkeypatch, head, head_days, listed, files):
     commits call returns as (sha, message, days); `files` maps a sha to the files it touched."""
     root = tmp_path / "inst"
     root.mkdir()
+    git(root, "init", "-q")
+    git(root, "remote", "add", "origin", "git@github.com:owner/inst.git")
     (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/r]\n")
     done = json.dumps(dict(v=1, step="done", at=ago(10), sha="d100", model="m", effort="high"))
     comments = [(100, "<!-- jflow:spec v1 sha=x -->\n# s\nBase: b100\n"),
@@ -234,7 +240,9 @@ def one_run_github(tmp_path, monkeypatch, head, head_days, listed, files):
         if path.endswith("/permission"):
             return {"permission": "write"}
         if path == "repos/owner/r":
-            return {"default_branch": "main"}
+            return {"default_branch": "main", "visibility": "public", "private": False}
+        if path == "repos/owner/inst":
+            return {"default_branch": "main", "visibility": "public", "private": False}
         if path == "repos/owner/r/branches/main":
             return {"commit": {"sha": head, "commit": {"committer": {"date": ago(head_days)}}}}
         if "/compare/" in path:
@@ -306,7 +314,7 @@ def test_scores_show_escaped_and_sweep_status(project, capsys):
     repo, _ = project
     (repo / "scores").mkdir()
     (repo / "scores" / "judge.jsonl").write_text(json.dumps(dict(
-        repo="o/r", slug="alpha", scorer="s", scorer_version="1", judge_model="j", score=7, at="2026-11-27")) + "\n")
+        repo=repo.name, slug="alpha", scorer="s", scorer_version="1", judge_model="j", score=7, at="2026-11-27")) + "\n")
     assert sweep(repo) == 0
     capsys.readouterr()
     assert hq.main(["--root", str(repo), "scores", "index"]) == 0

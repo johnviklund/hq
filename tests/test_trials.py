@@ -33,7 +33,9 @@ GH = """import json, os, sys
 log = os.environ["STUB_GH_LOG"]
 with open(log, "a") as out:
     out.write(json.dumps(sys.argv[1:]) + "\\n")
-if sys.argv[1:3] == ["issue", "view"]:
+if sys.argv[1:2] == ["api"] and len(sys.argv) >= 3 and sys.argv[2].startswith("repos/") and sys.argv[2].count("/") == 2:
+    print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
+elif sys.argv[1:3] == ["issue", "view"]:
     print(json.dumps(json.loads(os.environ.get("STUB_ISSUES", "{}")).get(sys.argv[3], {"body": "", "labels": []})))
 elif sys.argv[1:3] == ["pr", "list"]:
     made = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
@@ -136,6 +138,9 @@ def fac(_fac_template, tmp_path, monkeypatch):
     git(root, "remote", "set-url", "--push", "origin", str(tmp_path / "origin.git"))
 
     def fake_gh(*args, parse_json=False):
+        if args[:1] == ("api",) and len(args) >= 2 and args[1].startswith("repos/") and args[1].count("/") == 2:
+            data = {"visibility": "public", "private": False, "default_branch": "main"}
+            return data if parse_json else json.dumps(data)
         if args[:2] == ("issue", "view"):
             issues = json.loads(os.environ.get("STUB_ISSUES", "{}"))
             data = issues.get(args[2], {"body": "", "labels": []})

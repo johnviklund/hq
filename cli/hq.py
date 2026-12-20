@@ -35,6 +35,7 @@ from urllib.request import Request, urlopen
 import yaml
 
 import org
+import privacy
 import vault
 import wake
 import web_parity
@@ -2416,6 +2417,60 @@ def github_decisions(nwo: str, owners: list[str] | None = None) -> list[dict]:
     return records
 
 
+def record_decisions(root: Path | None, records: list[dict], *, log_path: Path | None = None,
+                     cache: dict | None = None, dry_run: bool = False) -> tuple[list[dict], list[dict]]:
+    """Route decisions to wider or owner-only local ledger after verifying source/destination visibility and audience."""
+    return privacy.route_decisions(sys.modules[__name__], root, records, log_path=log_path, cache=cache, dry_run=dry_run)
+
+
+def _classify_target(root: Path, target: str, dest: privacy.Scope, cache: dict) -> tuple[str, Path | None, str | None, bool]:
+    """Classify one CLI target (owner/name or local path) before any logging, staging, or writing.
+
+    Returns (verdict, resolved_checkout_or_None, nwo_or_None, missing_path).
+    """
+    h = sys.modules[__name__]
+    if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+        checkout = root if git_origin(root) == target.casefold() else None
+        if not checkout:
+            try:
+                checkout = find_checkout(root, target)
+            except HqError:
+                checkout = None
+        if checkout is not None:
+            _, ok = privacy.verify_checkout_origin(h, checkout, expected_repo=target)
+            if not ok:
+                return "unknown", checkout, target, False
+        src = privacy.resolve_repo_scope(h, target, cache)
+        return privacy.classify_flow(h, src, dest, cache), checkout, target, False
+    path = Path(target).expanduser().resolve()
+    if not path.exists():
+        return "missing", path, None, True
+    if not path.is_dir():
+        return "missing", path, None, True
+    if not privacy.verify_target_path_not_inherited(h, path):
+        return "unknown", path, None, False
+    src = privacy.resolve_checkout_scope(h, path, cache)
+    return privacy.classify_flow(h, src, dest, cache), path, src.repo, False
+
+
+def _preflight_targets(root: Path, targets: list[str], cache: dict) -> tuple[privacy.Scope, list[tuple[str, str, Path | None, str | None, bool]]]:
+    """Verify destination and every target visibility/audience before logging, staging, or writing.
+
+    Fails closed (raises HqError) if destination or any existing target has unknown visibility or audience.
+    """
+    h = sys.modules[__name__]
+    dest = privacy.resolve_destination_scope(h, root, cache)
+    raw_targets = list(targets or connected_repos(root))
+    classified = [(t, *_classify_target(root, t, dest, cache)) for t in raw_targets]
+    if any(verdict == "unknown" for _, verdict, _, _, _ in classified):
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    if not raw_targets and dest.visibility == "unknown":
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    if raw_targets and dest.visibility == "unknown" and any(verdict == "missing" for _, verdict, _, _, _ in classified):
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    return dest, classified
+
+
 def decision_targets(root: Path, targets: list[str]):
     """(label, collect) per target: a path reads its .jflow/ files; owner/name reads the repo's GitHub comments
     and, when it has a local checkout, its .jflow/ files too."""
@@ -2441,24 +2496,68 @@ def decision_targets(root: Path, targets: list[str]):
 
 def cmd_decisions(a):
     root = find_root(a.root).resolve()
-    path, found, failed = root / DECISIONS_LOG, {}, False
-    for label, collect in decision_targets(root, a.targets):
-        try:
-            records = collect()
-        except SWEEP_ERRORS as e:
-            print(redact(f"warning: {label}: {getattr(e, 'stderr', '') or e}; not synced"), file=sys.stderr)
+    if a.decisions_cmd == "read":
+        records = privacy.read_authorized_decisions(
+            sys.modules[__name__], root, include_private=a.include_private,
+            reader=a.actor, audience_repo=a.audience,
+        )
+        if a.json:
+            print(json.dumps(records, indent=2))
+            return
+        for r in records:
+            where = r["repo"] + (r["target"] if r["target"].startswith("#") else f" {r['source']}")
+            print(redact(f"{r['at']} {where} {r['decision']} {r['reason']}".rstrip()))
+        return
+    h = sys.modules[__name__]
+    cache: dict = {}
+    _, classified = _preflight_targets(root, a.targets, cache)
+    owners = instance_owners(root)
+    path = root / DECISIONS_LOG
+    pub_found, priv_found, failed = {}, {}, False
+    restricted_sources = 0
+    for target, verdict, checkout, nwo, missing in classified:
+        if missing:
+            print(redact(f"warning: {target}: {target} is not a directory or an owner/name repo; not synced"),
+                  file=sys.stderr)
             failed = True
             continue
+        if verdict == "restricted":
+            restricted_sources += 1
+        try:
+            if nwo and REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+                records = [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo, owners)]
+            else:
+                records = file_decisions(checkout, nwo or checkout.name)
+        except SWEEP_ERRORS as e:
+            if verdict == "restricted":
+                print("warning: restricted source sync failed; not synced", file=sys.stderr)
+            else:
+                print(redact(f"warning: {target}: {getattr(e, 'stderr', '') or e}; not synced"), file=sys.stderr)
+            failed = True
+            continue
+        bucket = priv_found if verdict == "restricted" else pub_found
         for r in records:
-            found.setdefault(r["id"], r)
-    seen = logged_ids(path)
-    new = [r for r in found.values() if r["id"] not in seen]
-    for r in new:
+            bucket.setdefault(r["id"], r)
+    pub_seen = logged_ids(path)
+    pub_new = [r for r in pub_found.values() if r["id"] not in pub_seen]
+    for r in pub_new:
         where = r["repo"] + (r["target"] if r["target"].startswith("#") else f" {r['source']}")
         print(redact(f"{'would add' if a.dry_run else 'added'} {where} {r['context'].get('line', '')}"))
-    if not a.dry_run:
-        log_decisions(path, new)
-    print(f"{'would add' if a.dry_run else 'added'} {len(new)} decisions; {len(found) - len(new)} already logged")
+    if not a.dry_run and pub_new:
+        log_decisions(path, pub_new)
+    priv_new = []
+    if priv_found:
+        p_path = privacy.private_decisions_path(h, root, create=False)
+        priv_seen = {r["id"] for r in privacy.read_owner_only_jsonl(h, p_path) if isinstance(r.get("id"), str)}
+        priv_new = [r for r in priv_found.values() if r["id"] not in priv_seen]
+        if not a.dry_run and priv_new:
+            p_path = privacy.private_decisions_path(h, root, create=True)
+            privacy.append_owner_only_jsonl(h, p_path, priv_new, id_fn=lambda r: r["id"])
+    print(f"{'would add' if a.dry_run else 'added'} {len(pub_new)} decisions; {len(pub_found) - len(pub_new)} already logged")
+    if a.anonymous_counts and restricted_sources:
+        print(f"anonymous counts: {restricted_sources} restricted source(s), "
+              f"{'would add' if a.dry_run else 'added'} {len(priv_new)} decision(s), "
+              f"{len(priv_found) - len(priv_new)} already logged")
     if failed:
         raise SystemExit(1)
 
@@ -2777,7 +2876,11 @@ def find_checkout(root: Path, repo: str) -> Path:
                 path = base / Path(str(value)).expanduser()
                 if not (path / ".git").exists():
                     raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
-                return path.resolve()
+                resolved = path.resolve()
+                origin = git_origin(resolved)
+                if origin is not None and origin != repo.casefold():
+                    raise HqError(f"{mapping} maps {repo} to a checkout with a mismatched origin")
+                return resolved
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
             if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
@@ -3056,6 +3159,13 @@ def cmd_conduct(a):
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
+    if a.answer is not None:
+        h = sys.modules[__name__]
+        cache: dict = {}
+        dest = privacy.resolve_destination_scope(h, root, cache)
+        src = privacy.resolve_repo_scope(h, repo, cache)
+        if privacy.classify_flow(h, src, dest, cache) == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
     roster = load_valid_roster(root)
     conductor = find_conductor(a.conductor)
     with worktrees.hold_conduct_lock(checkout, number):
@@ -3143,14 +3253,16 @@ def conductor_log(worktree: Path, number: int) -> Path:
 
 def log_answer(root: Path, repo: str, number: int, answer: str, reason: str, new: list[dict], code: int,
                source: str) -> list[dict]:
-    """Log the answers conductor took in one run, from the log lines it wrote then, to scores/decisions.jsonl."""
+    """Log the answers conductor took in one run, routed by verified source and destination visibility/audience."""
     taken = conductor_decisions(new, answer)
     if not new and code in (0, 2):  # a conductor that keeps no log: 0 or 2 means it took the answer
         yes = answer.strip().lower() in YES_ANSWERS
         taken = [("approve" if yes else "reject" if code == 2 else "answer", {"answer": answer, "exit_code": code})]
     user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
-    return log_decisions(root / DECISIONS_LOG, [decision_record(repo, f"#{number}", "answer", decision, reason, user,
-                                                                context, source) for decision, context in taken])
+    records = [decision_record(repo, f"#{number}", "answer", decision, reason, user, context, source)
+               for decision, context in taken]
+    wider, priv = record_decisions(root, records)
+    return [*wider, *priv]
 
 
 def cmd_route(a):
@@ -3766,6 +3878,37 @@ def judge_rows(root: Path):
             yield (*[r[k] for k in JUDGE_FIELDS], json.dumps(r["details"]) if "details" in r else None)
 
 
+def _filter_judge_tuples(root: Path, tuples: list[tuple], cache: dict) -> list[tuple]:
+    """Filter judge score rows to current membership and verified destination audience."""
+    if not tuples:
+        return []
+    h = sys.modules[__name__]
+    dest = privacy.resolve_destination_scope(h, root, cache)
+    local_only_root = (dest.repo is None and not git_origin(root)
+                       and not os.environ.get("GITHUB_REPOSITORY")
+                       and not os.environ.get("GITHUB_ACTIONS"))
+    if not local_only_root and (dest.visibility == "unknown" or dest.unknown_audience):
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    out = []
+    for row in tuples:
+        repo = str(row[0] or "")
+        if REPO_RE.fullmatch(repo):
+            if not privacy.is_member_repo(h, root, repo):
+                continue
+            src = privacy.resolve_repo_scope(h, repo, cache)
+            effective_dest = privacy.Scope(visibility="public") if local_only_root else dest
+            verdict = privacy.classify_flow(h, src, effective_dest, cache)
+        elif local_only_root and repo == root.resolve().name:
+            verdict = "permitted"
+        else:
+            verdict = "unknown"
+        if verdict == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        if verdict == "permitted":
+            out.append(row)
+    return out
+
+
 def scores_repos(root: Path) -> list[str]:
     """`.hq/scores-repos.txt`, else this repo and each hq.yml repo with its local checkout, when it has one."""
     path = root / ".hq" / "scores-repos.txt"
@@ -3787,6 +3930,82 @@ def scores_repos(root: Path) -> list[str]:
     return repos
 
 
+def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict, *,
+                              check_membership: bool = False) -> tuple[list[str], int]:
+    """Verify visibility/audience of destination and every scores target before collecting, logging, or writing.
+
+    Returns (permitted_targets, restricted_source_count). Fails closed on unknown visibility/audience.
+    """
+    h = sys.modules[__name__]
+    dest = privacy.resolve_destination_scope(h, root, cache) if root is not None else None
+    permitted: list[str] = []
+    restricted_keys: set[str] = set()
+    for target in targets:
+        is_slug = bool(REPO_RE.fullmatch(target)) and not Path(target).expanduser().exists()
+        if is_slug:
+            if check_membership and root is not None and not privacy.is_member_repo(h, root, target):
+                continue
+            src = privacy.resolve_repo_scope(h, target, cache)
+            effective_dest = dest if dest is not None else privacy.Scope(visibility="public")
+            verdict = privacy.classify_flow(h, src, effective_dest, cache)
+            if verdict == "unknown":
+                raise HqError(privacy.FAIL_CLOSED_MSG)
+            if verdict == "restricted":
+                restricted_keys.add(target.casefold())
+            else:
+                permitted.append(target)
+        else:
+            p = Path(target).expanduser().resolve()
+            if not p.exists():
+                if dest is not None and dest.visibility == "unknown" and (root is None or git_origin(root) or os.environ.get("GITHUB_REPOSITORY")):
+                    raise HqError(privacy.FAIL_CLOSED_MSG)
+                permitted.append(target)
+                continue
+            if not p.is_dir():
+                permitted.append(target)
+                continue
+            if (root is None or p != root.resolve()) and not privacy.verify_target_path_not_inherited(h, p):
+                raise HqError(privacy.FAIL_CLOSED_MSG)
+            origin = git_origin(p)
+            if check_membership and root is not None and origin and not privacy.is_member_repo(h, root, origin):
+                continue
+            src = privacy.resolve_checkout_scope(h, p, cache)
+            if dest is not None:
+                verdict = privacy.classify_flow(h, src, dest, cache)
+            elif origin:
+                verdict = privacy.classify_flow(h, src, privacy.Scope(visibility="public"), cache)
+            else:
+                verdict = "unknown" if (os.environ.get("GITHUB_ACTIONS") or os.environ.get("GITHUB_REPOSITORY")) else "permitted"
+            if verdict == "unknown":
+                raise HqError(privacy.FAIL_CLOSED_MSG)
+            if verdict == "restricted":
+                restricted_keys.add((origin or str(p)).casefold())
+            else:
+                permitted.append(target)
+    return permitted, len(restricted_keys)
+
+
+def _scores_db_explicit(db: Path) -> bool:
+    """True when `.hq/scores.db` was indexed with explicit target arguments rather than `hq.yml` repos."""
+    try:
+        con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM meta WHERE key = 'scores_explicit'").fetchone()
+            return bool(row and str(row[0]) == "1")
+        finally:
+            con.close()
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def _filter_indexed_scores(root: Path, db: Path, rows: list[dict], repo_rows: list[dict],
+                           cache: dict) -> tuple[list[dict], list[dict], int, int]:
+    """Reverify visibility, audience, and membership for rows read from `.hq/scores.db` before every report."""
+    h = sys.modules[__name__]
+    explicit = _scores_db_explicit(db)
+    return privacy.filter_scores_for_destination(h, root, rows, repo_rows, cache, check_membership=not explicit)
+
+
 def cmd_scores(a):
     repos, index = a.repos, a.repos[:1] == ["index"]
     if a.repos[:1] == ["scorecard"]:
@@ -3800,24 +4019,39 @@ def cmd_scores(a):
         if a.since:
             raise HqError("`hq scores index` stores every run; pass --since to `hq scores` instead")
     root = find_root(a.root).resolve() if index or not repos else None
+    cache: dict = {}
     if not repos and not index and not a.live:
         db = root / ".hq" / "scores.db"
         if db.exists():
-            scores_report(*scores_read(db), a.since, load_prices(root), trial_states(read_trials(root)))
+            rows, repo_rows, skipped = scores_read(db, filter_scope=False)
+            rows, repo_rows, n_sources, n_runs = _filter_indexed_scores(root, db, rows, repo_rows, cache)
+            scores_report(rows, repo_rows, skipped, a.since, load_prices(root), trial_states(read_trials(root)))
+            if getattr(a, "anonymous_counts", False) and n_sources:
+                print(f"Anonymous counts: {n_sources} restricted source(s), {n_runs} run(s) excluded")
             return
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
     instance = root or optional_root(a.root)
+    raw_targets = repos or scores_repos(root)
+    explicit_override = bool(repos) or (root is not None and (root / ".hq" / "scores-repos.txt").exists())
+    permitted, n_restricted = _preflight_scores_targets(root, raw_targets, cache, check_membership=not explicit_override)
     swept = set(sweep_state(instance))
-    collected = scores_collect(repos or scores_repos(root), None if index else a.since, strict=index, swept=swept)
+    collected = scores_collect(permitted, None if index else a.since, strict=index, swept=swept)
     if index:
-        scores_write(root, *collected)
+        scores_write(root, *collected, cache=cache, explicit=bool(repos))
+        if getattr(a, "anonymous_counts", False) and n_restricted:
+            print(f"anonymous counts: {n_restricted} restricted source(s) excluded from wider index")
     else:
         scores_report(*collected, a.since, load_prices(instance), trial_states(read_trials(instance)) if instance else [])
+        if getattr(a, "anonymous_counts", False) and n_restricted:
+            print(f"Anonymous counts: {n_restricted} restricted source(s) excluded")
 
 
-def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int):
+def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int, cache: dict | None = None, *,
+                 explicit: bool = False):
     """Build .hq/scores.db in a temporary file and swap it in, so a failed build leaves the old one."""
+    cache = {} if cache is None else cache
+    judged_rows = _filter_judge_tuples(root, list(judge_rows(root)), cache)
     db = root / ".hq" / "scores.db"
     db.parent.mkdir(exist_ok=True)
     tmp = db.with_name("scores.db.tmp")
@@ -3841,10 +4075,12 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
             con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
             con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
             con.execute("INSERT INTO meta VALUES ('skipped', ?)", (skipped,))
+            if explicit:
+                con.execute("INSERT INTO meta VALUES ('scores_explicit', '1')")
             # One row per judged run: scores are compared only within one judge_model and scorer_version.
             con.execute("CREATE TABLE judge_scores (repo TEXT, slug TEXT, scorer TEXT, scorer_version TEXT, "
                         "judge_model TEXT, score REAL, at TEXT, details TEXT)")
-            con.executemany("INSERT INTO judge_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?)", judge_rows(root))
+            con.executemany("INSERT INTO judge_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?)", judged_rows)
             judged = con.execute("SELECT count(*) FROM judge_scores").fetchone()[0]
         con.close()
         tmp.replace(db)
@@ -3854,7 +4090,7 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
     print(f"indexed {len(rows)} runs from {len(repo_rows)} repos and {judged} judge scores into {db}")
 
 
-def scores_read(db: Path):
+def scores_read(db: Path, *, filter_scope: bool = True, cache: dict | None = None):
     try:
         con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
         try:
@@ -3879,6 +4115,8 @@ def scores_read(db: Path):
     for r in rows:
         if r["first_check_clean"] is not None:
             r["first_check_clean"] = bool(r["first_check_clean"])
+    if filter_scope:
+        rows, repo_rows, _, _ = _filter_indexed_scores(db.parent.parent, db, rows, repo_rows, {} if cache is None else cache)
     return rows, repo_rows, skipped
 
 
@@ -3986,12 +4224,14 @@ SCORECARD_NOTICE = ("<!-- Generated by `hq scores scorecard` from .hq/scores.db.
                     "run `hq scores index`, then `hq scores scorecard`. -->")
 
 
-def scorecard_page(db: Path, since: dt.date | None) -> str:
+def scorecard_page(db: Path, since: dt.date | None, *, anonymous_counts: bool = False) -> str:
     """docs/scorecard.md from the scores index alone: the same tables as `hq scores`, then the judge scores."""
-    rows, repo_rows, skipped = scores_read(db)
+    rows, repo_rows, skipped = scores_read(db, filter_scope=False)
     root = db.parent.parent
+    cache: dict = {}
+    rows, repo_rows, n_sources, n_runs = _filter_indexed_scores(root, db, rows, repo_rows, cache)
     t = scores_tables(rows, repo_rows, since, load_prices(root), trial_states(read_trials(root)))
-    judges = judge_table(db, since)
+    judges = judge_table(db, since, cache=cache)
     lines = [SCORECARD_NOTICE, "", "# Scorecard", "",
              "Each finished jflow run's code scores, from its `run.jsonl` records"
              + (f", for runs started on or after {since}." if since else "."),
@@ -4009,6 +4249,8 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
         if title not in ("Repos", "Retrieval"):
             lines += [t["footer"], ""]
     lines += [f"Skipped {skipped} runs with no run.jsonl.", ""]
+    if anonymous_counts and n_sources:
+        lines += [f"Anonymous counts: {n_sources} restricted source(s), {n_runs} run(s) excluded from wider scorecard.", ""]
     if t["Trials"][1]:
         lines += ["## Trials", "", "Builder challenger trials from roster.yml seats.build.pool and scores/trials.jsonl: "
                   "runs so far against the horizon and, once closed, each measure as challenger vs incumbent "
@@ -4018,19 +4260,21 @@ def scorecard_page(db: Path, since: dt.date | None) -> str:
     return "\n".join(lines)
 
 
-def judge_table(db: Path, since: dt.date | None) -> tuple[list[str], list[list]]:
+def judge_table(db: Path, since: dt.date | None, *, cache: dict | None = None) -> tuple[list[str], list[list]]:
     """The Judge scores table from the scores index: each scorer version and judge model is its own row, since
     scores from different judges are never averaged."""
     try:
         con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
         try:
-            judged = con.execute("SELECT scorer, scorer_version, judge_model, score, at FROM judge_scores").fetchall()
+            judged = con.execute("SELECT repo, scorer, scorer_version, judge_model, score, at FROM judge_scores").fetchall()
         finally:
             con.close()
     except sqlite3.Error as e:
         raise HqError(f"{db} is unreadable ({e}); rebuild it with `hq scores index`") from e
+    root = db.parent.parent
+    judged = _filter_judge_tuples(root, judged, {} if cache is None else cache)
     groups = defaultdict(list)
-    for scorer, version, model, score, at in judged:
+    for _, scorer, version, model, score, at in judged:
         if not since or str(at)[:10] >= since.isoformat():
             groups[(scorer, version, model)].append(score)
     return (["Scorer", "Scorer version", "Judge model", "Scored runs", "Mean score"],
@@ -4041,7 +4285,7 @@ def cmd_scores_scorecard(root: Path, a):
     db, page = root / ".hq" / "scores.db", root / "docs" / "scorecard.md"
     if not db.exists():
         raise HqError(f"{db} is missing; run `hq scores index` first")
-    text = scorecard_page(db, a.since)
+    text = scorecard_page(db, a.since, anonymous_counts=getattr(a, "anonymous_counts", False))
     if a.check:
         if not page.exists() or page.read_text(encoding="utf-8") != text:
             raise HqError(f"{page} is {'missing' if not page.exists() else 'out of date'}; "
@@ -4833,7 +5077,7 @@ def escaped_record(c: dict, nwo: str | None, now: dt.datetime) -> dict:
             "ref": f"https://github.com/{nwo}/commit/{c['sha']}" if nwo else c["sha"]}
 
 
-def sweep_file_runs(checkout: Path):
+def sweep_file_runs(checkout: Path, warn=scores_warn):
     """The checkout's finished .jflow/<slug>/ runs, as sweep dicts."""
     nwo = git_origin(checkout)
     for run in sorted((checkout / ".jflow").iterdir()) if (checkout / ".jflow").is_dir() else []:
@@ -4841,7 +5085,7 @@ def sweep_file_runs(checkout: Path):
         if not log.is_file():
             continue
         records = [r for n, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1) if line.strip()
-                   for r in parse_record(line, f"{log}:{n}", scores_warn)]
+                   for r in parse_record(line, f"{log}:{n}", warn)]
         done = next((r for r in reversed(records) if r["step"] == "done"), None)
         if not done:
             continue
@@ -4866,13 +5110,13 @@ def sweep_file_runs(checkout: Path):
                    where=f"{nwo or checkout.name} {run.name}")
 
 
-def sweep_github_runs(nwo: str):
+def sweep_github_runs(nwo: str, warn=scores_warn):
     """The repo's finished GitHub-mode #N runs, as sweep dicts. A record goes to the run's pull request,
     else its issue."""
     def lost(where, e):
         raise HqError(f"{where}: {e}")
 
-    runs, bases, current, merged, _ = github_records(nwo, lambda text, where: parse_record(text, where, scores_warn),
+    runs, bases, current, merged, _ = github_records(nwo, lambda text, where: parse_record(text, where, warn),
                                                      lost)
     branch = None
     for issue in sorted(runs):
@@ -4921,15 +5165,38 @@ def sweep_targets(root: Path, targets: list[str]):
 def cmd_sweep(a):
     root = find_root(a.root).resolve()
     now = parse_time(a.now) if a.now else utc_now()
-    state, state_path = sweep_state(root), root / SWEEP_STATE
-    counts, failed = defaultdict(int), False
-    for label, runs in sweep_targets(root, a.targets):
+    h = sys.modules[__name__]
+    cache: dict = {}
+    _, classified = _preflight_targets(root, a.targets, cache)
+    pub_state, state_path = sweep_state(root), root / SWEEP_STATE
+    priv_state = privacy.read_private_sweep_state(h, root) if any(v == "restricted" for _, v, _, _, _ in classified) else {}
+    pub_counts, priv_counts, failed = defaultdict(int), defaultdict(int), False
+    restricted_sources = 0
+
+    def quiet_warn(_where, _err):
+        print("warning: restricted source record skipped", file=sys.stderr)
+
+    for target, verdict, checkout, nwo, missing in classified:
+        if missing:
+            raise HqError(f"{target} is not a directory or an owner/name repo")
+        restricted = verdict == "restricted"
+        if restricted:
+            restricted_sources += 1
+        warn = quiet_warn if restricted else scores_warn
         try:
-            found = runs()
+            if nwo and REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+                found = [*(sweep_file_runs(checkout, warn=warn) if checkout else []), *sweep_github_runs(nwo, warn=warn)]
+            else:
+                found = list(sweep_file_runs(checkout, warn=warn))
         except SWEEP_ERRORS as e:
-            print(redact(f"warning: {label}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
+            if restricted:
+                print("warning: restricted source sweep failed; not swept", file=sys.stderr)
+            else:
+                print(redact(f"warning: {target}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
             failed = True
             continue
+        state = priv_state if restricted else pub_state
+        counts = priv_counts if restricted else pub_counts
         for run in found:
             key = (run["repo"], run["slug"])
             if key in state:
@@ -4947,11 +5214,15 @@ def cmd_sweep(a):
                 new = [c for c in matches if not any(isinstance(v, str) and c["sha"] in v for v in logged)]
                 for c in new:
                     record = escaped_record(c, run["nwo"], now)
-                    print(f"{run['where']}: {'would log' if a.dry_run else 'logged'} {record['text']}")
+                    if not restricted:
+                        print(f"{run['where']}: {'would log' if a.dry_run else 'logged'} {record['text']}")
                     if not a.dry_run:
                         run["write"](record)
             except SWEEP_ERRORS as e:
-                print(redact(f"warning: {run['where']}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
+                if restricted:
+                    print("warning: restricted source sweep failed; not swept", file=sys.stderr)
+                else:
+                    print(redact(f"warning: {run['where']}: {getattr(e, 'stderr', '') or e}; not swept"), file=sys.stderr)
                 failed = True
                 continue
             counts["swept"] += 1
@@ -4960,13 +5231,19 @@ def cmd_sweep(a):
                      "swept_at": now.isoformat(timespec="seconds"), "escaped": [c["sha"] for c in matches]}
             state[key] = entry
             if not a.dry_run:
-                state_path.parent.mkdir(exist_ok=True)
-                with state_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(entry) + "\n")
+                if restricted:
+                    privacy.append_private_sweep_entry(h, root, entry)
+                else:
+                    state_path.parent.mkdir(exist_ok=True)
+                    with state_path.open("a", encoding="utf-8") as f:
+                        f.write(json.dumps(entry) + "\n")
     verb = "would sweep" if a.dry_run else "swept"
-    print(f"{verb} {counts['swept']} runs and {'would log' if a.dry_run else 'logged'} {counts['escaped']} escaped "
-          f"defects; {counts['still open']} still inside {SWEEP_DAYS} days of done, "
-          f"{counts['already swept']} already swept")
+    print(f"{verb} {pub_counts['swept']} runs and {'would log' if a.dry_run else 'logged'} {pub_counts['escaped']} escaped "
+          f"defects; {pub_counts['still open']} still inside {SWEEP_DAYS} days of done, "
+          f"{pub_counts['already swept']} already swept")
+    if a.anonymous_counts and restricted_sources:
+        print(f"anonymous counts: {restricted_sources} restricted source(s), {verb} {priv_counts['swept']} run(s), "
+              f"{'would log' if a.dry_run else 'logged'} {priv_counts['escaped']} escaped defect(s)")
     if failed:
         raise SystemExit(1)
 
@@ -5345,6 +5622,14 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     trial = active_trial(root)
     if trial is None or (folder / "conductor.jsonl").exists():
         return None
+    h = sys.modules[__name__]
+    cache: dict = {}
+    verdict = privacy.classify_flow(h, privacy.resolve_repo_scope(h, repo, cache),
+                                    privacy.resolve_destination_scope(h, root, cache), cache)
+    if verdict == "unknown":
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    if verdict == "restricted":
+        return None
     data = route_trial(trial, repo, number, issue_facts(root, repo, number, lane, zero_human_merge))
     write_runtime_config(folder / TRIAL_CONFIG, trial_config(root, repo, trial, data["arm"], data["eligible"]))
     pin.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -5375,13 +5660,7 @@ def conduct_launch(root: Path, repo: str, number: int, worktree: Path, lane: str
 
 
 def read_decisions(root: Path) -> list[dict]:
-    path = root / DECISIONS_LOG
-    out = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []:
-        with contextlib.suppress(ValueError):
-            r = json.loads(line)
-            out += [r] if isinstance(r, dict) and not decision_errors(r) else []
-    return out
+    return privacy.read_authorized_decisions(sys.modules[__name__], root, include_private=False)
 
 
 def decision_key(repo: str, target: str) -> tuple[str, str]:
@@ -5699,13 +5978,15 @@ def trial_gh(root: Path, *args: str) -> str:
 
 
 def trial_rows(root: Path) -> list[dict]:
-    """The runs evaluation reads: .hq/scores.db, else every repo live, as `hq scores` does."""
+    """The runs evaluation reads: .hq/scores.db, else every repo live, filtered to root's permitted audience."""
+    cache: dict = {}
     db = root / ".hq" / "scores.db"
     if db.exists():
-        return scores_read(db)[0]
+        return scores_read(db, cache=cache)[0]
     print("hint: reading runs live; run `hq scores index` to build .hq/scores.db for a fast local read",
           file=sys.stderr)
-    return scores_collect(scores_repos(root), None, swept=set(sweep_state(root)))[0]
+    permitted, _ = _preflight_scores_targets(root, scores_repos(root), cache, check_membership=True)
+    return scores_collect(permitted, None, swept=set(sweep_state(root)))[0]
 
 
 def evaluate_active(root: Path, mode: str) -> tuple[dict | None, dict | None, str | None]:
@@ -5733,10 +6014,21 @@ def cmd_trials(a):
         trial = active_trial(root)
         if trial is None:
             raise HqError("no active trial: every run uses the incumbent build seat")
+        h = sys.modules[__name__]
+        cache: dict = {}
+        dest = privacy.resolve_destination_scope(h, root, cache)
         out = []
         repos = connected_repos(root)
-        for target in a.targets:
-            repo, number = resolve_target(root, target, repos)
+        targets_resolved = [resolve_target(root, target, repos) for target in a.targets]
+        verdicts = []
+        for repo, number in targets_resolved:
+            v = privacy.classify_flow(h, privacy.resolve_repo_scope(h, repo, cache), dest, cache)
+            if v == "unknown":
+                raise HqError(privacy.FAIL_CLOSED_MSG)
+            verdicts.append((repo, number, v))
+        for repo, number, v in verdicts:
+            if v == "restricted":
+                continue
             out.append(route_trial(trial, repo, number, issue_facts(root, repo, number, a.lane, a.zero_human_merge)))
         if a.json:
             print(json.dumps(out, indent=2))
@@ -5898,7 +6190,7 @@ def improve_index(root: Path) -> tuple[list[dict], list[dict] | None]:
     db = root / ".hq" / "scores.db"
     if not db.exists():
         raise HqError(f"{db} is missing; run `hq scores index` first")
-    rows = scores_read(db)[0]
+    rows = scores_read(db, filter_scope=False)[0]
     con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     try:
         con.row_factory = sqlite3.Row
@@ -6144,9 +6436,14 @@ def improve_docs(root: Path, c: dict, skills_repo: str | None) -> dict[str, str]
         if c["category"] == "skill":
             docs[f"{c['repo']} PRODUCT.md"] = read(find_checkout(root, c["repo"]) / "PRODUCT.md")
     docs["hq instance PRODUCT.md"] = read(root / "PRODUCT.md")
+    p_path = privacy.private_decisions_path(sys.modules[__name__], root, create=False)
+    has_private = p_path.exists() or p_path.is_symlink()
+    permitted_decisions = privacy.read_authorized_decisions(
+        sys.modules[__name__], root, include_private=has_private, audience_repo=c["repo"],
+    )
     docs["The latest human decisions, scores/decisions.jsonl"] = "\n".join(
         json.dumps({k: d.get(k) for k in ("repo", "target", "kind", "decision", "reason")})
-        for d in read_decisions(root)[-IMPROVE_DECISIONS:])
+        for d in permitted_decisions[-IMPROVE_DECISIONS:])
     return docs
 
 
@@ -6266,18 +6563,38 @@ def cmd_improve(a):
     for r in synced:
         print(f"ledger: {r['url']} is {r['state']}")
     rows, entries = improve_index(root)
+    h = sys.modules[__name__]
+    cache: dict = {}
     layers = BrainLayers(a, root)
     repos = connected_repos(root)
     skills_repo = next((r for r in repos if r.split("/")[1].casefold() == "j-skills"), None)
     brain_repo = next((r for r in repos if layers.own and r.casefold() == git_origin(layers.own)), None)
     own = own_repo(root)
-    cands = failure_candidates(rows, skills_repo) if skills_repo else []
+
+    def rows_for(dest_repo: str | None) -> list[dict]:
+        if not dest_repo:
+            return []
+        dest_scope = privacy.resolve_repo_scope(h, dest_repo, cache)
+        return privacy.filter_scores_for_destination(h, root, rows, [], cache, dest=dest_scope)[0]
+
+    skills_rows = rows_for(skills_repo)
+    own_rows = rows_for(own)
+    cands = failure_candidates(skills_rows, skills_repo) if skills_repo else []
     if layers.own:
         report = run_brain(layers.script(), layers.own, "learn", "report", capture=True)
         if report.returncode:
             raise HqError(f"hq learn report failed: {report.stderr.strip()}")
-        cands += promotion_candidates(report.stdout, skills_repo) if skills_repo else []
-        for rel, runs in unused_lessons(layers.own, rows, entries, today(), a.max_unused_days, a.min_retrieval_runs)\
+        brain_to_skills = (
+            privacy.classify_flow(h, privacy.resolve_checkout_scope(h, layers.own, cache),
+                                  privacy.resolve_repo_scope(h, skills_repo, cache), cache)
+            if skills_repo else "restricted"
+        )
+        if brain_to_skills == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        if brain_to_skills == "permitted":
+            cands += promotion_candidates(report.stdout, skills_repo)
+        brain_rows = rows_for(brain_repo) if brain_repo else []
+        for rel, runs in unused_lessons(layers.own, brain_rows, entries, today(), a.max_unused_days, a.min_retrieval_runs)\
                 if brain_repo and entries is not None else []:
             cands.append(candidate("brain", brain_repo, f"retire: {rel}", f"retire unused lesson {rel}",
                                    [f"0 retrievals in {a.max_unused_days} days over {runs} retrieval: on runs"],
@@ -6287,7 +6604,15 @@ def cmd_improve(a):
         cands.append(candidate("pool", own, "pool: " + ", ".join(sorted(b["model"] for b in builders)),
                                "add an untried builder to seats.build.pool",
                                [f"{len(builders)} untried builder model(s) offered by harnesses/"], builders=builders))
-    issues = issue_candidates(rows, layers.own, own) if own else []
+    issue_brain = None
+    if layers.own and own:
+        brain_to_own = privacy.classify_flow(h, privacy.resolve_checkout_scope(h, layers.own, cache),
+                                             privacy.resolve_repo_scope(h, own, cache), cache)
+        if brain_to_own == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        if brain_to_own == "permitted":
+            issue_brain = layers.own
+    issues = issue_candidates(own_rows, issue_brain, own) if own else []
     proposed = {r["key"] for r in ledger}
     cands = [c for c in cands if c["key"] not in proposed]
     issues = [c for c in issues if c["key"] not in proposed]
@@ -6322,23 +6647,43 @@ def cmd_gate(a):
     root = optional_root(a.root)
     owners = instance_owners(root) or [a.owner]
     result = gate_action(a.event, a.actor, a.owner, labels, body, a.label or "", gate_settings(a)[0], owners=owners)
-    log = Path(a.log) if a.log else None
+    explicit_log = Path(a.log) if a.log else None
+    log = explicit_log
     if not log and a.apply:  # inside an instance repo
         log = root / DECISIONS_LOG if root and (root / "hq.yml").is_file() else None
     record = None
+    gate_cache: dict = {}
+    route_root = root
+    restricted_output = False
+    if explicit_log is not None and root is not None:
+        resolved_log = explicit_log.expanduser().resolve()
+        resolved_root = root.expanduser().resolve()
+        if resolved_log != resolved_root and resolved_root not in resolved_log.parents:
+            route_root = None
     if log and result["action"] in ("approve", "reject"):
         if not (a.repo and a.number):
             raise HqError("logging a decision needs --repo and --number")
         reason = GATE_CMD_RE.match(body.strip())[2].strip()
         record = decision_record(a.repo, f"#{a.number}", "gate", result["action"], reason, a.actor,
                                  {"line": body.strip().splitlines()[0], "labels": labels}, "hq gate")
-    print(json.dumps(result, indent=2))
+        # Preflight verify source and destination visibility/audience before applying or printing.
+        _, priv_preview = record_decisions(route_root, [record], log_path=explicit_log, cache=gate_cache, dry_run=True)
+        restricted_output = bool(priv_preview)
+    elif a.repo and REPO_RE.fullmatch(a.repo) and root is not None and (git_origin(root) or os.environ.get("GITHUB_REPOSITORY")):
+        h = sys.modules[__name__]
+        v = privacy.classify_flow(h, privacy.resolve_repo_scope(h, a.repo, gate_cache),
+                                  privacy.resolve_destination_scope(h, root, gate_cache), gate_cache)
+        if v == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        restricted_output = v == "restricted"
+    printed = {**result, "reply": None} if restricted_output else result
+    print(json.dumps(printed, indent=2))
     if a.apply and (result["action"] != "none" or result["reply"]):
         if not (a.repo and a.number):
             raise HqError("--apply needs --repo and --number")
         apply_gate(a.repo, a.number, result)
     if record:
-        log_decisions(log, [record])
+        record_decisions(route_root, [record], log_path=explicit_log, cache=gate_cache, dry_run=False)
 
 
 def cmd_board(a):
@@ -6376,6 +6721,50 @@ def check_dream_projects(rest: list[str], projects: list[str]) -> None:
 BRAIN_PASS = ("add", "check", "fetch", "dream")  # their flags go to brain.py as they are
 
 
+def _dream_private_decision_args(root: Path | None, brain: Path, rest: list[str], *,
+                                   target_repo: str | None = None) -> list[str]:
+    """Return `--decisions <owner-only-file>` for private decisions permitted in `brain`'s verified audience."""
+    if root is None:
+        return []
+    h = sys.modules[__name__]
+    p_path = privacy.private_decisions_path(h, root, create=False)
+    if not p_path.exists() and not p_path.is_symlink():
+        return []
+    raw_priv = [r for r in privacy.read_owner_only_jsonl(h, p_path) if not decision_errors(r)]
+    if not raw_priv:
+        return []
+    cache: dict = {}
+    dest_nwo = target_repo or git_origin(brain)
+    if not dest_nwo:
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    dest = privacy.resolve_repo_scope(h, dest_nwo, cache)
+    if dest.visibility == "unknown" or dest.unknown_audience:
+        raise HqError(privacy.FAIL_CLOSED_MSG)
+    permitted = []
+    for r in raw_priv:
+        repo = str(r.get("repo") or "")
+        if target_repo and repo.casefold() != target_repo.casefold():
+            continue
+        if not REPO_RE.fullmatch(repo):
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        src = privacy.resolve_repo_scope(h, repo, cache)
+        verdict = privacy.classify_flow(h, src, dest, cache)
+        if verdict == "unknown":
+            raise HqError(privacy.FAIL_CLOSED_MSG)
+        if verdict == "permitted":
+            permitted.append(r)
+    if not permitted:
+        return []
+    if len(permitted) == len(raw_priv):
+        return ["--decisions", str(p_path)]
+    if has_cli_flag(rest, "--dry-run"):
+        return []
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", dest_nwo).strip("-") or "brain"
+    scoped = privacy.private_ledger_dir(h, root, create=True) / f"dream-decisions-{slug}.jsonl"
+    privacy.append_owner_only_jsonl(h, scoped, permitted, id_fn=lambda r: r["id"])
+    return ["--decisions", str(scoped)]
+
+
 def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
     """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
     layers = BrainLayers(a, root)
@@ -6387,10 +6776,11 @@ def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
     extra = layers.projects(require_memory=False)
     check_dream_projects(rest, extra)
     flags = dream_flags(root, rest)
+    dec_args = _dream_private_decision_args(root, brain, rest)
     state_args = []
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
-    return run_brain(layers.script(), brain, "dream", *extra, *state_args, *flags, *rest).returncode
+    return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest).returncode
 
 
 def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str]) -> int:
@@ -6404,11 +6794,12 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str]) -> int:
     if (brain / ".hq" / "projects.yml").is_file():
         raise HqError(f"{brain}/.hq/projects.yml would add other repos to this dream; remove it")
     flags = dream_flags(root, rest)
+    dec_args = _dream_private_decision_args(root, brain, rest, target_repo=repo)
     state_args = []
     if not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         folder = state_dir("dream", create=not has_cli_flag(rest, "--dry-run"))
         state_args = ["--state", str(folder / f"{dream_state_stem(root)}--{repo.replace('/', '__')}.json")]
-    return run_brain(BrainLayers(a, root).script(), brain, "dream", *state_args, *flags, *rest).returncode
+    return run_brain(BrainLayers(a, root).script(), brain, "dream", *dec_args, *state_args, *flags, *rest).returncode
 
 
 def dream_all_factories(a, rest: list[str]) -> int:
@@ -6829,6 +7220,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--check", action="store_true",
                     help="with `scorecard`: exit 1 when docs/scorecard.md is missing or out of date, writing nothing")
     sp.add_argument("--since", type=dt.date.fromisoformat, metavar="DATE", help="include runs started on or after YYYY-MM-DD")
+    sp.add_argument("--anonymous-counts", action="store_true",
+                    help="emit verified anonymous counts for restricted sources with zero identifiers")
     sp.set_defaults(fn=cmd_scores)
 
     sp = sub.add_parser("sweep", help=f"log escaped defects: fix commits in the {SWEEP_DAYS} days after a run's done "
@@ -6838,6 +7231,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "runs); default: hq.yml repos")
     sp.add_argument("--dry-run", action="store_true", help="print what would be logged; write and post nothing")
     sp.add_argument("--now", metavar="TIME", help="the ISO time to sweep as of; default: now")
+    sp.add_argument("--anonymous-counts", action="store_true",
+                    help="emit verified anonymous counts for restricted sources with zero identifiers")
     sp.set_defaults(fn=cmd_sweep)
 
     sp = sub.add_parser("learn", help="search, add, confirm, promote, retire, report on, or check lessons in hq-brain "
@@ -6904,7 +7299,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a checkout path (its .jflow/ files) or owner/name (its GitHub comments, plus its "
                          "checkout's .jflow/ files); default: hq.yml repos")
     dp.add_argument("--dry-run", action="store_true", help="print what would be added; write nothing")
-    dp.set_defaults(fn=cmd_decisions)
+    dp.add_argument("--anonymous-counts", action="store_true",
+                    help="emit verified anonymous counts for restricted sources with zero identifiers")
+    dp = dsub.add_parser("read", help="read permitted decisions, optionally including the authorized local private ledger")
+    dp.add_argument("--include-private", action="store_true",
+                    help="authorize the local reader and merge the owner-only local private ledger")
+    dp.add_argument("--actor", metavar="LOGIN", help="verify this GitHub login as the local reader")
+    dp.add_argument("--audience", metavar="REPO", help="filter decisions to those permitted in this repo's audience")
+    dp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_decisions)
 
     sp = sub.add_parser("board", help="put an issue or PR on the pipeline project, its columns set from labels")
     sp.add_argument("--project", help="OWNER/NUMBER of the project, e.g. my-org/3")

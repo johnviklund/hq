@@ -106,11 +106,20 @@ def web(tmp_path, monkeypatch):
     """A running `hq web` on a free port over an instance with org/demo connected; yields a client."""
     offline_bin = tmp_path / "offline-bin"
     offline_bin.mkdir()
-    (offline_bin / "gh").write_text("#!/bin/sh\necho 'gh: offline stub' >&2\nexit 1\n")
+    (offline_bin / "gh").write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "a = sys.argv[1:]\n"
+        "if a[:1] == ['api'] and len(a) >= 2 and a[1].startswith('repos/') and a[1].count('/') == 2:\n"
+        "    print(json.dumps({'visibility': 'public', 'private': False, 'default_branch': 'main'}))\n"
+        "    sys.exit(0)\n"
+        "sys.exit('gh: offline stub')\n"
+    )
     (offline_bin / "gh").chmod(0o755)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "STUB_SIGNALS": str(tmp_path / "signals.log"), "USER": "tester",
+                       "GITHUB_REPOSITORY": "org/inst",
                        "GH_TOKEN": "", "PATH": f"{offline_bin}{os.pathsep}{os.environ['PATH']}"}.items():
         monkeypatch.setenv(key, value)
     for key in ("HQ_ROOT", "GH_HOST"):

@@ -51,12 +51,12 @@ def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     (a / ".github" / "workflows" / "ci.yml").write_text(f"name: CI\non: [push, pull_request]\nenv:\n  token: {TOKEN}\n")
     (a / "scores").mkdir()
     (a / "scores" / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
-        {"v": 1, "at": "2026-11-01T00:00:00+00:00", "decision": "approve", "reason": "old"},
-        {"v": 1, "at": "2026-11-02T00:00:00+00:00", "decision": "reject", "reason": f"leaked {TOKEN}"}]))
-    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "slug": "s", "status": "done", "retrieval": "off",
+        {"v": 1, "at": "2026-11-01T00:00:00+00:00", "repo": "org/demo", "decision": "approve", "reason": "old"},
+        {"v": 1, "at": "2026-11-02T00:00:00+00:00", "repo": "org/demo", "decision": "reject", "reason": f"leaked {TOKEN}"}]))
+    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "org/demo", "repo": "org/demo", "slug": "s", "status": "done", "retrieval": "off",
                                           "healthy": 1, "builder_model": "m", "builder_effort": "medium",
                                           "sessions": 3, "checks": 1, "fix_rounds": 0, "corrections": 2}
-    hq.scores_write(a, [run], [{"key": "g", "short": "demo", "name": "org/demo"}], 0)
+    hq.scores_write(a, [run], [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
     brain = tmp_path / "brain"
     (brain / "raw").mkdir(parents=True)
     (brain / "wiki" / "lessons").mkdir(parents=True)
@@ -168,12 +168,12 @@ def test_quality_api_prices_runs_at_read_time(two):
     repriced from prices.yml without a re-index (#216)."""
     tokens = dict(input=1_000_000, cached_input=0, cache_write_input=0, output=100_000)  # $6 on m
     step = dict.fromkeys(hq.STEP_USAGE_COLUMNS[1:]) | dict(model="m", **tokens, active_seconds=90)
-    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "g", "repo": "org/demo", "status": "done", "retrieval": "off",
+    run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "org/demo", "repo": "org/demo", "status": "done", "retrieval": "off",
                                           "healthy": 1, "builder_model": "m", "checker_model": "m"}
     hq.scores_write(two.root, [run | {"slug": "full", "steps": [step | {"step": "spec", "active_seconds": None},
                                                                   step | {"step": "build"}, step | {"step": "check"}]},
                                run | {"slug": "none", "steps": [step | {"step": "build"}, step | {"step": "check", "input": None, "active_seconds": None}]}],
-                    [{"key": "g", "short": "demo", "name": "org/demo"}], 0)
+                    [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
     (two.root / "prices.yml").write_text(yaml.safe_dump({"schema_version": 1, "currency": "USD", "as_of": "2026-12-05",
                                                          "unit": "per_million_tokens", "models": {"m": {
                                                              "input": 4, "cached_input": 0.4, "output": 20}}}))

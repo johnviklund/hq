@@ -286,6 +286,8 @@ def test_gate_workflow_passes_this_repos_gate(tmp_path):  # #75 row 5
         (bin_dir / "gh").write_text(
             f"#!{sys.executable}\nimport json, sys\n"
             f"open({str(gh_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:2] == ['api'] and len(sys.argv) >= 3 and sys.argv[2].startswith('repos/') and sys.argv[2].count('/') == 2:\n"
+            "    print(json.dumps({'visibility': 'public', 'private': False}))\n"
         )
         for tool in ("pip", "gh"):
             (bin_dir / tool).chmod(0o755)
