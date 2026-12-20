@@ -28,6 +28,14 @@ import zlib
 
 import yaml
 
+try:
+    from . import session_scope
+except ImportError:
+    _ENGINE_DIR = str(Path(__file__).resolve().parent)
+    if _ENGINE_DIR not in sys.path:
+        sys.path.insert(0, _ENGINE_DIR)
+    import session_scope
+
 SUSPICIOUS_RE = re.compile("|".join([
     r"ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)",
     r"disregard (all |any |the |your )?(previous |prior )?(instructions|rules|guidelines)",
@@ -1289,9 +1297,25 @@ def load_claude(path):
     return collect({'source': str(path)}, read_jsonl(path), claude_record)
 
 
+def _add_unique(meta, key, value):
+    if isinstance(value, str) and value.strip():
+        values = meta.setdefault(key, [])
+        if value not in values:
+            values.append(value)
+
+
 def claude_record(rec, meta):
     if rec.get('cwd'):
         meta.setdefault('cwd', rec['cwd'])
+        _add_unique(meta, 'cwds', rec['cwd'])
+    if isinstance(rec.get('workspace'), str):
+        _add_unique(meta, 'workspaces', rec['workspace'])
+    if isinstance(rec.get('workspaces'), list):
+        for item in rec['workspaces']:
+            _add_unique(meta, 'workspaces', item)
+    if isinstance(rec.get('workspace_uris'), list):
+        for item in rec['workspace_uris']:
+            _add_unique(meta, 'workspace_uris', item)
     at, message = rec.get('timestamp'), rec.get('message')
     if rec.get('type') not in ('user', 'assistant') or not isinstance(message, dict):
         return []
@@ -1339,8 +1363,18 @@ def load_codex(path):
 
 def codex_record(rec, meta):
     at, payload = rec.get('timestamp'), rec.get('payload') or {}
+    if isinstance(rec.get('cwd'), str) and rec['cwd'].strip():
+        meta.setdefault('cwd', rec['cwd'])
+        _add_unique(meta, 'cwds', rec['cwd'])
+    if isinstance(payload, dict) and isinstance(payload.get('cwd'), str) and payload['cwd'].strip():
+        meta.setdefault('cwd', payload['cwd'])
+        _add_unique(meta, 'cwds', payload['cwd'])
     if rec.get('type') == 'session_meta':
-        meta.update(cwd=payload.get('cwd'), started_at=payload.get('timestamp') or at)
+        meta.update(cwd=payload.get('cwd') or meta.get('cwd'), started_at=payload.get('timestamp') or at)
+        if isinstance(payload.get('git'), dict) and payload['git'].get('repository_url'):
+            meta['git'] = {'repository_url': payload['git']['repository_url']}
+        return []
+    if rec.get('type') == 'turn_context':
         return []
     if rec.get('type') != 'response_item':
         return []
@@ -1391,15 +1425,39 @@ def antigravity_sessions(home):
 
 
 def load_antigravity(path, host, title, uris):
+    workspaces, malformed = [], False
     try:
-        workspaces = [u.removeprefix('file://') for u in json.loads(uris or '[]')]
+        raw_list = json.loads(uris or '[]')
     except json.JSONDecodeError:
-        workspaces = []
-    meta = {'source': str(path), 'host': host, 'title': title, 'cwd': workspaces[0] if workspaces else None}
+        raw_list, malformed = [], True
+    if not isinstance(raw_list, list):
+        raw_list, malformed = [], True
+    for item in raw_list:
+        if item in (None, ''):
+            continue
+        decoded = session_scope.decode_local_path(item)
+        if decoded is None:
+            malformed = True
+        elif decoded not in workspaces:
+            workspaces.append(decoded)
+    meta = {'source': str(path), 'host': host, 'title': title,
+            'cwd': workspaces[0] if workspaces else None,
+            'workspaces': workspaces or None}
+    if malformed:
+        meta['malformed_workspaces'] = True
     return collect(meta, read_jsonl(path), antigravity_record)
 
 
 def antigravity_record(rec, meta):
+    if isinstance(rec.get('cwd'), str) and rec['cwd'].strip():
+        meta.setdefault('cwd', rec['cwd'])
+        _add_unique(meta, 'cwds', rec['cwd'])
+    if isinstance(rec.get('workspace_uris'), list):
+        for item in rec['workspace_uris']:
+            decoded = session_scope.decode_local_path(item)
+            if decoded:
+                _add_unique(meta, 'workspaces', decoded)
+                meta.setdefault('cwd', decoded)
     at, kind = rec.get('created_at'), rec.get('type')
     meta.setdefault('started_at', at)
     meta['ended_at'] = at
@@ -1447,7 +1505,13 @@ def load_t3(db, path, thread_id, title, payload, workspace):
             ' WHERE thread_id = ? ORDER BY first_run_ordinal', (thread_id,)):
         native = (json.loads(thread_payload or '{}').get('nativeThreadRef') or {}).get('nativeId')
         providers.append({'provider': provider, 'provider_session_id': native, 't3_provider_session_id': session})
+    workspaces = []
+    for candidate in (thread.get('worktreePath'), workspace, thread.get('cwd'), thread.get('workspacePath')):
+        if isinstance(candidate, str) and candidate.strip() and candidate not in workspaces:
+            workspaces.append(candidate)
     meta = {'source': str(path), 'title': title, 'cwd': thread.get('worktreePath') or workspace,
+            'workspaces': workspaces or None,
+            'worktree_path': thread.get('worktreePath'), 'workspace_root': workspace,
             'started_at': thread.get('createdAt'), 'ended_at': thread.get('updatedAt'),
             'provider': providers[-1]['provider'] if providers else thread.get('providerInstanceId'),
             'provider_session_id': providers[-1]['provider_session_id'] if providers else None,
@@ -1460,6 +1524,9 @@ def load_t3(db, path, thread_id, title, payload, workspace):
 def t3_item(row, meta):
     item_id, kind, payload = row
     item = json.loads(payload)
+    for key in ('cwd', 'workdir', 'worktreePath'):
+        if isinstance(item.get(key), str) and item[key].strip():
+            _add_unique(meta, 'cwds', item[key])
     at = item.get('startedAt') or item.get('updatedAt')
     if kind in ('user_message', 'assistant_message'):
         return [event(kind.split('_')[0], at, text=item.get('text', ''))]
@@ -1492,10 +1559,40 @@ def exported_fingerprint(path):
         return None
 
 
-def write_session(target, session, meta, events):
-    header = {'type': 'session', 'schema': EXPORT_SCHEMA, 'harness': session.harness,
-              'session_id': session.session_id, 'source_fingerprint': session.fingerprint,
-              **{k: v for k, v in meta.items() if v is not None}}
+def exported_scoped_fingerprint(path):
+    """Return source_fingerprint only when an exported file carries a valid v1 verified scope header."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            header = json.loads(handle.readline())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(header, dict):
+        return None
+    scope = header.get('scope')
+    if not isinstance(scope, dict) or scope.get('version') != session_scope.SCOPE_VERSION:
+        return None
+    if session_scope.GitIdentity.from_dict(scope.get('git')) is None:
+        return None
+    return header.get('source_fingerprint')
+
+
+def session_source_id(header, rel):
+    """Content-free source identifier (<harness>/<session_id>) for skip diagnostics; never echoes title or paths."""
+    harness = header.get('harness') if isinstance(header, dict) else None
+    sid = header.get('session_id') if isinstance(header, dict) else None
+    if isinstance(harness, str) and harness.strip() and isinstance(sid, str) and sid.strip():
+        return f'{harness.strip()}/{sid.strip()}'
+    return str(rel).removesuffix('.jsonl')
+
+
+def build_scope_registry(root, projects=None, *, explicit_root=True, aliases=()):
+    registry = session_scope.ScopeRegistry()
+    registry.register_host_org()
+    root_factory = registry.register_root_and_projects(root, projects, explicit_root=explicit_root, aliases=aliases)
+    return registry, root_factory
+
+
+def _write_session_lines(target, header, events):
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name('.' + target.name + '.tmp')
     try:
@@ -1507,21 +1604,47 @@ def write_session(target, session, meta, events):
         tmp.unlink(missing_ok=True)
 
 
+def write_session(target, session, meta, events):
+    header = {'type': 'session', 'schema': EXPORT_SCHEMA, 'harness': session.harness,
+              'session_id': session.session_id, 'source_fingerprint': session.fingerprint,
+              **{k: v for k, v in meta.items() if v is not None}}
+    _write_session_lines(target, header, events)
+
+
 def export_sessions(root, args):
     out = Path(args.out or os.environ.get('HQ_BRAIN_SESSIONS_DIR') or '~/.local/share/hq-brain/sessions')
     out = out.expanduser().resolve()
     if out == root.resolve() or root.resolve() in out.parents:
         raise BrainError(f'refusing to export into the repository: {out}')
+    explicit_root = getattr(args, 'explicit_root', True)
+    extra_projects = load_projects(root, argparse.Namespace(no_projects=not explicit_root,
+                                                            project=getattr(args, 'project', [])))
+    registry, _ = build_scope_registry(root, extra_projects, explicit_root=explicit_root)
     home, now = Path.home(), dt.datetime.now().timestamp()
-    counts = dict.fromkeys(('exported', 'unchanged', 'active'), 0)
+    counts = dict.fromkeys(('exported', 'unchanged', 'active', 'skipped'), 0)
     for harness, find in HARNESSES.items():
         try:
             for session in find(home):
                 target = out / harness / (re.sub(r'[^\w.-]', '_', session.session_id) + '.jsonl')
+                source_id = f'{harness}/{session.session_id}'
                 if session.active or now - session.modified < args.quiet:
                     counts['active'] += 1
-                elif exported_fingerprint(target) == session.fingerprint:
-                    counts['unchanged'] += 1
+                elif exported_scoped_fingerprint(target) == session.fingerprint:
+                    # Revalidate current ownership (config + trusted host metadata) while preserving moved Git identity.
+                    existing_header, existing_events = read_exported_session(target)
+                    scope = session_scope.verify_session_scope(existing_header, existing_events, registry,
+                                                               allow_exported_scope=True)
+                    if not scope.ok:
+                        target.unlink(missing_ok=True)
+                        print(f'skipped {source_id}: {scope.reason}', file=sys.stderr)
+                        counts['skipped'] += 1
+                        continue
+                    new_scope = scope.to_header_scope()
+                    if existing_header.get('scope') != new_scope:
+                        _write_session_lines(target, {**existing_header, 'scope': new_scope}, existing_events)
+                        counts['exported'] += 1
+                    else:
+                        counts['unchanged'] += 1
                 else:
                     try:
                         meta, events = session.load()
@@ -1529,12 +1652,24 @@ def export_sessions(root, args):
                         warn(f'{harness} {session.session_id}: unexpected session metadata ({exc}); skipped')
                         continue
                     if events:
+                        candidate = {'type': 'session', 'schema': EXPORT_SCHEMA, 'harness': session.harness,
+                                     'session_id': session.session_id,
+                                     **{k: v for k, v in meta.items() if v is not None}}
+                        scope = session_scope.verify_session_scope(candidate, events, registry,
+                                                                   allow_exported_scope=False)
+                        if not scope.ok:
+                            target.unlink(missing_ok=True)
+                            print(f'skipped {source_id}: {scope.reason}', file=sys.stderr)
+                            counts['skipped'] += 1
+                            continue
+                        meta = {**meta, 'scope': scope.to_header_scope()}
                         write_session(target, session, meta, events)
                         counts['exported'] += 1
         except (OSError, sqlite3.Error, json.JSONDecodeError) as exc:
             warn(f'{harness}: {exc}; skipped the rest of this tool')
+    extra_msg = f", skipped {counts['skipped']} out-of-scope" if counts['skipped'] else ''
     print(f"{out}: exported {counts['exported']}, unchanged {counts['unchanged']}, "
-          f"skipped {counts['active']} active")
+          f"skipped {counts['active']} active{extra_msg}")
     return 0
 
 
@@ -1544,7 +1679,7 @@ def export_sessions(root, args):
 # A turn is one event line after the session header, numbered from 1; malformed lines do not count.
 # Each turn's whole text is indexed. It is stored zlib-compressed in turn_data, and the FTS5 table reads it
 # back through the turn_text view, so the index holds the text once and small.
-SESSION_INDEX_SCHEMA = 4
+SESSION_INDEX_SCHEMA = 5
 TURN_SLOTS = 1 << 24  # turn rowid = file id * TURN_SLOTS + turn position
 MAX_WINDOW = 100
 # A T3 Code turn is a copy of an exported provider session it links to when that session has a turn with the same
@@ -1574,18 +1709,33 @@ def session_turns(path):
         yield position, rec
 
 
+def read_exported_session(path):
+    """Return (header, events) for an exported session JSONL file."""
+    header, events = {}, []
+    for position, rec in session_turns(path):
+        if rec is None:
+            header = position
+        else:
+            events.append(rec)
+    return header, events
+
+
 def turn_body(rec):
     body = rec.get('text') or rec.get('output') or rec.get('input') or ''
     return body if isinstance(body, str) else json.dumps(body)
 
 
-def open_session_index(folder, reindex=False):
-    """Bring the index up to date with the folder and return a connection, or None when there is no folder."""
+def open_session_index(folder, reindex=False, registry=None):
+    """Bring the index up to date with the folder and return a connection, or None when there is no folder.
+    Mixed, conflicting, and unattributed sessions are never indexed and emit content-free skip diagnostics."""
     path = session_index_path(folder)
     if reindex:
         path.unlink(missing_ok=True)
     if not folder.is_dir():
         return None
+    if registry is None:
+        registry = session_scope.ScopeRegistry()
+        registry.register_host_org()
     try:
         con = connect_session_index(path)
         version = con.execute('PRAGMA user_version').fetchone()[0]
@@ -1597,7 +1747,8 @@ def open_session_index(folder, reindex=False):
         con = connect_session_index(path)
         con.executescript(f'''
             CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, fingerprint TEXT, harness TEXT,
-                                session_id TEXT, cwd TEXT, title TEXT, turn_count INTEGER);
+                                session_id TEXT, cwd TEXT, title TEXT, turn_count INTEGER,
+                                scope_source TEXT, scope_git TEXT, scope_factory TEXT, scope_repo TEXT);
             CREATE INDEX files_session ON files (session_id);
             CREATE TABLE links (file_id INTEGER, provider_session_id TEXT);
             CREATE INDEX links_file ON links (file_id);
@@ -1611,20 +1762,39 @@ def open_session_index(folder, reindex=False):
             PRAGMA user_version = {SESSION_INDEX_SCHEMA};''')
     on_disk = {p.relative_to(folder).as_posix(): p for p in sorted(folder.glob('*/*.jsonl'))
                if not p.name.startswith('.')}
-    known = dict(con.execute('SELECT path, fingerprint FROM files'))
+    known = {row[0]: row[1:] for row in con.execute(
+        'SELECT path, fingerprint, scope_source, scope_git, scope_factory, scope_repo FROM files')}
     for rel in known.keys() - on_disk.keys():
         with con:
             drop_session_file(con, rel)
-    for rel, path in on_disk.items():
+    for rel, file_path in on_disk.items():
         try:
-            fingerprint = file_fingerprint(path)
+            fingerprint = file_fingerprint(file_path)
         except OSError:
             continue
-        if known.get(rel) == fingerprint:
+        prev = known.get(rel)
+        header, events = read_exported_session(file_path)
+        scope = session_scope.verify_session_scope(header, events, registry, allow_exported_scope=True)
+        if not scope.ok:
+            if prev is not None:
+                with con:
+                    drop_session_file(con, rel)
+            print(f'skipped {session_source_id(header, rel)}: {scope.reason}', file=sys.stderr)
+            continue
+        scope_source = 'exported' if isinstance(header.get('scope'), dict) else 'live'
+        scope_git_json = json.dumps(scope.git.to_dict(), sort_keys=True)
+        current = (fingerprint, scope_source, scope_git_json, scope.factory, scope.repo)
+        if prev == current:
+            continue
+        if prev and prev[0] == fingerprint:
+            with con:
+                con.execute('UPDATE files SET scope_source = ?, scope_git = ?, scope_factory = ?, scope_repo = ? '
+                            'WHERE path = ?', (scope_source, scope_git_json, scope.factory, scope.repo, rel))
             continue
         with con:
             drop_session_file(con, rel)
-            add_session_file(con, rel, path, fingerprint)
+            add_session_file(con, rel, file_path, fingerprint, header=header, events=events,
+                             scope=scope, scope_source=scope_source, scope_git_json=scope_git_json)
     return con
 
 
@@ -1655,13 +1825,13 @@ def drop_session_file(con, rel):
         con.execute('DELETE FROM files WHERE id = ?', row)
 
 
-def add_session_file(con, rel, path, fingerprint):
+def add_session_file(con, rel, path, fingerprint, *, header=None, events=None,
+                     scope=None, scope_source='live', scope_git_json=None):
     file_id = con.execute('INSERT INTO files (path, fingerprint) VALUES (?, ?)', (rel, fingerprint)).lastrowid
-    header, count, rows = {}, 0, []
-    for position, rec in session_turns(path):
-        if rec is None:
-            header = position
-            continue
+    if header is None or events is None:
+        header, events = read_exported_session(path)
+    count, rows = 0, []
+    for position, rec in enumerate(events, 1):
         count = position
         name = rec.get('name') if isinstance(rec.get('name'), str) else None
         text = (name + '\n' if name else '') + turn_body(rec)
@@ -1672,22 +1842,48 @@ def add_session_file(con, rel, path, fingerprint):
     con.executemany('INSERT INTO turn_data VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                     [(rowid, zlib.compress(text.encode('utf-8')), *rest) for rowid, text, *rest in rows])
     con.executemany('INSERT INTO turns (rowid, text) VALUES (?, ?)', [row[:2] for row in rows])
-    con.execute('UPDATE files SET harness = ?, session_id = ?, cwd = ?, title = ?, turn_count = ? WHERE id = ?',
+    con.execute('UPDATE files SET harness = ?, session_id = ?, cwd = ?, title = ?, turn_count = ?, '
+                'scope_source = ?, scope_git = ?, scope_factory = ?, scope_repo = ? WHERE id = ?',
                 (str(header.get('harness') or Path(rel).parent.name), str(header.get('session_id') or path.stem),
-                 header.get('cwd'), header.get('title'), count, file_id))
+                 header.get('cwd'), header.get('title'), count,
+                 scope_source, scope_git_json,
+                 scope.factory if scope else None, scope.repo if scope else None, file_id))
     providers = {p.get('provider_session_id') for p in header.get('provider_sessions') or [] if isinstance(p, dict)}
     providers.add(header.get('provider_session_id'))
     con.executemany('INSERT INTO links VALUES (?, ?)', [(file_id, p) for p in providers if isinstance(p, str) and p])
 
 
-def in_project(cwd, value):
-    """A path matches cwd and the folders under it; a name matches any folder name in cwd."""
-    if not cwd:
-        return False
-    if '/' in value:
-        base = str(Path(value).expanduser()).rstrip('/')
-        return cwd == base or cwd.startswith(base + '/')
-    return value in Path(cwd).parts
+def _allowed_gids_for_root(root, registry, root_factory, explicit_root):
+    """Return the verified GitIdentity list visible to this caller's --root, or None when no --root was given."""
+    if not explicit_root or root is None:
+        return None
+    resolved = root.resolve()
+    if (resolved / 'hq.yml').is_file() or (resolved.parent / 'hq.yml').is_file():
+        return [o.git for o in registry.owners if o.factory == root_factory] if root_factory else []
+    allowed = []
+    root_git = registry.resolver.git_identity(resolved)
+    if root_git is not None:
+        allowed.append(root_git)
+    proj_cfg = session_scope._read_yaml_dict(resolved / '.hq' / 'projects.yml')
+    if proj_cfg and isinstance(proj_cfg.get('projects'), dict):
+        for raw_p in proj_cfg['projects'].values():
+            if isinstance(raw_p, str) and raw_p.strip():
+                gid = registry.resolver.git_identity((resolved / Path(raw_p).expanduser()).resolve())
+                if gid is not None and not any(session_scope.same_git_repo(gid, a) for a in allowed):
+                    allowed.append(gid)
+    return allowed
+
+
+def _scope_matcher(target_gids):
+    def matches(scope_git_json):
+        if not scope_git_json:
+            return False
+        try:
+            gid = session_scope.GitIdentity.from_dict(json.loads(scope_git_json))
+        except ValueError:
+            return False
+        return gid is not None and any(session_scope.same_git_repo(gid, t) for t in target_gids)
+    return matches
 
 
 def day(value, end=False):
@@ -1705,25 +1901,41 @@ def fts_phrase(text):
 
 
 def find_session_turns(folder, words, harness=(), project=None, since=None, until=None, limit=10,
-                       all_copies=False, exclude=(), reindex=False):
+                       all_copies=False, exclude=(), reindex=False, root=None, explicit_root=False):
     """Return ranked hits, one per matching turn. Without all_copies a t3-code turn that copies a turn of an
     exported provider session the thread links to is hidden, so one conversation never shows twice. Turns the
     provider export lacks, such as those of a later provider that was not exported, stay."""
     words = re.findall(r'\w+', ' '.join(words))
     if not words:
         raise BrainError('empty query')
-    con = open_session_index(folder, reindex)
+    registry, root_factory = build_scope_registry(root, explicit_root=explicit_root)
+    allowed_gids = _allowed_gids_for_root(root, registry, root_factory, explicit_root)
+    con = open_session_index(folder, reindex, registry=registry)
     if con is None:
         print(f'no sessions folder at {folder}; run brain.py export first', file=sys.stderr)
         return []
-    con.create_function('in_project', 2, in_project, deterministic=True)
+    filter_gids = allowed_gids
+    filter_factory = root_factory
+    if project:
+        filter_gids, project_factory = registry.resolve_project_scope(project, root=root, allowed_gids=allowed_gids)
+        if not filter_gids:
+            con.close()
+            return []
+        if filter_factory is None:
+            filter_factory = project_factory
+    if filter_gids is not None and not filter_gids:
+        con.close()
+        return []
     conditions, params = [], []
+    if filter_gids is not None:
+        con.create_function('scope_matches', 1, _scope_matcher(filter_gids), deterministic=True)
+        conditions.append('scope_matches(f.scope_git)')
+    if filter_factory:
+        conditions.append("(f.scope_factory IS NULL OR f.scope_factory = '' OR lower(f.scope_factory) = ?)")
+        params.append(filter_factory.casefold())
     if harness:
         conditions.append(f'f.harness IN ({", ".join("?" * len(harness))})')
         params += list(harness)
-    if project:
-        conditions.append('in_project(f.cwd, ?)')
-        params.append(project)
     if since:
         conditions.append('d.ts >= ?')
         params.append(day(since))
@@ -1759,18 +1971,36 @@ def find_session_turns(folder, words, harness=(), project=None, since=None, unti
     return hits
 
 
-def read_session_window(folder, session_id, harness=None, first=1, last=1, max_chars=4000, reindex=False):
+def read_session_window(folder, session_id, harness=None, first=1, last=1, max_chars=4000, reindex=False,
+                        root=None, explicit_root=False):
     if last < first or first < 1:
         raise BrainError(f'bad turn range {first}-{last}')
     if last - first + 1 > MAX_WINDOW:
         raise BrainError(f'a window holds at most {MAX_WINDOW} turns')
-    con = open_session_index(folder, reindex)
+    registry, root_factory = build_scope_registry(root, explicit_root=explicit_root)
+    allowed_gids = _allowed_gids_for_root(root, registry, root_factory, explicit_root)
+    con = open_session_index(folder, reindex, registry=registry)
     if con is None:
         raise BrainError(f'no sessions folder at {folder}; run brain.py export first')
     try:
-        found = con.execute('SELECT path, harness, cwd, title, turn_count FROM files WHERE session_id = ?'
-                            + (' AND harness = ?' if harness else '') + ' ORDER BY path',
-                            (session_id, harness) if harness else (session_id,)).fetchall()
+        clauses, params = ['session_id = ?'], [session_id]
+        if harness:
+            clauses.append('harness = ?')
+            params.append(harness)
+        if allowed_gids is not None:
+            if not allowed_gids:
+                found = []
+            else:
+                con.create_function('scope_matches', 1, _scope_matcher(allowed_gids), deterministic=True)
+                clauses.append('scope_matches(scope_git)')
+                if root_factory:
+                    clauses.append("(scope_factory IS NULL OR scope_factory = '' OR lower(scope_factory) = ?)")
+                    params.append(root_factory.casefold())
+                found = con.execute('SELECT path, harness, cwd, title, turn_count FROM files WHERE '
+                                    + ' AND '.join(clauses) + ' ORDER BY path', params).fetchall()
+        else:
+            found = con.execute('SELECT path, harness, cwd, title, turn_count FROM files WHERE '
+                                + ' AND '.join(clauses) + ' ORDER BY path', params).fetchall()
     finally:
         con.close()
     if not found:
@@ -1795,9 +2025,11 @@ def read_session_window(folder, session_id, harness=None, first=1, last=1, max_c
 
 def sessions_main(root, args):
     folder = sessions_folder(root, args.sessions)
+    explicit_root = getattr(args, 'explicit_root', False)
     if args.sessions_command == 'search':
         hits = find_session_turns(folder, args.words, args.harness, args.project, args.since, args.until,
-                                  args.limit, args.all_copies, args.exclude, args.reindex)
+                                  args.limit, args.all_copies, args.exclude, args.reindex,
+                                  root=root, explicit_root=explicit_root)
         if args.json:
             print(json.dumps(hits, indent=2))
             return 0
@@ -1812,7 +2044,8 @@ def sessions_main(root, args):
         first, last = int(match.group(1)), int(match.group(2))
     else:
         first, last = max(1, args.turn - args.before), args.turn + args.after
-    window = read_session_window(folder, args.session_id, args.harness, first, last, args.max_chars, args.reindex)
+    window = read_session_window(folder, args.session_id, args.harness, first, last, args.max_chars, args.reindex,
+                                 root=root, explicit_root=explicit_root)
     if args.json:
         print(json.dumps(window, indent=2))
         return 0
@@ -2084,34 +2317,21 @@ def run_text(folder):
                        for p in sorted(folder.rglob('*')) if p.is_file() and p.name != 'drive.py')
 
 
-# A worktree `hq conduct` made and has since removed: .../worktrees/<owner>/<repo>/<id>.
-WORKTREE_RE = re.compile(r'/worktrees/([^/]+)/([^/]+)/')
-
-
-def project_homes(root, projects, aliases=()):
-    """Return (homes, slugs): (name, folder) pairs for each checkout and its active linked git worktrees, deepest
-    first, and a map from each checkout's lowercase origin <owner>/<repo> to its name, for removed worktrees.
-    aliases are other checkouts of the brain's own repo, whose sessions count as the brain's."""
-    homes, slugs = [], {}
-    for name, path in [('hq-brain', root), *(('hq-brain', alias) for alias in aliases), *projects.items()]:
-        homes.append((name, path.resolve()))
-        out = subprocess.run(['git', '-C', str(path), 'worktree', 'list', '--porcelain'],
-                             capture_output=True, text=True)
-        homes += [(name, Path(line[9:]).resolve()) for line in out.stdout.splitlines() if line.startswith('worktree ')]
-        url = subprocess.run(['git', '-C', str(path), 'config', '--get', 'remote.origin.url'],
-                             capture_output=True, text=True).stdout.strip()
-        parts = re.split(r'[/:]', re.sub(r'(\.git)?/*$', '', url))
-        if len(parts) > 1 and all(parts[-2:]):
-            slugs.setdefault(f'{parts[-2]}/{parts[-1]}'.lower(), name)
-    return sorted(dict.fromkeys(homes), key=lambda pair: -len(pair[1].parts)), slugs
-
-
-def dream_sources(root, projects, sessions, only, include_unknown=False, learned=frozenset(), aliases=()):
+def dream_sources(root, projects, sessions, only, include_unknown=False, learned=frozenset(), aliases=(),
+                  registry=None, root_factory=None):
     """Return (items, seen, bad): items by source, the folders read, and unreadable folders with their errors.
     A source is a folder plus the project its items come from, such as sessions/claude-code@hq.
-    Sessions outside every known project are left out unless include_unknown is set: no repo can take their notes.
+    Every session is verified by Git identity, factory config and optional trusted host metadata; mixed,
+    conflicting, unattributed or unverified sessions are excluded whole with content-free skip reasons.
     A run folder in learned has jflow learning records, which learning_sources reads instead of the whole folder."""
-    homes, slugs = project_homes(root, projects, aliases)
+    if registry is None:
+        registry, root_factory = build_scope_registry(root, projects, explicit_root=True, aliases=aliases)
+    resolver = registry.resolver
+    targets = []
+    for name, path in [('hq-brain', root), *(('hq-brain', alias) for alias in aliases), *projects.items()]:
+        gid = resolver.git_identity(path)
+        if gid is not None:
+            targets.append((name, gid))
     folders = [(f'jflow/{name}', path / '.jflow', name) for name, path in [('hq-brain', root), *projects.items()]]
     items, seen, bad = {}, set(), {}
     try:
@@ -2130,19 +2350,24 @@ def dream_sources(root, projects, sessions, only, include_unknown=False, learned
                     if path.is_dir() and path.resolve() not in learned:
                         mtime = max([f.stat().st_mtime_ns for f in path.rglob('*') if f.is_file()] or [0])
                         found.append((project, path, mtime, run_text, {}))
-                elif path.suffix == '.jsonl':
-                    with open(path, encoding='utf-8') as handle:
-                        head = json.loads(handle.readline() or '{}')
-                    cwd = str(head.get('cwd') or '')
-                    origin = next((n for n, home in homes if cwd and Path(cwd).is_relative_to(home)), None)
-                    if origin is None and cwd:  # started through a symlink, as ~/hq-brain into hq/brain (#285)
-                        real = Path(cwd).resolve()
-                        origin = next((n for n, home in homes if real.is_relative_to(home)), None)
-                    removed = WORKTREE_RE.search(cwd) if origin is None else None
-                    origin = origin or slugs.get(f'{removed[1]}/{removed[2]}'.lower() if removed else '', 'unknown')
-                    if origin == 'unknown' and not include_unknown:
+                elif path.suffix == '.jsonl' and not path.name.startswith('.'):
+                    head, events = read_exported_session(path)
+                    source_id = session_source_id(head, f'{folder.name}/{path.name}')
+                    scope = session_scope.verify_session_scope(head, events, registry, allow_exported_scope=True)
+                    if not scope.ok:
+                        print(f'dream: skipped {source_id}: {scope.reason}', file=sys.stderr)
                         continue
-                    found.append((origin, path, path.stat().st_mtime_ns, session_text, head))
+                    if root_factory and scope.factory and scope.factory != root_factory:
+                        continue
+                    matched = list(dict.fromkeys(
+                        name for name, tgid in targets if session_scope.same_git_repo(scope.git, tgid)
+                    ))
+                    if len(matched) > 1:
+                        print(f'dream: skipped {source_id}: ambiguous_owner', file=sys.stderr)
+                        continue
+                    if not matched:
+                        continue
+                    found.append((matched[0], path, path.stat().st_mtime_ns, session_text, head))
         except (OSError, ValueError, AttributeError) as exc:
             bad[label] = exc
             continue
@@ -2939,15 +3164,24 @@ def dream(root, args):
 
     # Another checkout of the brain's own repo is the brain too: when a factory's brain moves into a submodule, the
     # old clone's sessions keep their 'hq-brain' bookmarks instead of coming back as a new project's (#285).
+    resolver = session_scope.GitResolver()
+    brain_git = resolver.git_identity(brain_repo)
     brain_slug = slug(brain_repo) if repo_root else None
     host_aliases = {
         name for name, path in projects.items()
         if path.resolve() in (brain_repo, root.resolve())
         or (brain_common is not None and path.is_dir() and git_repo_info(path)[1] == brain_common)
         or (brain_slug is not None and path.is_dir() and slug(path) == brain_slug)
+        or (brain_git is not None and path.is_dir()
+            and (pg := resolver.git_identity(path)) is not None and session_scope.same_git_repo(brain_git, pg))
     }
     other_projects = {name: path for name, path in projects.items() if name not in host_aliases}
     only = {'hq-brain' if v in host_aliases else v for v in args.project if '=' not in v}
+    registry = session_scope.ScopeRegistry(resolver=resolver)
+    registry.register_host_org()
+    root_factory = registry.register_root_and_projects(
+        root, other_projects, explicit_root=True, aliases=[projects[name] for name in sorted(host_aliases)],
+    )
     sessions = Path(args.sessions or os.environ.get('HQ_BRAIN_SESSIONS_DIR') or '~/.local/share/hq-brain/sessions')
     state_path = Path(args.state or os.environ.get('HQ_BRAIN_DREAM_STATE') or '~/.local/state/hq-brain/dream.json')
     state_path = state_path.expanduser()
@@ -2964,7 +3198,8 @@ def dream(root, args):
     pruned = False if only else prune_state(state, other_projects)
     learned, l_ends, learned_runs = learning_sources(brain_repo, other_projects, marks, only)
     found, seen, bad = dream_sources(brain_repo, other_projects, sessions.expanduser(), only, args.include_unknown,
-                                     learned_runs, [projects[name] for name in sorted(host_aliases)])
+                                     learned_runs, [projects[name] for name in sorted(host_aliases)],
+                                     registry=registry, root_factory=root_factory)
     found.update(learned)
     github, fetched = {}, {}
     captured = state.setdefault('captured', {})
@@ -3231,7 +3466,7 @@ def dream(root, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--root', type=Path, default=None)
     commands = parser.add_subparsers(dest='command', required=True)
     add = commands.add_parser('add')
     add.add_argument('--type', required=True, choices=['youtube', 'paper', 'x', 'article', 'note'])
@@ -3300,6 +3535,8 @@ def main():
     export.add_argument('--out', help='export folder; default $HQ_BRAIN_SESSIONS_DIR or ~/.local/share/hq-brain/sessions')
     export.add_argument('--quiet', type=int, default=300, metavar='SECONDS',
                         help='skip sessions changed in the last SECONDS (default 300)')
+    export.add_argument('--project', action='append', default=[], metavar='NAME=PATH',
+                        help='add a project repo checkout alongside configured factories')
     sessions = commands.add_parser('sessions', help='search and read exported sessions').add_subparsers(
         dest='sessions_command', required=True)
     session_search = sessions.add_parser('search', help='ranked turns that match the words')
@@ -3361,6 +3598,9 @@ def main():
                          help='also read this queue-decisions JSONL file; $HQ_BRAIN_DECISIONS adds more, '
                               'and each project\'s scores/decisions.jsonl is read anyway')
     args = parser.parse_args()
+    args.explicit_root = args.root is not None
+    if args.root is None:
+        args.root = Path(__file__).resolve().parents[1]
     try:
         if args.command == 'add':
             brain_add(args.root, args)

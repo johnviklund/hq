@@ -1572,11 +1572,13 @@ def brain_script(explicit: str | None) -> Path:
     return BUNDLED_BRAIN_SCRIPT
 
 
-def run_brain(script: Path, root: Path, *argv: str, capture: bool = False) -> subprocess.CompletedProcess:
+def run_brain(script: Path, root: Path, *argv: str, capture: bool = False,
+              extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     # -B: running brain.py must leave no __pycache__ beside it, in the engine or an override's folder.
     # TZ=UTC: brain.py add stamps captured_at in local time, and the brain keeps UTC.
+    env = {**os.environ, "TZ": "UTC", **(extra_env or {})}
     return subprocess.run([sys.executable, "-B", str(script), "--root", str(root), *argv],
-                          capture_output=capture, text=True, env={**os.environ, "TZ": "UTC"})
+                          capture_output=capture, text=True, env=env)
 
 
 def state_dir(*parts: str, create: bool = True) -> Path:
@@ -6765,7 +6767,8 @@ def _dream_private_decision_args(root: Path | None, brain: Path, rest: list[str]
     return ["--decisions", str(scoped)]
 
 
-def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
+def dream_one_factory(a, root: Path | None, rest: list[str], *,
+                      extra_env: dict[str, str] | None = None) -> int:
     """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
     layers = BrainLayers(a, root)
     brain = layers.writable("hq brain dream")
@@ -6780,10 +6783,12 @@ def dream_one_factory(a, root: Path | None, rest: list[str]) -> int:
     state_args = []
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
-    return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest).returncode
+    return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest,
+                     extra_env=extra_env).returncode
 
 
-def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str]) -> int:
+def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
+               extra_env: dict[str, str] | None = None) -> int:
     """Dream one connected repo into its own brain/, with its own bookmark file, and nothing else: no factory brain
     and no sibling repo (#282). brain.py takes the repo brain as its root, so every note lands behind a dream/*
     branch in that repo."""
@@ -6799,7 +6804,8 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str]) -> int:
     if not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         folder = state_dir("dream", create=not has_cli_flag(rest, "--dry-run"))
         state_args = ["--state", str(folder / f"{dream_state_stem(root)}--{repo.replace('/', '__')}.json")]
-    return run_brain(BrainLayers(a, root).script(), brain, "dream", *dec_args, *state_args, *flags, *rest).returncode
+    return run_brain(BrainLayers(a, root).script(), brain, "dream", *dec_args, *state_args, *flags, *rest,
+                     extra_env=extra_env).returncode
 
 
 def dream_all_factories(a, rest: list[str]) -> int:
@@ -6810,6 +6816,7 @@ def dream_all_factories(a, rest: list[str]) -> int:
         raise HqError("hq brain dream --all-factories: cannot combine with --state; "
                       "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
     hq_dir, listed = org.org_factories(sys.modules[__name__], a.hq)
+    hq_env = {"HQ_ORG": str(hq_dir)}
     dry_run = has_cli_flag(rest, "--dry-run")
     mock = has_cli_flag(rest, "--mock")
     has_sessions = has_cli_flag(rest, "--sessions", min_prefix=len("--sess"))
@@ -6824,6 +6831,11 @@ def dream_all_factories(a, rest: list[str]) -> int:
             continue
         if not is_instance(path):
             print(f"hq brain dream: {label} ({path}): no hq.yml found", file=sys.stderr)
+            failed.append(label)
+            continue
+        origin = git_origin(path)
+        if origin is not None and origin != repo.casefold():
+            print(f"hq brain dream: {repo}: checkout origin does not match configured factory", file=sys.stderr)
             failed.append(label)
             continue
         cfg = load_instance(path)
@@ -6843,11 +6855,12 @@ def dream_all_factories(a, rest: list[str]) -> int:
             continue
         try:
             if not exported and not dry_run and not mock and not has_sessions:
-                exp = run_brain(layers.script(), layers.own, "export")
+                exp = run_brain(layers.script(), layers.own, "export", extra_env=hq_env)
                 if exp.returncode:
                     print(f"hq brain dream: export failed before {label} (exit {exp.returncode})", file=sys.stderr)
                 exported = True
-            code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script), path, rest)
+            code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script), path, rest,
+                                     extra_env=hq_env)
             if code:
                 print(f"hq brain dream: {label} ({path}) failed with exit {code}", file=sys.stderr)
                 failed.append(label)
@@ -6884,7 +6897,9 @@ def cmd_brain(a):
               f"factory in your HQ's org.yml factories", file=sys.stderr)
         return
     if a.brain_cmd == "dream":
-        code = dream_repo(a, root, target, a.rest) if target else dream_one_factory(a, root, a.rest)
+        hq_env = {"HQ_ORG": str(Path(a.hq).expanduser().resolve())} if getattr(a, "hq", None) else None
+        code = (dream_repo(a, root, target, a.rest, extra_env=hq_env) if target
+                else dream_one_factory(a, root, a.rest, extra_env=hq_env))
         if code:
             raise SystemExit(code)
         return
