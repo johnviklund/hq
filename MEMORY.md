@@ -26,3 +26,4 @@
 - [hq-board-todo-vs-status-todo-label](memory/hq-board-todo-vs-status-todo-label.md) — Use the todo label alone for follow-up issues that should stay in Backlog. · occurrences 1 · 2026-12-15
 - [conductor-claude-builder-commits-unattributed](memory/conductor-claude-builder-commits-unattributed.md) — A Claude builder made a valid test commit that conductor rejected because its attribution hook had not recorded it. · occurrences 1 · 2026-12-16
 - [hq-privacy-readers-fail-closed-and-reverify](memory/hq-privacy-readers-fail-closed-and-reverify.md) — Historical decisions and indexed scores can expose restricted data when readers trust cached permissions or skip filters. · occurrences 1 · 2026-12-20
+- [hq-test-fixtures-clear-ci-destination-env](memory/hq-test-fixtures-clear-ci-destination-env.md) — Inherited GITHUB_ACTIONS and GITHUB_REPOSITORY caused 78 failures in each Python CI job despite six passing proof rows. · occurrences 1 · 2026-12-20
