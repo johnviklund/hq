@@ -30,8 +30,14 @@ ROOT_HELP = """examples:
   control snapshot --out /tmp/ev --name start-run
   control down                        stop what up started; evidence stays
   control ui all --out /tmp/ev        run the six scenario proofs, each on its own instance
+  control install                     build one wheel from HEAD and test the installed package offline on host Python and 3.9
 
 `control COMMAND --help` shows each command's own examples."""
+INSTALL_HELP = """examples:
+  control install                                build one wheel from HEAD and check it on host Python and 3.9
+  control install --python 3.9                   check only Python 3.9
+  control install --python 3.9 --python python3  check specific Python versions or paths
+  control install --dry-run                      print what would run; create and spawn nothing"""
 UI_HELP = """examples:
   control ui runs --out /tmp/ev       start, watch, answer, cancel and the decision log
   control ui cards --out /tmp/ev      A2UI stop cards and their settlement after reload
@@ -140,6 +146,12 @@ def cmd_ui(a) -> int:
     return hv.emit(report)
 
 
+def cmd_install(a) -> int:
+    if a.dry_run:
+        return hv.emit(hv.install_plan(a.python or None))
+    return hv.emit(hv.install_check(a.python or None))
+
+
 def locator_args(p):
     p.add_argument("--role", help="ARIA role, with --name: button, textbox, link, combobox, option, tab")
     p.add_argument("--name", help="accessible name for --role")
@@ -210,9 +222,17 @@ def main(argv=None) -> int:
     p.add_argument("--out", help="evidence folder (default .verify-evidence/<time>)")
     p.add_argument("--browser", help="the Chromium binary")
     p.add_argument("--dry-run", action="store_true", help="print the plan; start nothing")
+    p = command("install", cmd_install,
+                "build one wheel from HEAD, install it in fresh venvs (host Python and 3.9), and run offline checks",
+                INSTALL_HELP)
+    p.add_argument("--python", action="append", default=[], metavar="SPEC",
+                   help="Python version or executable to test (repeatable; default: host Python and 3.9)")
+    p.add_argument("--dry-run", action="store_true", help="print what would run; create and spawn nothing")
     a = ap.parse_args(argv)
     try:
         return a.func(a)
+    except hv.Blocked as e:
+        return hv.emit({"ok": False, "blocked": True, "error": str(e)})
     except hv.Fail as e:
         return hv.emit({"ok": False, "error": str(e)})
 

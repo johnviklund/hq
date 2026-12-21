@@ -4,14 +4,16 @@ description: >
   Drive hq web, the localhost console of the hq CLI, in headless Chromium against local stubs: an isolated
   instance with two seeded factories, a stub conductor, a stub gh and stub ACP and T3 servers, so no live
   GitHub or model call happens. Use it to prove a change to hq web works in the running app, take before and
-  after screenshots, or reproduce a reported hq web bug. Its control CLI starts, checks, drives and stops the
-  instance, and its ui command runs scenario proofs for runs, A2UI cards, live chat, the views and T3 Code.
+  after screenshots, reproduce a reported hq web bug, or test a built wheel offline with control install. Its
+  control CLI starts, checks, drives and stops the instance, runs scenario proofs with ui, and verifies the
+  installed package on host Python and Python 3.9 with install.
 ---
 
 # verify-hq
 
-Proves `hq web` (`cli/hq_web/`, the page built from `web/`) the way a user drives it, in Chromium. The `hq` CLI
-itself is tested with commands and pytest; see [features/README.md](features/README.md).
+Proves `hq web` (`cli/hq_web/`, the page built from `web/`) the way a user drives it, in Chromium, and proves
+the packaged `hq` wheel outside the checkout with `control install`. Other `hq` CLI commands are tested with
+commands and pytest; see [features/README.md](features/README.md).
 
 Needs Linux, `/usr/bin/chromium` (or `--browser PATH`, `$VERIFY_HQ_BROWSER`), Python 3 with PyYAML (else `uv`),
 and `uv` able to fetch Playwright from PyPI. Where it cannot, point `$VERIFY_HQ_PYTHON` at a Python that has
@@ -55,6 +57,10 @@ $S/control click --role button --name "Approve: Yes"
 `$S/control ui <runs|cards|chat|views|t3|t3-auth|all> --out DIR` runs a whole scenario proof on its own fresh instance
 and stops it after; its JSON lists every check, the console errors and the evidence files.
 
+`$S/control install` archives `HEAD`, builds one wheel, checks `Requires-Python >=3.9`, installs the wheel into fresh
+virtual environments for host Python and Python 3.9 (override with repeatable `--python`), and runs offline CLI and
+`hq web` checks outside the checkout. See [features/install.md](features/install.md).
+
 ## Evidence
 
 - Drive the real user path in the page: the sidebar, cards and composers. Never call internal setters, and use
@@ -65,23 +71,27 @@ and stops it after; its JSON lists every check, the console errors and the evide
   `<scratch>/logs/` (gh calls, ACP requests, T3 calls, conductor signals) and `/api/state`.
 - The stubs stand in only where hq web already talks to another process: conductor, `gh`, the ACP agent and
   the T3 Code MCP server. Everything in `cli/hq_web` and the page runs for real.
-- A `--dry-run` is checked for what it really skips: `up --dry-run` and `ui --dry-run` must leave no process,
-  folder or instance record behind.
+- A `--dry-run` is checked for what it really skips: `up --dry-run`, `ui --dry-run` and `install --dry-run` must leave
+  no process, folder or instance record behind.
 - Output and saved text pass through masking: any environment value whose name ends in TOKEN, SECRET, PASSWORD
-  or KEY, and token-shaped strings, become `***`. Child processes get no GitHub credentials at all.
+  or KEY, and token-shaped strings, become `***`. Child processes get no GitHub credentials at all; after `install`
+  finishes building and installing the wheel, package checks run offline outside the checkout with `HQ_ROOT`,
+  `PYTHONPATH` and GitHub credentials cleared.
 
 ## Cleanup
 
 `$S/control down` (or `--id ID`, or `--all`) after every attempt, failed ones too. It stops only the process
 groups `up` started, by recorded PID, never by name, then removes the scratch folder and the instance record in
 `.verify-evidence/.instances/`. It never deletes evidence: `--out` folders and `.verify-evidence/<time>/` stay.
+`control install` stops its `hq web` process and removes its temporary folder automatically before returning, even
+when a check fails or is blocked.
 
 ## Helpers
 
 | Script | Run as | Does |
 |---|---|---|
-| `scripts/control` | `$S/control --help` | the CLI: `up`, `doctor`, `status`, `down`, `open`, `click`, `fill`, `wait`, `shot`, `snapshot`, `ui` |
-| `scripts/hqverify.py` | imported by `control` | seed, start, doctor, stop, mask; standard library only |
+| `scripts/control` | `$S/control --help` | the CLI: `up`, `doctor`, `status`, `down`, `open`, `click`, `fill`, `wait`, `shot`, `snapshot`, `ui`, `install` |
+| `scripts/hqverify.py` | imported by `control` | seed, start, doctor, stop, mask, and wheel `install` checks; standard library only |
 | `scripts/browser.py` | run by `control` under `uv run --isolated --no-project --with playwright` | the drive verbs and the `ui` scenarios |
 | `scripts/stubs/conductor.py` | passed to `hq web --conductor` | a conductor whose issue number picks its stop |
 | `scripts/stubs/gh.py` | `gh` on the instance's PATH | serves `gh api` reads from `<scratch>/gh-seed.json` |
