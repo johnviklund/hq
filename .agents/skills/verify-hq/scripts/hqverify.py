@@ -225,12 +225,23 @@ def git_repo(path: Path, repo: str, env: dict):
     subprocess.run(["git", "-C", str(path), "commit", "-qm", "init"], check=True, env=env)
 
 
-def factory(root: Path, name: str, repo: str, purpose: str, env: dict, hq: str | None = None):
+def factory(root: Path, name: str, repo: str, purpose: str, env: dict, hq: str | None = None, *,
+            jev: bool = True, hosted_agents: bool = True, repo_rules: dict | None = None):
     root.mkdir(parents=True)
-    (root / "hq.yml").write_text(f"schema_version: 1\nname: {name}\ngate_label: needs-human\ngate_column: Escalated\n"
-                                 + (f"hq: {hq}\n" if hq else "") +
-                                 f"owners: [tester]\nrepos:\n- {repo}\nlanes:\n  jflow:\n    description: code changes\n"
-                                 "    steps: [spec, build, check, done]\ndefault_lane: jflow\n")
+    rr_block = ""
+    if repo_rules:
+        rr_block = "repo_rules:\n" + "".join(
+            f"  {r}:\n" + "".join(f"    {k}: {'true' if v else 'false'}\n" for k, v in vals.items())
+            for r, vals in repo_rules.items()
+        )
+    (root / "hq.yml").write_text(
+        f"schema_version: 1\nname: {name}\ngate_label: needs-human\ngate_column: Escalated\n"
+        f"jev: {'true' if jev else 'false'}\nhosted_agents: {'true' if hosted_agents else 'false'}\n"
+        + rr_block
+        + (f"hq: {hq}\n" if hq else "")
+        + f"owners: [tester]\nrepos:\n- {repo}\nlanes:\n  jflow:\n    description: code changes\n"
+        "    steps: [spec, build, check, done]\ndefault_lane: jflow\n"
+    )
     (root / "agents").mkdir()
     (root / "agents" / "builder.yml").write_text("job: Builds\nskill: jflow\nsteps: [spec, build, done]\n")
     (root / "agents" / "checker.yml").write_text("job: Checks\nskill: jflow\nsteps: [check]\n")
@@ -267,7 +278,7 @@ def hq_org(path: Path, env: dict):
     """The HQ acme/hq that runs both factories, with one steering doc and one vault entry name (#283)."""
     path.mkdir(parents=True)
     (path / "org.yml").write_text(
-        "schema_version: 1\nname: acme\nfactories: [acme/inst, acme/two]\njev: false\nhosted_agents: false\n"
+        "schema_version: 1\nname: acme\nfactories: [acme/inst, acme/two]\njev: true\nhosted_agents: true\n"
         "different_vendors: true\nzero_human_merge: false\nowners: [tester]\ndocs: [BRAND.md]\nvault: [STRIPE_KEY]\n")
     (path / "BRAND.md").write_text("# Brand voice\n\nPlain words, no hype.\n")
     for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "git@github.com:acme/hq.git"],
@@ -279,8 +290,10 @@ def seed(scratch: Path, env: dict):
     """Two factories, `inst` (org/demo) and `two` (org/two), under the HQ acme/hq, which factories.yml points at;
     their checkouts, the stub bin folder and gh seed. inst declares `hq: acme/hq`; two is only listed in org.yml."""
     work = scratch / "work"
-    factory(work / "inst", "inst", "org/demo", "A factory that ships the demo app.", env, hq="acme/hq")
-    factory(work / "factory-two", "two", "org/two", "A second factory for the two app.", env)
+    factory(work / "inst", "inst", "org/demo", "A factory that ships the demo app.", env, hq="acme/hq",
+            jev=True, hosted_agents=True)
+    factory(work / "factory-two", "two", "org/two", "A second factory for the two app.", env,
+            jev=True, hosted_agents=True, repo_rules={"org/two": {"jev": False}})
     hq_org(work / "hq-org", env)
     git_repo(work / "demo", "org/demo", env)
     git_repo(work / "two", "org/two", env)

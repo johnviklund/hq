@@ -221,7 +221,8 @@ def probe_conductor(h: ModuleType, conductor_path: Path, required_flags: Iterabl
         raise h.HqError(redact_text(
             h, f"incompatible conductor ({conductor_path}): --events json support not advertised in --help",
         ))
-    return {"flags": list(req)}
+    supports_policy = bool(re.search(r"(?<![\w-])--policy(?![\w-])", help_text))
+    return {"flags": list(req), "supports_policy": supports_policy}
 
 
 def _parse_probe_json(h: ModuleType, proc: subprocess.CompletedProcess, label: str, jflow_path: Path) -> dict:
@@ -421,9 +422,12 @@ def _existing_worktree(h: ModuleType, checkout: Path, number: int) -> Path | Non
 
 
 def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
-                   explicit_conductor: str | None = None, explicit_jflow: str | None = None) -> None:
-    """Read-only pre-dispatch compatibility check for `hq wake` before claiming a lease or launching conduct."""
+                   explicit_conductor: str | None = None, explicit_jflow: str | None = None,
+                   root: Path | None = None, explicit_config: str | None = None,
+                   explicit_hq: str | None = None, roster: dict | None = None) -> dict | None:
+    """Read-only pre-dispatch compatibility and policy check for `hq wake` before claiming a lease."""
     existing_wt = _existing_worktree(h, checkout, number)
+    pinned_cfg: Path | None = None
     if existing_wt is not None:
         folder = h.run_dir(existing_wt, number)
         existing_rec = read_record(h, folder)
@@ -431,10 +435,10 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
             assert existing_rec is not None
             conductor_path = _verify_pinned_file(h, "conductor", existing_rec.get("conductor"))
             jflow_path = _verify_pinned_file(h, "jflow", existing_rec.get("jflow"))
-            _verify_pinned_file(h, "jflow_config", existing_rec.get("jflow_config"), allow_none=True)
+            pinned_cfg = _verify_pinned_file(h, "jflow_config", existing_rec.get("jflow_config"), allow_none=True)
             assert conductor_path is not None and jflow_path is not None
             try:
-                probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
+                cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
                 probe_jflow(h, jflow_path)
             except h.HqError as exc:
                 raise h.HqError(redact_text(
@@ -443,11 +447,34 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
                     "Safe recovery: restore compatible pinned tools, or archive/remove this run's worktree "
                     "and start a fresh run.",
                 )) from None
-            return
+            if root is not None:
+                ev = h.policy.evaluate_launch(
+                    h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+                    explicit_hq=explicit_hq, conductor_path=conductor_path,
+                    conductor_supports_policy=cond_caps["supports_policy"],
+                    explicit_config=explicit_config, jflow_path=jflow_path,
+                    jflow_config_override=str(pinned_cfg) if pinned_cfg is not None else None,
+                    roster=roster, need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
+                )
+                h.policy.raise_if_denied(ev)
+                return ev
+            return None
     conductor_path = resolve_conductor(h, explicit_conductor)
     jflow_path = resolve_jflow(h, explicit_jflow, conductor_path)
-    probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
+    cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
     probe_jflow(h, jflow_path)
+    if root is not None:
+        ev = h.policy.evaluate_launch(
+            h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+            explicit_hq=explicit_hq, conductor_path=conductor_path,
+            conductor_supports_policy=cond_caps["supports_policy"],
+            explicit_config=explicit_config, jflow_path=jflow_path,
+            jflow_config_override=h.policy.pinned_jflow_config_for_worktree(h, existing_wt, number),
+            roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, jflow_probed=True,
+        )
+        h.policy.raise_if_denied(ev)
+        return ev
+    return None
 
 
 def prepare_launch(
@@ -460,18 +487,21 @@ def prepare_launch(
     explicit_conductor: str | None = None,
     explicit_jflow: str | None = None,
     explicit_config: str | None = None,
+    explicit_hq: str | None = None,
     lane: str | None = None,
     zero_human_merge: bool = False,
     roster: dict | None = None,
     hq: dict | None = None,
     answer: str | None = None,
 ) -> dict:
-    """Resolve, verify, and pin tools + runtime config before dispatching Conductor.
+    """Resolve, verify, and pin tools + runtime config + effective policy before dispatching Conductor.
 
     - Active/stopped runs reuse their original pinned Conductor, JFlow, and runtime JFLOW_CONFIG while intact
-      and compatible, and fail closed with safe recovery steps if missing, altered in place, or incompatible.
-    - Fresh runs probe Conductor and JFlow before creating a worktree, then write the redacted JSON compatibility
-      record in `<git-dir>/jflow/<N>/release-compatibility.json`.
+      and compatible, enforce monotonic non-widening data-rule ceilings, and fail closed with safe recovery
+      steps if missing, altered in place, incompatible, or denied by policy.
+    - Fresh runs probe Conductor and JFlow and enforce effective policy before creating a worktree, then write
+      the redacted JSON compatibility record in `<git-dir>/jflow/<N>/release-compatibility.json` and the
+      host-only Conductor `--policy` file outside the repo and `.git`.
     """
     existing_wt = _existing_worktree(h, checkout, number)
     existing_rec = None
@@ -494,7 +524,7 @@ def prepare_launch(
         )
         req_flags = (*BASE_CONDUCTOR_FLAGS, *_extra_flags(extra))
         try:
-            probe_conductor(h, conductor_path, req_flags)
+            cond_caps = probe_conductor(h, conductor_path, req_flags)
             probe_jflow(h, jflow_path)
         except h.HqError as exc:
             raise h.HqError(redact_text(
@@ -505,6 +535,21 @@ def prepare_launch(
             )) from None
         effective_cfg = str(pinned_cfg) if pinned_cfg is not None else None
         h.org.enforce_run(h, root, hq, worktree, explicit_config or effective_cfg)
+        ev = h.policy.evaluate_launch(
+            h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
+            explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
+            conductor_supports_policy=cond_caps["supports_policy"],
+            explicit_config=explicit_config, jflow_path=jflow_path,
+            jflow_config_override=effective_cfg, roster=roster,
+            need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
+        )
+        h.policy.raise_if_denied(ev)
+        eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}
+        h.policy.write_run_ceiling(h, checkout, repo, number, eff_bools, worktree=worktree)
+        policy_file = (
+            str(h.policy.write_conductor_policy(h, checkout, repo, number, eff_bools, worktree=worktree))
+            if cond_caps["supports_policy"] else None
+        )
         env = dict(env)
         if pinned_cfg is not None:
             env["JFLOW_CONFIG"] = str(pinned_cfg)
@@ -519,13 +564,26 @@ def prepare_launch(
             "env": env,
             "record": existing_rec,
             "resumed": True,
+            "policy_file": policy_file,
+            "policy_warnings": list(ev["warnings"]),
+            "policy": ev,
         }
 
-    # Fresh run: resolve and probe tools before creating a worktree or writing state.
+    # Fresh run: resolve, probe tools, and enforce effective data-rule policy before creating a worktree.
     conductor_path = resolve_conductor(h, explicit_conductor)
     jflow_path = resolve_jflow(h, explicit_jflow, conductor_path)
     cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
     jflow_caps = probe_jflow(h, jflow_path)
+
+    pre_ev = h.policy.evaluate_launch(
+        h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+        explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
+        conductor_supports_policy=cond_caps["supports_policy"],
+        explicit_config=explicit_config, jflow_path=jflow_path,
+        jflow_config_override=h.policy.pinned_jflow_config_for_worktree(h, existing_wt, number),
+        roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, jflow_probed=True,
+    )
+    h.policy.raise_if_denied(pre_ev)
 
     worktree, created = h.jflow_worktree(checkout, repo, number)
     pin, extra, env = h.conduct_launch(root, repo, number, worktree, lane, zero_human_merge, roster=roster)
@@ -534,6 +592,22 @@ def prepare_launch(
         cond_caps = probe_conductor(h, conductor_path, (*BASE_CONDUCTOR_FLAGS, *extra_f))
     effective_cfg_raw = env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG")
     h.org.enforce_run(h, root, hq, worktree, explicit_config or effective_cfg_raw)
+
+    ev = h.policy.evaluate_launch(
+        h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
+        explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
+        conductor_supports_policy=cond_caps["supports_policy"],
+        explicit_config=explicit_config, jflow_path=jflow_path,
+        jflow_config_override=effective_cfg_raw, roster=roster,
+        need_hq_checkout=True, apply_saved_ceiling=not created, jflow_probed=True,
+    )
+    h.policy.raise_if_denied(ev)
+    eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}
+    h.policy.write_run_ceiling(h, checkout, repo, number, eff_bools, worktree=worktree)
+    policy_file = (
+        str(h.policy.write_conductor_policy(h, checkout, repo, number, eff_bools, worktree=worktree))
+        if cond_caps["supports_policy"] else None
+    )
 
     cfg_entry: dict[str, str | None] = {"path": None, "sha256": None}
     if effective_cfg_raw:
@@ -579,6 +653,9 @@ def prepare_launch(
         "env": env,
         "record": record,
         "resumed": False,
+        "policy_file": policy_file,
+        "policy_warnings": list(ev["warnings"]),
+        "policy": ev,
     }
 
 

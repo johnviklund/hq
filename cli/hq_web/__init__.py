@@ -2211,7 +2211,12 @@ class Console:
             wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(h, root))
             wf_ts, wf_live = self.cached_entry(("workflows_gh", fid), refresh, lambda: views.workflows_github(h, root))
             data = {
-                **views.settings(h, root, wake_live=wake_live, workflows_live=wf_live, hq=getattr(self.a, "hq", None)),
+                **views.settings(
+                    h, root, wake_live=wake_live, workflows_live=wf_live,
+                    hq=getattr(self.a, "hq", None),
+                    conductor=getattr(self.a, "conductor", None),
+                    config=getattr(self.a, "config", None),
+                ),
                 "read_at": iso_utc(min(wake_ts, wf_ts)),
                 "wake_read_at": iso_utc(wake_ts),
                 "workflows_read_at": iso_utc(wf_ts),
@@ -2444,6 +2449,17 @@ class Console:
 
     # ---------------------------------------------------------------- live chats
 
+    def enforce_chat_policy(self, root: Path, repo: str | None, *, backend: str, seat: dict | None) -> tuple[dict[str, str], str | None]:
+        """Enforce effective data policy before creating a chat, sending a chat turn, or opening T3 Code."""
+        _, route_env, local_endpoint = self.h.policy.enforce_chat(
+            self.h, root, repo=repo,
+            explicit_hq=getattr(self.a, "hq", None),
+            explicit_config=getattr(self.a, "config", None),
+            explicit_conductor=getattr(self.a, "conductor", None),
+            backend=backend, seat=seat,
+        )
+        return route_env, local_endpoint
+
     def new_chat(self, fid: str | None, text: str, issue: str, permissions: str | None = None) -> chat.Chat:
         """A chat in the factory with its first message; one opened for an issue asks for its spec unless the human
         wrote something else. With T3 Code configured, launches synchronously so errors return HTTP 502 with no orphan."""
@@ -2458,6 +2474,10 @@ class Console:
         if not text.strip():
             raise h.HqError("write a message first")
         seat = chat.spec_seat(h, factory["root"], bound[0] if bound else None)
+        route_env, local_endpoint = self.enforce_chat_policy(
+            factory["root"], bound[0] if bound else None,
+            backend="t3" if self.t3 else "acp", seat=seat,
+        )
         title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
         repos = h.connected_repos(factory["root"])
         args = (factory, repos, seat, bound, title, mode)
@@ -2484,12 +2504,78 @@ class Console:
             c.send(text.strip())
             return c
         c = chat.Chat(*args)
+        c.route_env = route_env
+        c.local_endpoint = local_endpoint
         c.on_change = self.bump_state
         with self.lock:
             self.chats[c.id] = c
         self.bump_state()
         c.send(text.strip())
         return c
+
+    def chat_send(self, live: chat.Chat, text: str):
+        """Re-evaluate effective data policy before sending another turn on an existing ACP or T3 chat."""
+        repo = live.issue[0] if live.issue else None
+        backend = "t3" if isinstance(live, t3.T3Chat) else "acp"
+        try:
+            seat = chat.spec_seat(self.h, live.factory["root"], repo)
+            route_env, local_endpoint = self.enforce_chat_policy(
+                live.factory["root"], repo, backend=backend, seat=seat,
+            )
+        except (self.h.HqError, self.h.policy.PolicyDenied):
+            if backend == "acp":
+                live.close_client()
+            raise
+        if backend == "acp" and (
+            live.route_env != route_env or live.local_endpoint != local_endpoint or live.seat != seat
+        ):
+            live.close_client()
+            live.seat = seat
+            live.route_env = route_env
+            live.local_endpoint = local_endpoint
+        live.send(text)
+
+    def chat_start_run(self, live: chat.Chat, card_id: str):
+        """Re-evaluate both chat backend policy and target run policy before Start run sends a turn."""
+        backend = "t3" if isinstance(live, t3.T3Chat) else "acp"
+
+        def check_start(root: Path, repo: str, number: int):
+            self.enforce_launch(root, repo, number)
+            try:
+                seat = chat.spec_seat(self.h, live.factory["root"], repo)
+                route_env, local_endpoint = self.enforce_chat_policy(
+                    live.factory["root"], repo, backend=backend, seat=seat,
+                )
+            except (self.h.HqError, self.h.policy.PolicyDenied):
+                if backend == "acp":
+                    live.close_client()
+                raise
+            if backend == "acp" and (
+                live.route_env != route_env or live.local_endpoint != local_endpoint or live.seat != seat
+            ):
+                live.close_client()
+                live.seat = seat
+                live.route_env = route_env
+                live.local_endpoint = local_endpoint
+            checkout = None
+            with contextlib.suppress(self.h.HqError):
+                checkout = self.h.find_checkout(root, repo)
+            existing_wt = self.h.compat._existing_worktree(self.h, checkout, number) if checkout else None
+            pinned_cfg = self.h.policy.pinned_jflow_config_for_worktree(self.h, existing_wt, number)
+            roster = self.h.load_roster(root) if (root / "roster.yml").is_file() else None
+            ev = self.h.policy.evaluate_launch(
+                self.h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+                explicit_hq=getattr(self.a, "hq", None),
+                explicit_conductor=getattr(self.a, "conductor", None),
+                explicit_config=getattr(self.a, "config", None),
+                explicit_jflow=getattr(self.a, "jflow", None),
+                jflow_config_override=pinned_cfg,
+                roster=roster,
+                need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, require_tools=False,
+            )
+            self.h.policy.raise_if_denied(ev)
+
+        live.start_run(card_id, check_start)
 
     def chat(self, cid: str) -> chat.Chat:
         with self.lock:
@@ -2531,7 +2617,9 @@ class Console:
         worktree = self.worktree(root, repo, number)
         worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
         folder = self.h.find_checkout(root, repo)
-        return self.t3.open_issue(key, folder, chat.spec_seat(self.h, root, repo), worktree,
+        seat = chat.spec_seat(self.h, root, repo)
+        self.enforce_chat_policy(root, repo, backend="t3", seat=seat)
+        return self.t3.open_issue(key, folder, seat, worktree,
                                   f"https://github.com/{repo}/issues/{number}")
 
     def issues(self) -> dict:
@@ -2643,16 +2731,21 @@ class Console:
             launch = h.compat.prepare_launch(
                 h, root, repo, number, checkout,
                 explicit_conductor=self.a.conductor, explicit_jflow=self.a.jflow, explicit_config=self.a.config,
+                explicit_hq=getattr(self.a, "hq", None),
                 roster=roster, hq=hq, answer=answer,
             )
             worktree = launch["worktree"]
             conductor, jflow_script = launch["conductor"], launch["jflow"]
             extra, env = launch["extra"], dict(launch["env"])
+            for warn in launch.get("policy_warnings") or []:
+                print(f"hq web: warning: {warn}", file=sys.stderr, flush=True)
             args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                     "--events", "json"]
             if self.a.config:
                 args += ["--config", self.a.config]
             args += ["--jflow", str(jflow_script)]
+            if launch.get("policy_file"):
+                args += ["--policy", launch["policy_file"]]
             if answer is not None:
                 args += ["--answer", answer.strip()]
             args += extra
@@ -2842,13 +2935,13 @@ class Handler(BaseHTTPRequestHandler):
                 if chat_m[2] == "messages":
                     if not str(body.get("text") or "").strip():
                         raise c.h.HqError("write a message first")
-                    live.send(str(body["text"]).strip())
+                    c.chat_send(live, str(body["text"]).strip())
                 elif chat_m[2] == "cancel":
                     live.cancel()
                 elif chat_m[2] == "close":
                     live.close()
                 elif chat_m[2] == "start":
-                    live.start_run(str(body.get("card") or ""), c.enforce_launch)
+                    c.chat_start_run(live, str(body.get("card") or ""))
                 elif chat_m[2] == "permissions":
                     live.set_permissions(chat.validate_permissions(c.h, str(body.get("mode") or ""), "mode"))
                 else:
@@ -2870,6 +2963,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": c.h.redact(str(e)), **extra})
         except NotFound as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
+        except c.h.policy.PolicyDenied as e:
+            return self.reply(403, {"error": c.h.compat.redact_text(c.h, str(e)), "capability": e.capability})
         except (BadRequest, c.h.HqError) as e:
             extra = getattr(e, "extra", None) or {}
             return self.reply(400, {"error": c.h.compat.redact_text(c.h, str(e)), **extra})

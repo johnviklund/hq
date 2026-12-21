@@ -10,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Switch } from "@/components/ui/switch"
 import { ApiError, post, VIEW_LABELS, type Factory, type Inbox as InboxData, type State, type ViewData, type ViewName } from "@/lib/api"
 import { ChevronRightIcon, PlayIcon } from "lucide-react"
-import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type DreamConfig, type FactoryHq, type Knowledge, type Person, type RepoCheckout, type Roster, type Seat, type SettingsSwitches, type WakeConfig, type WakeStatus } from "./config-forms"
+import { AgentsForm, LanesForm, SeatChain, SettingsForm, useSave, type DataRulesSummary, type DreamConfig, type FactoryHq, type Knowledge, type Person, type RepoCheckout, type RepoRuleMap, type Roster, type Seat, type SettingsSwitches, type WakeConfig, type WakeStatus } from "./config-forms"
 import { ImprovementView, type Improvement } from "./improvement"
 import { OverviewView } from "./overview"
 import { QueueView, type QueueActions } from "./queue"
@@ -43,6 +43,8 @@ type WorkflowItem = {
 type Settings = {
   repos: RepoCheckout[]
   switches: SettingsSwitches
+  repo_rules?: RepoRuleMap
+  data_rules?: DataRulesSummary
   /** hq.yml `hq` and the HQ that applies, with its read-only org.yml policy, docs and vault names. */
   hq: FactoryHq
   owners: string[]
@@ -240,9 +242,11 @@ function SettingsView({
         nothing is written if the check fails.
       </p>
       <SettingsForm
-        key={`${JSON.stringify([data.switches, data.repos, data.hq, data.owners, data.people, data.knowledge, data.dream, data.wake])}:${state.round}`}
+        key={`${JSON.stringify([data.switches, data.repos, data.repo_rules, data.data_rules, data.hq, data.owners, data.people, data.knowledge, data.dream, data.wake])}:${state.round}`}
         switches={data.switches}
         repos={data.repos}
+        repoRules={data.repo_rules}
+        dataRules={data.data_rules}
         hq={data.hq}
         owners={data.owners}
         people={data.people}

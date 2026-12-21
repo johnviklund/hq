@@ -262,6 +262,25 @@ export type WakeStatus = {
   errors: string[]
 }
 
+export type EffectiveRuleResult = {
+  allowed: boolean
+  source: string
+  layers: { org: boolean | null; factory: boolean; repo: boolean | null; run_ceiling: boolean | null }
+}
+export type RepoRuleMap = Record<string, Partial<Record<"jev" | "hosted_agents", boolean>>>
+export type DataRulesSummary = {
+  effective: Partial<Record<"jev" | "hosted_agents", EffectiveRuleResult>>
+  repo_rules: RepoRuleMap
+  repos: {
+    repo: string
+    effective: Partial<Record<"jev" | "hosted_agents", EffectiveRuleResult>>
+    overrides: Partial<Record<"jev" | "hosted_agents", boolean>>
+  }[]
+  conductor: { supports_policy: boolean | null }
+  unsupported_restrictions: { capability: string; flag: string | null; reason: string }[]
+  warnings: string[]
+}
+
 /** The scalar hq.yml keys Settings edits; list, map, and uneditable keys are never returned here. */
 export type SettingsSwitches = {
   name?: string
@@ -489,9 +508,11 @@ function WakeStatusCard({
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, hq, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
+export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
   switches: SettingsSwitches
   repos: RepoCheckout[]
+  repoRules?: RepoRuleMap
+  dataRules?: DataRulesSummary
   hq: FactoryHq
   owners: string[]
   people: Person[]
@@ -507,6 +528,7 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
   const dreamValues = dream?.values ?? {}
   const dreamHarnesses = dream?.harnesses ?? ["claude", "codex", "agy", "copilot"]
   const dreamEfforts = dream?.efforts ?? ["low", "medium", "high", "xhigh", "max"]
+  const savedRepoRules = React.useMemo(() => repoRules ?? dataRules?.repo_rules ?? {}, [repoRules, dataRules?.repo_rules])
   const initial = React.useMemo(
     () => ({
       values: {
@@ -515,6 +537,15 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
         brain: switches.brain === undefined || switches.brain === null ? "" : String(switches.brain),
         hq: hq.declared ?? "",
       } as Record<string, string | undefined>,
+      repoRules: Object.fromEntries(
+        Object.entries(savedRepoRules).map(([r, entry]) => [
+          r,
+          {
+            jev: entry.jev === false ? "false" : entry.jev === true ? "true" : "",
+            hosted_agents: entry.hosted_agents === false ? "false" : entry.hosted_agents === true ? "true" : "",
+          },
+        ]),
+      ) as Record<string, { jev: string; hosted_agents: string }>,
       dream: {
         writer: {
           harness: dreamValues.writer?.harness ?? "",
@@ -538,7 +569,7 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
       owners,
       people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, hq.declared, owners, people, dreamValues, wake],
+    [switches, repos, savedRepoRules, hq.declared, owners, people, dreamValues, wake],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
@@ -548,6 +579,15 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
   const ids = React.useId()
   const v = form.values
   const set = (k: string, value: string | undefined) => setForm((f) => ({ ...f, values: { ...f.values, [k]: value } }))
+  const setRepoRule = (repo: string, rule: "jev" | "hosted_agents", value: string) =>
+    setForm((f) => {
+      const prev = f.repoRules[repo] ?? { jev: "", hosted_agents: "" }
+      const next = { ...prev, [rule]: value }
+      const updated = { ...f.repoRules }
+      if (!next.jev && !next.hosted_agents) delete updated[repo]
+      else updated[repo] = next
+      return { ...f, repoRules: updated }
+    })
   const setWakeEnabled = (value: string | undefined) => setForm((f) => ({ ...f, wakeEnabled: value }))
   const setDream = (role: "writer" | "pruner", field: "harness" | "model" | "effort", value: string) =>
     setForm((f) => ({ ...f, dream: { ...f.dream, [role]: { ...f.dream[role], [field]: value } } }))
@@ -572,10 +612,22 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
       if (r.effort.trim()) entry.effort = r.effort.trim()
       if (Object.keys(entry).length) dreamMap[role] = entry
     }
+    const repoRulesMap: Record<string, Record<string, boolean>> = {}
+    for (const repo of form.repos) {
+      const entry = form.repoRules[repo]
+      if (!entry) continue
+      const built: Record<string, boolean> = {}
+      if (entry.jev === "false") built.jev = false
+      else if (entry.jev === "true") built.jev = true
+      if (entry.hosted_agents === "false") built.hosted_agents = false
+      else if (entry.hosted_agents === "true") built.hosted_agents = true
+      if (Object.keys(built).length) repoRulesMap[repo] = built
+    }
     return {
       "hq.yml": {
         ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
         ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, unbool(v[k])])),
+        repo_rules: Object.keys(repoRulesMap).length ? repoRulesMap : null,
         brain: v.brain?.trim() ? v.brain.trim() : null,
         repos: form.repos,
         hq: v.hq?.trim() ? v.hq.trim() : null,
@@ -733,14 +785,14 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
         </Setting>
       </Group>
 
-      <Group title="What may leave this machine" help="Both start off in a new hq.yml.">
+      <Group title="What may leave this machine" help="Both start off in a new hq.yml and are enforced before every launch, chat, improve, and dream call.">
         <Setting
           label="Jev"
           yamlKey="jev"
           help={
             <>
-              Lets <code className="font-mono">hq route --suggest</code> ask Jev, a hosted model, to pick a run's lane.
-              Off, you pick the lane.
+              Controls whether <code className="font-mono">hq route --suggest</code> and Conductor may call Jev, a
+              hosted decision model. Off, Jev requests are blocked.
             </>
           }
           changed={dirty("jev")}
@@ -751,12 +803,114 @@ export function SettingsForm({ switches, repos, hq, owners, people, knowledge, d
         <Setting
           label="Hosted agents"
           yamlKey="hosted_agents"
-          help="Records whether this factory's work may go to agents hosted off this machine. hq does not act on it yet."
+          help="Controls whether runs, chats, improve, and dream may use hosted agents. Off, only verified local loopback routes may run."
           changed={dirty("hosted_agents")}
           htmlFor={`${ids}-hosted_agents`}
         >
           {toggle("hosted_agents")}
         </Setting>
+        {dataRules && (
+          <li className="space-y-2 px-4 py-3" data-testid="effective-data-rules">
+            <p className="text-sm font-medium">Effective data policy</p>
+            <div className="flex flex-wrap gap-3 text-xs">
+              {(["jev", "hosted_agents"] as const).map((key) => {
+                const info = dataRules.effective[key]
+                if (!info) return null
+                return (
+                  <div
+                    key={key}
+                    className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-2.5 py-1"
+                    data-testid={`effective-rule-${key}`}
+                  >
+                    <code className="font-mono text-[11px]">{key}</code>
+                    <span className={cn("font-medium", info.allowed ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400")}>
+                      {info.allowed ? "Allowed" : "Blocked"}
+                    </span>
+                    <span className="text-muted-foreground">({info.source})</span>
+                  </div>
+                )
+              })}
+            </div>
+            {(dataRules.unsupported_restrictions.length > 0 || dataRules.warnings.length > 0) && (
+              <div className="space-y-1 pt-1" role="alert" data-testid="data-rules-unsupported">
+                {dataRules.warnings.map((w) => (
+                  <p key={w} className="text-xs text-amber-700 dark:text-amber-400">
+                    {w}
+                  </p>
+                ))}
+                {dataRules.unsupported_restrictions
+                  .filter((u) => !dataRules.warnings.some((w) => w.includes(u.reason)))
+                  .map((u) => (
+                    <p key={`${u.capability}:${u.reason}`} className="text-xs text-amber-700 dark:text-amber-400">
+                      Host capability ({u.flag ?? u.capability}): {u.reason}
+                    </p>
+                  ))}
+              </div>
+            )}
+          </li>
+        )}
+        <li className="space-y-3 px-4 py-3" data-testid="repo-rules">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">Per-repo policy</span>
+              <code className="font-mono text-[11px] text-muted-foreground">repo_rules</code>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Tighten <code className="font-mono">jev</code> or <code className="font-mono">hosted_agents</code> for
+              individual connected repos. Repos inherit org and factory policy and can only tighten it.
+            </p>
+          </div>
+          {form.repos.length === 0 ? (
+            <p className="text-xs text-muted-foreground">Connect a repo to set per-repo overrides.</p>
+          ) : (
+            <ul className="divide-y rounded-md border">
+              {form.repos.map((repoName) => {
+                const eff = dataRules?.repos.find((x) => x.repo === repoName)?.effective
+                const cur = form.repoRules[repoName] ?? { jev: "", hosted_agents: "" }
+                const orig = initial.repoRules[repoName] ?? { jev: "", hosted_agents: "" }
+                const repoDirty = cur.jev !== orig.jev || cur.hosted_agents !== orig.hosted_agents
+                return (
+                  <li
+                    key={repoName}
+                    className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    data-testid={`repo-rule-${repoName}`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-medium">{repoName}</span>
+                        {repoDirty && <Unsaved />}
+                      </div>
+                      {eff && (
+                        <p className="text-xs text-muted-foreground">
+                          Jev: {eff.jev?.allowed ? "Allowed" : "Blocked"} ({eff.jev?.source ?? "inherited"}) · Hosted
+                          agents: {eff.hosted_agents?.allowed ? "Allowed" : "Blocked"} (
+                          {eff.hosted_agents?.source ?? "inherited"})
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(["jev", "hosted_agents"] as const).map((ruleKey) => (
+                        <label key={ruleKey} className="flex items-center gap-1.5 text-xs">
+                          <span className="font-mono text-[11px] text-muted-foreground">{ruleKey}</span>
+                          <select
+                            aria-label={`${repoName} ${ruleKey} rule`}
+                            className="h-7 rounded-md border bg-background px-2 text-xs"
+                            value={cur[ruleKey]}
+                            onChange={(e) => setRepoRule(repoName, ruleKey, e.target.value)}
+                            data-testid={`repo-rule-select-${repoName}-${ruleKey}`}
+                          >
+                            <option value="">Inherit</option>
+                            <option value="false">Blocked (false)</option>
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </li>
       </Group>
 
       <Group title="Knowledge base" help="Where hq brain searches research, lessons and decisions for this factory.">

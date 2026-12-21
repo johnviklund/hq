@@ -132,14 +132,16 @@ def make_factory(base: Path, name: str, repo_nwo: str | None = None, *, with_bra
                  script: Path | None = None) -> tuple[Path, Path | None]:
     fac = base / name
     hq.init_instance(fac, name)
+    cfg = yaml.safe_load((fac / "hq.yml").read_text(encoding="utf-8"))
+    cfg["jev"] = True
+    cfg["hosted_agents"] = True
     repo_path = None
     if repo_nwo:
         repo_path = make_repo(base / repo_nwo.split("/")[1], repo_nwo)
-        cfg = yaml.safe_load((fac / "hq.yml").read_text(encoding="utf-8"))
         cfg["repos"] = [repo_nwo]
-        (fac / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
         (fac / ".hq").mkdir(exist_ok=True)
         (fac / ".hq" / "repos.yml").write_text(yaml.safe_dump({repo_nwo: str(repo_path)}), encoding="utf-8")
+    (fac / "hq.yml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     if with_brain:
         assert script is not None
         assert hq.main(["--root", str(fac), "brain", "--brain-script", str(script), "init"]) == 0
@@ -151,6 +153,9 @@ def register(base: Path, *factories: Path, siblings: tuple[Path, ...] = ()) -> P
     factories.yml `paths:`; each of `siblings` is found beside the HQ checkout by its git origin (#283)."""
     hq_dir = base / "hq-org"
     hq.org.init_org(hq, hq_dir, "acme", [f"org/{f.name}" for f in (*factories, *siblings)])
+    org_data = yaml.safe_load((hq_dir / "org.yml").read_text(encoding="utf-8"))
+    org_data.update(jev=True, hosted_agents=True)
+    (hq_dir / "org.yml").write_text(yaml.safe_dump(org_data, sort_keys=False), encoding="utf-8")
     for f in factories:
         subprocess.run(["git", "init", "-q", str(f)], check=True)
     for f in siblings:

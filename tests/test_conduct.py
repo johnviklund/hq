@@ -75,7 +75,7 @@ def instance(ws, repos=None, projects=None):
     inst = ws / "work" / "inst"
     inst.mkdir(parents=True)
     cfg = {"schema_version": 1, "name": "inst", "gate_label": "needs-human",
-           "gate_column": "Escalated"}
+           "gate_column": "Escalated", "jev": True, "hosted_agents": True}
     if repos is not None:
         cfg["repos"] = repos
     (inst / "hq.yml").write_text(yaml.safe_dump(cfg))

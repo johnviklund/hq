@@ -802,6 +802,8 @@ def prune_worktrees(
                 ))
                 continue
 
+            h.policy.clear_run_ceiling(h, checkout, nwo, number, worktree=wt)
+
             pruned.append({
                 "repo": nwo,
                 "number": number,

@@ -322,6 +322,7 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
     cfg = h.load_instance(root)
     errors += [f"hq.yml: {key}: true, but HQ {name} sets {key}: false; a factory cannot loosen its HQ's data rules"
                for key in DATA_RULES if org[key] is False and cfg.get(key) is True]
+    errors += h.policy.check_repo_rules(h, cfg, org)
     off = vendors_off(h, root, run) if org["different_vendors"] else None
     if off:
         errors.append(f"{off}: different_vendors: false, but HQ {name} sets different_vendors: true; a factory "

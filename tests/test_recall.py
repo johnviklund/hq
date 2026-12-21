@@ -69,7 +69,8 @@ def fac(tmp_path, monkeypatch):
     f = tmp_path / "f"
     f.mkdir()
     (f / "hq.yml").write_text(yaml.safe_dump({
-        "schema_version": 1, "name": "f", "gate_label": "g", "gate_column": "c", "brain": str(own),
+        "schema_version": 1, "name": "f", "gate_label": "g", "gate_column": "c",
+        "jev": True, "hosted_agents": True, "brain": str(own),
         "repos": ["o/app"], "people": {"alicegh": "alice"}}))
     return f, own, up, app
 

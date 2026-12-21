@@ -54,6 +54,7 @@ def make_factory(base: Path, bare_dir: Path, name: str, repos: dict[str, Path] |
     repos = repos or {}
     cfg = {
         "schema_version": 1, "name": name, "gate_label": "g", "gate_column": "c",
+        "jev": True, "hosted_agents": True,
         "brain": "brain", "repos": list(repos),
     }
     files = {

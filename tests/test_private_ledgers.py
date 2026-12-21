@@ -67,6 +67,8 @@ def make_factory(tmp_path: Path, nwo: str, repos: list[str], *, owners: list[str
         "name": nwo.split("/")[1],
         "gate_label": "needs-human",
         "gate_column": "Escalated",
+        "jev": True,
+        "hosted_agents": True,
         "repos": repos,
         "default_lane": "jflow",
         "lanes": {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"}},

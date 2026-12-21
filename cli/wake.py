@@ -1558,7 +1558,10 @@ def _run_conduct_with_lease(h: ModuleType, root: Path, claim: dict,
     conduct_code = 1
     conduct_error: str | None = None
     try:
-        cmd = [sys.executable, str(Path(h.__file__).resolve()), "--root", str(root), "conduct", f"{nwo}#{num}"]
+        cmd = [sys.executable, str(Path(h.__file__).resolve()), "--root", str(root)]
+        if getattr(a, "hq", None) is not None:
+            cmd += ["--hq", a.hq]
+        cmd += ["conduct", f"{nwo}#{num}"]
         for flag in ("conductor", "config", "jflow"):
             val = getattr(a, flag, None)
             if val is not None:
@@ -1872,6 +1875,7 @@ def cmd_wake(h: ModuleType, a) -> None:
     lock_cm = contextlib.nullcontext() if (reclaim_only or dry_run) else wake_admission_lock(root)
     pending_claim: dict | None = None
     claimed: dict | None = None
+    dry_policy: dict | None = None
     wake_status = "idle"
     conduct_failed = False
     hb_alert = False
@@ -2111,13 +2115,51 @@ def cmd_wake(h: ModuleType, a) -> None:
             if dry_run:
                 if ordered_candidates:
                     cand = ordered_candidates[0]
-                    claimed = {
-                        "repo": cand["repo"],
-                        "number": cand["number"],
-                        "source": cand["source"],
-                        "planned": True,
-                    }
-                    wake_status = "dry_run"
+                    policy_ev = None
+                    try:
+                        checkout = h.find_checkout(root, cand["repo"])
+                        existing_wt = h.compat._existing_worktree(h, checkout, cand["number"])
+                        pinned_cfg = h.policy.pinned_jflow_config_for_worktree(h, existing_wt, cand["number"])
+                        policy_ev = h.policy.evaluate_launch(
+                            h, root, repo=cand["repo"], number=cand["number"],
+                            checkout=checkout, worktree=existing_wt,
+                            explicit_hq=getattr(a, "hq", None),
+                            explicit_conductor=getattr(a, "conductor", None),
+                            explicit_config=getattr(a, "config", None),
+                            explicit_jflow=getattr(a, "jflow", None),
+                            jflow_config_override=pinned_cfg,
+                            roster=h.load_valid_roster(root),
+                            need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+                        )
+                    except (h.HqError, h.policy.PolicyDenied) as exc:
+                        msg = h.compat.redact_text(h, f"{cand['repo']}#{cand['number']} policy: {exc}")
+                        errors.append(msg)
+                        _add_refusal(
+                            refused, refused_seen,
+                            cand["repo"], cand["number"], "issue", "policy_denied", str(exc),
+                        )
+                        wake_status = "error"
+                    else:
+                        dry_policy = policy_ev
+                        if not policy_ev["allowed"]:
+                            first = (policy_ev.get("denials") or [{}])[0]
+                            detail = str(first.get("reason") or "disallowed by effective data rules")
+                            _add_refusal(
+                                refused, refused_seen,
+                                cand["repo"], cand["number"], "issue", "policy_denied", detail,
+                            )
+                            errors.append(h.compat.redact_text(
+                                h, f"{cand['repo']}#{cand['number']} policy: policy denied ({first.get('capability', 'policy')}): {detail}",
+                            ))
+                            wake_status = "error"
+                        else:
+                            claimed = {
+                                "repo": cand["repo"],
+                                "number": cand["number"],
+                                "source": cand["source"],
+                                "planned": True,
+                            }
+                            wake_status = "dry_run"
             else:
                 for cand in ordered_candidates:
                     try:
@@ -2141,7 +2183,22 @@ def cmd_wake(h: ModuleType, a) -> None:
                             h, checkout, cand["repo"], cand["number"],
                             explicit_conductor=getattr(a, "conductor", None),
                             explicit_jflow=getattr(a, "jflow", None),
+                            root=root,
+                            explicit_config=getattr(a, "config", None),
+                            explicit_hq=getattr(a, "hq", None),
+                            roster=h.load_valid_roster(root),
                         )
+                    except h.policy.PolicyDenied as exc:
+                        conduct_failed = True
+                        _add_refusal(
+                            refused, refused_seen,
+                            cand["repo"], cand["number"], "issue", "policy_denied", str(exc),
+                        )
+                        msg = h.compat.redact_text(h, f"{cand['repo']}#{cand['number']} policy: {exc}")
+                        errors.append(msg)
+                        print(f"hq wake: {msg}", file=sys.stderr)
+                        wake_status = "error"
+                        break
                     except h.HqError as exc:
                         conduct_failed = True
                         msg = h.compat.redact_text(h, f"{cand['repo']}#{cand['number']} compatibility: {exc}")
@@ -2241,6 +2298,7 @@ def cmd_wake(h: ModuleType, a) -> None:
         "heartbeat": {k: v for k, v in hb.items() if k != "comment_payload"},
         "local_state": local_state,
         "errors": errors,
+        **({"policy": dry_policy} if dry_policy is not None else {}),
     }
     _emit_wake_result(h, out, getattr(a, "json", False))
     if errors or paused_before:
@@ -2268,6 +2326,12 @@ def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
     if claimed:
         verb = "would claim" if claimed.get("planned") else "claimed"
         lines.append(f"  {verb} {claimed['repo']}#{claimed['number']} ({claimed['source']})")
+    if isinstance(out.get("policy"), dict):
+        lines.extend(f"  warning: {warn}" for warn in out["policy"].get("warnings") or [])
+        lines.extend(
+            f"  unsupported: {item['capability']}: {item['reason']}"
+            for item in out["policy"].get("unsupported_restrictions") or []
+        )
     for item in out.get("skipped") or []:
         ref = f"{item['repo']}#{item['number']} " if item.get("repo") else ""
         lines.append(f"  skipped {ref}({item['reason']})")

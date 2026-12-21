@@ -138,7 +138,7 @@ def vault_ws(ws, monkeypatch):
     f1 = make_factory(ws, "f1", ["acme/app", "acme/web", "acme/f1"], vault=["F_KEY"],
                       repo_vaults={"acme/app": ["R_KEY"], "acme/web": ["R_KEY", "WEB_KEY"]})
     f2 = make_factory(ws, "f2", ["acme/app"], vault=["F_KEY"], repo_vaults={"acme/app": ["R_KEY"]})
-    hq_dir = make_hq(ws / "work" / "hq-org", ["acme/f1", "acme/f2"], vault=["HQ_KEY"])
+    hq_dir = make_hq(ws / "work" / "hq-org", ["acme/f1", "acme/f2"], vault=["HQ_KEY"], jev=True, hosted_agents=True)
     host(ws, hq=str(hq_dir))
     return f1, f2, hq_dir
 
@@ -158,6 +158,7 @@ def make_factory(ws, name, repos, **cfg) -> Path:
     path = ws / "work" / name
     path.mkdir(parents=True)
     data = {"schema_version": 1, "name": name, "gate_label": "needs-human", "gate_column": "Escalated",
+            "jev": True, "hosted_agents": True,
             "hq": "acme/hq", "repos": repos, "lanes": hq.DEFAULT_LANES, "default_lane": "jflow", **cfg}
     (path / "hq.yml").write_text(yaml.safe_dump({k: v for k, v in data.items() if v is not None}, sort_keys=False))
     (path / "tool.py").write_text(TOOL)
