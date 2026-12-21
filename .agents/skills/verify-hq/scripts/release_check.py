@@ -394,7 +394,7 @@ def _run_layer1_jflow(venv_py: Path, jflow_script: Path, run_dir: Path, env: dic
     if sum_p.returncode == 0:
         try:
             sum_data = json.loads(sum_p.stdout)
-            sum_hours = sum_data.get("hours")
+            sum_hours = sum_data.get("hours_spec_to_end")
             sum_ok = isinstance(sum_data, dict) and commit_iso.endswith("Z") and isinstance(sum_hours, (int, float))
         except ValueError:
             pass
@@ -607,7 +607,7 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
         "user": "tester",
         "repos": {
             "org/alpha": {
-                "private": True,
+                "private": False,
                 "bare_remote": str(alpha_remote),
                 "issues": {
                     "1": {"title": "Stop upgrade resume", "state": "open", "labels": ["ready-for-agent"], "body": ""},
@@ -618,10 +618,10 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
                 "pulls": [],
                 "comments": {},
             },
-            "org/alpha-factory": {"private": True, "issues": {}, "pulls": [], "comments": {}},
-            "org/beta-factory": {"private": True, "issues": {}, "pulls": [], "comments": {}},
+            "org/alpha-factory": {"private": False, "issues": {}, "pulls": [], "comments": {}},
+            "org/beta-factory": {"private": False, "issues": {}, "pulls": [], "comments": {}},
             "org/beta": {
-                "private": True,
+                "private": False,
                 "bare_remote": str(beta_remote),
                 "issues": {"1": {"title": "Beta check", "state": "open", "labels": ["ready-for-agent"], "body": ""}},
                 "pulls": [],
