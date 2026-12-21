@@ -991,7 +991,7 @@ def probe_conductor_policy_support(h: ModuleType, conductor_path: Path | None) -
     try:
         caps = h.compat.probe_conductor(h, conductor_path, h.compat.BASE_CONDUCTOR_FLAGS)
     except h.HqError:
-        return False, "installed conductor failed read-only --help capability probe"
+        return None, "installed conductor failed read-only --help capability probe"
     return bool(caps.get("supports_policy")), None
 
 
@@ -1020,6 +1020,8 @@ def evaluate_launch(
     roster: dict | None = None,
     need_hq_checkout: bool = True,
     apply_saved_ceiling: bool = False,
+    require_tools: bool = True,
+    jflow_probed: bool = False,
 ) -> dict:
     """Single source of truth for launch, resume, dry-run, and `hq policy` evaluation (read-only)."""
     saved_ceiling = None
@@ -1038,9 +1040,14 @@ def evaluate_launch(
         with contextlib.suppress(h.HqError):
             conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
 
+    jflow_err: str | None = None
     if jflow_path is None:
-        with contextlib.suppress(h.HqError):
+        try:
             jflow_path = h.compat.resolve_jflow(h, explicit_jflow, conductor_path)
+        except h.HqError:
+            jflow_err = "jflow.py is not installed"
+    elif not jflow_path.is_file():
+        jflow_err = "jflow.py is not installed"
 
     if conductor_supports_policy is None:
         supports_policy, probe_err = probe_conductor_policy_support(h, conductor_path)
@@ -1070,9 +1077,32 @@ def evaluate_launch(
         if base["restricted"]:
             denials.append({
                 "capability": "conductor_policy",
-                "reason": "conductor is unavailable to enforce active data-rule restrictions",
+                "reason": probe_err or "conductor is unavailable to enforce active data-rule restrictions",
                 "seat": None,
             })
+        elif require_tools:
+            denials.append({
+                "capability": "conductor",
+                "reason": probe_err or "conductor is unavailable",
+                "seat": None,
+            })
+
+    if require_tools:
+        if jflow_err is not None:
+            denials.append({
+                "capability": "jflow",
+                "reason": jflow_err,
+                "seat": None,
+            })
+        elif not jflow_probed and jflow_path is not None:
+            try:
+                h.compat.probe_jflow(h, jflow_path)
+            except h.HqError:
+                denials.append({
+                    "capability": "jflow",
+                    "reason": "installed jflow failed read-only compatibility probe",
+                    "seat": None,
+                })
 
     target_dir = worktree or checkout
     git_dir, common_dir = _git_dirs_for(target_dir)
@@ -1396,7 +1426,9 @@ def format_evaluation_text(ev: dict) -> str:
         for r, vals in sorted(ev["repo_rules"].items()):
             pairs = ", ".join(f"{k}={str(v).lower()}" for k, v in sorted(vals.items()))
             lines.append(f"    {r}: {pairs}")
-    lines.append(f"  conductor --policy: {'supported' if ev['conductor']['supports_policy'] else 'unsupported'}")
+    sp = ev["conductor"]["supports_policy"]
+    sp_label = "supported" if sp is True else ("unavailable" if sp is None else "unsupported")
+    lines.append(f"  conductor --policy: {sp_label}")
     lines.extend(f"  unsupported: {item['capability']}: {item['reason']}" for item in ev.get("unsupported_restrictions") or [])
     lines.extend(f"  warning: {warn}" for warn in ev.get("warnings") or [])
     for d in ev.get("denials") or []:

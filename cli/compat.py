@@ -454,7 +454,7 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
                     conductor_supports_policy=cond_caps["supports_policy"],
                     explicit_config=explicit_config, jflow_path=jflow_path,
                     jflow_config_override=str(pinned_cfg) if pinned_cfg is not None else None,
-                    roster=roster, need_hq_checkout=True, apply_saved_ceiling=True,
+                    roster=roster, need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
                 )
                 h.policy.raise_if_denied(ev)
                 return ev
@@ -470,7 +470,7 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
             conductor_supports_policy=cond_caps["supports_policy"],
             explicit_config=explicit_config, jflow_path=jflow_path,
             jflow_config_override=h.policy.pinned_jflow_config_for_worktree(h, existing_wt, number),
-            roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+            roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, jflow_probed=True,
         )
         h.policy.raise_if_denied(ev)
         return ev
@@ -541,7 +541,7 @@ def prepare_launch(
             conductor_supports_policy=cond_caps["supports_policy"],
             explicit_config=explicit_config, jflow_path=jflow_path,
             jflow_config_override=effective_cfg, roster=roster,
-            need_hq_checkout=True, apply_saved_ceiling=True,
+            need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
         )
         h.policy.raise_if_denied(ev)
         eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}
@@ -581,7 +581,7 @@ def prepare_launch(
         conductor_supports_policy=cond_caps["supports_policy"],
         explicit_config=explicit_config, jflow_path=jflow_path,
         jflow_config_override=h.policy.pinned_jflow_config_for_worktree(h, existing_wt, number),
-        roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+        roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, jflow_probed=True,
     )
     h.policy.raise_if_denied(pre_ev)
 
@@ -599,7 +599,7 @@ def prepare_launch(
         conductor_supports_policy=cond_caps["supports_policy"],
         explicit_config=explicit_config, jflow_path=jflow_path,
         jflow_config_override=effective_cfg_raw, roster=roster,
-        need_hq_checkout=True, apply_saved_ceiling=not created,
+        need_hq_checkout=True, apply_saved_ceiling=not created, jflow_probed=True,
     )
     h.policy.raise_if_denied(ev)
     eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}

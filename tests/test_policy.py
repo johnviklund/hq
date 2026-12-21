@@ -1036,6 +1036,30 @@ def test_dry_run_matches_launch_and_emits_zero_sensitive_data(tmp_path, monkeypa
     for marker in (*secrets.values(), "alice_user", "superSecretPass"):
         assert marker not in combined, f"leaked sensitive string {marker!r}"
 
+    # Check-1#1: unrestricted factory with missing/broken Conductor or JFlow is denied by policy, dry-run, and launch
+    perm = _make_factory(tmp_path, "perm-tools", ["acme/demo"], jev=True, hosted_agents=True)
+    (perm / ".hq").mkdir(exist_ok=True)
+    (perm / ".hq" / "repos.yml").write_text(f"acme/demo: {demo}\n", encoding="utf-8")
+    broken_cond = tmp_path / "broken-conductor.py"
+    broken_cond.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    broken_jflow = tmp_path / "broken-jflow.py"
+    broken_jflow.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    for extra_args, cap in (
+        (["--conductor", str(tmp_path / f"missing-{secrets['SYNTH_TOKEN']}-conductor.py")], "conductor"),
+        (["--conductor", str(broken_cond)], "conductor"),
+        (["--conductor", str(cond), "--jflow", str(tmp_path / "missing-jflow.py")], "jflow"),
+        (["--conductor", str(cond), "--jflow", str(broken_jflow)], "jflow"),
+    ):
+        pol = _run_hq("policy", "acme/demo#3", *extra_args, "--json", cwd=perm, env=env)
+        dry = _run_hq("conduct", "acme/demo#3", *extra_args, "--dry-run", "--json", cwd=perm, env=env)
+        run_res = _run_hq("conduct", "acme/demo#3", *extra_args, cwd=perm, env=env)
+        assert pol.returncode == 0 and dry.returncode == 1 and run_res.returncode == 1
+        pol_json = json.loads(pol.stdout)
+        dry_json = json.loads(dry.stdout)
+        assert pol_json == dry_json and pol_json["allowed"] is False
+        assert any(d["capability"] == cap for d in pol_json["denials"])
+        assert secrets["SYNTH_TOKEN"] not in (pol.stdout + pol.stderr + dry.stdout + dry.stderr)
+
 
 # ---------------------------------------------------------------- Proof row 11 (API + save)
 

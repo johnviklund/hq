@@ -2571,7 +2571,7 @@ class Console:
                 explicit_jflow=getattr(self.a, "jflow", None),
                 jflow_config_override=pinned_cfg,
                 roster=roster,
-                need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+                need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, require_tools=False,
             )
             self.h.policy.raise_if_denied(ev)
 
