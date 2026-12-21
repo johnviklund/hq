@@ -1060,6 +1060,29 @@ def test_dry_run_matches_launch_and_emits_zero_sensitive_data(tmp_path, monkeypa
         assert any(d["capability"] == cap for d in pol_json["denials"])
         assert secrets["SYNTH_TOKEN"] not in (pol.stdout + pol.stderr + dry.stdout + dry.stderr)
 
+    # Check-2#1: stopped run inspects pinned tools, not a changed/missing host default, and denies altered pins
+    pinned_jflow = tmp_path / "pinned-jflow.py"
+    pinned_jflow.write_text(Path(os.environ["CONDUCTOR_JFLOW"]).read_text(encoding="utf-8"), encoding="utf-8")
+    pin_env = {**env, "POLICY_EXIT": "2", "CONDUCTOR_JFLOW": str(pinned_jflow)}
+    started = _run_hq("conduct", "acme/demo#44", "--conductor", str(cond), cwd=perm, env=pin_env)
+    assert started.returncode == 2, started.stderr
+
+    # Changed host CONDUCTOR_JFLOW to missing path: intact pinned JFlow still allows policy, dry-run, and --answer
+    missing_env = {**env, "POLICY_EXIT": "2", "CONDUCTOR_JFLOW": str(tmp_path / "missing-new-jflow.py")}
+    p_res = _run_hq("policy", "acme/demo#44", "--conductor", str(cond), "--json", cwd=perm, env=missing_env)
+    d_res = _run_hq("conduct", "acme/demo#44", "--conductor", str(cond), "--dry-run", "--json", cwd=perm, env=missing_env)
+    a_res = _run_hq("conduct", "acme/demo#44", "--conductor", str(cond), "--answer", "yes", cwd=perm, env=missing_env)
+    assert p_res.returncode == 0 and d_res.returncode == 0 and a_res.returncode == 2
+    assert json.loads(p_res.stdout)["allowed"] is True and json.loads(d_res.stdout)["allowed"] is True
+
+    # Tampered pinned JFlow denied by policy, dry-run, and --answer even when host CONDUCTOR_JFLOW is valid
+    pinned_jflow.write_text(pinned_jflow.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
+    p_bad = _run_hq("policy", "acme/demo#44", "--conductor", str(cond), "--json", cwd=perm, env=env)
+    d_bad = _run_hq("conduct", "acme/demo#44", "--conductor", str(cond), "--dry-run", "--json", cwd=perm, env=env)
+    a_bad = _run_hq("conduct", "acme/demo#44", "--conductor", str(cond), "--answer", "yes", cwd=perm, env=env)
+    assert p_bad.returncode == 0 and d_bad.returncode == 1 and a_bad.returncode == 1
+    assert json.loads(p_bad.stdout)["allowed"] is False and json.loads(d_bad.stdout)["allowed"] is False
+
 
 # ---------------------------------------------------------------- Proof row 11 (API + save)
 

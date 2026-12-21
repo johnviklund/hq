@@ -1022,6 +1022,7 @@ def evaluate_launch(
     apply_saved_ceiling: bool = False,
     require_tools: bool = True,
     jflow_probed: bool = False,
+    answer: str | None = None,
 ) -> dict:
     """Single source of truth for launch, resume, dry-run, and `hq policy` evaluation (read-only)."""
     saved_ceiling = None
@@ -1036,20 +1037,70 @@ def evaluate_launch(
     warnings: list[str] = []
     unsupported_restrictions: list[dict] = []
 
-    if conductor_path is None:
-        with contextlib.suppress(h.HqError):
-            conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
-
+    resuming_pin = False
+    pinned_conductor_err: str | None = None
     jflow_err: str | None = None
-    if jflow_path is None:
-        try:
-            jflow_path = h.compat.resolve_jflow(h, explicit_jflow, conductor_path)
-        except h.HqError:
-            jflow_err = "jflow.py is not installed"
-    elif not jflow_path.is_file():
-        jflow_err = "jflow.py is not installed"
+    if worktree is not None and number is not None and (conductor_path is None or jflow_path is None):
+        folder: Path | None = None
+        with contextlib.suppress(h.HqError):
+            folder = h.run_dir(worktree, number)
+        if folder is not None:
+            try:
+                rec = h.compat.read_record(h, folder)
+            except h.HqError:
+                resuming_pin = True
+                if require_tools:
+                    denials.append({
+                        "capability": "policy",
+                        "reason": "saved compatibility record is unreadable or malformed",
+                        "seat": None,
+                    })
+                pinned_conductor_err = "saved compatibility record is unreadable or malformed"
+            else:
+                if h.compat.is_active_pin(h, folder, rec, answer=answer):
+                    assert rec is not None
+                    resuming_pin = True
+                    if conductor_path is None:
+                        try:
+                            conductor_path = h.compat._verify_pinned_file(h, "conductor", rec.get("conductor"))
+                        except h.HqError:
+                            pinned_conductor_err = "pinned conductor is missing or altered"
+                    if jflow_path is None:
+                        try:
+                            jflow_path = h.compat._verify_pinned_file(h, "jflow", rec.get("jflow"))
+                        except h.HqError:
+                            jflow_err = "pinned jflow is missing or altered"
+                    try:
+                        verified_cfg = h.compat._verify_pinned_file(
+                            h, "jflow_config", rec.get("jflow_config"), allow_none=True,
+                        )
+                    except h.HqError:
+                        if require_tools:
+                            denials.append({
+                                "capability": "policy",
+                                "reason": "pinned jflow config is missing or altered",
+                                "seat": None,
+                            })
+                    else:
+                        if jflow_config_override is None and verified_cfg is not None:
+                            jflow_config_override = str(verified_cfg)
 
-    if conductor_supports_policy is None:
+    if not resuming_pin:
+        if conductor_path is None:
+            with contextlib.suppress(h.HqError):
+                conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
+
+        if jflow_path is None:
+            try:
+                jflow_path = h.compat.resolve_jflow(h, explicit_jflow, conductor_path)
+            except h.HqError:
+                jflow_err = "jflow.py is not installed"
+        elif not jflow_path.is_file():
+            jflow_err = "jflow.py is not installed"
+
+    if pinned_conductor_err is not None:
+        supports_policy, probe_err = None, pinned_conductor_err
+    elif conductor_supports_policy is None:
         supports_policy, probe_err = probe_conductor_policy_support(h, conductor_path)
     else:
         supports_policy, probe_err = bool(conductor_supports_policy), None

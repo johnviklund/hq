@@ -3172,7 +3172,7 @@ def cmd_conduct(a):
             h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
             explicit_hq=a.hq, hq=hq, explicit_conductor=a.conductor, explicit_config=a.config,
             explicit_jflow=a.jflow, jflow_config_override=pinned_cfg, roster=roster,
-            need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+            need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, answer=a.answer,
         )
         if getattr(a, "json", False):
             print(json.dumps(ev, indent=2))
