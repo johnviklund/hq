@@ -41,13 +41,17 @@ def scratch_dirs():
 
 
 def test_help_and_dry_runs_start_nothing(control, tmp_path):
-    for args in (["--help"], ["ui", "--help"], ["up", "--help"], ["click", "--help"], ["install", "--help"]):
+    for args in (["--help"], ["ui", "--help"], ["up", "--help"], ["click", "--help"], ["install", "--help"],
+                 ["release", "--help"]):
         p, _ = control(*args)
         assert p.returncode == 0 and "control " in p.stdout and "example" in p.stdout, args
     before = scratch_dirs()
-    for args in (["up", "--dry-run"], ["ui", "all", "--dry-run"], ["install", "--dry-run"]):
-        p, body = control(*args)
+    for args in (["up", "--dry-run"], ["ui", "all", "--dry-run"], ["install", "--dry-run"],
+                 ["release", "--conductor-rev", "fd2b486a", "--jflow-rev", "4ca38fee", "--dry-run"]):
+        p, body = control(*args, env=SENTINELS)
         assert p.returncode == 0 and body["ok"] and body["dry_run"] and body["spawned"] == 0, p.stdout
+        for val in SENTINELS.values():
+            assert val not in p.stdout and val not in p.stderr
     assert scratch_dirs() == before and not (tmp_path / "evidence").exists()
 
 
@@ -118,6 +122,7 @@ def test_skill_layout_and_wiring():
     assert ".verify-evidence/" in (REPO / ".gitignore").read_text().splitlines()
     assert "`verify-hq` skill (`.agents/skills/verify-hq/`)" in (REPO / "AGENTS.md").read_text()
     assert (SKILL / "features" / "install.md").is_file() and "control install" in text
+    assert (SKILL / "features" / "release.md").is_file() and "control release" in text
 
 
 @pytest.mark.parametrize("case", ["missing_python", "offline_empty_cache"])
@@ -165,3 +170,36 @@ def test_install_builds_wheel_and_runs_offline_checks(control, tmp_path):
     for val in SENTINELS.values():
         assert val not in p.stdout and val not in p.stderr
     assert list(tmp_base.glob("hqv-install-*")) == []
+
+
+@pytest.mark.parametrize("case", ["missing_verify_py", "missing_python"])
+def test_release_fails_on_missing_capability_or_python_and_cleans_up(control, tmp_path, case):
+    tmp_base = tmp_path / "release-tmp"
+    tmp_base.mkdir()
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    cond_repo = tmp_path / "cond-repo"
+    (cond_repo / ".github" / "skills" / "conductor" / "scripts").mkdir(parents=True)
+    (cond_repo / ".github" / "skills" / "conductor" / "scripts" / "conductor.py").write_text("print('hi')\n", encoding="utf-8")
+    jf_repo = tmp_path / "jflow-repo"
+    (jf_repo / ".github" / "skills" / "jflow" / "scripts").mkdir(parents=True)
+    (jf_repo / ".github" / "skills" / "jflow" / "scripts" / "jflow.py").write_text("print('hi')\n", encoding="utf-8")
+    for repo in (cond_repo, jf_repo):
+        for gargs in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]):
+            subprocess.run(["git", "-C", str(repo), *gargs], check=True, env=git_env)
+    env = {**SENTINELS, "VERIFY_HQ_TMP": str(tmp_base), "HQ_ROOT": str(REPO), "PYTHONPATH": str(REPO / "cli")}
+    args = ["release", "--conductor-repo", str(cond_repo), "--conductor-rev", "HEAD",
+            "--jflow-repo", str(jf_repo), "--jflow-rev", "HEAD"]
+    if case == "missing_python":
+        args += ["--python", f"/nonexistent/{SENTINELS['HQ_T3_TOKEN']}/python3.9"]
+    else:
+        args += ["--python", sys.executable]
+    p, body = control(*args, env=env)
+    assert p.returncode == 1 and body["ok"] is False, p.stdout + p.stderr
+    if case == "missing_python":
+        assert body.get("blocked") is True and "python3.9" in body["error"]
+    else:
+        assert "verify.py" in body["error"]
+    for val in SENTINELS.values():
+        assert val not in p.stdout and val not in p.stderr
+    assert list(tmp_base.glob("hqv-release-*")) == []

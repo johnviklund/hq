@@ -24,6 +24,9 @@ from test_conduct import HQ, branch, instance, target_repo
 # a local .jflow/demo/spec.md so stop cards get Proof rows; STUB_VAULT runs one hq command in the worktree.
 STUB = r"""import datetime, fcntl, json, os, signal, subprocess, sys, time
 argv = sys.argv[1:]
+if "--help" in argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}] [--lane L] [--selection-policy P]")
+    sys.exit(0)
 repo, number = argv[argv.index("--repo") + 1], argv[0].rsplit("/", 1)[1]
 answer = argv[argv.index("--answer") + 1] if "--answer" in argv else None
 git_dir = subprocess.run(["git", "-C", repo, "rev-parse", "--absolute-git-dir"], capture_output=True,

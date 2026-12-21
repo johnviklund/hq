@@ -271,6 +271,9 @@ print(json.dumps(res))
 """
 
 STUB_CONDUCTOR = """import json, os, sys, time
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}] [--lane L] [--selection-policy P]")
+    sys.exit(0)
 log_path = os.environ["STUB_CONDUCTOR_LOG"]
 with open(log_path, "a", encoding="utf-8") as f:
     f.write(json.dumps({"argv": sys.argv[1:]}) + "\\n")

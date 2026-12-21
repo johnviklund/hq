@@ -358,6 +358,9 @@ def test_dream_repo_writes_only_that_repos_brain(world, tmp_path):  # row 7
 
 
 CONDUCTOR = """import json, os, subprocess, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]")
+    sys.exit(0)
 for top in json.loads(os.environ["LOCK_DIRS"]):
     for d, dirs, files in os.walk(top):
         for name in files + [""]:

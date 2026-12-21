@@ -1,7 +1,7 @@
 # hq web feature map
 
 The primary surface is `hq web`, the localhost page `hq web` serves from `cli/hq_web/` and the build of `web/`.
-The packaged `hq` wheel is proved outside the checkout with `control install` (see [install.md](install.md)).
+The packaged `hq` wheel is proved outside the checkout with `control install` (see [install.md](install.md)) and across isolated Conductor and JFlow revisions with `control release` (see [release.md](release.md)).
 Other `hq` CLI commands (`cli/hq.py`: `context`, `conduct`, `feed`, `queue`, `scores`, `check` and more) are proved
 with their commands, stdout, stderr, exit code, and the pytest suite in `tests/`.
 
@@ -55,5 +55,6 @@ with their commands, stdout, stderr, exit code, and the pytest suite in `tests/`
 - [Views](views.md): Inbox, Activity, Settings and the six views of each factory, on desktop and phone.
 - [T3 Code](t3.md): T3-backed live chats, Open in T3 Code, and the OAuth sign-in.
 - [Installed package](install.md): wheel build from `HEAD`, metadata check, fresh venvs on host Python and 3.9, and offline CLI and `hq web` checks.
+- [Release compatibility](release.md): three-layer offline release check across isolated Conductor and JFlow revisions, two HQ factories, stop/upgrade/resume pinning, and independent check.
 
-Last maintained: 2026-12-21 @ 507a46c
+Last maintained: 2026-12-21 @ ff959a3

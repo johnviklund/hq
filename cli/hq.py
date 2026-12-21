@@ -34,6 +34,7 @@ from urllib.request import Request, urlopen
 
 import yaml
 
+import compat
 import org
 import privacy
 import readiness
@@ -3170,22 +3171,28 @@ def cmd_conduct(a):
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
     roster = load_valid_roster(root)
-    conductor = find_conductor(a.conductor)
+    h = sys.modules[__name__]
     with worktrees.hold_conduct_lock(checkout, number):
-        worktree, created = jflow_worktree(checkout, repo, number)
-        worktrees.prune_best_effort(sys.modules[__name__], root, [repo], exclude={(repo, number)}, prefix="hq")
+        launch = compat.prepare_launch(
+            h, root, repo, number, checkout,
+            explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
+            lane=a.lane, zero_human_merge=a.zero_human_merge, roster=roster, hq=hq, answer=a.answer,
+        )
+        worktree, created = launch["worktree"], launch["created"]
+        conductor, jflow_script = launch["conductor"], launch["jflow"]
+        pin, extra, env = launch["pin"], launch["extra"], launch["env"]
+        worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
-        org.write_context(clog.parent, org.context(sys.modules[__name__], hq))
+        org.write_context(clog.parent, org.context(h, hq))
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                 "--events", "json"]
-        for flag in ("config", "jflow", "answer"):
-            if getattr(a, flag) is not None:
-                args += [f"--{flag}", getattr(a, flag)]
-        pin, extra, env = conduct_launch(root, repo, number, worktree, a.lane, a.zero_human_merge, roster=roster)
-        org.enforce_run(sys.modules[__name__], root, hq, worktree,
-                        a.config or env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG"))
+        if a.config is not None:
+            args += ["--config", a.config]
+        args += ["--jflow", str(jflow_script)]
+        if a.answer is not None:
+            args += ["--answer", a.answer]
         args += extra
         if pin:
             print(f"hq: trial {pin['trial_id']}: the {pin['arm']} builds ({pin['reason']})", file=sys.stderr)
@@ -3195,12 +3202,17 @@ def cmd_conduct(a):
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
-        env = {**env, **vault.start_run(sys.modules[__name__], root, hq, repo, worktree)}
+        env = {**env, **vault.start_run(h, root, hq, repo, worktree)}
+        child_env = {**os.environ, **env}
+        if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
+            child_env.pop("JFLOW_CONFIG", None)
         sys.stdout.flush()
+        code = 1
         try:
-            code = _run_conductor_events(args, {**os.environ, **env}, clog.parent / CONDUCTOR_EVENTS)
+            code = _run_conductor_events(args, child_env, clog.parent / CONDUCTOR_EVENTS)
         finally:
-            vault.end_run(sys.modules[__name__], env)
+            compat.mark_exit(clog.parent, code)
+            vault.end_run(h, env)
         if a.answer is not None:
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")
@@ -5622,7 +5634,7 @@ def run_dir(worktree: Path, number: int) -> Path:
 
 
 def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
-              zero_human_merge: bool = False) -> dict | None:
+              zero_human_merge: bool = False, *, preserve_runtime_config: bool = False) -> dict | None:
     """The run's pinned arm: the one a first launch wrote, else a new one under the active trial, else None. A pin
     outlives the trial, so a rerun after the trial closes keeps its builder; a run conductor started before the trial
     gets none, so it never changes builder halfway."""
@@ -5633,14 +5645,17 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
             data = json.loads(pin.read_text(encoding="utf-8"))
             cfg_path = folder / TRIAL_CONFIG
             if isinstance(data, dict) and cfg_path.is_file():
-                existing = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if isinstance(existing, dict):
-                    completed = complete_trial_config(root, repo, existing)
-                    if completed != existing:
-                        write_runtime_config(cfg_path, completed)
+                if not preserve_runtime_config:
+                    existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        completed = complete_trial_config(root, repo, existing)
+                        if completed != existing:
+                            write_runtime_config(cfg_path, completed)
                 return dict(data, config_path=str(cfg_path))
         except ValueError:
             pass
+    if preserve_runtime_config:
+        return None
     trial = active_trial(root)
     if trial is None or (folder / "conductor.jsonl").exists():
         return None
@@ -5667,10 +5682,17 @@ def trial_launch(pin: dict | None) -> tuple[list[str], dict]:
 
 
 def conduct_launch(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
-                   zero_human_merge: bool = False, roster: dict | None = None) -> tuple[dict | None, list[str], dict]:
+                   zero_human_merge: bool = False, roster: dict | None = None, *,
+                   preserve_runtime_config: bool = False,
+                   pinned_config: Path | None = None) -> tuple[dict | None, list[str], dict]:
     """(trial_pin, extra_args, env) for launching conductor on repo#number in worktree.
     A pinned builder trial keeps precedence; otherwise an instance with roster.yml writes a fresh runtime config
     in the worktree's jflow folder and passes it through JFLOW_CONFIG."""
+    if preserve_runtime_config:
+        pin = pin_trial(root, repo, number, worktree, lane, zero_human_merge, preserve_runtime_config=True)
+        extra, _ = trial_launch(pin)
+        env = {"JFLOW_CONFIG": str(pinned_config)} if pinned_config is not None else {}
+        return pin, extra, env
     if roster is None:
         return None, [], {}
     pin = pin_trial(root, repo, number, worktree, lane, zero_human_merge)

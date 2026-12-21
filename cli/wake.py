@@ -2136,6 +2136,20 @@ def cmd_wake(h: ModuleType, a) -> None:
                         )
                         continue
                     try:
+                        checkout = h.find_checkout(root, cand["repo"])
+                        h.compat.preflight_wake(
+                            h, checkout, cand["repo"], cand["number"],
+                            explicit_conductor=getattr(a, "conductor", None),
+                            explicit_jflow=getattr(a, "jflow", None),
+                        )
+                    except h.HqError as exc:
+                        conduct_failed = True
+                        msg = h.compat.redact_text(h, f"{cand['repo']}#{cand['number']} compatibility: {exc}")
+                        errors.append(msg)
+                        print(f"hq wake: {msg}", file=sys.stderr)
+                        wake_status = "error"
+                        break
+                    try:
                         pending_claim = _claim_lease(
                             h, cand, live_issue, lease_marker, fu_marker, lease_minutes, now,
                         )
@@ -2235,7 +2249,7 @@ def cmd_wake(h: ModuleType, a) -> None:
 
 def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
     if as_json:
-        print(json.dumps(h.redact_data(out), indent=2))
+        print(json.dumps(h.compat.redact_obj(h, out), indent=2))
         return
     lines = [f"hq wake: {out['status']}" + (" (dry-run)" if out.get("dry_run") else "")]
     lines.extend(
@@ -2261,4 +2275,4 @@ def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
         extra = f": {item['detail']}" if item.get("detail") else ""
         lines.append(f"  refused {item['repo']}#{item['number']} ({item['reason']}{extra})")
     lines.extend(f"  error: {err}" for err in out.get("errors") or [])
-    print(h.redact("\n".join(lines)))
+    print(h.compat.redact_text(h, "\n".join(lines)))

@@ -15,6 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no __pycache__ in the skill folder
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
+import release_check as rc  # noqa: E402 - after the bytecode switch and path above
 
 SCENARIOS = ("runs", "cards", "chat", "views", "t3", "t3-auth")
 BROWSER_PY = hv.SCRIPTS / "browser.py"
@@ -31,6 +32,8 @@ ROOT_HELP = """examples:
   control down                        stop what up started; evidence stays
   control ui all --out /tmp/ev        run the six scenario proofs, each on its own instance
   control install                     build one wheel from HEAD and test the installed package offline on host Python and 3.9
+  control release --conductor-rev R --jflow-rev R
+                                      run the three-layer offline release check against explicit isolated skill revisions
 
 `control COMMAND --help` shows each command's own examples."""
 INSTALL_HELP = """examples:
@@ -38,6 +41,10 @@ INSTALL_HELP = """examples:
   control install --python 3.9                   check only Python 3.9
   control install --python 3.9 --python python3  check specific Python versions or paths
   control install --dry-run                      print what would run; create and spawn nothing"""
+RELEASE_HELP = """examples:
+  control release --conductor-rev fd2b486a --jflow-rev 4ca38fee
+  control release --conductor-rev fd2b486a --jflow-rev 4ca38fee --python 3.9
+  control release --conductor-rev fd2b486a --jflow-rev 4ca38fee --dry-run"""
 UI_HELP = """examples:
   control ui runs --out /tmp/ev       start, watch, answer, cancel and the decision log
   control ui cards --out /tmp/ev      A2UI stop cards and their settlement after reload
@@ -152,6 +159,12 @@ def cmd_install(a) -> int:
     return hv.emit(hv.install_check(a.python or None))
 
 
+def cmd_release(a) -> int:
+    if a.dry_run:
+        return hv.emit(rc.release_plan(a.conductor_rev, a.jflow_rev, a.conductor_repo, a.jflow_repo, a.python or None))
+    return hv.emit(rc.release_check(a.conductor_rev, a.jflow_rev, a.conductor_repo, a.jflow_repo, a.python or None))
+
+
 def locator_args(p):
     p.add_argument("--role", help="ARIA role, with --name: button, textbox, link, combobox, option, tab")
     p.add_argument("--name", help="accessible name for --role")
@@ -225,6 +238,20 @@ def main(argv=None) -> int:
     p = command("install", cmd_install,
                 "build one wheel from HEAD, install it in fresh venvs (host Python and 3.9), and run offline checks",
                 INSTALL_HELP)
+    p.add_argument("--python", action="append", default=[], metavar="SPEC",
+                   help="Python version or executable to test (repeatable; default: host Python and 3.9)")
+    p.add_argument("--dry-run", action="store_true", help="print what would run; create and spawn nothing")
+    p = command("release", cmd_release,
+                "build one wheel from HEAD and run three offline release-compatibility layers with isolated revisions",
+                RELEASE_HELP)
+    p.add_argument("--conductor-rev", required=True, metavar="REV",
+                   help="explicit git revision of Conductor to archive and test in isolation")
+    p.add_argument("--jflow-rev", required=True, metavar="REV",
+                   help="explicit git revision of JFlow to archive and test in isolation")
+    p.add_argument("--conductor-repo", metavar="PATH",
+                   help="local Conductor git repository (default: .hq/repos.yml or sibling checkout)")
+    p.add_argument("--jflow-repo", metavar="PATH",
+                   help="local JFlow git repository (default: .hq/repos.yml or sibling checkout)")
     p.add_argument("--python", action="append", default=[], metavar="SPEC",
                    help="Python version or executable to test (repeatable; default: host Python and 3.9)")
     p.add_argument("--dry-run", action="store_true", help="print what would run; create and spawn nothing")
