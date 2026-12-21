@@ -5,6 +5,7 @@ Standard library only (plus PyYAML via `hq`), Python 3.9+.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -271,13 +272,14 @@ def load_conductor_env_config(
     transport = "acp"
     sandbox: dict = {
         "enabled": True,
-        "allow_local_unix_sockets": True,
+        "allow_local_unix_sockets": False,
         "allowed_hosts": [],
         "allow_write": [],
         "deny_read": [],
         "allow_unix_sockets": [],
         "repos": {},
     }
+    raw_host_config: dict = {}
     default_cfg_path: Path | None = None
     default_cfg_sha: str | None = None
     if conductor_path is not None:
@@ -288,10 +290,14 @@ def load_conductor_env_config(
             with contextlib.suppress(OSError, UnicodeError, ValueError):
                 raw_default = json.loads(default_cfg_path.read_text(encoding="utf-8"))
                 if isinstance(raw_default, dict):
+                    for key in ("clis", "jev", "labels", "steering", "routes"):
+                        if isinstance(raw_default.get(key), dict):
+                            raw_host_config[key] = copy.deepcopy(raw_default[key])
                     if isinstance(raw_default.get("transport"), str):
                         transport = raw_default["transport"]
+                        raw_host_config["transport"] = transport
                     if isinstance(raw_default.get("sandbox"), dict):
-                        sandbox.update(raw_default["sandbox"])
+                        sandbox.update(copy.deepcopy(raw_default["sandbox"]))
 
     override_cfg_path: Path | None = None
     override_cfg_sha: str | None = None
@@ -304,22 +310,29 @@ def load_conductor_env_config(
         override_cfg_path = resolved
         override_cfg_sha = _sha256_file_safe(resolved)
         raw_ov = json.loads(resolved.read_text(encoding="utf-8"))
+        for key in ("clis", "jev", "labels", "steering", "routes"):
+            if isinstance(raw_ov.get(key), dict):
+                merged_sec = dict(raw_host_config.get(key) or {})
+                merged_sec.update(copy.deepcopy(raw_ov[key]))
+                raw_host_config[key] = merged_sec
         if isinstance(raw_ov.get("transport"), str):
             transport = raw_ov["transport"]
+            raw_host_config["transport"] = transport
         if isinstance(raw_ov.get("sandbox"), dict):
             ov_sb = raw_ov["sandbox"]
             for k, v in ov_sb.items():
                 if k == "repos" and isinstance(v, dict):
                     merged_repos = dict(sandbox.get("repos") or {})
-                    merged_repos.update(v)
+                    merged_repos.update(copy.deepcopy(v))
                     sandbox["repos"] = merged_repos
                 else:
-                    sandbox[k] = v
+                    sandbox[k] = copy.deepcopy(v)
 
     return {
         **base,
         "transport": transport,
         "sandbox": sandbox,
+        "raw_host_config": raw_host_config,
         "default_config_path": str(default_cfg_path) if default_cfg_path else None,
         "default_config_sha256": default_cfg_sha,
         "override_config_path": str(override_cfg_path) if override_cfg_path else None,
@@ -327,31 +340,57 @@ def load_conductor_env_config(
     }
 
 
-def _effective_sandbox_for_repo(conductor_cfg: dict, checkout: Path | None, conductor_policy: dict) -> dict:
+def _repo_sandbox_override(h: ModuleType, conductor_cfg: dict, checkout: Path | None) -> dict:
+    """Merge matching `sandbox.repos` entries for `checkout` (and main worktree root) using Conductor's exact matching rule."""
     sb = conductor_cfg.get("sandbox") if isinstance(conductor_cfg.get("sandbox"), dict) else {}
     repos_map = sb.get("repos") if isinstance(sb.get("repos"), dict) else {}
-    matched_repo_entries: list[dict] = []
-    if checkout is not None:
-        resolved = checkout.resolve(strict=False)
-        for key in (resolved.name, str(resolved)):
-            entry = repos_map.get(key)
-            if isinstance(entry, dict):
-                matched_repo_entries.append(entry)
-    out = {
-        "enabled": bool(sb.get("enabled", True)),
-        "allow_local_unix_sockets": bool(sb.get("allow_local_unix_sockets", True)),
-        "allowed_hosts": list(sb.get("allowed_hosts") or []),
-        "allow_write": list(sb.get("allow_write") or []),
-        "deny_read": list(sb.get("deny_read") or []),
-        "allow_unix_sockets": list(sb.get("allow_unix_sockets") or []),
-    }
-    for entry in matched_repo_entries:
+    if checkout is None or not repos_map:
+        return {}
+    resolved = checkout.resolve(strict=False)
+    roots: list[Path] = [resolved]
+    _, common_dir = h.policy._git_dirs_for(checkout)
+    if common_dir is not None and common_dir.name == ".git":
+        main_root = common_dir.parent.resolve(strict=False)
+        if main_root not in roots:
+            roots.append(main_root)
+    matched = [
+        entry for key, entry in repos_map.items()
+        if isinstance(key, str) and isinstance(entry, dict) and any(
+            key == r.name or Path(key).expanduser().resolve(strict=False) == r for r in roots
+        )
+    ]
+    if not matched:
+        return {}
+    override: dict = {}
+    for entry in matched:
         for bkey in ("enabled", "allow_local_unix_sockets"):
             if bkey in entry:
-                out[bkey] = bool(entry[bkey])
+                override[bkey] = bool(entry[bkey])
         for lkey in ("allowed_hosts", "allow_write", "deny_read", "allow_unix_sockets"):
             if isinstance(entry.get(lkey), list):
-                out[lkey] = [*out[lkey], *entry[lkey]]
+                override[lkey] = list(dict.fromkeys([*(override.get(lkey) or []), *entry[lkey]]))
+    return override
+
+
+def _effective_sandbox_for_repo(
+    h: ModuleType, conductor_cfg: dict, checkout: Path | None, conductor_policy: dict,
+) -> dict:
+    sb = conductor_cfg.get("sandbox") if isinstance(conductor_cfg.get("sandbox"), dict) else {}
+    repo_override = _repo_sandbox_override(h, conductor_cfg, checkout)
+    out = {
+        "enabled": bool(sb.get("enabled", True)),
+        "allow_local_unix_sockets": bool(sb.get("allow_local_unix_sockets", False)),
+        "allowed_hosts": list(dict.fromkeys(sb.get("allowed_hosts") or [])),
+        "allow_write": list(dict.fromkeys(sb.get("allow_write") or [])),
+        "deny_read": list(dict.fromkeys(sb.get("deny_read") or [])),
+        "allow_unix_sockets": list(dict.fromkeys(sb.get("allow_unix_sockets") or [])),
+    }
+    for bkey in ("enabled", "allow_local_unix_sockets"):
+        if bkey in repo_override:
+            out[bkey] = bool(repo_override[bkey])
+    for lkey in ("allowed_hosts", "allow_write", "deny_read", "allow_unix_sockets"):
+        if isinstance(repo_override.get(lkey), list):
+            out[lkey] = list(dict.fromkeys([*out[lkey], *repo_override[lkey]]))
     pol_sb = conductor_policy.get("sandbox") if isinstance(conductor_policy.get("sandbox"), dict) else {}
     if pol_sb.get("required") is True:
         out["enabled"] = True
@@ -472,23 +511,17 @@ def compute_environment_fingerprint(
     transport = str(conductor_cfg.get("transport") or "acp")
     transport_bin_name = (ACP_BIN if transport == "acp" else HEADLESS_BIN).get(cli)
     base_bin_name = HEADLESS_BIN.get(cli)
-    h_def = harnesses.get(seat["harness"]) if isinstance(harnesses, dict) else {}
-    harness_cmd = str((h_def or {}).get("command") or "").strip()
-    harness_bin = harness_cmd.split()[0] if harness_cmd else None
 
     route_kind, route_summary = _route_fingerprint_summary(seat["vendor"], conductor_cfg)
     cond_env = {k: os.environ[k] for k in RELEVANT_CONDUCTOR_ENV if k in os.environ}
     sandbox_summary = _effective_sandbox_for_repo(
-        conductor_cfg, checkout, effective_policy["conductor_policy"],
+        h, conductor_cfg, checkout, effective_policy["conductor_policy"],
     )
 
     payload = {
         "schema_version": SCHEMA_VERSION,
         "client": {
             "adapter": cli,
-            "harness": seat["harness"],
-            "harness_command": harness_cmd,
-            "harness_binary": _binary_identity(harness_bin),
             "transport_binary": _binary_identity(transport_bin_name),
             "base_binary": _binary_identity(base_bin_name),
         },
@@ -613,6 +646,17 @@ def save_batch_cache(
 
 # ---------------------------------------------------------------- checker & policy eligibility
 
+def _resolve_dispatched_adapter(h: ModuleType, seat: dict, conductor_cfg: dict) -> str:
+    """Resolve the CLI adapter Conductor actually dispatches (`clis[vendor]`), failing closed on unknown harnesses."""
+    harness = seat.get("harness")
+    if harness is not None:
+        h.policy.classify_adapter(harness=harness)
+    return h.policy.classify_adapter(
+        vendor=seat.get("vendor"),
+        clis=conductor_cfg.get("clis"),
+    )
+
+
 def _check_seat_policy(
     h: ModuleType,
     seat: dict,
@@ -620,13 +664,9 @@ def _check_seat_policy(
     effective_hosted: bool,
     conductor_cfg: dict,
 ) -> tuple[str | None, bool, str | None]:
-    """Return `(cli, allowed, safe_denial_reason)` for one seat."""
+    """Return `(dispatched_cli, allowed, safe_denial_reason)` for one seat."""
     try:
-        cli = h.policy.classify_adapter(
-            harness=seat.get("harness"),
-            vendor=seat.get("vendor"),
-            clis=conductor_cfg.get("clis"),
-        )
+        cli = _resolve_dispatched_adapter(h, seat, conductor_cfg)
         if not effective_hosted:
             h.policy.verify_local_route(
                 cli=cli,
@@ -838,14 +878,51 @@ def _parse_attribution_output(
     return "fail", f"attribution probe exited {returncode}"
 
 
+def _build_probe_conductor_config(
+    h: ModuleType,
+    *,
+    conductor_cfg: dict,
+    vendor: str,
+    cli: str,
+    checkout: Path | None,
+    probe_repo: Path,
+) -> dict:
+    """Build a probe-scoped Conductor config preserving target repo sandbox overrides and vendor route binding."""
+    raw_host = conductor_cfg.get("raw_host_config")
+    probe_cfg: dict = {"schema_version": 1}
+    if isinstance(raw_host, dict):
+        for key in ("transport", "clis", "jev", "labels", "steering", "routes"):
+            if key in raw_host and raw_host[key] is not None:
+                probe_cfg[key] = copy.deepcopy(raw_host[key])
+
+    sb = conductor_cfg.get("sandbox") if isinstance(conductor_cfg.get("sandbox"), dict) else {}
+    sb_out = {k: copy.deepcopy(v) for k, v in sb.items() if k != "repos"}
+    repo_override = _repo_sandbox_override(h, conductor_cfg, checkout)
+    sb_out["repos"] = {probe_repo.name: copy.deepcopy(repo_override)} if repo_override else {}
+    probe_cfg["sandbox"] = sb_out
+
+    # Conductor.measure sets seat['vendor'] = cli; alias routes[vendor] -> routes[cli] so local-only route
+    # verification and route env bindings stay bound to the configured vendor during measurement.
+    routes = copy.deepcopy(probe_cfg.get("routes") if isinstance(probe_cfg.get("routes"), dict) else (conductor_cfg.get("routes") or {}))
+    clis = copy.deepcopy(probe_cfg.get("clis") if isinstance(probe_cfg.get("clis"), dict) else (conductor_cfg.get("clis") or {}))
+    if vendor and cli and vendor != cli and isinstance(routes.get(vendor), dict):
+        routes[cli] = copy.deepcopy(routes[vendor])
+        clis[cli] = cli
+        probe_cfg["routes"] = routes
+        probe_cfg["clis"] = clis
+    return probe_cfg
+
+
 def run_conductor_attribution_probe(
     h: ModuleType,
     *,
     conductor_path: Path,
     cli: str,
+    vendor: str,
     model: str,
     effort: str,
-    explicit_config: str | None,
+    conductor_cfg: dict,
+    checkout: Path | None,
     jflow_path: Path | None,
     conductor_policy: dict | None,
     supports_policy: bool,
@@ -862,9 +939,23 @@ def run_conductor_attribution_probe(
         except (OSError, subprocess.SubprocessError) as exc:
             return "fail", redact_text(h, f"failed to initialize disposable probe repo: {exc}", extra_secrets)
 
-        cmd = [sys.executable, str(conductor_path), "--repo", str(probe_repo)]
-        if explicit_config:
-            cmd += ["--config", str(explicit_config)]
+        probe_cfg_path = tmp_dir / "conductor-config.json"
+        probe_cfg = _build_probe_conductor_config(
+            h,
+            conductor_cfg=conductor_cfg,
+            vendor=vendor,
+            cli=cli,
+            checkout=checkout,
+            probe_repo=probe_repo,
+        )
+        h.policy._write_json_atomic(probe_cfg_path, probe_cfg)
+
+        cmd = [
+            sys.executable,
+            str(conductor_path),
+            "--repo", str(probe_repo),
+            "--config", str(probe_cfg_path),
+        ]
         if jflow_path is not None:
             cmd += ["--jflow", str(jflow_path)]
         if supports_policy and conductor_policy is not None:
@@ -1302,9 +1393,11 @@ def evaluate_builder_attribution(
                     h,
                     conductor_path=conductor_path,
                     cli=c["cli"],
+                    vendor=c["vendor"],
                     model=c["model"],
                     effort=c["effort"],
-                    explicit_config=explicit_config,
+                    conductor_cfg=conductor_cfg,
+                    checkout=checkouts_map.get(plan["repo"]),
                     jflow_path=jflow_path if (explicit_jflow or supports_jflow) else None,
                     conductor_policy=eff_pol["conductor_policy"],
                     supports_policy=supports_policy,

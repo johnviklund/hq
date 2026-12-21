@@ -977,7 +977,13 @@ def check_run_seats(
                 continue
             checked_keys.add(dedup)
             try:
-                cli = classify_adapter(harness=harness, vendor=vendor, clis=clis)
+                if harness is not None:
+                    classify_adapter(harness=harness)
+                cli = (
+                    classify_adapter(vendor=vendor, clis=clis)
+                    if vendor is not None
+                    else classify_adapter(harness=harness)
+                )
                 if not effective_hosted:
                     verify_local_route(cli=cli, vendor=vendor, model=model, conductor_cfg=conductor_cfg)
             except PolicyDenied as exc:

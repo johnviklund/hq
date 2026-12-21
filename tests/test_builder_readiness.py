@@ -106,6 +106,7 @@ if "--attribution" in argv:
         "is_git": is_git,
         "policy_file": policy_file,
         "config_file": config_file,
+        "config_data": json.loads(Path(config_file).read_text(encoding="utf-8")) if config_file and Path(config_file).is_file() else None,
     }
     if log_path:
         with open(log_path, "a", encoding="utf-8") as fh:
@@ -236,7 +237,8 @@ def env_ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
     for var in ("HQ_ROOT", "HQ_CONDUCTOR", "JFLOW_CONFIG", "CONDUCTOR_CONFIG", "CONDUCTOR_JFLOW",
-                "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GITHUB_ACTIONS", "GITHUB_REPOSITORY"):
+                "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GITHUB_ACTIONS", "GITHUB_REPOSITORY",
+                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
 
     work = tmp_path / "work"
@@ -696,15 +698,14 @@ def test_fingerprint_invalidation_across_every_environment_dimension(env_ws):
     _make_executable(env_ws["bin"] / "claude-agent-acp", "#!/bin/sh\necho claude-agent-acp-v2\n")
     assert_new_probe("client binary")
 
-    # 2. Adapter change (harness claude-code -> copilot-cli)
-    roster = yaml.safe_load((factory / "roster.yml").read_text(encoding="utf-8"))
-    roster["seats"]["build"]["harness"] = "copilot-cli"
-    (factory / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False), encoding="utf-8")
+    # 2. Dispatched adapter change (Conductor clis.anthropic: claude -> copilot)
+    cond_cfg["clis"]["anthropic"] = "copilot"
+    cond_cfg_path.write_text(json.dumps(cond_cfg), encoding="utf-8")
     assert_new_probe("adapter")
 
-    # Restore claude-code harness for subsequent changes
-    roster["seats"]["build"]["harness"] = "claude-code"
-    (factory / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False), encoding="utf-8")
+    # Restore clis.anthropic = claude for subsequent changes
+    cond_cfg["clis"]["anthropic"] = "claude"
+    cond_cfg_path.write_text(json.dumps(cond_cfg), encoding="utf-8")
 
     # 3. Model change & Effort change
     roster["seats"]["build"]["model"] = "claude-sonnet-5-5"
@@ -1012,3 +1013,132 @@ def test_runtime_attribution_failure_chain_and_secret_redaction(env_ws):
     assert next_call["selected"] == {"vendor": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium"}
     # Failed primary claude-opus-5-5 was never retried.
     assert all(p["model"] != "claude-opus-5-5" for p in next_call["probed"])
+
+
+# ---------------------------------------------------------------- Check-1 defect regressions
+
+def test_repo_sandbox_override_applied_to_disposable_probe(env_ws):
+    """Check-1 defect 1: sandbox.repos.<target> overrides apply to the disposable probe repo config."""
+    factory = env_ws["factory"]
+    cfg_path = env_ws["tmp"] / "repo-sandbox.json"
+    cfg_path.write_text(json.dumps({
+        "schema_version": 1,
+        "sandbox": {
+            "enabled": True,
+            "allowed_hosts": ["global.example.invalid"],
+            "repos": {
+                "demo": {"allowed_hosts": ["repo-only.example.invalid"]},
+                "unrelated": {"allowed_hosts": ["other.example.invalid"]},
+            },
+        },
+    }), encoding="utf-8")
+
+    res = env_ws["run"](
+        "--root", str(factory), "check", "readiness", "--repo", "acme/demo",
+        "--measure-attribution", "--authorize-attribution", "--batch-id", "defect-1",
+        "--conductor", str(env_ws["conductor"]), "--config", str(cfg_path),
+        "--jflow", str(env_ws["jflow"]), "--json",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    [call] = [c for c in env_ws["read_cond_log"]() if c["kind"] == "attribution"]
+    probe_repo_name = Path(call["repo"]).name
+    probe_sb = call["config_data"]["sandbox"]
+    assert probe_sb["allowed_hosts"] == ["global.example.invalid"]
+    assert probe_repo_name in probe_sb["repos"]
+    assert probe_sb["repos"][probe_repo_name]["allowed_hosts"] == ["repo-only.example.invalid"]
+    assert "unrelated" not in probe_sb["repos"]
+
+
+def test_dispatched_adapter_drives_probe_fingerprint_and_local_eligibility(env_ws):
+    """Check-1 defect 2: copilot-cli/anthropic seat probes, fingerprints, and validates dispatched clis.anthropic=claude."""
+    factory = env_ws["factory"]
+    roster_path = factory / "roster.yml"
+    roster = yaml.safe_load(roster_path.read_text(encoding="utf-8"))
+    roster["seats"]["build"]["harness"] = "copilot-cli"
+    roster["seats"]["build"]["fallback"] = None
+    roster_path.write_text(yaml.safe_dump(roster, sort_keys=False), encoding="utf-8")
+
+    env_ws["set_cond"]({"supports_attribution": True, "supports_policy": True, "attr_fail": {"claude": "dropped hook"}})
+    first = env_ws["run"](
+        "--root", str(factory), "check", "readiness", "--repo", "acme/demo",
+        "--measure-attribution", "--authorize-attribution", "--batch-id", "defect-2",
+        "--conductor", str(env_ws["conductor"]), "--jflow", str(env_ws["jflow"]), "--json",
+    )
+    assert first.returncode == 1
+    first_rep = json.loads(first.stdout)
+    assert first_rep["attribution"]["items"][0]["status"] == "hold"
+    [call] = [c for c in env_ws["read_cond_log"]() if c["kind"] == "attribution"]
+    assert call["cli"] == "claude"
+
+    # Upgrading claude-agent-acp (the dispatched runtime binary) invalidates the cache and re-probes.
+    env_ws["set_cond"]({"supports_attribution": True, "supports_policy": True, "attr_fail": {}})
+    acp_bin = env_ws["bin"] / "claude-agent-acp"
+    acp_bin.write_text(acp_bin.read_text(encoding="utf-8") + "# upgraded\n", encoding="utf-8")
+    second = env_ws["run"](
+        "--root", str(factory), "check", "readiness", "--repo", "acme/demo",
+        "--measure-attribution", "--authorize-attribution", "--batch-id", "defect-2",
+        "--conductor", str(env_ws["conductor"]), "--jflow", str(env_ws["jflow"]), "--json",
+    )
+    assert second.returncode == 0, second.stdout + second.stderr
+    second_rep = json.loads(second.stdout)
+    assert second_rep["attribution"]["probes_executed"] == 1
+    assert second_rep["attribution"]["items"][0]["status"] == "ready"
+
+
+def test_local_only_vendor_route_preserved_in_probe_config(env_ws):
+    """Check-1 defect 3: under hosted_agents=false, routes.anthropic is aliased to routes.claude for Conductor.measure."""
+    factory = env_ws["factory"]
+
+    class _OkHandler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _OkHandler)
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        cfg_path = env_ws["tmp"] / "local-only.json"
+        cfg_path.write_text(json.dumps({
+            "schema_version": 1,
+            "routes": {
+                "anthropic": {
+                    "local_only": True,
+                    "cli": "claude",
+                    "endpoint": endpoint,
+                    "endpoint_env": "ANTHROPIC_BASE_URL",
+                },
+                "openai": {
+                    "local_only": True,
+                    "cli": "codex",
+                    "endpoint": endpoint,
+                },
+            },
+        }), encoding="utf-8")
+        hq_cfg = yaml.safe_load((factory / "hq.yml").read_text(encoding="utf-8"))
+        hq_cfg["hosted_agents"] = False
+        (factory / "hq.yml").write_text(yaml.safe_dump(hq_cfg, sort_keys=False), encoding="utf-8")
+        roster = yaml.safe_load((factory / "roster.yml").read_text(encoding="utf-8"))
+        roster["seats"]["build"]["fallback"] = None
+        (factory / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False), encoding="utf-8")
+
+        res = env_ws["run"](
+            "--root", str(factory), "check", "readiness", "--repo", "acme/demo",
+            "--measure-attribution", "--authorize-attribution", "--batch-id", "defect-3",
+            "--conductor", str(env_ws["conductor"]), "--config", str(cfg_path),
+            "--jflow", str(env_ws["jflow"]), "--json",
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        [call] = [c for c in env_ws["read_cond_log"]() if c["kind"] == "attribution"]
+        probe_cfg = call["config_data"]
+        assert probe_cfg["routes"]["claude"]["local_only"] is True
+        assert probe_cfg["routes"]["claude"]["endpoint"] == endpoint
+        assert probe_cfg["routes"]["claude"]["endpoint_env"] == "ANTHROPIC_BASE_URL"
+        assert probe_cfg["clis"]["claude"] == "claude"
+    finally:
+        server.shutdown()
+        server.server_close()
