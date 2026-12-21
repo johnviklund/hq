@@ -6,7 +6,7 @@ description: >
   GitHub or model call happens. Use it to prove a change to hq web works in the running app, take before and
   after screenshots, reproduce a reported hq web bug, or test a built wheel offline with control install. Its
   control CLI starts, checks, drives and stops the instance, runs scenario proofs with ui, and verifies the
-  installed package on host Python and Python 3.9 with install.
+  installed package on host Python and Python 3.9 with install and release.
 ---
 
 # verify-hq
@@ -61,6 +61,11 @@ and stops it after; its JSON lists every check, the console errors and the evide
 virtual environments for host Python and Python 3.9 (override with repeatable `--python`), and runs offline CLI and
 `hq web` checks outside the checkout. See [features/install.md](features/install.md).
 
+`$S/control release` extends `install` with explicit isolated Conductor and JFlow git archives outside every source
+tree, running three offline layers on host Python and Python 3.9: JFlow alone, Conductor plus JFlow through
+`verify.py`, and installed HQ across two factories with stop, fixture upgrade, resume, and independent check. See
+[features/release.md](features/release.md).
+
 ## Evidence
 
 - Drive the real user path in the page: the sidebar, cards and composers. Never call internal setters, and use
@@ -71,8 +76,8 @@ virtual environments for host Python and Python 3.9 (override with repeatable `-
   `<scratch>/logs/` (gh calls, ACP requests, T3 calls, conductor signals) and `/api/state`.
 - The stubs stand in only where hq web already talks to another process: conductor, `gh`, the ACP agent and
   the T3 Code MCP server. Everything in `cli/hq_web` and the page runs for real.
-- A `--dry-run` is checked for what it really skips: `up --dry-run`, `ui --dry-run` and `install --dry-run` must leave
-  no process, folder or instance record behind.
+- A `--dry-run` is checked for what it really skips: `up --dry-run`, `ui --dry-run`, `install --dry-run`, and
+  `release --dry-run` must leave no process, folder or instance record behind.
 - Output and saved text pass through masking: any environment value whose name ends in TOKEN, SECRET, PASSWORD
   or KEY, and token-shaped strings, become `***`. Child processes get no GitHub credentials at all; after `install`
   finishes building and installing the wheel, package checks run offline outside the checkout with `HQ_ROOT`,
@@ -83,15 +88,16 @@ virtual environments for host Python and Python 3.9 (override with repeatable `-
 `$S/control down` (or `--id ID`, or `--all`) after every attempt, failed ones too. It stops only the process
 groups `up` started, by recorded PID, never by name, then removes the scratch folder and the instance record in
 `.verify-evidence/.instances/`. It never deletes evidence: `--out` folders and `.verify-evidence/<time>/` stay.
-`control install` stops its `hq web` process and removes its temporary folder automatically before returning, even
-when a check fails or is blocked.
+`control install` and `control release` stop any processes they start and remove their temporary folders automatically
+before returning, even when a check fails or is blocked.
 
 ## Helpers
 
 | Script | Run as | Does |
 |---|---|---|
-| `scripts/control` | `$S/control --help` | the CLI: `up`, `doctor`, `status`, `down`, `open`, `click`, `fill`, `wait`, `shot`, `snapshot`, `ui`, `install` |
+| `scripts/control` | `$S/control --help` | the CLI: `up`, `doctor`, `status`, `down`, `open`, `click`, `fill`, `wait`, `shot`, `snapshot`, `ui`, `install`, `release` |
 | `scripts/hqverify.py` | imported by `control` | seed, start, doctor, stop, mask, and wheel `install` checks; standard library only |
+| `scripts/release_check.py` | imported by `control` | three-layer offline `release` check across isolated revisions; standard library only |
 | `scripts/browser.py` | run by `control` under `uv run --isolated --no-project --with playwright` | the drive verbs and the `ui` scenarios |
 | `scripts/stubs/conductor.py` | passed to `hq web --conductor` | a conductor whose issue number picks its stop |
 | `scripts/stubs/gh.py` | `gh` on the instance's PATH | serves `gh api` reads from `<scratch>/gh-seed.json` |

@@ -18,6 +18,10 @@ import sys
 import time
 
 argv = sys.argv[1:]
+if "--help" in argv or "-h" in argv:
+    print("usage: conductor.py [--repo REPO] [--config CONFIG] [--jflow JFLOW] [--answer ANSWER] "
+          "[--events {plain,json}] [--lane LANE] [--selection-policy incumbent|challenger|fallback|manual]")
+    sys.exit(0)
 repo, number = argv[argv.index("--repo") + 1], int(argv[0].rsplit("/", 1)[1])
 answer = argv[argv.index("--answer") + 1] if "--answer" in argv else None
 pause = float(os.environ.get("VERIFY_HQ_STUB_PAUSE", "0.4"))

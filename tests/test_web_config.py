@@ -287,6 +287,9 @@ def test_web_run_launch_passes_roster_jflow_config(fac, monkeypatch):  # #238 ro
     stub = tmp / "conductor.py"
     stub.write_text(
         "import json, os, sys\n"
+        "if '--help' in sys.argv:\n"
+        "    print('usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]')\n"
+        "    sys.exit(0)\n"
         "cfg = os.environ.get('JFLOW_CONFIG')\n"
         f"with open({str(log)!r}, 'a') as f:\n"
         "    f.write(json.dumps({'path': cfg, 'config': json.load(open(cfg)) if cfg else None}) + '\\n')\n"

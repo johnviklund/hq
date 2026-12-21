@@ -36,12 +36,37 @@ def _no_conductor_git_hooks():
         yield
 
 
+STUB_JFLOW = """import hashlib, json, sys
+from pathlib import Path
+argv = sys.argv[1:]
+if argv[:1] == ["seat"]:
+    print(json.dumps({"model": "stub-model", "vendor": "anthropic", "effort": "high", "fallback": None}))
+    sys.exit(0)
+if argv[:1] == ["next"] and "--json" in argv and "--meta" in argv:
+    repo = Path(argv[argv.index("--repo") + 1]) if "--repo" in argv else Path.cwd()
+    slug = argv[1] if len(argv) > 1 else "probe"
+    spec = repo / ".jflow" / slug / "spec.md"
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest() if spec.is_file() else hashlib.sha256(b"stub").hexdigest()
+    print(json.dumps({"schema_version": 1, "slug": slug, "step": "build", "meta": {"spec_sha256": digest}}))
+    sys.exit(0)
+sys.exit(1)
+"""
+
+
+@pytest.fixture(scope="session")
+def stub_jflow_path(tmp_path_factory):
+    path = tmp_path_factory.mktemp("jflow-stub") / "jflow.py"
+    path.write_text(STUB_JFLOW, encoding="utf-8")
+    return path
+
+
 @pytest.fixture(autouse=True)
-def _no_host_config(monkeypatch, tmp_path_factory):
+def _no_host_config(monkeypatch, tmp_path_factory, stub_jflow_path):
     """Each test starts with an empty ~/.config/hq and local context: this machine's factories.yml, its HQ, its paths,
     any outer hq conduct vault run, and outer GitHub Actions CI env never reach a test. A test that sets
     XDG_CONFIG_HOME, GITHUB_ACTIONS, or GITHUB_REPOSITORY itself overrides this."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+    monkeypatch.setenv("CONDUCTOR_JFLOW", str(stub_jflow_path))
     monkeypatch.delenv("HQ_ORG", raising=False)
     monkeypatch.delenv("HQ_VAULT_RUN", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)

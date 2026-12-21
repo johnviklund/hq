@@ -359,6 +359,7 @@ def up(port: int = 0, browser: bool = True, t3: bool | str = False, browser_bin:
         logs = scratch / "logs"
         args = [*server_python(), str(HQ), "web", "--port", str(port), "--no-open",
                 "--conductor", str(SCRIPTS / "stubs" / "conductor.py"),
+                "--jflow", str(SCRIPTS / "stubs" / "jflow.py"),
                 "--factory", str(scratch / "work" / "factory-two")]
         if t3:
             t3_log = logs / "t3-stub.log"

@@ -156,6 +156,9 @@ def test_brain_and_learn_find_the_factory_from_a_connected_repo(fac):  # row 3
 
 
 CONDUCTOR = """import json, os, subprocess, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]")
+    sys.exit(0)
 paths = json.loads(os.environ["WARM_PATHS"])
 assert all(os.path.isfile(p) for p in paths), [p for p in paths if not os.path.isfile(p)]
 for top in json.loads(os.environ["LOCK_DIRS"]):

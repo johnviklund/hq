@@ -25,6 +25,9 @@ REPO = Path(__file__).resolve().parent.parent
 GH_STUB = REPO / ".agents" / "skills" / "verify-hq" / "scripts" / "stubs" / "gh.py"
 
 STUB_CONDUCTOR = """import os, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]")
+    sys.exit(0)
 repo = sys.argv[sys.argv.index("--repo") + 1]
 with open(os.path.join(repo, "stub-work.txt"), "w") as f:
     f.write("in-progress\\n")
@@ -633,6 +636,9 @@ def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
     conductor.write_text(
         "import subprocess, sys\n"
         "from pathlib import Path\n"
+        "if '--help' in sys.argv:\n"
+        "    print('usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]')\n"
+        "    sys.exit(0)\n"
         "repo = Path(sys.argv[sys.argv.index('--repo') + 1])\n"
         "(repo / 'valuable.txt').write_text('finished work, not pushed\\n')\n"
         "subprocess.run(['git', '-C', str(repo), 'add', 'valuable.txt'], check=True)\n"

@@ -51,6 +51,9 @@ else:
 """
 # conductor: logs its argv and the JFLOW_CONFIG file it got.
 CONDUCTOR = """import json, os, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}] [--lane L] [--selection-policy P]")
+    sys.exit(0)
 config = os.environ.get("JFLOW_CONFIG")
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "config": json.load(open(config)) if config else None}) + "\\n")

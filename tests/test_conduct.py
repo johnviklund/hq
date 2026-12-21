@@ -18,6 +18,9 @@ REPO = Path(__file__).resolve().parent.parent
 JFLOW = next((p for p in (Path.home() / ".gemini" / "config" / "skills" / "jflow" / "scripts" / "jflow.py",
                           Path.home() / ".claude" / "skills" / "jflow" / "scripts" / "jflow.py") if p.is_file()), None)
 STUB = """import json, os, subprocess, sys
+if "--help" in sys.argv:
+    print("usage: conductor [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}] [--lane L] [--selection-policy P]")
+    sys.exit(0)
 repo = sys.argv[sys.argv.index("--repo") + 1]
 open(os.path.join(repo, "stub-was-here"), "w").write("x")
 cfg = os.environ.get("JFLOW_CONFIG")
@@ -605,6 +608,9 @@ def test_conduct_live_events_file_lifecycle_and_signals(ws):  # #227 row 4
     stub = ws / "events-stub.py"
     stub.write_text(
         "import json, os, signal, sys, time\n"
+        "if '--help' in sys.argv:\n"
+        "    print('usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]')\n"
+        "    sys.exit(0)\n"
         "assert '--events' in sys.argv and sys.argv[sys.argv.index('--events') + 1] == 'json'\n"
         "def on_sig(signum, _):\n"
         "    print(json.dumps({'v': 1, 'event': 'cancel', 'step': 'build', 'signal': signum}), flush=True)\n"
@@ -686,6 +692,9 @@ def test_conduct_redacts_secrets_and_keeps_plain_text_stub_working(ws):  # #227 
     secret_stub = ws / "secret-stub.py"
     secret_stub.write_text(
         "import json, os, sys, time\n"
+        "if '--help' in sys.argv:\n"
+        "    print('usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]')\n"
+        "    sys.exit(0)\n"
         f"secret = {secret!r}\n"
         "print(json.dumps({'v': 1, 'event': 'step_start', 'step': 'build'}), flush=True)\n"
         "print(json.dumps({'v': 1, 'event': 'tool_start', 'step': 'build', 'tool_id': 't1', 'title': f'Read {secret}', 'meta': {'tok': secret}}), flush=True)\n"
@@ -720,7 +729,14 @@ def test_conduct_redacts_secrets_and_keeps_plain_text_stub_working(ws):  # #227 
             proc.wait(5)
 
     plain_stub = ws / "plain-stub.py"
-    plain_stub.write_text("print('plain stub ok')\n", encoding="utf-8")
+    plain_stub.write_text(
+        "import sys\n"
+        "if '--help' in sys.argv:\n"
+        "    print('usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]')\n"
+        "    sys.exit(0)\n"
+        "print('plain stub ok')\n",
+        encoding="utf-8",
+    )
     res = run("conduct", "org/demo#16", "--conductor", str(plain_stub), cwd=inst)
     assert res.returncode == 0 and res.stdout.strip() == "plain stub ok", (res.returncode, res.stdout, res.stderr)
     assert list((demo / ".git").glob(f"worktrees/*/jflow/16/{hq.CONDUCTOR_EVENTS}")) == []

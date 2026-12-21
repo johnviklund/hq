@@ -879,9 +879,15 @@ class Timeline:
             self.start_run(f"run-{uuid.uuid4().hex[:12]}")
             if answer is not None:
                 self.message("user", answer)
+            child_env = None
+            if env is not None:
+                child_env = {**os.environ, **{k: v for k, v in env.items() if v is not None}}
+                for k, v in env.items():
+                    if v is None:
+                        child_env.pop(k, None)
             self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, start_new_session=True,
-                                         env={**os.environ, **env} if env else None)
+                                         env=child_env)
             self._last_probe_sigs = None
             self._changed()
         threading.Thread(target=self.pump, args=(self.proc, log, seen, done, log_path), daemon=True).start()
@@ -2631,35 +2637,41 @@ class Console:
         checkout = h.find_checkout(root, repo)
         hq = self.enforce_launch(root, repo, number)
         roster = h.load_valid_roster(root)
-        conductor = h.find_conductor(self.a.conductor)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         env: dict = {}
         try:
-            worktree, _ = h.jflow_worktree(checkout, repo, number)
+            launch = h.compat.prepare_launch(
+                h, root, repo, number, checkout,
+                explicit_conductor=self.a.conductor, explicit_jflow=self.a.jflow, explicit_config=self.a.config,
+                roster=roster, hq=hq, answer=answer,
+            )
+            worktree = launch["worktree"]
+            conductor, jflow_script = launch["conductor"], launch["jflow"]
+            extra, env = launch["extra"], dict(launch["env"])
             args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                     "--events", "json"]
-            for flag in ("config", "jflow"):
-                if getattr(self.a, flag):
-                    args += [f"--{flag}", getattr(self.a, flag)]
+            if self.a.config:
+                args += ["--config", self.a.config]
+            args += ["--jflow", str(jflow_script)]
             if answer is not None:
                 args += ["--answer", answer.strip()]
-            # Pinned trial config when a trial claims the run; otherwise the repo's roster runtime JFLOW_CONFIG.
-            _, extra, env = h.conduct_launch(root, repo, number, worktree, roster=roster)
-            h.org.enforce_run(h, root, hq, worktree,
-                              self.a.config or env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG"))
             args += extra
+
+            clog = h.conductor_log(worktree, number)
 
             def done(new, code):
                 try:
+                    h.compat.mark_exit(clog.parent, code)
                     if answer is not None:
                         h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
                 finally:
                     h.vault.end_run(h, env)
                     h.worktrees.release_conduct_lock(lock_fd)
-            clog = h.conductor_log(worktree, number)
             h.org.write_context(clog.parent, h.org.context(h, hq))
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}
+            if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
+                env["JFLOW_CONFIG"] = None
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:
@@ -2860,7 +2872,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": c.h.redact(str(e))})
         except (BadRequest, c.h.HqError) as e:
             extra = getattr(e, "extra", None) or {}
-            return self.reply(400, {"error": c.h.redact(str(e)), **extra})
+            return self.reply(400, {"error": c.h.compat.redact_text(c.h, str(e)), **extra})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})

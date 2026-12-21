@@ -82,6 +82,9 @@ sys.exit(int(os.environ.get("TOOL_EXIT", "0")))
 # A conductor that notes which vault names and value hashes reached its environment, never the environment itself,
 # then runs each `hq` command in STUB_VAULT from the run's worktree.
 STUB = r"""import hashlib, json, os, subprocess, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]")
+    sys.exit(0)
 repo = sys.argv[sys.argv.index("--repo") + 1]
 hashes = set(json.loads(os.environ.get("STUB_VALUE_HASHES") or "[]"))
 mine = {"names": [n for n in json.loads(os.environ.get("TOOL_NAMES") or "[]") if n in os.environ],
