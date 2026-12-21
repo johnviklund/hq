@@ -61,10 +61,10 @@ and stops it after; its JSON lists every check, the console errors and the evide
 virtual environments for host Python and Python 3.9 (override with repeatable `--python`), and runs offline CLI and
 `hq web` checks outside the checkout. See [features/install.md](features/install.md).
 
-`$S/control release --conductor-rev REV --jflow-rev REV` extends `install` with isolated Conductor and JFlow git
-archives outside every source tree, running three offline layers on host Python and Python 3.9: JFlow alone, Conductor
-plus JFlow through `verify.py`, and installed HQ across two factories with stop, fixture upgrade, resume, and
-independent check. See [features/release.md](features/release.md).
+`$S/control release` extends `install` with explicit isolated Conductor and JFlow git archives outside every source
+tree, running three offline layers on host Python and Python 3.9: JFlow alone, Conductor plus JFlow through
+`verify.py`, and installed HQ across two factories with stop, fixture upgrade, resume, and independent check. See
+[features/release.md](features/release.md).
 
 ## Evidence
 
