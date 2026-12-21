@@ -53,6 +53,8 @@ def factory(ws):
     """inst connecting acme/demo, with lanes, so `hq check all` passes on it as it stands."""
     inst = instance(ws, repos=["acme/demo"])
     cfg = yaml.safe_load((inst / "hq.yml").read_text())
+    cfg.pop("jev", None)
+    cfg.pop("hosted_agents", None)
     (inst / "hq.yml").write_text(yaml.safe_dump({**cfg, "lanes": hq.DEFAULT_LANES, "default_lane": "jflow"}))
     return inst
 
@@ -90,14 +92,66 @@ def org(ws, monkeypatch):
 
 
 def test_a_factory_loads_its_hq_read_only_on_every_run(ws, org):  # row 1
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
     inst, hq_dir = org
     assert run("org", "check", str(hq_dir), cwd=ws).returncode == 0
     ctx = run("context", "acme/demo#42", cwd=inst)
     assert ctx.returncode == 0, ctx.stderr
     assert f"hq: {hq_dir}\n" in ctx.stdout and f"hq BRAND.md: {hq_dir / 'BRAND.md'}\n" in ctx.stdout
-    result = conduct(ws, inst, "acme/demo#42")
+
+    class _Ok(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ep = f"http://127.0.0.1:{srv.server_address[1]}"
+        pstub = ws / "policy-stub.py"
+        pstub.write_text((ws / "stub.py").read_text().replace("--selection-policy P]", "--selection-policy P] [--policy F]"))
+        ccfg = ws / "conductor-local.json"
+        ccfg.write_text(json.dumps({
+            "schema_version": 1,
+            "routes": {"anthropic": {"local_only": True, "cli": "claude", "endpoint": ep,
+                                     "endpoint_env": "ANTHROPIC_BASE_URL"}},
+        }))
+        jcfg = ws / "jflow-local.json"
+        jcfg.write_text(json.dumps({
+            "schema_version": 1, "different_vendors": False,
+            "seats": {"build": {"model": "m", "vendor": "anthropic", "effort": "high", "fallback": None}},
+        }))
+        env = {**os.environ, "JFLOW_CONFIG": str(jcfg)}
+        # Allow different_vendors: true with a second local route on openai (codex)
+        ccfg.write_text(json.dumps({
+            "schema_version": 1,
+            "routes": {
+                "anthropic": {"local_only": True, "cli": "claude", "endpoint": ep, "endpoint_env": "ANTHROPIC_BASE_URL"},
+                "openai": {"local_only": True, "cli": "codex", "endpoint": ep},
+            },
+        }))
+        jcfg.write_text(json.dumps({
+            "schema_version": 1, "different_vendors": True,
+            "seats": {
+                "build": {"model": "m", "vendor": "anthropic", "effort": "high", "fallback": None},
+                "check": {"model": "c", "vendor": "openai", "effort": "high", "fallback": None},
+            },
+        }))
+        result = subprocess.run(
+            [sys.executable, str(HQ), "conduct", "acme/demo#42", "--conductor", str(pstub), "--config", str(ccfg)],
+            capture_output=True, text=True, cwd=inst, env=env,
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
     assert result.returncode == 0, result.stderr
     [call] = stub_calls(ws)
+    assert "--policy" in call["argv"]
     worktree = Path(call["argv"][call["argv"].index("--repo") + 1])
     record = json.loads((Path(git(worktree, "rev-parse", "--absolute-git-dir").strip()) / "jflow" / "42" /
                          hq.org.CONTEXT_FILE).read_text())
@@ -167,7 +221,11 @@ def test_a_factory_cannot_loosen_its_hq(ws, org, hq_yml, roster, flags, rule):
 
 @pytest.mark.parametrize("where", ["factory", "target", "branch", "flag"])  # check-1 defect 2
 def test_no_jflow_config_a_run_reads_may_turn_different_vendors_off(ws, org, where):
-    inst, _ = org
+    inst, hq_dir = org
+    if where != "factory":
+        for p in (hq_dir / "org.yml", inst / "hq.yml"):
+            d = yaml.safe_load(p.read_text())
+            p.write_text(yaml.safe_dump({**d, "jev": True, "hosted_agents": True}, sort_keys=False))
     demo = ws / "work" / "demo"
     off = json.dumps({"schema_version": 1, "different_vendors": False})
     extra = []
@@ -198,7 +256,10 @@ def test_no_jflow_config_a_run_reads_may_turn_different_vendors_off(ws, org, whe
 def test_a_run_is_judged_by_the_config_hq_hands_it(ws, org, pinned, code):
     """Under roster.yml, hq's own JFLOW_CONFIG sets different_vendors, so a stale repo config of false never counts;
     a pinned trial config that says false does, even after the roster says true."""
-    inst, _ = org
+    inst, hq_dir = org
+    for p in (hq_dir / "org.yml", inst / "hq.yml"):
+        d = yaml.safe_load(p.read_text())
+        p.write_text(yaml.safe_dump({**d, "jev": True, "hosted_agents": True}, sort_keys=False))
     add_roster(inst)  # different_vendors unset: the runtime config hq writes says true
     demo = ws / "work" / "demo"
     (demo / ".jflow").mkdir()
@@ -306,7 +367,10 @@ def test_labels_hq_cannot_read_refuse_the_run(ws, org, monkeypatch, answer, why)
 
 
 def test_a_label_added_while_stopped_blocks_the_answer(ws, org, monkeypatch):  # #291 row 4, CLI
-    inst, _ = org
+    inst, hq_dir = org
+    for p in (hq_dir / "org.yml", inst / "hq.yml"):
+        d = yaml.safe_load(p.read_text())
+        p.write_text(yaml.safe_dump({**d, "jev": True, "hosted_agents": True}, sort_keys=False))
     monkeypatch.setenv("STUB_EXIT", "2")  # conductor stops at a question
     assert conduct(ws, inst, "acme/demo#4").returncode == 2
     monkeypatch.setenv("STUB_ISSUES", json.dumps({"4": LABELLED}))
@@ -317,6 +381,9 @@ def test_a_label_added_while_stopped_blocks_the_answer(ws, org, monkeypatch):  #
 
 def test_permitted_work_still_starts(ws, org, monkeypatch):  # #291 row 6
     inst, hq_dir = org
+    for p in (hq_dir / "org.yml", inst / "hq.yml"):
+        d = yaml.safe_load(p.read_text())
+        p.write_text(yaml.safe_dump({**d, "jev": True, "hosted_agents": True}, sort_keys=False))
     assert conduct(ws, inst, "acme/demo#5").returncode == 0  # ordinary work under the ban, empty label list
     assert gh_calls(ws) == [["issue", "view", "5", "--repo", "acme/demo", "--json", "labels"]]
     monkeypatch.setenv("STUB_ISSUES", json.dumps({"6": LABELLED}))

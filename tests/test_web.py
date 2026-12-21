@@ -692,7 +692,7 @@ def test_already_running_409_returns_canonical_id_and_wrong_factory_does_not(web
     two = tmp_path / "work" / "two"
     two.mkdir(parents=True)
     (two / "hq.yml").write_text("schema_version: 1\nname: two\ngate_label: needs-human\ngate_column: Escalated\n"
-                                "repos:\n  - org/demo\n")
+                                "jev: true\nhosted_agents: true\nrepos:\n  - org/demo\n")
     (two / ".hq").mkdir(exist_ok=True)
     (two / ".hq" / "repos.yml").write_text(f"org/demo: {web.checkout}\n")
     web.start("--factory", str(two))
@@ -853,8 +853,12 @@ def test_external_conduct_preserves_failed_tool_result_after_fast_exit(web, tmp_
 
 def link_strict_hq(web, tmp_path, monkeypatch):
     import hq
+    import yaml
     hq_dir = tmp_path / "hq-org"
     hq.org.init_org(hq, hq_dir, "acme", ["org/inst"])  # strict defaults: zero_human_merge: false
+    org_data = yaml.safe_load((hq_dir / "org.yml").read_text())
+    org_data.update(jev=True, hosted_agents=True)
+    (hq_dir / "org.yml").write_text(yaml.safe_dump(org_data, sort_keys=False))
     subprocess.run(["git", "-C", str(hq_dir), "remote", "add", "origin", "https://github.com/acme/hq.git"], check=True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     (tmp_path / "config" / "hq").mkdir(parents=True, exist_ok=True)

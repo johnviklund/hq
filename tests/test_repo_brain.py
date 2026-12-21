@@ -86,7 +86,8 @@ def world(tmp_path, monkeypatch):
         f = tmp_path / "f"
         f.mkdir()
         (f / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "f", "gate_label": "g",
-                                                  "gate_column": "c", "brain": "brain",
+                                                  "gate_column": "c", "jev": True, "hosted_agents": True,
+                                                  "brain": "brain",
                                                   "repos": [f"o/{n}" for n in repos]}))
         write(f / ".hq", {"repos.yml": "".join(f"o/{n}: {tmp_path / n}\n" for n in repos)})
         repo(f, "o/f", {".gitignore": ".hq/\n", "src/.gitkeep": "", **brain(

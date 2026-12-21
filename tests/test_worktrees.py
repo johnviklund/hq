@@ -191,6 +191,8 @@ def factory(tmp_path: Path, monkeypatch):
             "name": "inst",
             "gate_label": "needs-human",
             "gate_column": "Escalated",
+            "jev": True,
+            "hosted_agents": True,
             "repos": ["org/demo"],
             "wake": {"enabled": True, "max_active": 1, "lease_minutes": 30},
         }),

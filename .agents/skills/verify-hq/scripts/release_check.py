@@ -440,7 +440,7 @@ def _seed_factory(hq_bin: Path, root: Path, *, name: str, repo: str, repo_checko
                    env=env, stdin=subprocess.DEVNULL, timeout=60)
     (root / "hq.yml").write_text(
         f"schema_version: 1\nname: {name}\ngate_label: {gate_label}\ngate_column: {gate_column}\n"
-        f"jev: false\nhosted_agents: false\nowners: [{owner}]\nrepos:\n- {repo}\n"
+        f"jev: true\nhosted_agents: true\nowners: [{owner}]\nrepos:\n- {repo}\n"
         "lanes:\n  jflow:\n    description: code changes\n    steps: [spec, build, check, done]\n"
         "default_lane: jflow\n",
         encoding="utf-8",

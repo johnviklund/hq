@@ -167,10 +167,16 @@ def spec_seat(h, root: Path, repo: str | None) -> dict:
                 raise h.HqError(f"{config}: cannot read: {type(e).__name__}") from e
     if not isinstance(seat, dict) or not seat.get("model") or not seat.get("vendor"):
         raise h.HqError(f"{root.name}: no spec seat with a model and vendor; set {where}")
-    command = ACP_BY_HARNESS.get(str(seat.get("harness"))) or ACP_BY_VENDOR.get(str(seat["vendor"]))
-    if not command:
-        raise h.HqError(f"{root.name}: {where} names vendor {seat['vendor']}, which hq web cannot reach over ACP")
-    harness = str(seat.get("harness") or HARNESS_BY_BIN.get(command[0]) or command[0])
+    raw_harness = seat.get("harness")
+    if raw_harness is not None:
+        command = ACP_BY_HARNESS.get(str(raw_harness))
+        if not command:
+            raise h.policy.PolicyDenied("adapter", "unrecognized harness adapter")
+    else:
+        command = ACP_BY_VENDOR.get(str(seat["vendor"]))
+        if not command:
+            raise h.policy.PolicyDenied("adapter", "unrecognized vendor adapter")
+    harness = str(raw_harness or HARNESS_BY_BIN.get(command[0]) or command[0])
     return {"harness": harness, "model": str(seat["model"]), "vendor": str(seat["vendor"]),
             "effort": str(seat.get("effort") or ""), "command": command}
 
@@ -179,20 +185,29 @@ def seat_info(h, root: Path, repo: str | None = None) -> dict | None:
     """Public seat fields for /api/state and Chat.summary(), or None if the factory has no readable spec seat."""
     try:
         seat = spec_seat(h, root, repo)
-    except h.HqError:
+    except (h.HqError, h.policy.PolicyDenied):
         return None
     return {k: seat[k] for k in ("harness", "model", "vendor", "effort")}
 
 
-def launch(seat: dict) -> tuple[list[str], dict | None, dict[str, str]]:
+def launch(seat: dict, *, route_env: dict[str, str] | None = None,
+           local_endpoint: str | None = None) -> tuple[list[str], dict | None, dict[str, str]]:
     """The ACP server's command line, its session/new _meta and its child environment, as conductor sets them."""
     model, effort = seat["model"], seat["effort"]
     env = dict(os.environ)
+    if route_env:
+        env.update(route_env)
     if seat["command"][0] == "claude-agent-acp":
         return seat["command"], {"claudeCode": {"options": {"model": model, **({"effort": effort} if effort else {})}}}, env
     if seat["command"][0] == "codex-acp":
-        env["CODEX_CONFIG"] = json.dumps({"model": model, **(
-            {"model_reasoning_effort": effort} if effort else {})})
+        cfg = {"model": model, **({"model_reasoning_effort": effort} if effort else {})}
+        if local_endpoint:
+            cfg["model_provider"] = "conductor_local"
+            cfg["openai_base_url"] = local_endpoint
+            cfg["model_providers"] = {
+                "conductor_local": {"name": "conductor_local", "base_url": local_endpoint, "wire_api": "responses"},
+            }
+        env["CODEX_CONFIG"] = json.dumps(cfg)
         return seat["command"], None, env
     if seat["command"][0] == "agy":
         for name in AGY_STRIP_ENV:
@@ -361,6 +376,15 @@ class Chat:
         self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
         self.on_change = None  # optional callback notified when summary-visible state changes
+        self.route_env: dict[str, str] = {}
+        self.local_endpoint: str | None = None
+
+    def close_client(self):
+        """Close any live ACP server immediately (for example, when policy tightens between turns)."""
+        with self.cond:
+            client, self.client = self.client, None
+        if client:
+            client.close()
 
     def _changed(self):
         cb = self.on_change
@@ -447,7 +471,7 @@ class Chat:
             self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs
 
     def connect(self) -> Acp:
-        args, meta, env = launch(self.seat)
+        args, meta, env = launch(self.seat, route_env=self.route_env, local_endpoint=self.local_endpoint)
         root = self.factory["root"]
         try:
             client = Acp(args, root, env, self.handle)

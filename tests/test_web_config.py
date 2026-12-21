@@ -62,7 +62,8 @@ def fac(tmp_path, monkeypatch):
     root = work / "inst"
     root.mkdir()
     (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": "inst", "gate_label": "needs-human",
-                                                 "gate_column": "Escalated", "repos": ["org/inst", "org/demo"],
+                                                 "gate_column": "Escalated", "jev": True, "hosted_agents": True,
+                                                 "repos": ["org/inst", "org/demo"],
                                                  "default_lane": "jflow", "lanes": LANES}, sort_keys=False))
     for name in ("agents", "harnesses", "benchmarks"):
         (shutil.copytree if (REPO / name).is_dir() else shutil.copy)(REPO / name, root / name)

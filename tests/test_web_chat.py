@@ -65,7 +65,8 @@ def factory(work: Path, name: str, repo: str) -> Path:
     root = work / f"factory-{name}"
     root.mkdir(parents=True)
     (root / "hq.yml").write_text(yaml.safe_dump({"schema_version": 1, "name": name, "gate_label": "needs-human",
-                                                 "gate_column": "Escalated", "repos": [repo]}))
+                                                 "gate_column": "Escalated", "jev": True, "hosted_agents": True,
+                                                 "repos": [repo]}))
     seed_roster(root)
     if not (work / repo.split("/")[1]).exists():
         target_repo(work / repo.split("/")[1], repo)

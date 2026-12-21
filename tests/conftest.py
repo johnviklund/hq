@@ -67,6 +67,9 @@ def _no_host_config(monkeypatch, tmp_path_factory, stub_jflow_path):
     XDG_CONFIG_HOME, GITHUB_ACTIONS, or GITHUB_REPOSITORY itself overrides this."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     monkeypatch.setenv("CONDUCTOR_JFLOW", str(stub_jflow_path))
+    monkeypatch.delenv("CONDUCTOR_CONFIG", raising=False)
+    monkeypatch.delenv("HQ_JEV_URL", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("HQ_ORG", raising=False)
     monkeypatch.delenv("HQ_VAULT_RUN", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)

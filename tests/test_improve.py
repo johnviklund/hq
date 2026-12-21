@@ -104,6 +104,7 @@ def fac(tmp_path, monkeypatch):
     root.mkdir()
     (root / "hq.yml").write_text(yaml.safe_dump({
         "schema_version": 1, "name": "inst", "gate_label": "needs-human", "gate_column": "Escalated",
+        "jev": True, "hosted_agents": True,
         "brain": "../brain", "default_lane": "jflow",
         "lanes": {"jflow": {"description": "code", "steps": ["spec", "build", "check", "done"], "effort": "medium"}},
         "repos": ["org/inst", "org/j-skills", "org/brain", "org/demo"]}, sort_keys=False))

@@ -36,6 +36,7 @@ import yaml
 
 import compat
 import org
+import policy
 import privacy
 import readiness
 import vault
@@ -298,6 +299,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors += wake.check_wake(data["wake"])
     if "dream" in data:
         errors += check_dream(data["dream"])
+    if "repo_rules" in data:
+        errors += policy.check_repo_rules(sys.modules[__name__], data)
     errors += vault.check_config(sys.modules[__name__], data)  # names only: `vault` and `repo_vaults` (#284)
     repos = data.get("repos", [])
     if not isinstance(repos, list):
@@ -1419,8 +1422,9 @@ def jev_ask(state, questions: dict, model: str) -> dict:
     key = os.environ.get("TYPESAFE_API_KEY")
     if not key:
         raise HqError("TYPESAFE_API_KEY is not set")
+    url = os.environ.get("HQ_JEV_URL") or JEV_URL
     body = json.dumps({"model": model, "state": state, "questions": questions}).encode()
-    req = Request(JEV_URL, data=body, method="POST",
+    req = Request(url, data=body, method="POST",
                   headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urlopen(req, timeout=30) as r:
@@ -3158,29 +3162,47 @@ def cmd_conduct(a):
     root = find_root(a.root)
     repo, number = resolve_target(root, a.target)
     checkout = find_checkout(root, repo)
-    hq = org.enforce(sys.modules[__name__], root, a.hq, a.zero_human_merge)  # before anything starts
-    org.enforce_labels(sys.modules[__name__], hq, repo, number)  # after the flag, which needs no GitHub
+    h = sys.modules[__name__]
+    hq = org.enforce(h, root, a.hq, a.zero_human_merge)  # before anything starts
+    roster = load_valid_roster(root)
+    if getattr(a, "dry_run", False):
+        existing_wt = compat._existing_worktree(h, checkout, number)
+        pinned_cfg = policy.pinned_jflow_config_for_worktree(h, existing_wt, number)
+        ev = policy.evaluate_launch(
+            h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+            explicit_hq=a.hq, hq=hq, explicit_conductor=a.conductor, explicit_config=a.config,
+            explicit_jflow=a.jflow, jflow_config_override=pinned_cfg, roster=roster,
+            need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None,
+        )
+        if getattr(a, "json", False):
+            print(json.dumps(ev, indent=2))
+        else:
+            print(policy.format_evaluation_text(ev))
+        if not ev["allowed"]:
+            raise SystemExit(1)
+        return
+    org.enforce_labels(h, hq, repo, number)  # after the flag, which needs no GitHub
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
         raise HqError(f"--answer {a.answer} needs --reason: any answer but yes is recorded with why")
     if a.answer is not None:
-        h = sys.modules[__name__]
         cache: dict = {}
         dest = privacy.resolve_destination_scope(h, root, cache)
         src = privacy.resolve_repo_scope(h, repo, cache)
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
-    roster = load_valid_roster(root)
-    h = sys.modules[__name__]
     with worktrees.hold_conduct_lock(checkout, number):
         launch = compat.prepare_launch(
             h, root, repo, number, checkout,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
-            lane=a.lane, zero_human_merge=a.zero_human_merge, roster=roster, hq=hq, answer=a.answer,
+            explicit_hq=a.hq, lane=a.lane, zero_human_merge=a.zero_human_merge,
+            roster=roster, hq=hq, answer=a.answer,
         )
         worktree, created = launch["worktree"], launch["created"]
         conductor, jflow_script = launch["conductor"], launch["jflow"]
         pin, extra, env = launch["pin"], launch["extra"], launch["env"]
+        for warn in launch.get("policy_warnings") or []:
+            print(f"hq: warning: {warn}", file=sys.stderr)
         worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
@@ -3191,6 +3213,8 @@ def cmd_conduct(a):
         if a.config is not None:
             args += ["--config", a.config]
         args += ["--jflow", str(jflow_script)]
+        if launch.get("policy_file"):
+            args += ["--policy", launch["policy_file"]]
         if a.answer is not None:
             args += ["--answer", a.answer]
         args += extra
@@ -3283,9 +3307,11 @@ def log_answer(root: Path, repo: str, number: int, answer: str, reason: str, new
 def cmd_route(a):
     root = find_root(a.root)
     if a.suggest:
-        org.enforce(sys.modules[__name__], root, a.hq)  # an HQ with jev: false stops Jev before it is asked
-        if (root / "hq.yml").is_file() and load_instance(root).get("jev") is not True:
-            raise HqError("Jev is off for this instance (hq.yml has no jev: true); pick a lane from hq.yml lanes yourself")
+        h = sys.modules[__name__]
+        repo = pick_repo(connected_repos(root), a.repo) if getattr(a, "repo", None) else None
+        org.enforce(h, root, a.hq)  # an HQ with jev: false stops Jev before it is asked
+        if (root / "hq.yml").is_file():
+            policy.enforce_jev(h, root, repo=repo, explicit_hq=a.hq)
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
         print(json.dumps(result, indent=2))
@@ -6212,17 +6238,18 @@ def improve_seat(roster: dict, a) -> dict:
     return seat
 
 
-def improve_argv(root: Path, seat: dict, prompt: str) -> list[str]:
+def improve_argv(root: Path, seat: dict, prompt: str, *, local_endpoint: str | None = None) -> list[str]:
     """The harness's headless command line, its program from harnesses/<harness>.yml `command`."""
     harnesses, _ = load_harnesses(root)
     if seat["harness"] not in harnesses:
         raise HqError(f"harness '{seat['harness']}' has no harnesses/{seat['harness']}.yml")
     cmd = str(harnesses[seat["harness"]]["command"]).split()
     model, effort = seat["model"], seat["effort"]
+    codex_extra = policy.codex_local_cli_args(local_endpoint) if local_endpoint else []
     return {
         "claude-code": [cmd[0], "-p", prompt, "--model", model, "--effort", effort, "--permission-mode", "acceptEdits"],
-        "codex": [cmd[0], "exec", "-m", model, "-c", f'model_reasoning_effort="{effort}"', "--sandbox",
-                  "workspace-write", prompt],
+        "codex": [cmd[0], "exec", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *codex_extra,
+                  "--sandbox", "workspace-write", prompt],
         "antigravity": [cmd[0], "-p", prompt, "--model", model, "--effort", effort, "--mode", "auto"],
         "copilot-cli": [cmd[0], "-p", prompt, "--model", model_key(model), "--reasoning-effort", effort,
                         "--allow-all-tools"],
@@ -6511,10 +6538,12 @@ def open_improve_pr(repo: str) -> str | None:
 
 
 def propose(root: Path, c: dict, seat: dict, roster: dict, ledger: list[dict], layers, skills_repo: str | None,
-            open_prs: bool) -> dict | None:
+            open_prs: bool, *, explicit_hq: str | None = None) -> dict | None:
     """Run the agent in a new worktree of the target's default branch, check its diff and, with open_prs, push it and
     open a draft pull request. The checkout's own branch and files are never touched; the worktree and its local
     branch go away afterwards."""
+    h = sys.modules[__name__]
+    _, route_env, local_endpoint = policy.enforce_improve(h, root, seat, repo=c["repo"], explicit_hq=explicit_hq)
     checkout = improve_checkout(root, c, layers.own)
     base, start = default_branch(checkout)
     branch = f"{IMPROVE_BRANCH}{c['category']}-{utc_now().strftime('%Y%m%d%H%M%S')}"
@@ -6530,11 +6559,12 @@ def propose(root: Path, c: dict, seat: dict, roster: dict, ledger: list[dict], l
     tree = tmp / "tree"
     run_git_in(checkout, "worktree", "add", "--quiet", "-b", branch, str(tree), start)
     try:
-        argv = improve_argv(root, seat, prompt)
+        argv = improve_argv(root, seat, prompt, local_endpoint=local_endpoint)
         print(f"hq improve: {seat['harness']} {seat['model']} {seat['effort']} works on {c['repo']} in {tree}",
               file=sys.stderr)
         sys.stdout.flush()
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        env.update(route_env)
         try:
             r = subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True, errors="replace")
         except FileNotFoundError:
@@ -6597,8 +6627,10 @@ def cmd_improve(a):
     """One improvement per run, at factory scope: analyse, let an agent make the change in a worktree, check its diff
     against the category's allowlist, then print it (dry run) or open one draft pull request and one Backlog issue."""
     root = find_root(a.root).resolve()
+    h = sys.modules[__name__]
     roster = load_roster(root)
     seat = improve_seat(roster, a)
+    policy.enforce_improve(h, root, seat, explicit_hq=a.hq)
     lines = read_improvements(root)
     synced = sync_improvements(lines)
     if synced and a.open_prs:
@@ -6673,7 +6705,7 @@ def cmd_improve(a):
             if busy:
                 print(f"skipped {c['repo']}: open improve-agent pull request: {busy}")
                 continue
-            record = propose(root, c, seat, roster, ledger, layers, skills_repo, a.open_prs)
+            record = propose(root, c, seat, roster, ledger, layers, skills_repo, a.open_prs, explicit_hq=a.hq)
             if record:
                 print(f"opened {record['url']}")
                 new.append(record)
@@ -6812,6 +6844,8 @@ def _dream_private_decision_args(root: Path | None, brain: Path, rest: list[str]
 def dream_one_factory(a, root: Path | None, rest: list[str], *,
                       extra_env: dict[str, str] | None = None) -> int:
     """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
+    h = sys.modules[__name__]
+    policy_env = policy.enforce_dream(h, root, rest, explicit_hq=getattr(a, "hq", None))
     layers = BrainLayers(a, root)
     brain = layers.writable("hq brain dream")
     stray = layers.stray_projects()
@@ -6825,8 +6859,9 @@ def dream_one_factory(a, root: Path | None, rest: list[str], *,
     state_args = []
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
+    merged_env = {**(extra_env or {}), **policy_env} or None
     return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest,
-                     extra_env=extra_env).returncode
+                     extra_env=merged_env).returncode
 
 
 def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
@@ -6835,6 +6870,8 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
     and no sibling repo (#282). brain.py takes the repo brain as its root, so every note lands behind a dream/*
     branch in that repo."""
     repo, _ = target
+    h = sys.modules[__name__]
+    policy_env = policy.enforce_dream(h, root, rest, repo=repo, explicit_hq=getattr(a, "hq", None))
     brain = repo_brain_dir(target, "hq brain dream --repo")
     if has_cli_flag(rest, "--project", min_prefix=len("--pro")):
         raise HqError(f"hq brain dream --repo {repo}: dreams that repo alone; drop --project")
@@ -6846,8 +6883,9 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
     if not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         folder = state_dir("dream", create=not has_cli_flag(rest, "--dry-run"))
         state_args = ["--state", str(folder / f"{dream_state_stem(root)}--{repo.replace('/', '__')}.json")]
+    merged_env = {**(extra_env or {}), **policy_env} or None
     return run_brain(BrainLayers(a, root).script(), brain, "dream", *dec_args, *state_args, *flags, *rest,
-                     extra_env=extra_env).returncode
+                     extra_env=merged_env).returncode
 
 
 def dream_all_factories(a, rest: list[str]) -> int:
@@ -6896,17 +6934,18 @@ def dream_all_factories(a, rest: list[str]) -> int:
                 print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
             continue
         try:
+            policy.enforce_dream(sys.modules[__name__], path, rest, explicit_hq=str(hq_dir))
             if not exported and not dry_run and not mock and not has_sessions:
                 exp = run_brain(layers.script(), layers.own, "export", extra_env=hq_env)
                 if exp.returncode:
                     print(f"hq brain dream: export failed before {label} (exit {exp.returncode})", file=sys.stderr)
                 exported = True
-            code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script), path, rest,
-                                     extra_env=hq_env)
+            code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script, hq=str(hq_dir)),
+                                     path, rest, extra_env=hq_env)
             if code:
                 print(f"hq brain dream: {label} ({path}) failed with exit {code}", file=sys.stderr)
                 failed.append(label)
-        except HqError as e:
+        except (HqError, policy.PolicyDenied) as e:
             print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
             failed.append(label)
     if failed:
@@ -7009,6 +7048,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="ask Jev for the hq.yml lane of an issue (exit 3 if not confident)")
     sp.add_argument("--title", help="issue title (--suggest)")
     sp.add_argument("--body-file", default="-", help="issue body file, or - for stdin (--suggest)")
+    sp.add_argument("--repo", help="connected repo whose repo_rules apply (--suggest)")
     hq_flag(sp)
     sp.set_defaults(fn=cmd_route)
 
@@ -7059,6 +7099,16 @@ def build_parser() -> argparse.ArgumentParser:
     vp.add_argument("argv", nargs=argparse.REMAINDER, help="entry names, then -- and the tool with its arguments")
     sp.set_defaults(fn=lambda a: vault.cmd_vault(sys.modules[__name__], a))
 
+    sp = sub.add_parser("policy", help="read-only: inspect effective data rules, winning sources, and launch verdicts")
+    sp.add_argument("target", nargs="?", help="optional owner/repo#N, repo#N or issue URL")
+    sp.add_argument("--repo", help="connected repo: owner/name or unique short name")
+    sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
+    sp.add_argument("--config", help="conductor host config override to inspect")
+    sp.add_argument("--jflow", help="path to jflow.py")
+    sp.add_argument("--json", action="store_true", help="print the effective policy inspection as JSON")
+    hq_flag(sp)
+    sp.set_defaults(fn=lambda a: policy.cmd_policy(sys.modules[__name__], a))
+
     sp = sub.add_parser("conduct", help="run conductor for a connected repo's issue in its own jflow/N worktree")
     sp.add_argument("target", help="owner/repo#N, repo#N or an issue URL")
     sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
@@ -7072,6 +7122,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--zero-human-merge", action="store_true",
                     help="the issue merges with no human, so it never runs a challenger builder; refused when "
                          "the HQ sets zero_human_merge: false")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="inspect effective policy and launch verdict read-only without creating a worktree or running conductor")
+    sp.add_argument("--json", action="store_true", help="print --dry-run verdict as JSON")
     hq_flag(sp)
     sp.set_defaults(fn=cmd_conduct)
 
@@ -7107,6 +7160,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--jflow", help="passed to conductor")
     sp.add_argument("--now", metavar="TIME", help="ISO time to evaluate leases, follow-ups and heartbeat as of")
     sp.add_argument("--json", action="store_true")
+    hq_flag(sp)
     gate_flags(sp)
     wsub = sp.add_subparsers(dest="wake_cmd")
 
@@ -7336,6 +7390,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="... once this many `retrieval: on` runs came after its last-confirmed date")
     sp.add_argument("--brain", help="the factory's own hq-brain checkout")
     sp.add_argument("--brain-script", help=BRAIN_SCRIPT_HELP)
+    hq_flag(sp)
     sp.set_defaults(fn=cmd_improve)
 
     sp = sub.add_parser("gate", help="the human gate: decide (and apply) /approve, /reject and gate label removals")
@@ -7464,8 +7519,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         args.fn(args)
-    except HqError as e:
-        print(redact(f"hq: {e}"), file=sys.stderr)
+    except (HqError, policy.PolicyDenied) as e:
+        print(compat.redact_text(sys.modules[__name__], f"hq: {e}"), file=sys.stderr)
         return 1
     except SystemExit as e:
         return int(e.code or 0)
