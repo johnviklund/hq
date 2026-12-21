@@ -296,6 +296,11 @@ def _fallback_errors(h: ModuleType, where: str, seat: dict, step: str, roles: di
     return _fallback_errors(h, f"{where}.fallback", fb, step, roles, harnesses, chain, depth + 1)
 
 
+def _repo_override_seats(h: ModuleType, roster: dict, repo: str) -> dict:
+    seats = h.roster_repo(roster, repo).get("seats")
+    return seats if isinstance(seats, dict) else {}
+
+
 def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> list[dict]:
     results = []
     sec_errors = _scan_secrets(h, root, h.seat_files(root))
@@ -360,7 +365,7 @@ def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> l
     if "other_vendor" in roster:
         _collect_rh("roster.yml other_vendor", roster["other_vendor"], "check")
     for repo in target_repos:
-        for step, seat in (h.roster_repo(roster, repo).get("seats") or {}).items():
+        for step, seat in _repo_override_seats(h, roster, repo).items():
             if step in h.SEAT_STEPS:
                 _collect_rh(f"roster.yml repos.{repo}.seats.{step}", seat, step)
 
@@ -387,6 +392,10 @@ def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> l
             if step in seats_map:
                 no_fb = {k: v for k, v in seats_map[step].items() if k != "fallback"} if isinstance(seats_map[step], dict) else seats_map[step]
                 seat_errs.extend(h.check_seat(f"roster.yml seats.{step}", no_fb, step, roles, harnesses))
+    if "other_vendor" in roster:
+        other = roster["other_vendor"]
+        no_fb = {k: v for k, v in other.items() if k != "fallback"} if isinstance(other, dict) else other
+        seat_errs.extend(h.check_seat("roster.yml other_vendor", no_fb, "check", roles, harnesses))
     if "rules" in roster:
         seat_errs.extend(h.check_locked_rules("roster.yml", roster["rules"]))
     seat_errs.extend(h.names_list("roster.yml: tools", roster.get("tools", [])))
@@ -452,7 +461,7 @@ def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> l
         vendor_errs.append("roster.yml: different_vendors must be true or false")
     scopes = [("", seats_map)] + [
         (f" repos.{repo}", {**seats_map, **override})
-        for repo in target_repos if (override := h.roster_repo(roster, repo).get("seats") or {})
+        for repo in target_repos if (override := _repo_override_seats(h, roster, repo))
     ]
     missing_pair = False
     for suffix, merged in scopes:
@@ -492,10 +501,27 @@ def _check_skills_pin(h: ModuleType, root: Path) -> dict:
     if not isinstance(pin, dict):
         return _make_check(h, "skills_pin", "factory", "fail", "skills/j-skills.yml must be a YAML map",
                            owner="operator", remedy="Fix skills/j-skills.yml to map repo, version, ref (40-char SHA), and skills.")
-    errors = h.check_skills(root)
+    errors = [f"skills/j-skills.yml: missing '{key}'" for key in ("repo", "version", "ref", "skills") if not pin.get(key)]
+    if pin.get("repo") is not None and (not isinstance(pin["repo"], str) or not pin["repo"].strip()):
+        errors.append("skills/j-skills.yml: repo must be non-empty text")
+    if pin.get("ref") is not None and not (isinstance(pin["ref"], str) and re.fullmatch(r"[0-9a-f]{40}", pin["ref"])):
+        errors.append("skills/j-skills.yml: ref must be a full 40-character commit SHA, so the pin can't move")
     skills = pin.get("skills")
-    if skills is not None and (not isinstance(skills, list) or not all(isinstance(s, str) and s.strip() for s in skills)):
+    skills_valid = isinstance(skills, list) and bool(skills) and all(isinstance(s, str) and s.strip() for s in skills)
+    if skills is not None and not skills_valid:
         errors.append("skills/j-skills.yml: skills must be a non-empty list of skill names")
+    if skills_valid and isinstance(pin.get("repo"), str):
+        for ov in h.overlay_files(root):
+            try:
+                fm, _ = h.split_front_matter(ov.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, h.yaml.YAMLError) as exc:
+                errors.append(f"{ov.relative_to(root)}: invalid front matter: {type(exc).__name__}")
+                continue
+            if fm is not None and not isinstance(fm, dict):
+                errors.append(f"{ov.relative_to(root)}: front matter must be a YAML map")
+        if not errors:
+            errors.extend(h.check_skills(root))
+    errors = list(dict.fromkeys(errors))
     if errors:
         return _make_check(h, "skills_pin", "factory", "fail", "; ".join(errors), owner="operator",
                            remedy="Update skills/j-skills.yml with a valid full 40-character commit SHA and matching overlays.")
@@ -527,15 +553,21 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
                                      owner="operator", remedy=f"Clone HQ {declared} and {h.org.HOW_TO_POINT}.")
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ configured)")
 
+    org_data, read_errs = h.org.read_org(h, hq_dir)
+    factory_id = h.org.factory_repo(h, root, host)
+    raw_factories = org_data.get("factories") if isinstance(org_data, dict) else None
+    listed = (
+        bool(factory_id)
+        and isinstance(raw_factories, list)
+        and any(isinstance(f, str) and f.casefold() == factory_id for f in raw_factories)
+    )
+    if not declared and not listed and not read_errs and isinstance(raw_factories, list):
+        return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (not linked to or listed by the host HQ)")
+
     org_errors = h.org.check_org(h, hq_dir)
     if org_errors:
         return None, _make_check(h, "hq_policy", "factory", "fail", f"HQ at {hq_dir} failed org check: " + "; ".join(org_errors),
                                  owner="human", remedy=f"Fix org.yml errors in HQ checkout {hq_dir} (`hq org check`).")
-    org_data = h.org.read_org(h, hq_dir)[0]
-    factory_id = h.org.factory_repo(h, root, host)
-    listed = bool(factory_id) and factory_id in (f.casefold() for f in org_data["factories"])
-    if not declared and not listed:
-        return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (not linked to or listed by the host HQ)")
 
     hq_info = {"repo": h.git_origin(hq_dir), "path": hq_dir, "source": source, "org": org_data,
                "factory": factory_id, "declared": declared, "listed": listed}
@@ -647,10 +679,19 @@ def _check_brain_isolation(h: ModuleType, root: Path, cfg: dict, probe: _GhProbe
             )
         ignored = _git_readonly(git_base, "check-ignore", "-q", rel_posix).returncode == 0
         f_origin = h.git_origin(git_base)
-        if not ignored and f_origin and _repo_visibility_status(h, probe, f_origin)[0] == "public":
-            return _make_check(h, "brain_isolation", "factory", "fail",
-                               f"{rel_posix}/ is neither gitignored nor a private submodule in public factory repo {f_origin}",
-                               owner="human", remedy=f"Add {rel_posix}/ to .gitignore or isolate it as a private git submodule.")
+        if not ignored:
+            if not f_origin:
+                return _make_check(h, "brain_isolation", "factory", "unknown",
+                                   f"{rel_posix}/ is not gitignored in a git factory repo without a GitHub origin to verify private visibility",
+                                   owner="human", remedy=f"Add {rel_posix}/ to .gitignore or verify the factory repo is private on GitHub.")
+            vis_check = _brain_visibility_check(
+                h, probe, f_origin, label=f"factory repo containing unignored {rel_posix}/",
+                pass_msg=f"{rel_posix}/ is inside {{vis}} factory repo {f_origin}",
+                public_msg=f"{rel_posix}/ is neither gitignored nor a private submodule in public factory repo {f_origin}",
+                public_remedy=f"Add {rel_posix}/ to .gitignore or isolate it as a private git submodule.",
+            )
+            if vis_check["status"] != "pass":
+                return vis_check
 
     if (brain_path / ".git").exists() and (b_origin := h.git_origin(brain_path)):
         return _brain_visibility_check(
@@ -751,7 +792,9 @@ def _locate_checkout_readonly(h: ModuleType, root: Path, repo: str) -> tuple[Pat
             return None, str(mapping), f"{mapping}: must map owner/repo to a local path"
         for key, value in data.items():
             if str(key).casefold() == repo.casefold():
-                path = (base / Path(str(value)).expanduser()).resolve()
+                if not isinstance(value, str) or not value.strip():
+                    return None, str(mapping), f"{mapping}: path for {repo} must be non-empty text"
+                path = (base / Path(value).expanduser()).resolve()
                 if not path.is_dir() or not (path / ".git").exists():
                     return None, str(mapping), f"{mapping} maps {repo} to {path}, which is not a git checkout"
                 return path, str(mapping), None

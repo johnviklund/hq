@@ -615,3 +615,76 @@ def test_write_free_no_launch_role_split_and_secret_redaction(starter):
     combined = res_text.stdout + res_text.stderr + res_json.stdout + res_json.stderr
     for secret in (SECRET_GHP, SECRET_ANT, SECRET_BEARER):
         assert secret not in combined
+
+
+# ---------------------------------------------------------------- Check-1 defect regressions
+
+def test_untracked_unignored_brain_handles_denied_and_unknown_factory_visibility(starter):
+    """Defect 1 regression: untracked, non-ignored brain in a git factory fails on 403 and stays unknown when unreachable."""
+    factory = starter["factory"]
+    _make_git_repo(factory, origin="https://github.com/acme/factory.git", files={"README.md": "# Factory\n"})
+    # Ensure brain/ is untracked and not gitignored.
+    _git(factory, "rm", "-rf", "--cached", "brain")
+    (factory / "brain" / "raw" / "note.md").write_text("private\n", encoding="utf-8")
+
+    # HTTP 403 on factory metadata while target repo is healthy -> FAIL in both profiles.
+    denied_state = json.loads(json.dumps(starter["gh_state"]))
+    denied_state["responses"]["repos/acme/factory"] = {"__error__": "HTTP 403: Forbidden", "__code__": 1}
+    starter["set_gh"](denied_state)
+    for profile in ("supervised", "unattended"):
+        res = starter["run"]("--root", str(factory), "check", "readiness", "--repo", "acme/demo", "--profile", profile, "--json")
+        assert res.returncode == 1
+        assert _checks_by_id(json.loads(res.stdout))["brain_isolation"]["status"] == "fail"
+
+    # Unreachable factory metadata while target repo is healthy -> unknown (passes supervised, fails unattended).
+    unk_state = json.loads(json.dumps(starter["gh_state"]))
+    unk_state["responses"]["repos/acme/factory"] = {"__error__": "dial tcp: network is unreachable", "__code__": 1}
+    starter["set_gh"](unk_state)
+    sup = starter["run"]("--root", str(factory), "check", "readiness", "--repo", "acme/demo", "--profile", "supervised", "--json")
+    assert sup.returncode == 0
+    assert _checks_by_id(json.loads(sup.stdout))["brain_isolation"]["status"] == "unknown"
+
+    unatt = starter["run"]("--root", str(factory), "check", "readiness", "--repo", "acme/demo", "--profile", "unattended", "--json")
+    assert unatt.returncode == 1
+    assert _checks_by_id(json.loads(unatt.stdout))["brain_isolation"]["status"] == "unknown"
+
+
+def test_malformed_roster_repo_seats_and_nested_skills_pin_report_failures_without_traceback(starter):
+    """Defect 2 regression: malformed YAML shapes in roster.yml repos.*.seats and skills/j-skills.yml fail cleanly."""
+    factory = starter["factory"]
+    roster = yaml.safe_load((factory / "roster.yml").read_text(encoding="utf-8"))
+    roster["repos"] = {"acme/demo": {"seats": ["check"]}}
+    (factory / "roster.yml").write_text(yaml.safe_dump(roster, sort_keys=False), encoding="utf-8")
+
+    (factory / "skills").mkdir(exist_ok=True)
+    (factory / "skills" / "j-skills.yml").write_text(
+        f"repo: johnviklund/j-skills\nversion: '1.0'\nref: {'a' * 40}\nskills:\n  - [jflow]\n",
+        encoding="utf-8",
+    )
+
+    res = starter["run"]("--root", str(factory), "check", "readiness", "--repo", "acme/demo", "--json")
+    assert res.returncode == 1
+    assert "Traceback" not in res.stderr
+    report = json.loads(res.stdout)
+    by_id = _checks_by_id(report)
+    assert by_id["seats"]["status"] == "fail"
+    assert by_id["skills_pin"]["status"] == "fail"
+    assert report["remedies"]["operator"]
+
+
+def test_standalone_factory_ignores_unrelated_host_hq_org_errors(starter):
+    """Defect 3 regression: a standalone factory with no hq: is not blocked by an unrelated host HQ's invalid org.yml."""
+    factory = starter["factory"]
+    host_hq = starter["work"] / "broken-host-hq"
+    assert hq.main(["org", "init", str(host_hq), "--name", "host"]) == 0
+    org_cfg = yaml.safe_load((host_hq / "org.yml").read_text(encoding="utf-8"))
+    org_cfg["name"] = ""
+    org_cfg["factories"] = []
+    (host_hq / "org.yml").write_text(yaml.safe_dump(org_cfg, sort_keys=False), encoding="utf-8")
+
+    res = starter["run"]("--root", str(factory), "check", "readiness", "--repo", "acme/demo", "--hq", str(host_hq), "--json")
+    assert res.returncode == 0, res.stdout + res.stderr
+    report = json.loads(res.stdout)
+    assert report["ok"] is True
+    assert _checks_by_id(report)["hq_policy"]["status"] == "pass"
+
