@@ -387,7 +387,7 @@ def _run_layer1_jflow(venv_py: Path, jflow_script: Path, run_dir: Path, env: dic
             pass
     checks["next_meta"] = {"ok": next_ok, "spec_sha256": spec_sha}
 
-    sum_p = subprocess.run([str(venv_py), str(jflow_script), "summary", "demo", "--repo", str(repo)],
+    sum_p = subprocess.run([str(venv_py), str(jflow_script), "summary", "demo", "--json", "--repo", str(repo)],
                            capture_output=True, text=True, cwd=l1, env=utc_env, stdin=subprocess.DEVNULL, timeout=60)
     sum_ok = False
     sum_hours = None
@@ -476,7 +476,8 @@ def _seed_factory(hq_bin: Path, root: Path, *, name: str, repo: str, repo_checko
     )
     (root / ".hq").mkdir(exist_ok=True)
     (root / ".hq" / "repos.yml").write_text(f"{repo}: {repo_checkout}\n", encoding="utf-8")
-    for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]):
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", f"git@github.com:org/{name}-factory.git"],
+                 ["add", "."], ["commit", "-qm", "init"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
                        env=env, stdin=subprocess.DEVNULL, timeout=30)
     if with_brain:
@@ -584,7 +585,8 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
     gh_state_path = l3 / "gh-state.json"
     fake_log = l3 / "fake-cli.jsonl"
     fake_scenario = l3 / "scenario.json"
-    fake_scenario.write_text(json.dumps({"submit_approach": True, "checks": [["PROVED", "PROVED"]]}), encoding="utf-8")
+    fake_scenario.write_text(json.dumps({"target": "#1", "submit_approach": True, "checks": [["PROVED", "PROVED"]]}),
+                             encoding="utf-8")
 
     # Isolated PATH: venv/bin + layer3/bin only (no host gh, no slirp4netns, no bwrap).
     l3_env = {
@@ -616,6 +618,8 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
                 "pulls": [],
                 "comments": {},
             },
+            "org/alpha-factory": {"private": True, "issues": {}, "pulls": [], "comments": {}},
+            "org/beta-factory": {"private": True, "issues": {}, "pulls": [], "comments": {}},
             "org/beta": {
                 "private": True,
                 "bare_remote": str(beta_remote),
@@ -726,7 +730,8 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
     )
 
     # 4. Fresh run on issue #2 -> resolves and records upgraded v2 versions and upgraded roster config.
-    fake_scenario.write_text(json.dumps({"submit_approach": False, "checks": [["PROVED", "PROVED"]]}), encoding="utf-8")
+    fake_scenario.write_text(json.dumps({"target": "#2", "submit_approach": False, "checks": [["PROVED", "PROVED"]]}),
+                             encoding="utf-8")
     p_fresh = subprocess.run(
         [str(hq_bin), "--root", str(alpha_fac), "conduct", "org/alpha#2",
          "--conductor", str(cond_v2_script), "--jflow", str(jflow_v2_script)],
@@ -762,7 +767,8 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
     )
 
     # 5. Changed-digest pin and missing pin stop before dispatch with old vs new / missing details and safe recovery.
-    fake_scenario.write_text(json.dumps({"submit_approach": True, "checks": [["PROVED", "PROVED"]]}), encoding="utf-8")
+    fake_scenario.write_text(json.dumps({"target": "#3", "submit_approach": True, "checks": [["PROVED", "PROVED"]]}),
+                             encoding="utf-8")
     mut_cond = _make_upgraded_copy(cond_v1["skill_root"], l3 / "mut-pin" / "conductor", "conductor.py", "mut-pin-base")
     mut_jflow = _make_upgraded_copy(jflow_v1["skill_root"], l3 / "mut-pin" / "jflow", "jflow.py", "mut-pin-base")
     p_stop3 = subprocess.run(
