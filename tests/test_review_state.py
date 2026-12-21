@@ -114,6 +114,9 @@ if len(tail) == 2 and tail[0] == "pulls" and tail[1].isdigit():
 
 if len(tail) == 2 and tail[0] == "issues" and tail[1].isdigit():
     num = int(tail[1])
+    err = ((state.get("issue_errors") or {}).get(repo) or {}).get(tail[1])
+    if err:
+        sys.exit(str(err))
     issues = (state.get("issues") or {}).get(repo, [])
     found = next((i for i in issues if i["number"] == num), None)
     if not found:
@@ -165,6 +168,13 @@ if len(tail) >= 2 and tail[0] == "contents":
 
 if len(tail) == 3 and tail[0] == "collaborators" and tail[2] == "permission":
     who = tail[1]
+    mut = state.get("mutate_head_on_permission")
+    if isinstance(mut, dict) and mut.get("repo") == repo and not mut.get("done"):
+        for p in (state.get("pulls") or {}).get(repo, []):
+            if p["number"] == mut["pr"]:
+                p["head"]["sha"] = mut["new_sha"]
+        mut["done"] = True
+        save_state()
     perms = (state.get("permissions") or {}).get(repo) or {}
     level = perms.get(who, "write")
     if level == "404":
@@ -938,3 +948,132 @@ def test_proof_8_web_api_matches_cli_and_repo_review_config(web, tmp_path, monke
     assert {k: v for k, v in web_list.items() if k != "read_at"} == cli_list
     calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     _assert_zero_writes(calls)
+
+
+# ---------------------------------------------------------------- check-1 defect regressions
+
+def test_fix_defect_1_late_head_drift_during_permission_lookup(tmp_path):
+    _, repo_dir, checked_sha, run_cli = _setup_env(tmp_path, repo_review={"org/demo": {"exact_head": True}})
+    (repo_dir / "WORKLOG.md").write_text("late push\n", encoding="utf-8")
+    _git(repo_dir, "add", "WORKLOG.md")
+    _git(repo_dir, "commit", "-qm", "worklog late push")
+    late_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+    repo = "org/demo"
+    state = {
+        "pulls": {repo: [_pr(repo, 91, checked_sha)]},
+        "comments": {repo: [
+            _comment(1, repo, 91, "alice", _make_record("build", checked_sha, "claude-opus-5-5")),
+            _comment(2, repo, 91, "bob", _make_receipt(1, checked_sha)),
+            _comment(3, repo, 91, "bob", _make_record("check", checked_sha, "gpt-6.1-sol", n=1)),
+        ]},
+        "mutate_head_on_permission": {"repo": repo, "pr": 91, "new_sha": late_sha, "done": False},
+        "check_runs": {repo: {checked_sha: [_check_run("ci")], late_sha: [_check_run("ci")]}},
+        "statuses": {repo: {checked_sha: [], late_sha: []}},
+    }
+    data = json.loads(run_cli("org/demo#91", "--json", state=state)[0].stdout)
+    assert data["state"] == "blocked"
+    assert data["head"]["sha"] == late_sha
+    assert data["head"]["changed_during_read"] is True
+    assert data["head"]["rechecks"] == 1
+    assert data["receipt"]["status"] == "stale"
+
+
+def test_fix_defect_2_retarget_staging_keeps_default_branch_policy(tmp_path):
+    _, repo_dir, _, run_cli = _setup_env(tmp_path, done_policy={"exact_head": True})
+    _git(repo_dir, "checkout", "-qb", "staging")
+    (repo_dir / ".jflow" / "config.json").write_text(
+        json.dumps({"schema_version": 1, "done_policy": {"exact_head": False, "bookkeeping_paths": ["WORKLOG.md"]}}),
+        encoding="utf-8",
+    )
+    _git(repo_dir, "add", ".jflow/config.json")
+    _git(repo_dir, "commit", "-qm", "loosen policy on staging")
+    checked_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+    (repo_dir / "WORKLOG.md").write_text("late note\n", encoding="utf-8")
+    _git(repo_dir, "add", "WORKLOG.md")
+    _git(repo_dir, "commit", "-qm", "worklog only")
+    head_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+    repo = "org/demo"
+    pr_obj = _pr(repo, 92, head_sha)
+    pr_obj["base"] = {"ref": "staging", "repo": {"default_branch": "main"}}
+    state = {
+        "pulls": {repo: [pr_obj]},
+        "comments": {repo: [
+            _comment(1, repo, 92, "alice", _make_record("build", checked_sha, "claude-opus-5-5")),
+            _comment(2, repo, 92, "bob", _make_receipt(1, checked_sha)),
+            _comment(3, repo, 92, "bob", _make_record("check", checked_sha, "gpt-6.1-sol", n=1)),
+        ]},
+        "check_runs": {repo: {head_sha: [_check_run("ci")]}},
+        "statuses": {repo: {head_sha: []}},
+    }
+    data = json.loads(run_cli("org/demo#92", "--json", state=state)[0].stdout)
+    assert data["policy"]["exact_head"] is True
+    assert data["policy"]["sources"]["default_branch"] == "main"
+    assert data["state"] == "blocked"
+    assert data["receipt"]["status"] == "stale"
+
+
+def test_fix_defect_3_check_2_attribution_and_missing_builder(tmp_path):
+    _, _, sha, run_cli = _setup_env(tmp_path)
+    repo = "org/demo"
+
+    # Case A: check-1 has openai record on sha, check-2 header names anthropic with no check-2 record.
+    check2_receipt = (
+        f"<!-- jflow:receipt v1 n=2 sha={sha[:12]} -->\n"
+        f"# check-2 @ {sha[:12]} \u00b7 claude-opus-5-5 high\n\n"
+        "| # | Verdict | Evidence |\n|---|---|---|\n| 1 | PROVED | ok |\n\n"
+        "## Defects\n- none\n\n## Maybes\n- none\n"
+    )
+    state_a = {
+        "pulls": {repo: [_pr(repo, 93, sha)]},
+        "comments": {repo: [
+            _comment(1, repo, 93, "alice", _make_record("build", sha, "claude-opus-5-5"), "2026-12-21T19:00:00Z"),
+            _comment(2, repo, 93, "bob", _make_receipt(1, sha), "2026-12-21T19:10:00Z"),
+            _comment(3, repo, 93, "bob", _make_record("check", sha, "gpt-6.1-sol", n=1), "2026-12-21T19:11:00Z"),
+            _comment(4, repo, 93, "alice", check2_receipt, "2026-12-21T19:20:00Z"),
+        ]},
+        "check_runs": {repo: {sha: [_check_run("ci")]}},
+        "statuses": {repo: {sha: []}},
+    }
+    da = json.loads(run_cli("org/demo#93", "--json", state=state_a)[0].stdout)
+    assert da["state"] == "blocked"
+    assert da["receipt"]["independent"] is False
+    assert da["receipt"]["checker_vendor"] == "anthropic"
+    assert any(u["code"] == "non_independent_reviewer" for u in da["unverified"])
+
+    # Case B: check-1 has openai record but there is no trusted builder record.
+    state_b = {
+        "pulls": {repo: [_pr(repo, 94, sha)]},
+        "comments": {repo: [
+            _comment(1, repo, 94, "bob", _make_receipt(1, sha), "2026-12-21T19:10:00Z"),
+            _comment(2, repo, 94, "bob", _make_record("check", sha, "gpt-6.1-sol", n=1), "2026-12-21T19:11:00Z"),
+        ]},
+        "check_runs": {repo: {sha: [_check_run("ci")]}},
+        "statuses": {repo: {sha: []}},
+    }
+    db = json.loads(run_cli("org/demo#94", "--json", state=state_b)[0].stdout)
+    assert db["state"] == "blocked"
+    assert db["receipt"]["independent"] is False
+    assert any(u["code"] == "non_independent_reviewer" for u in db["unverified"])
+
+
+def test_fix_defect_4_linked_issue_http_500_fails_closed(tmp_path):
+    _, _, sha, run_cli = _setup_env(tmp_path)
+    repo = "org/demo"
+    state = {
+        "pulls": {repo: [_pr(repo, 95, sha, body="Closes #7")]},
+        "issue_errors": {repo: {"7": "gh: Internal Server Error (HTTP 500)"}},
+        "comments": {repo: [
+            _comment(1, repo, 95, "alice", _make_record("build", sha, "claude-opus-5-5")),
+            _comment(2, repo, 95, "bob", _make_receipt(1, sha)),
+            _comment(3, repo, 95, "bob", _make_record("check", sha, "gpt-6.1-sol", n=1)),
+        ]},
+        "check_runs": {repo: {sha: [_check_run("ci")]}},
+        "statuses": {repo: {sha: []}},
+    }
+    data = json.loads(run_cli("org/demo#95", "--json", state=state)[0].stdout)
+    assert data["state"] == "unknown"
+    assert any(u["code"] == "linked_issue_unavailable" for u in data["unverified"])
+

@@ -9,7 +9,6 @@ Performs zero GitHub writes, zero git writes, and redacts all outputs. Standard 
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import re
 import subprocess
@@ -33,7 +32,7 @@ BOARD_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]{0,38})/(\d+)$")
 URL_TARGET_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/(pull|issues)/(\d+)/?$")
 SHORT_TARGET_RE = re.compile(r"^([\w.-]+(?:/[\w.-]+)?)#(\d+)$")
 JFLOW_MARK_RE = re.compile(r"^<!-- jflow:(spec|accepted|notes|receipt|record) v1((?: [a-z]+=[\w.#-]+)*) -->\n?")
-RECEIPT_HEAD_RE = re.compile(r"^# check-(\d+) @ ([0-9a-fA-F]{7,40})\b", re.M)
+RECEIPT_HEAD_RE = re.compile(r"^# check-(\d+) @ ([0-9a-fA-F]{7,40})(?:[ \t]*\u00b7[ \t]*(\S+))?\b", re.M)
 WRONG_VENDOR_RE = re.compile(r"\b(?:wrong[- ]vendor|same[- ]vendor)\b", re.I)
 
 VENDOR_PREFIXES = (
@@ -278,12 +277,39 @@ def _sha_matches(full_head: str | None, candidate: str | None, checkout: Path | 
 
 # ---------------------------------------------------------------- trusted policy resolution
 
-def _read_default_branch_jflow_config(
-    h: ModuleType, repo: str, base_ref: str, checkout: Path | None,
-) -> tuple[dict | None, str]:
-    """Read `.jflow/config.json` from the repo's trusted default branch, NEVER from an unmerged PR branch."""
+def _trusted_default_branch(h: ModuleType, repo: str, pr: dict | None, checkout: Path | None) -> str:
+    """Resolve the repository's trusted default branch, independent of a PR's target `base.ref`."""
+    if isinstance(pr, dict):
+        pr_def = ((pr.get("base") or {}).get("repo") or {}).get("default_branch")
+        if isinstance(pr_def, str) and pr_def.strip():
+            return pr_def.strip()
+    try:
+        repo_meta = h.gh("api", f"repos/{repo}", parse_json=True)
+        if isinstance(repo_meta, dict):
+            api_def = repo_meta.get("default_branch")
+            if isinstance(api_def, str) and api_def.strip():
+                return api_def.strip()
+    except h.HqError:
+        pass
     if checkout is not None:
-        for ref in (f"refs/remotes/origin/{base_ref}", f"refs/heads/{base_ref}"):
+        rc, out = _git_out(checkout, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        if rc == 0 and out.strip():
+            branch = out.strip()
+            return branch.split("/", 1)[1] if "/" in branch else branch
+        for candidate in ("main", "master"):
+            for ref in (f"refs/remotes/origin/{candidate}", f"refs/heads/{candidate}"):
+                rc_ref, _ = _git_out(checkout, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+                if rc_ref == 0:
+                    return candidate
+    return "main"
+
+
+def _read_default_branch_jflow_config(
+    h: ModuleType, repo: str, default_branch: str, checkout: Path | None,
+) -> tuple[dict | None, str]:
+    """Read `.jflow/config.json` from the repo's trusted default branch, NEVER from an unmerged PR or non-default target branch."""
+    if checkout is not None:
+        for ref in (f"refs/remotes/origin/{default_branch}", f"refs/heads/{default_branch}"):
             rc_ref, _ = _git_out(checkout, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
             if rc_ref != 0:
                 continue
@@ -297,7 +323,7 @@ def _read_default_branch_jflow_config(
             # The default branch ref exists locally and has no `.jflow/config.json`.
             return None, "absent"
     try:
-        resp = h.gh("api", f"repos/{repo}/contents/.jflow/config.json?ref={base_ref}", parse_json=True)
+        resp = h.gh("api", f"repos/{repo}/contents/.jflow/config.json?ref={default_branch}", parse_json=True)
     except h.HqError:
         return None, "unavailable"
     if isinstance(resp, dict) and isinstance(resp.get("content"), str):
@@ -306,7 +332,7 @@ def _read_default_branch_jflow_config(
             data = json.loads(decoded)
         except (ValueError, UnicodeError):
             return None, "invalid_remote"
-        return (data if isinstance(data, dict) else None), f"github:{base_ref}"
+        return (data if isinstance(data, dict) else None), f"github:{default_branch}"
     return None, "absent"
 
 
@@ -366,12 +392,14 @@ def resolve_policy(
     base_ref: str,
     checkout: Path | None,
     *,
+    default_branch: str | None = None,
     board_override: str | None = None,
     explicit_hq: str | None = None,
 ) -> tuple[dict, dict | None]:
     """Merge default-branch JFlow `done_policy`, `hq.yml` `repo_review`, and readable branch protection.
 
     Stricter rule wins:
+    - `done_policy` is always read from the trusted default branch, never from an unmerged PR or non-default target branch.
     - `exact_head`: True beats False.
     - `bookkeeping_paths`: empty under `exact_head: true`; intersection when both set; else whichever sets it; default `["WORKLOG.md"]`.
     - `required_suites`: union by suite name.
@@ -379,10 +407,18 @@ def resolve_policy(
     - `after_draft_checks`: from `repo_review.after_draft_checks`.
     - `board`: `--board` / `?board=` override else `repo_review.<repo>.board`.
     """
-    jflow_cfg, dp_source = _read_default_branch_jflow_config(h, repo, base_ref, checkout)
+    trusted_branch = default_branch or _trusted_default_branch(h, repo, None, checkout)
+    jflow_cfg, dp_source = _read_default_branch_jflow_config(h, repo, trusted_branch, checkout)
     raw_dp = jflow_cfg.get("done_policy") if isinstance(jflow_cfg, dict) and isinstance(jflow_cfg.get("done_policy"), dict) else {}
     rr = _repo_review_entry(h, root, repo)
     bp_checks, bp_source = _read_branch_protection_checks(h, repo, base_ref)
+    if trusted_branch != base_ref:
+        def_bp_checks, def_bp_source = _read_branch_protection_checks(h, repo, trusted_branch)
+        if def_bp_checks:
+            bp_checks = list(dict.fromkeys([*bp_checks, *def_bp_checks]))
+            bp_source = "branch_protection" if bp_source == "unavailable" else bp_source
+        elif def_bp_source != "unavailable" and bp_source == "unavailable":
+            bp_source = def_bp_source
 
     dp_exact = bool(raw_dp.get("exact_head", False))
     rr_exact = bool(rr.get("exact_head", False))
@@ -457,6 +493,7 @@ def resolve_policy(
         "different_vendors": _effective_different_vendors(h, root, jflow_cfg, explicit_hq=explicit_hq),
         "board": board,
         "sources": {
+            "default_branch": trusted_branch,
             "done_policy": dp_source,
             "repo_review": bool(rr),
             "branch_protection": bp_source,
@@ -580,6 +617,7 @@ def _parse_receipt_body(body: str) -> dict | None:
     maybes = _section_bullets(body, "Maybes")
     vendor_m = re.search(r"^(?:Checker\s+)?Vendor:\s*(\S+)", body, re.M | re.I)
     model_m = re.search(r"^(?:Checker\s+)?Model:\s*(\S+)", body, re.M | re.I)
+    header_model = m.group(3).strip() if m.group(3) else None
     first_lines = "\n".join(body.strip().splitlines()[:4])
     return {
         "n": n,
@@ -591,7 +629,7 @@ def _parse_receipt_body(body: str) -> dict | None:
         "edge_ids": edge_ids,
         "maybes": len(maybes),
         "vendor": vendor_m.group(1).strip() if vendor_m else None,
-        "model": model_m.group(1).strip() if model_m else None,
+        "model": (model_m.group(1).strip() if model_m else None) or header_model,
         "wrong_vendor_notice": bool(WRONG_VENDOR_RE.search(first_lines)),
         "text": body,
     }
@@ -850,35 +888,54 @@ def _evaluate_receipt(
             "reason": reason,
         }, unverified
 
-    # Match check record for newest trusted receipt.
+    # Match check record strictly to newest receipt's check number (never reuse an older check's record).
     matched_rec = None
     for rec in reversed(check_recs):
-        if rec.get("n") == newest["n"] or _sha_matches(newest["sha"], rec.get("sha"), checkout):
+        rec_n = rec.get("n")
+        rec_sha = rec.get("sha")
+        if rec_n is not None:
+            if rec_n == newest["n"] and (not rec_sha or _sha_matches(newest["sha"], rec_sha, checkout)):
+                matched_rec = rec
+                break
+        elif rec_sha and _sha_matches(newest["sha"], rec_sha, checkout):
             matched_rec = rec
             break
-    checker_model = (matched_rec.get("model") if matched_rec else None) or newest.get("model") or newest["attrs"].get("model")
-    checker_vendor = _infer_vendor(
-        checker_model,
-        (matched_rec.get("vendor") if matched_rec else None) or newest.get("vendor") or newest["attrs"].get("vendor"),
-        model_map,
-    )
 
-    # Independence check.
+    rec_model = matched_rec.get("model") if matched_rec else None
+    rec_vendor = _infer_vendor(rec_model, matched_rec.get("vendor") if matched_rec else None, model_map)
+    receipt_model = newest.get("model") or newest["attrs"].get("model")
+    receipt_vendor = _infer_vendor(receipt_model, newest.get("vendor") or newest["attrs"].get("vendor"), model_map)
+    checker_model = rec_model or receipt_model
+    checker_vendor = rec_vendor or receipt_vendor
+
+    # Independence check: under different_vendors: true, both builder and checker vendors must be known,
+    # non-conflicting, and distinct.
     independent = True
     independence_reason: str | None = None
     if policy.get("different_vendors", True):
         if newest.get("wrong_vendor_notice"):
             independent = False
             independence_reason = f"check-{newest['n']} receipt reported a wrong-vendor / same-vendor check"
-        elif builder_vendor and checker_vendor and builder_vendor == checker_vendor:
+        elif rec_vendor and receipt_vendor and rec_vendor != receipt_vendor:
+            independent = False
+            independence_reason = (
+                f"check-{newest['n']} receipt vendor ({receipt_vendor}) conflicts with check record vendor ({rec_vendor})"
+            )
+        elif not builder_vendor:
+            independent = False
+            independence_reason = (
+                "builder vendor is unknown (no trusted build/fix record with a known model or vendor) "
+                "under different_vendors: true"
+            )
+        elif not checker_vendor:
+            independent = False
+            independence_reason = f"check-{newest['n']} reviewer vendor is unknown under different_vendors: true"
+        elif builder_vendor == checker_vendor:
             independent = False
             independence_reason = (
                 f"check-{newest['n']} reviewer vendor ({checker_vendor}) matches builder vendor ({builder_vendor}) "
                 "under different_vendors: true"
             )
-        elif builder_vendor and not checker_vendor:
-            independent = False
-            independence_reason = f"check-{newest['n']} reviewer vendor is unknown under different_vendors: true"
 
     # Cleanliness check (proof rows & non-edge defects, honoring accepted lines for this receipt SHA).
     accepted_rows: set[int] = set()
@@ -1841,6 +1898,8 @@ def _classify_state(
         return "unknown"
     if checks["status"] == "unavailable" or receipt["status"] == "trust_unavailable":
         return "unknown"
+    if any(str(u.get("code") or "").endswith("_unavailable") for u in unverified):
+        return "unknown"
     if is_draft:
         return "in_progress"
     if receipt["status"] in ("missing", "stale"):
@@ -1907,6 +1966,7 @@ def _assess_pr_object(
     cur_pr = pr
 
     for attempt in range(2):
+        perm_cache = {}
         head_before = str((cur_pr.get("head") or {}).get("sha") or "")
         base_ref = str((cur_pr.get("base") or {}).get("ref") or "main")
         head_ref = str((cur_pr.get("head") or {}).get("ref") or "")
@@ -1914,8 +1974,10 @@ def _assess_pr_object(
         is_draft = bool(cur_pr.get("draft"))
         is_merged = bool(cur_pr.get("merged") is True or cur_pr.get("merged_at"))
 
+        default_branch = _trusted_default_branch(h, repo, cur_pr, checkout)
         policy, jflow_cfg = resolve_policy(
-            h, root, repo, base_ref, checkout, board_override=board_override, explicit_hq=explicit_hq,
+            h, root, repo, base_ref, checkout,
+            default_branch=default_branch, board_override=board_override, explicit_hq=explicit_hq,
         )
         model_map = _model_vendor_map(h, root, jflow_cfg)
 
@@ -1938,12 +2000,24 @@ def _assess_pr_object(
         for inum in linked_issues:
             if inum == pr_num:
                 continue
-            with contextlib.suppress(h.HqError):
+            try:
                 iobj = h.gh("api", f"repos/{repo}/issues/{inum}", parse_json=True)
                 if isinstance(iobj, dict):
                     linked_issue_objs.append(iobj)
-            with contextlib.suppress(h.HqError):
+            except h.HqError as exc:
+                evidence_errors.append({
+                    "code": "linked_issue_unavailable",
+                    "area": "holds",
+                    "message": f"Could not read linked issue {repo}#{inum}: {exc}",
+                })
+            try:
                 comments.extend(_gh_paged(h, f"repos/{repo}/issues/{inum}/comments", "per_page=100"))
+            except h.HqError as exc:
+                evidence_errors.append({
+                    "code": "linked_issue_comments_unavailable",
+                    "area": "receipt",
+                    "message": f"Could not read comments for linked issue {repo}#{inum}: {exc}",
+                })
 
         reviews: list[dict] = []
         try:
@@ -1961,40 +2035,8 @@ def _assess_pr_object(
 
         observed_checks, checks_err = _read_ci_checks(h, repo, head_before)
 
-        # Re-verify published head SHA after reading evidence (for open PRs).
-        if not is_merged and pr_raw_state == "open":
-            try:
-                pr_after = h.gh("api", f"repos/{repo}/pulls/{pr_num}", parse_json=True)
-            except h.HqError as exc:
-                return _unknown_assessment(
-                    repo, "pr", pr_num, f"Could not re-verify PR head SHA: {exc}",
-                    pr_num=pr_num, issue_num=linked_issues[0] if linked_issues else None,
-                    board_project=policy.get("board"),
-                )
-            head_after = str((pr_after.get("head") or {}).get("sha") or "")
-            changed = (
-                head_after != head_before
-                or str(pr_after.get("state") or "").lower() != pr_raw_state
-                or bool(pr_after.get("draft")) != is_draft
-                or bool(pr_after.get("merged") is True or pr_after.get("merged_at")) != is_merged
-            )
-            if changed:
-                changed_during_read = True
-                if attempt == 0:
-                    rechecks = 1
-                    cur_pr = pr_after
-                    continue
-                # Head moved again during the single recheck: hold and expose new head vs older receipt.
-                head_verified = False
-                cur_pr = pr_after
-                head_before = head_after
-                evidence_errors.append({
-                    "code": "head_changed_during_read",
-                    "area": "head",
-                    "message": f"Pull request head moved again during re-verification to {head_after[:12]}.",
-                })
-
-        # Evaluate all evidence against head_before.
+        # Evaluate all evidence against head_before BEFORE final head re-verification so late pushes
+        # during writer-permission, compare, suites, or board reads are caught.
         receipt, receipt_unv = _evaluate_receipt(
             h, repo, head_before, is_draft, pr_commits_count, comments, policy, model_map, checkout, perm_cache,
         )
@@ -2023,6 +2065,54 @@ def _assess_pr_object(
             h, policy, repo, pr_num, linked_issues, provisional_state, holds, receipt, gate_column,
         )
         unverified.extend(board_unv)
+
+        # Re-verify published head SHA AFTER all evidence reads have completed (for open PRs).
+        if not is_merged and pr_raw_state == "open":
+            try:
+                pr_after = h.gh("api", f"repos/{repo}/pulls/{pr_num}", parse_json=True)
+            except h.HqError as exc:
+                return _unknown_assessment(
+                    repo, "pr", pr_num, f"Could not re-verify PR head SHA: {exc}",
+                    pr_num=pr_num, issue_num=linked_issues[0] if linked_issues else None,
+                    board_project=policy.get("board"),
+                )
+            head_after = str((pr_after.get("head") or {}).get("sha") or "")
+            changed = (
+                head_after != head_before
+                or str(pr_after.get("state") or "").lower() != pr_raw_state
+                or bool(pr_after.get("draft")) != is_draft
+                or bool(pr_after.get("merged") is True or pr_after.get("merged_at")) != is_merged
+            )
+            if changed:
+                changed_during_read = True
+                if attempt == 0:
+                    rechecks = 1
+                    cur_pr = pr_after
+                    continue
+                # Head moved again during the single recheck: hold and expose new head vs older receipt.
+                head_verified = False
+                cur_pr = pr_after
+                head_before = head_after
+                if receipt.get("sha"):
+                    receipt["matches_head"] = _sha_matches(head_after, receipt["sha"], checkout)
+                    if not receipt["matches_head"] and receipt.get("status") in ("valid", "valid_bookkeeping"):
+                        receipt["status"] = "stale"
+                unverified.append({
+                    "code": "head_changed_during_read",
+                    "area": "head",
+                    "message": f"Pull request head moved again during re-verification to {head_after[:12]}.",
+                })
+                provisional_state = _classify_state(
+                    is_merged=is_merged,
+                    pr_raw_state=pr_raw_state,
+                    is_draft=is_draft,
+                    head_verified=head_verified,
+                    receipt=receipt,
+                    suites=suites,
+                    checks=checks,
+                    holds=holds,
+                    unverified=unverified,
+                )
 
         final_state = provisional_state
         if not is_merged and board["status"] == "unavailable":
