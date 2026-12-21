@@ -1,9 +1,9 @@
 # hq web feature map
 
 The primary surface is `hq web`, the localhost page `hq web` serves from `cli/hq_web/` and the build of `web/`.
-The other surface, the `hq` CLI (`cli/hq.py`: `context`, `conduct`, `feed`, `queue`, `scores`, `check` and
-more), is proved with its commands, their stdout, stderr and exit code, and the pytest suite in `tests/`;
-`control` has no verbs for it.
+The packaged `hq` wheel is proved outside the checkout with `control install` (see [install.md](install.md)).
+Other `hq` CLI commands (`cli/hq.py`: `context`, `conduct`, `feed`, `queue`, `scores`, `check` and more) are proved
+with their commands, stdout, stderr, exit code, and the pytest suite in `tests/`.
 
 ## Baseline preconditions
 
@@ -54,5 +54,6 @@ more), is proved with its commands, their stdout, stderr and exit code, and the 
 - [Live chat](chat.md): factory switching, safe Markdown, Start run gating and permission cards.
 - [Views](views.md): Inbox, Activity, Settings and the six views of each factory, on desktop and phone.
 - [T3 Code](t3.md): T3-backed live chats, Open in T3 Code, and the OAuth sign-in.
+- [Installed package](install.md): wheel build from `HEAD`, metadata check, fresh venvs on host Python and 3.9, and offline CLI and `hq web` checks.
 
-Last maintained: 2026-12-02 @ 22bbddf
+Last maintained: 2026-12-21 @ 507a46c

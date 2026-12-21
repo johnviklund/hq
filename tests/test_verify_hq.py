@@ -41,13 +41,13 @@ def scratch_dirs():
 
 
 def test_help_and_dry_runs_start_nothing(control, tmp_path):
-    for args in (["--help"], ["ui", "--help"], ["up", "--help"], ["click", "--help"]):
+    for args in (["--help"], ["ui", "--help"], ["up", "--help"], ["click", "--help"], ["install", "--help"]):
         p, _ = control(*args)
         assert p.returncode == 0 and "control " in p.stdout and "example" in p.stdout, args
     before = scratch_dirs()
-    for args in (["up", "--dry-run"], ["ui", "all", "--dry-run"]):
+    for args in (["up", "--dry-run"], ["ui", "all", "--dry-run"], ["install", "--dry-run"]):
         p, body = control(*args)
-        assert p.returncode == 0 and body["dry_run"] and body["spawned"] == 0, p.stdout
+        assert p.returncode == 0 and body["ok"] and body["dry_run"] and body["spawned"] == 0, p.stdout
     assert scratch_dirs() == before and not (tmp_path / "evidence").exists()
 
 
@@ -117,3 +117,51 @@ def test_skill_layout_and_wiring():
     assert link[0] == "120000" and (REPO / ".claude" / "skills" / target).resolve() == SKILL.resolve()
     assert ".verify-evidence/" in (REPO / ".gitignore").read_text().splitlines()
     assert "`verify-hq` skill (`.agents/skills/verify-hq/`)" in (REPO / "AGENTS.md").read_text()
+    assert (SKILL / "features" / "install.md").is_file() and "control install" in text
+
+
+@pytest.mark.parametrize("case", ["missing_python", "offline_empty_cache"])
+def test_install_blocked_errors_mask_secrets_and_clean_up(control, tmp_path, case):
+    tmp_base = tmp_path / "install-tmp"
+    tmp_base.mkdir()
+    env = {**SENTINELS, "VERIFY_HQ_TMP": str(tmp_base), "HQ_ROOT": str(REPO), "PYTHONPATH": str(REPO / "cli")}
+    if case == "missing_python":
+        args = ("install", "--python", f"/nonexistent/{SENTINELS['HQ_T3_TOKEN']}/python3.9")
+    else:
+        empty_cache = tmp_path / "empty-cache"
+        empty_cache.mkdir()
+        env.update({"UV_OFFLINE": "1", "UV_CACHE_DIR": str(empty_cache), "PIP_NO_INDEX": "1"})
+        args = ("install", "--python", sys.executable)
+    p, body = control(*args, env=env)
+    assert p.returncode == 1 and body["ok"] is False and body["blocked"] is True, p.stdout + p.stderr
+    assert "blocked:" in body["error"].lower()
+    if case == "missing_python":
+        assert "python3.9" in body["error"]
+    else:
+        assert "dependencies unavailable" in body["error"].lower()
+    for val in SENTINELS.values():
+        assert val not in p.stdout and val not in p.stderr
+    assert list(tmp_base.glob("hqv-install-*")) == []
+
+
+def test_install_builds_wheel_and_runs_offline_checks(control, tmp_path):
+    tmp_base = tmp_path / "install-tmp"
+    tmp_base.mkdir()
+    env = {**SENTINELS, "VERIFY_HQ_TMP": str(tmp_base), "HQ_ROOT": str(REPO), "PYTHONPATH": str(REPO / "cli")}
+    p, body = control("install", "--python", sys.executable, env=env)
+    assert p.returncode == 0 and body["ok"] is True, p.stdout + p.stderr
+    assert body["wheel"]["requires_python_ok"] is True and ">=3.9" in body["wheel"]["requires_python"]
+    assert body["offline_env"] == {"hq_root_cleared": True, "pythonpath_cleared": True,
+                                   "github_credentials_cleared": True, "outside_checkout": True}
+    assert body["cleanup"] == {"scratch_removed": True, "web_stopped": True}
+    [res] = body["environments"]
+    assert res["ok"] is True
+    assert res["imports"]["all_in_venv"] is True and res["imports"]["none_in_checkout"] is True
+    expected = ("venv_imports", "version", "init", "check_all", "route_list", "board_escalated",
+                "brain_init", "brain_check", "org_init", "org_check", "hq_web")
+    assert all(res["checks"][name]["ok"] for name in expected), res["checks"]
+    assert res["checks"]["board_escalated"]["status"] == "Escalated"
+    assert res["checks"]["hq_web"]["root_status"] == 200 and res["checks"]["hq_web"]["api_state_status"] == 200
+    for val in SENTINELS.values():
+        assert val not in p.stdout and val not in p.stderr
+    assert list(tmp_base.glob("hqv-install-*")) == []

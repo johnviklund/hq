@@ -6,6 +6,7 @@ An instance lives in a short scratch folder, `<short tmp>/hqv-XXXXXX/`, recorded
 from __future__ import annotations
 
 import contextlib
+import email.parser
 import hashlib
 import importlib.util
 import json
@@ -16,8 +17,10 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -38,6 +41,10 @@ READY = [{"name": "ready-for-agent"}]
 
 class Fail(Exception):
     """A failure the CLI reports as {"ok": false, "error": ...}, saying what to do instead."""
+
+
+class Blocked(Fail):
+    """A blocked check (missing Python, uv/pip, or build/runtime dependencies): ok is false and blocked is true."""
 
 
 # ---------------------------------------------------------------- secrets
@@ -176,8 +183,9 @@ def revision() -> dict:
 def get(url: str, timeout: float = 5) -> tuple[int, bytes]:
     import urllib.error
     import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with opener.open(url, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -481,3 +489,431 @@ def teardown(inst: dict) -> dict:
     (REGISTRY / f"{inst['id']}.json").unlink(missing_ok=True)
     return {"ok": not any(s["running_now"] for s in stopped.values()), "id": inst["id"], "stopped": stopped,
             "scratch_removed": not scratch.exists()}
+
+
+# ---------------------------------------------------------------- install check
+
+BLOCKED_MARKERS = (
+    "failed to resolve requirements", "no solution found", "not found in the cache", "unsatisfiable",
+    "network was disabled", "network access", "failed to fetch", "failed to download", "dns error",
+    "could not find a version", "no matching distribution", "connection refused", "temporary failure in name",
+    "read-only file system", "could not acquire lock", "offline", "no interpreter found", "no module named pip",
+    "no solution found when resolving",
+)
+NET_MARKERS = (
+    "failed to fetch", "failed to download", "dns error", "network", "connection refused",
+    "temporary failure in name", "timed out", "could not resolve", "error sending request",
+)
+IMPORT_PROBE = """import json, os, shutil, sys
+from pathlib import Path
+import hq, org, yaml, markdown, hq_web, hq_templates
+import hq_engine.brain as hq_brain
+tpl_paths = [str(Path(p).resolve()) for p in list(hq_templates.__path__)]
+tpl_dir = Path(tpl_paths[0]) if tpl_paths else None
+web_dir = Path(hq_web.__file__).resolve().parent
+print(json.dumps({
+    "executable": str(Path(sys.executable).resolve()),
+    "version": ".".join(map(str, sys.version_info[:3])),
+    "hq_bin": str(Path(shutil.which("hq")).resolve()) if shutil.which("hq") else None,
+    "hq": str(Path(hq.__file__).resolve()),
+    "org": str(Path(org.__file__).resolve()),
+    "hq_engine.brain": str(Path(hq_brain.__file__).resolve()),
+    "hq_templates": tpl_paths[0] if tpl_paths else None,
+    "hq_web": str(Path(hq_web.__file__).resolve()),
+    "template_routing_exists": bool(tpl_dir and (tpl_dir / "routing.yml").is_file()),
+    "web_dist_exists": (web_dir / "dist" / "index.html").is_file(),
+    "hq_root_env": os.environ.get("HQ_ROOT"),
+    "pythonpath_env": os.environ.get("PYTHONPATH"),
+}))
+"""
+
+
+def install_tmp() -> Path:
+    """A writable temp folder for `install`: honors VERIFY_HQ_TMP and TMPDIR of any length."""
+    for base in (os.environ.get("VERIFY_HQ_TMP"), os.environ.get("TMPDIR"), "/tmp", "/dev/shm",
+                 os.environ.get("XDG_RUNTIME_DIR")):
+        if base and os.path.isdir(base) and os.access(base, os.W_OK | os.X_OK):
+            return Path(base)
+    raise Fail("no writable temp folder: set VERIFY_HQ_TMP or TMPDIR to a writable folder")
+
+
+def _is_truthy(val: str | None) -> bool:
+    return bool(val and val.strip().lower() not in ("0", "false", "no", "off", ""))
+
+
+def _is_offline(env: dict) -> bool:
+    return _is_truthy(env.get("UV_OFFLINE")) or _is_truthy(env.get("PIP_NO_INDEX"))
+
+
+def _install_build_env(scratch_tmp: Path) -> dict:
+    """Environment for phase 1 (wheel build and venv install): keeps uv/pip caches and downloads, strips secrets."""
+    env = {k: v for k, v in os.environ.items()
+           if not SECRET_NAME.search(k) and not k.startswith(("HQ_", "GH_", "GITHUB_")) and k != "PYTHONPATH"}
+    env.update({"TMPDIR": str(scratch_tmp), "PYTHONDONTWRITEBYTECODE": "1", "GH_TOKEN": "", "GITHUB_TOKEN": ""})
+    if env.get("UV_CACHE_DIR") and not env.get("PIP_CACHE_DIR"):
+        env["PIP_CACHE_DIR"] = env["UV_CACHE_DIR"]
+    if _is_truthy(env.get("UV_OFFLINE")) and not env.get("PIP_NO_INDEX"):
+        env["PIP_NO_INDEX"] = "1"
+    return env
+
+
+def _install_check_env(venv_dir: Path, run_dir: Path) -> dict:
+    """Environment for phase 2 (offline package checks): clears HQ_ROOT, PYTHONPATH, and GitHub credentials."""
+    keep = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "SYSTEMROOT", "LD_LIBRARY_PATH")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update({
+        "PATH": f"{venv_dir / 'bin'}{os.pathsep}{run_dir / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "HOME": str(run_dir / "home"), "XDG_CONFIG_HOME": str(run_dir / "config"),
+        "XDG_STATE_HOME": str(run_dir / "state"), "XDG_CACHE_HOME": str(run_dir / "cache"),
+        "TMPDIR": str(run_dir / "tmp"), "VIRTUAL_ENV": str(venv_dir),
+        "GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_HOST": "github.invalid",
+        "GH_CONFIG_DIR": str(run_dir / "config" / "gh"), "USER": "tester",
+        "GIT_AUTHOR_NAME": "verify-hq", "GIT_AUTHOR_EMAIL": "verify-hq@example.invalid",
+        "GIT_COMMITTER_NAME": "verify-hq", "GIT_COMMITTER_EMAIL": "verify-hq@example.invalid",
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+        "NO_PROXY": "127.0.0.1,localhost", "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
+    })
+    return env
+
+
+def _uv_run(args: list[str], env: dict, *, cwd: Path | None = None, allow_offline_retry: bool = False,
+            offline_state: dict | None = None) -> subprocess.CompletedProcess:
+    use_off = bool(offline_state and offline_state.get("offline"))
+    cmd = ["uv", *args, *(["--offline"] if use_off and "--offline" not in args else [])]
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, timeout=300)
+    if proc.returncode != 0 and allow_offline_retry and not use_off and not _is_offline(env) and "--offline" not in args:
+        combined = (proc.stderr + "\n" + proc.stdout).lower()
+        if any(m in combined for m in NET_MARKERS):
+            proc = subprocess.run(["uv", *args, "--offline"], capture_output=True, text=True, cwd=cwd, env=env,
+                                  stdin=subprocess.DEVNULL, timeout=300)
+            if proc.returncode == 0 and offline_state is not None:
+                offline_state["offline"] = True
+    return proc
+
+
+def _python_version(exe: str, env: dict) -> str:
+    try:
+        proc = subprocess.run([exe, "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+                              capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+    except OSError as e:
+        raise Blocked(f"blocked: Python interpreter {exe} failed to start: {mask(str(e))}") from None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        tail = mask((proc.stderr or proc.stdout).strip()[-400:])
+        raise Blocked(f"blocked: Python interpreter {exe} failed version check: {tail}")
+    return proc.stdout.strip().splitlines()[-1].strip()
+
+
+def _resolve_python(spec: str, env: dict, use_uv: bool) -> dict:
+    if "/" in spec or os.sep in spec or spec.startswith("."):
+        path = Path(spec)
+        if not (path.is_file() and os.access(path, os.X_OK)):
+            raise Blocked(f"blocked: Python interpreter not found or not executable: {spec}")
+        ver = _python_version(str(path), env)
+        return {"spec": spec, "executable": str(path), "resolved": str(path.resolve()), "version": ver}
+    if use_uv:
+        proc = _uv_run(["python", "find", "--no-python-downloads", spec], env)
+        if proc.returncode != 0 and not _is_offline(env) and env.get("UV_PYTHON_DOWNLOADS", "").lower() != "never":
+            proc = _uv_run(["python", "find", spec], env)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            tail = mask((proc.stderr or proc.stdout).strip()[-600:])
+            raise Blocked(f"blocked: Python {spec} is unavailable: {tail}")
+        exe = proc.stdout.strip().splitlines()[-1].strip()
+        ver = _python_version(exe, env)
+        return {"spec": spec, "executable": exe, "resolved": str(Path(exe).resolve()), "version": ver}
+    cand = shutil.which(spec) or shutil.which(f"python{spec}")
+    if not cand and spec == f"{sys.version_info[0]}.{sys.version_info[1]}":
+        cand = sys.executable
+    if not cand:
+        raise Blocked(f"blocked: Python {spec} is unavailable on PATH (install Python {spec} or uv)")
+    ver = _python_version(cand, env)
+    if re.fullmatch(r"\d+\.\d+", spec) and not ver.startswith(f"{spec}."):
+        raise Blocked(f"blocked: Python {spec} resolved to incompatible version {ver} at {cand}")
+    return {"spec": spec, "executable": cand, "resolved": str(Path(cand).resolve()), "version": ver}
+
+
+def _wheel_metadata(wheel: Path) -> dict:
+    with zipfile.ZipFile(wheel) as zf:
+        meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+        if len(meta_names) != 1:
+            raise Fail(f"wheel {wheel.name} has {len(meta_names)} METADATA files; expected 1")
+        msg = email.parser.Parser().parsestr(zf.read(meta_names[0]).decode("utf-8", errors="replace"))
+    req = (msg.get("Requires-Python") or "").strip()
+    clauses = [c.strip().replace(" ", "") for c in req.split(",") if c.strip()]
+    excludes_39 = any(c in ("!=3.9", "!=3.9.*", "<3.9", ">3.9") or c.startswith("<3.9.") for c in clauses)
+    req_ok = ">=3.9" in clauses and not excludes_39
+    return {"filename": wheel.name, "name": (msg.get("Name") or "").strip(),
+            "version": (msg.get("Version") or "").strip(), "requires_python": req, "requires_python_ok": req_ok}
+
+
+def _archive_and_build_wheel(scratch: Path, env: dict, use_uv: bool,
+                             offline_state: dict | None = None) -> tuple[str, Path, dict]:
+    head_p = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL)
+    if head_p.returncode != 0 or not head_p.stdout.strip():
+        raise Fail(f"git rev-parse HEAD failed: {mask((head_p.stderr or head_p.stdout).strip())}")
+    head = head_p.stdout.strip()
+    tar_path = scratch / "head.tar"
+    src_dir = scratch / "src"
+    src_dir.mkdir()
+    arch = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar_path), "HEAD"],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if arch.returncode != 0:
+        raise Fail(f"git archive HEAD failed: {mask((arch.stderr or arch.stdout).strip())}")
+    with tarfile.open(tar_path, "r:") as tf:
+        extra = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        tf.extractall(src_dir, **extra)
+    dist_dir = scratch / "dist"
+    dist_dir.mkdir()
+    if use_uv:
+        proc = _uv_run(["build", "--wheel", "--no-build-logs", "--no-create-gitignore", "--out-dir", str(dist_dir),
+                        str(src_dir)], env, allow_offline_retry=True, offline_state=offline_state)
+    else:
+        cmd = [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(dist_dir), str(src_dir)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=300)
+    if proc.returncode != 0:
+        combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        tail = mask(combined.strip()[-1000:])
+        if any(m in combined.lower() for m in BLOCKED_MARKERS):
+            raise Blocked(f"blocked: wheel build dependencies unavailable: {tail}")
+        raise Fail(f"wheel build failed: {tail}")
+    wheels = sorted(dist_dir.glob("*.whl"))
+    if len(wheels) != 1:
+        raise Fail(f"expected 1 wheel from HEAD archive, found {len(wheels)}: {[w.name for w in wheels]}")
+    return head, wheels[0], _wheel_metadata(wheels[0])
+
+
+def _create_and_install_venv(venv_dir: Path, wheel: Path, py_info: dict, env: dict, use_uv: bool,
+                             offline_state: dict | None = None) -> tuple[Path, Path]:
+    if use_uv:
+        p1 = _uv_run(["venv", "--no-project", "--no-python-downloads", "--python", py_info["executable"],
+                      str(venv_dir)], env)
+        if p1.returncode != 0:
+            tail = mask((p1.stderr or p1.stdout).strip()[-600:])
+            raise Blocked(f"blocked: failed to create venv for Python {py_info['version']}: {tail}")
+        venv_py = venv_dir / "bin" / "python"
+        p2 = _uv_run(["pip", "install", "--python", str(venv_py), "--link-mode=copy", str(wheel)], env,
+                     allow_offline_retry=True, offline_state=offline_state)
+    else:
+        p1 = subprocess.run([py_info["executable"], "-m", "venv", str(venv_dir)], capture_output=True, text=True,
+                            env=env, stdin=subprocess.DEVNULL, timeout=120)
+        if p1.returncode != 0:
+            tail = mask((p1.stderr or p1.stdout).strip()[-600:])
+            raise Blocked(f"blocked: failed to create venv for Python {py_info['version']}: {tail}")
+        venv_py = venv_dir / "bin" / "python"
+        p2 = subprocess.run([str(venv_py), "-m", "pip", "install", str(wheel)], capture_output=True, text=True,
+                            env=env, stdin=subprocess.DEVNULL, timeout=300)
+    if p2.returncode != 0:
+        combined = (p2.stderr or "") + "\n" + (p2.stdout or "")
+        tail = mask(combined.strip()[-1000:])
+        if any(m in combined.lower() for m in BLOCKED_MARKERS):
+            raise Blocked(f"blocked: runtime dependencies unavailable for Python {py_info['version']}: {tail}")
+        raise Fail(f"wheel install failed for Python {py_info['version']}: {tail}")
+    hq_bin = venv_dir / "bin" / "hq"
+    if not hq_bin.is_file():
+        raise Fail(f"installed venv missing hq console script: {hq_bin}")
+    return venv_py, hq_bin
+
+
+def _check_installed_env(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, wheel_version: str,
+                         active_pgids: list[int]) -> dict:
+    for sub in ("work", "home", "config", "state", "cache", "tmp", "logs", "bin"):
+        (run_dir / sub).mkdir(parents=True, exist_ok=True)
+    (run_dir / "config" / "gh").mkdir(parents=True, exist_ok=True)
+    gh_stub = run_dir / "bin" / "gh"
+    gh_stub.write_text("#!/bin/sh\necho 'offline: gh is disabled during verify-hq install check' >&2\nexit 1\n")
+    gh_stub.chmod(0o755)
+    work_dir = run_dir / "work"
+    env = _install_check_env(venv_dir, run_dir)
+    repo_root = REPO.resolve()
+    venv_root = venv_dir.resolve()
+    checks: dict[str, dict] = {}
+
+    def run_cmd(cmd: list[str], cwd: Path = work_dir) -> subprocess.CompletedProcess:
+        return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env,
+                              stdin=subprocess.DEVNULL, timeout=120)
+
+    def fail_detail(proc: subprocess.CompletedProcess) -> dict:
+        return {"ok": False, "returncode": proc.returncode,
+                "stdout": proc.stdout.strip()[-400:], "stderr": proc.stderr.strip()[-400:]}
+
+    # 1. Venv imports and module path isolation
+    probe = run_cmd([str(venv_py), "-c", IMPORT_PROBE])
+    imports_info: dict = {}
+    if probe.returncode != 0:
+        checks["venv_imports"] = fail_detail(probe)
+    else:
+        imports_info = json.loads(probe.stdout)
+        mod_keys = ("hq", "org", "hq_engine.brain", "hq_templates", "hq_web", "hq_bin")
+        paths = [Path(imports_info[k]) for k in mod_keys if imports_info.get(k)]
+        all_in_venv = len(paths) == len(mod_keys) and all(venv_root in p.parents for p in paths)
+        none_in_checkout = all(repo_root not in p.parents and p != repo_root for p in paths)
+        imports_info["all_in_venv"] = all_in_venv
+        imports_info["none_in_checkout"] = none_in_checkout
+        ok_imp = (all_in_venv and none_in_checkout and imports_info.get("template_routing_exists")
+                  and imports_info.get("web_dist_exists") and imports_info.get("hq_root_env") is None
+                  and imports_info.get("pythonpath_env") is None)
+        checks["venv_imports"] = {"ok": bool(ok_imp)}
+        if not ok_imp:
+            checks["venv_imports"]["detail"] = imports_info
+
+    # 2. --version
+    p = run_cmd([str(hq_bin), "--version"])
+    want_ver = f"hq {wheel_version}"
+    checks["version"] = ({"ok": True, "output": p.stdout.strip()} if p.returncode == 0 and p.stdout.strip() == want_ver
+                         else {**fail_detail(p), "expected": want_ver})
+
+    # 3. init
+    inst_dir = work_dir / "inst"
+    p = run_cmd([str(hq_bin), "init", str(inst_dir)])
+    init_ok = (p.returncode == 0 and (inst_dir / "hq.yml").is_file()
+               and (inst_dir / "routing.yml").is_file() and (inst_dir / "rubrics" / "code.md").is_file())
+    checks["init"] = {"ok": True} if init_ok else fail_detail(p)
+
+    # 4. check all
+    p = run_cmd([str(hq_bin), "--root", str(inst_dir), "check", "all"])
+    checks["check_all"] = ({"ok": True} if p.returncode == 0 and "all check passed" in p.stdout else fail_detail(p))
+
+    # 5. route --list
+    p = run_cmd([str(hq_bin), "--root", str(inst_dir), "route", "--list"])
+    checks["route_list"] = ({"ok": True} if p.returncode == 0 and "code" in p.stdout else fail_detail(p))
+
+    # 6. board --labels status:review,needs-human -> Escalated
+    p = run_cmd([str(hq_bin), "--root", str(inst_dir), "board", "--labels", "status:review,needs-human"])
+    try:
+        board_status = json.loads(p.stdout).get("Status") if p.returncode == 0 else None
+    except ValueError:
+        board_status = None
+    checks["board_escalated"] = ({"ok": True, "status": board_status}
+                                 if p.returncode == 0 and board_status == "Escalated" else fail_detail(p))
+
+    # 7. brain init
+    p = run_cmd([str(hq_bin), "--root", str(inst_dir), "brain", "init"])
+    checks["brain_init"] = ({"ok": True} if p.returncode == 0 and (inst_dir / "brain").is_dir() else fail_detail(p))
+
+    # 8. brain check
+    p = run_cmd([str(hq_bin), "--root", str(inst_dir), "brain", "check"])
+    checks["brain_check"] = {"ok": True} if p.returncode == 0 else fail_detail(p)
+
+    # 9. org init
+    org_dir = work_dir / "hq-org"
+    p = run_cmd([str(hq_bin), "org", "init", str(org_dir), "--name", "acme"])
+    checks["org_init"] = ({"ok": True} if p.returncode == 0 and (org_dir / "org.yml").is_file() else fail_detail(p))
+
+    # 10. org check
+    p = run_cmd([str(hq_bin), "org", "check", str(org_dir)])
+    checks["org_check"] = ({"ok": True} if p.returncode == 0 and "org check passed" in p.stdout else fail_detail(p))
+
+    # 11. hq web / and /api/state
+    web_log = run_dir / "logs" / "web.log"
+    web_proc = None
+    web_stopped = True
+    try:
+        with open(web_log, "w") as out:
+            web_proc = subprocess.Popen([str(hq_bin), "--root", str(inst_dir), "web", "--port", "0", "--no-open"],
+                                        cwd=inst_dir, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
+        active_pgids.append(web_proc.pid)
+
+        def serving():
+            if web_proc.poll() is not None:
+                raise Fail(f"hq web exited {web_proc.returncode}: {mask(web_log.read_text(errors='replace')[-1000:])}")
+            m = re.search(r"serving (http://127\.0\.0\.1:(\d+))/", web_log.read_text(errors="replace"))
+            return m and m[1]
+
+        url = wait_for(serving, "installed hq web", web_log)
+        root_code, root_body = get(url + "/")
+        api_code, api_body = get(url + "/api/state")
+        factories = []
+        if api_code == 200:
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                factories = [f["name"] for f in json.loads(api_body).get("factories", [])]
+        web_ok = (root_code == 200 and b"<html" in root_body.lower() and api_code == 200 and "inst" in factories)
+        checks["hq_web"] = {"ok": web_ok, "root_status": root_code, "api_state_status": api_code,
+                            "factories": factories}
+        if not web_ok:
+            checks["hq_web"]["log_tail"] = web_log.read_text(errors="replace")[-600:]
+    except Fail as e:
+        checks["hq_web"] = {"ok": False, "error": str(e)}
+    finally:
+        if web_proc is not None:
+            stop_group(web_proc.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                web_proc.wait(timeout=5)
+            web_stopped = not group(web_proc.pid)
+            if web_proc.pid in active_pgids and web_stopped:
+                active_pgids.remove(web_proc.pid)
+
+    return {"ok": all(c["ok"] for c in checks.values()), "imports": imports_info, "checks": checks,
+            "web_stopped": web_stopped}
+
+
+def install_plan(pythons: list[str] | None = None) -> dict:
+    """What `install` would do, for --dry-run: creates and spawns nothing."""
+    targets = list(pythons) if pythons else [sys.executable, "3.9"]
+    base = install_tmp()
+    steps = [
+        f"archive git HEAD of {REPO} into a temporary folder under {base}/hqv-install-XXXXXX",
+        "build one wheel from the HEAD archive and verify Requires-Python >=3.9 metadata",
+        f"create a fresh venv per Python ({', '.join(targets)}) and install the built wheel",
+        "run offline checks outside the checkout with HQ_ROOT, PYTHONPATH and GitHub credentials cleared: "
+        "venv imports, --version, init, check all, route --list, board --labels status:review,needs-human, "
+        "brain init/check, org init/check, and hq web / and /api/state",
+        "stop hq web and remove the temporary folder",
+    ]
+    return {"ok": True, "dry_run": True, "spawned": 0, "pythons": targets, "would": steps}
+
+
+def install_check(pythons: list[str] | None = None) -> dict:
+    """Archive HEAD, build one wheel, install it in fresh venvs, run offline package checks, and clean up."""
+    use_uv = shutil.which("uv") is not None
+    scratch = Path(tempfile.mkdtemp(prefix="hqv-install-", dir=install_tmp()))
+    active_pgids: list[int] = []
+    try:
+        scratch_tmp = scratch / "tmp"
+        scratch_tmp.mkdir()
+        build_env = _install_build_env(scratch_tmp)
+        raw_specs = [(s, s) for s in pythons] if pythons else [("host", sys.executable), ("3.9", "3.9")]
+        targets: list[dict] = []
+        by_resolved: dict[str, dict] = {}
+        for role, spec in raw_specs:
+            info = _resolve_python(spec, build_env, use_uv)
+            if not pythons and info["resolved"] in by_resolved:
+                by_resolved[info["resolved"]]["roles"].append(role)
+            else:
+                entry = {**info, "roles": [role]}
+                targets.append(entry)
+                by_resolved[info["resolved"]] = entry
+        offline_state = {"offline": _is_offline(build_env)}
+        head, wheel, wheel_meta = _archive_and_build_wheel(scratch, build_env, use_uv, offline_state)
+        envs_out = []
+        all_web_stopped = True
+        for idx, target in enumerate(targets, 1):
+            venv_dir = scratch / f"venv-{idx}"
+            run_dir = scratch / f"run-{idx}"
+            venv_py, hq_bin = _create_and_install_venv(venv_dir, wheel, target, build_env, use_uv, offline_state)
+            res = _check_installed_env(venv_dir, venv_py, hq_bin, run_dir, wheel_meta["version"], active_pgids)
+            all_web_stopped = all_web_stopped and res["web_stopped"]
+            envs_out.append({
+                "spec": target["spec"], "roles": target["roles"], "executable": target["executable"],
+                "version": target["version"], "ok": res["ok"], "imports": res["imports"], "checks": res["checks"],
+            })
+    finally:
+        for pgid in active_pgids:
+            stop_group(pgid)
+        still_running = any(group(pgid) for pgid in active_pgids)
+        if scratch.name.startswith("hqv-install-") and scratch.is_dir():
+            shutil.rmtree(scratch, ignore_errors=True)
+        scratch_removed = not scratch.exists()
+
+    ok = (wheel_meta["requires_python_ok"] and all(e["ok"] for e in envs_out)
+          and scratch_removed and not still_running and all_web_stopped)
+    return {
+        "ok": ok,
+        "head": head,
+        "wheel": wheel_meta,
+        "offline_env": {"hq_root_cleared": True, "pythonpath_cleared": True,
+                        "github_credentials_cleared": True, "outside_checkout": True},
+        "environments": envs_out,
+        "cleanup": {"scratch_removed": scratch_removed, "web_stopped": all_web_stopped and not still_running},
+    }
