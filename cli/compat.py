@@ -222,7 +222,12 @@ def probe_conductor(h: ModuleType, conductor_path: Path, required_flags: Iterabl
             h, f"incompatible conductor ({conductor_path}): --events json support not advertised in --help",
         ))
     supports_policy = bool(re.search(r"(?<![\w-])--policy(?![\w-])", help_text))
-    return {"flags": list(req), "supports_policy": supports_policy}
+    supports_selection_policy = bool(re.search(r"(?<![\w-])--selection-policy(?![\w-])", help_text))
+    return {
+        "flags": list(req),
+        "supports_policy": supports_policy,
+        "supports_selection_policy": supports_selection_policy,
+    }
 
 
 def _parse_probe_json(h: ModuleType, proc: subprocess.CompletedProcess, label: str, jflow_path: Path) -> dict:
@@ -493,6 +498,7 @@ def prepare_launch(
     roster: dict | None = None,
     hq: dict | None = None,
     answer: str | None = None,
+    builder_fallback: dict | None = None,
 ) -> dict:
     """Resolve, verify, and pin tools + runtime config + effective policy before dispatching Conductor.
 
@@ -517,6 +523,15 @@ def prepare_launch(
         jflow_path = _verify_pinned_file(h, "jflow", existing_rec.get("jflow"))
         pinned_cfg = _verify_pinned_file(h, "jflow_config", existing_rec.get("jflow_config"), allow_none=True)
         assert conductor_path is not None and jflow_path is not None
+        if builder_fallback is not None:
+            want_cfg = builder_fallback["jflow_config"]
+            if pinned_cfg is None or not h.config_matches(pinned_cfg, want_cfg):
+                raise h.HqError(redact_text(
+                    h,
+                    f"cannot switch active run to --builder-fallback {builder_fallback['seat_id']} while a different "
+                    "runtime config is pinned. Safe recovery: archive/remove this run's worktree and start a fresh run "
+                    "with the approved fallback.",
+                ))
         worktree, created = existing_wt, False
         pin, extra, env = h.conduct_launch(
             root, repo, number, worktree, lane, zero_human_merge,
@@ -581,12 +596,17 @@ def prepare_launch(
         conductor_supports_policy=cond_caps["supports_policy"],
         explicit_config=explicit_config, jflow_path=jflow_path,
         jflow_config_override=h.policy.pinned_jflow_config_for_worktree(h, existing_wt, number),
+        jflow_config_data=builder_fallback["jflow_config"] if builder_fallback is not None else None,
         roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, jflow_probed=True,
     )
     h.policy.raise_if_denied(pre_ev)
 
     worktree, created = h.jflow_worktree(checkout, repo, number)
-    pin, extra, env = h.conduct_launch(root, repo, number, worktree, lane, zero_human_merge, roster=roster)
+    pin, extra, env = h.conduct_launch(
+        root, repo, number, worktree, lane, zero_human_merge, roster=roster,
+        builder_fallback=builder_fallback,
+        supports_selection_policy=bool(cond_caps.get("supports_selection_policy")),
+    )
     extra_f = _extra_flags(extra)
     if any(f not in BASE_CONDUCTOR_FLAGS for f in extra_f):
         cond_caps = probe_conductor(h, conductor_path, (*BASE_CONDUCTOR_FLAGS, *extra_f))

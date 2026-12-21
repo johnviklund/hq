@@ -1165,12 +1165,132 @@ def _check_issue_gate(h: ModuleType, root: Path, cfg: dict, hq_info: dict | None
 
 # ---------------------------------------------------------------- entry point & rendering
 
+def _parse_batch_item(raw: str) -> tuple[str | None, int | None, str | None]:
+    """Parse a `--item` value as `owner/repo#N`, `repo#N`, issue URL, `#N`/`N`, or repo name."""
+    text = (raw or "").strip()
+    if not text:
+        return None, None, "empty --item value"
+    repo_part, num, err = _parse_issue_arg(text)
+    if err is None:
+        return repo_part, num, None
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", text) or re.fullmatch(r"[\w.-]+", text):
+        return text, None, None
+    return None, None, f"invalid --item value {raw!r}; use owner/repo#N, repo#N, issue URL, or repo name"
+
+
+def _resolve_batch_items(
+    h: ModuleType,
+    cfg: dict,
+    explicit_repo: str | None,
+    issue_repo: str | None,
+    issue_num: int | None,
+    raw_items: list[str] | None,
+) -> tuple[list[str], list[dict], dict]:
+    """Resolve target repos and optional batch items without touching disk or GitHub."""
+    if not raw_items:
+        target_repos, reg_check = _resolve_repo_targets(h, cfg, explicit_repo, issue_repo)
+        if issue_num is not None and len(target_repos) == 1:
+            items = [{"item": f"{target_repos[0]}#{issue_num}", "repo": target_repos[0], "issue": issue_num}]
+        else:
+            items = [{"item": r, "repo": r, "issue": None} for r in target_repos]
+        return target_repos, items, reg_check
+
+    raw_repos = cfg.get("repos")
+    connected = [r for r in raw_repos if isinstance(r, str) and h.REPO_RE.fullmatch(r)] if isinstance(raw_repos, list) else []
+    if not connected:
+        return [], [], _make_check(
+            h, "repo_registration", "factory", "fail",
+            "hq.yml repos is empty; no connected repositories registered",
+            owner="operator", remedy="Add target repositories as `owner/name` under `repos:` in hq.yml.",
+        )
+
+    explicit_matched = None
+    if explicit_repo:
+        explicit_matched = _match_connected(connected, explicit_repo)
+        if explicit_matched is None:
+            return [], [], _make_check(
+                h, "repo_registration", f"repo:{explicit_repo}", "fail",
+                f"repo '{explicit_repo}' is not registered in hq.yml repos ({', '.join(connected)})",
+                owner="operator", remedy=f"Add '{explicit_repo}' under `repos:` in hq.yml.",
+            )
+
+    if issue_repo:
+        issue_matched = _match_connected(connected, issue_repo)
+        if issue_matched is None:
+            return [], [], _make_check(
+                h, "repo_registration", f"repo:{issue_repo}", "fail",
+                f"repo '{issue_repo}' is not registered in hq.yml repos ({', '.join(connected)})",
+                owner="operator", remedy=f"Add '{issue_repo}' under `repos:` in hq.yml.",
+            )
+        if explicit_matched and explicit_matched.casefold() != issue_matched.casefold():
+            return [], [], _make_check(
+                h, "repo_registration", "factory", "fail",
+                f"--repo {explicit_repo} does not match --issue repo {issue_repo}",
+                owner="operator", remedy="Pass matching --repo and --issue values.",
+            )
+
+    resolved_items: list[dict] = []
+    target_repos: list[str] = []
+    seen_repos: set[str] = set()
+    for raw in raw_items:
+        item_repo_raw, item_num, perr = _parse_batch_item(raw)
+        if perr:
+            raise h.HqError(perr)
+        if item_repo_raw is None:
+            if explicit_matched:
+                matched = explicit_matched
+            elif len(connected) == 1:
+                matched = connected[0]
+            else:
+                return [], [], _make_check(
+                    h, "repo_registration", "factory", "fail",
+                    f"--item {raw!r} needs a repo prefix (owner/repo#N) or --repo when multiple repos are connected",
+                    owner="operator", remedy="Pass each batch item as `owner/repo#N` or specify `--repo`.",
+                )
+        else:
+            matched = _match_connected(connected, item_repo_raw)
+            if matched is None:
+                return [], [], _make_check(
+                    h, "repo_registration", f"repo:{item_repo_raw}", "fail",
+                    f"repo '{item_repo_raw}' is not registered in hq.yml repos ({', '.join(connected)})",
+                    owner="operator", remedy=f"Add '{item_repo_raw}' under `repos:` in hq.yml.",
+                )
+            if explicit_matched and matched.casefold() != explicit_matched.casefold():
+                return [], [], _make_check(
+                    h, "repo_registration", "factory", "fail",
+                    f"--item {raw!r} targets {matched}, which does not match --repo {explicit_matched}",
+                    owner="operator", remedy="Pass matching --repo and --item values.",
+                )
+        label = f"{matched}#{item_num}" if item_num is not None else matched
+        resolved_items.append({"item": label, "repo": matched, "issue": item_num})
+        if matched.casefold() not in seen_repos:
+            seen_repos.add(matched.casefold())
+            target_repos.append(matched)
+
+    return target_repos, resolved_items, _make_check(
+        h, "repo_registration", "factory", "pass",
+        f"{len(target_repos)} connected repo(s) registered in hq.yml ({', '.join(target_repos)})",
+    )
+
+
 def evaluate_readiness(h: ModuleType, root: Path, *, repo: str | None = None,
                        profile: str = "supervised", issue: str | None = None,
-                       explicit_hq: str | None = None) -> dict:
-    """Run all read-only readiness checks and return a redacted, JSON-ready report dict."""
+                       explicit_hq: str | None = None,
+                       items: list[str] | None = None,
+                       measure_attribution: bool = False,
+                       attribution_preview: bool = False,
+                       authorize_attribution: bool = False,
+                       batch_id: str | None = None,
+                       explicit_conductor: str | None = None,
+                       explicit_config: str | None = None,
+                       explicit_jflow: str | None = None) -> dict:
+    """Run all read-only readiness checks and optional attribution workflow; return a redacted report dict."""
     if profile not in PROFILES:
         raise h.HqError(f"--profile must be one of {', '.join(PROFILES)}, got {profile!r}")
+    if authorize_attribution and not measure_attribution:
+        raise h.HqError("--authorize-attribution requires --measure-attribution")
+    if attribution_preview and authorize_attribution:
+        raise h.HqError("--attribution-preview cannot be combined with --authorize-attribution")
     issue_repo = issue_num = None
     if issue is not None:
         issue_repo, issue_num, parse_err = _parse_issue_arg(issue)
@@ -1186,7 +1306,7 @@ def evaluate_readiness(h: ModuleType, root: Path, *, repo: str | None = None,
     checks.append(_check_product_purpose(h, root_res))
     checks.extend(_check_owners_and_codeowners(h, root_res, cfg))
 
-    target_repos, reg_check = _resolve_repo_targets(h, cfg, repo, issue_repo)
+    target_repos, batch_items, reg_check = _resolve_batch_items(h, cfg, repo, issue_repo, issue_num, items)
     checks.append(reg_check)
     checks.extend(_check_roster_seats(h, root_res, target_repos))
     checks.append(_check_skills_pin(h, root_res))
@@ -1196,9 +1316,11 @@ def evaluate_readiness(h: ModuleType, root: Path, *, repo: str | None = None,
     checks.append(_check_brain_isolation(h, root_res, cfg, probe))
     checks.append(_check_factory_ci_and_gates(h, root_res, cfg))
 
+    checkouts_by_repo: dict[str, Path | None] = {}
     if reg_check["status"] == "pass":
         for nwo in target_repos:
             checks.extend(_check_single_repo(h, root_res, nwo, profile, probe))
+            checkouts_by_repo[nwo] = _locate_checkout_readonly(h, root_res, nwo)[0]
 
     if issue_num is not None:
         if reg_check["status"] != "pass":
@@ -1208,6 +1330,24 @@ def evaluate_readiness(h: ModuleType, root: Path, *, repo: str | None = None,
         else:
             checks.append(_check_issue_gate(h, root_res, cfg, hq_info, target_repos, issue_num, profile, probe))
 
+    attribution_section: dict | None = None
+    auth_blocked = False
+    if measure_attribution or attribution_preview:
+        attribution_section, attr_checks, auth_blocked = h.attribution.evaluate_builder_attribution(
+            h, root_res,
+            items=batch_items if reg_check["status"] == "pass" else [],
+            hq_info=hq_info,
+            explicit_hq=explicit_hq,
+            explicit_conductor=explicit_conductor,
+            explicit_config=explicit_config,
+            explicit_jflow=explicit_jflow,
+            batch_id=batch_id,
+            authorize=bool(measure_attribution and authorize_attribution),
+            preview_only=bool(attribution_preview and not measure_attribution),
+            checkouts_by_repo=checkouts_by_repo,
+        )
+        checks.extend(attr_checks)
+
     counts = {s: sum(1 for c in checks if c["status"] == s) for s in VALID_STATUSES}
     ok = counts["fail"] == 0 and (profile != "unattended" or counts["unknown"] == 0)
     remedies = {"operator": [], "human": []}
@@ -1216,13 +1356,17 @@ def evaluate_readiness(h: ModuleType, root: Path, *, repo: str | None = None,
             bucket = c["owner"] if c["owner"] in remedies else "operator"
             remedies[bucket].append({"id": c["id"], "scope": c["scope"], "status": c["status"], "remedy": c["remedy"]})
 
-    report = {
+    report: dict = {
         "schema_version": 1, "ok": ok, "status": "ready" if ok else "not_ready",
         "profile": profile, "root": str(root_res), "repos": target_repos,
         "issue": (f"{target_repos[0]}#{issue_num}" if issue_num is not None and len(target_repos) == 1
                   else f"#{issue_num}" if issue_num is not None else None),
         "counts": counts, "checks": checks, "remedies": remedies,
     }
+    if attribution_section is not None:
+        report["attribution"] = attribution_section
+        if auth_blocked:
+            report["authorization_required"] = True
     return redact_obj(h, report)
 
 
@@ -1237,6 +1381,8 @@ def format_readiness(h: ModuleType, report: dict) -> str:
         tag = "not configured" if item["status"] == "not_configured" else item["status"]
         scope_part = "" if item["scope"] == "factory" else f" [{item['scope']}]"
         lines.append(f"  [{tag}] {item['id']}{scope_part}: {item['message']}")
+    if isinstance(report.get("attribution"), dict):
+        lines.extend(h.attribution.format_attribution_section(h, report["attribution"]))
     for label, key in (("Operator remedies", "operator"), ("Human remedies", "human")):
         if report["remedies"][key]:
             lines.extend(["", f"{label}:"])
