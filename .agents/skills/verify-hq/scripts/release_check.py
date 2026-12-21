@@ -510,7 +510,12 @@ def _record_spec_offline(venv_py: Path, jflow_script: Path, checkout: Path, issu
     spec_file = checkout.parent / f"spec-{issue_num}.md"
     spec_file.write_text(
         f"# issue-{issue_num}\nStatus: ready\nBase: {base_sha}\n\n"
-        f"## Constraints\n- Ask first: {ask_first}\n- Gate: none\n\n{PROOF_TABLE}",
+        f"## Problem\nRelease verification issue #{issue_num}.\n\n"
+        f"## Goals\n1. Complete offline issue #{issue_num}.\n\n"
+        f"## Non-goals\n- Live network calls.\n\n"
+        f"## Constraints\n- Ask first: {ask_first}\n- Gate: none\n\n"
+        f"{PROOF_TABLE}\n"
+        f"## Human checks\n- none\n",
         encoding="utf-8",
     )
     proc = subprocess.run(
