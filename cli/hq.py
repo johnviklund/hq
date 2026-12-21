@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 from collections import defaultdict
 from pathlib import Path
 from statistics import mean, median, variance
@@ -34,6 +35,7 @@ from urllib.request import Request, urlopen
 
 import yaml
 
+import attribution
 import compat
 import org
 import policy
@@ -3089,11 +3091,19 @@ def cmd_context(a):
 CONDUCTOR_EVENTS = "conductor-events.jsonl"
 
 
-def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_path: Path) -> int:
+def _run_conductor_events(
+    args: list[str],
+    env: dict[str, str] | None,
+    events_path: Path,
+    extra_secrets: tuple[str, ...] = (),
+) -> int:
     """Run conductor with `--events json`, writing redacted live events to `events_path` and deleting it on exit."""
+    h = sys.modules[__name__]
     raw_tid = (os.environ.get("T3CODE_THREAD_ID") or "").strip()
-    t3_thread_id = redact(raw_tid) if raw_tid else None
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+    t3_thread_id = attribution.redact_text(h, raw_tid, extra_secrets) if raw_tid else None
+    proc = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env,
+    )
     prev_handlers: dict[int, object] = {}
 
     def forward(signum, _frame):
@@ -3104,6 +3114,15 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
     for sig in (signal.SIGINT, signal.SIGTERM):
         with contextlib.suppress(ValueError, OSError):
             prev_handlers[sig] = signal.signal(sig, forward)
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        for err_line in proc.stderr:
+            sys.stderr.write(attribution.redact_text(h, err_line, extra_secrets))
+            sys.stderr.flush()
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
 
     events_file = None
     events_id: tuple[int, int] | None = None
@@ -3119,7 +3138,7 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
                         if isinstance(obj, dict) and isinstance(obj.get("event"), str):
                             parsed = obj
                 if parsed is None:
-                    sys.stdout.write(raw)
+                    sys.stdout.write(attribution.redact_text(h, raw, extra_secrets))
                     sys.stdout.flush()
                     continue
                 if events_file is None:
@@ -3139,14 +3158,17 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
                             tmp_path.unlink()
                         raise
                     events_id = (st.st_dev, st.st_ino)
-                record = redact_data(parsed)
+                record = attribution.redact_obj(h, parsed, extra_secrets)
                 record["pid"] = proc.pid
                 if t3_thread_id:
                     record["t3_thread_id"] = t3_thread_id
                 events_file.write(json.dumps(record, ensure_ascii=False) + "\n")
                 events_file.flush()
             rc = proc.wait()
+            stderr_thread.join(timeout=5)
     finally:
+        if stderr_thread.is_alive():
+            stderr_thread.join(timeout=1)
         if events_id is not None:
             with contextlib.suppress(OSError):
                 st = os.stat(events_path)
@@ -3163,17 +3185,37 @@ def cmd_conduct(a):
     repo, number = resolve_target(root, a.target)
     checkout = find_checkout(root, repo)
     h = sys.modules[__name__]
+    builder_fallback_arg = getattr(a, "builder_fallback", None)
+    approve_fallback_arg = bool(getattr(a, "approve_builder_fallback", False))
+    if approve_fallback_arg and not builder_fallback_arg:
+        raise HqError("--approve-builder-fallback requires --builder-fallback")
+    if builder_fallback_arg and not approve_fallback_arg:
+        raise HqError("--builder-fallback requires explicit owner approval (--approve-builder-fallback)")
     hq = org.enforce(h, root, a.hq, a.zero_human_merge)  # before anything starts
     roster = load_valid_roster(root)
+    approved_fallback = None
+    if builder_fallback_arg:
+        approved_fallback = attribution.resolve_approved_build_fallback(
+            h, root, roster, repo, builder_fallback_arg,
+            explicit_hq=a.hq, hq=hq, explicit_conductor=a.conductor,
+            explicit_config=a.config, checkout=checkout,
+        )
     if getattr(a, "dry_run", False):
         existing_wt = compat._existing_worktree(h, checkout, number)
         pinned_cfg = policy.pinned_jflow_config_for_worktree(h, existing_wt, number)
         ev = policy.evaluate_launch(
             h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
             explicit_hq=a.hq, hq=hq, explicit_conductor=a.conductor, explicit_config=a.config,
-            explicit_jflow=a.jflow, jflow_config_override=pinned_cfg, roster=roster,
-            need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, answer=a.answer,
+            explicit_jflow=a.jflow, jflow_config_override=pinned_cfg,
+            jflow_config_data=approved_fallback["jflow_config"] if approved_fallback else None,
+            roster=roster, need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, answer=a.answer,
         )
+        if approved_fallback is not None:
+            ev["approved_builder_fallback"] = {
+                "seat_id": approved_fallback["seat_id"],
+                "checker": approved_fallback["checker"]["seat_id"],
+                "remaining_fallbacks": approved_fallback["remaining_fallbacks"],
+            }
         if getattr(a, "json", False):
             print(json.dumps(ev, indent=2))
         else:
@@ -3196,7 +3238,7 @@ def cmd_conduct(a):
             h, root, repo, number, checkout,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
             explicit_hq=a.hq, lane=a.lane, zero_human_merge=a.zero_human_merge,
-            roster=roster, hq=hq, answer=a.answer,
+            roster=roster, hq=hq, answer=a.answer, builder_fallback=approved_fallback,
         )
         worktree, created = launch["worktree"], launch["created"]
         conductor, jflow_script = launch["conductor"], launch["jflow"]
@@ -3208,6 +3250,12 @@ def cmd_conduct(a):
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
         org.write_context(clog.parent, org.context(h, hq))
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
+        if approved_fallback is not None:
+            print(
+                f"hq: using owner-approved build fallback {approved_fallback['seat_id']} "
+                f"(checker: {approved_fallback['checker']['seat_id']}; roster.yml unchanged)",
+                file=sys.stderr,
+            )
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                 "--events", "json"]
         if a.config is not None:
@@ -3225,6 +3273,14 @@ def cmd_conduct(a):
         error = warm_brains(BrainLayers(argparse.Namespace(brain=None, brain_script=None), root, repo, Path(worktree).resolve()))
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
+        # Collect any config route secrets so Conductor stdout/stderr redaction covers them too.
+        extra_secrets: tuple[str, ...] = ()
+        with contextlib.suppress(policy.PolicyDenied, HqError, OSError, ValueError):
+            git_dir, common_dir = policy._git_dirs_for(worktree)
+            cond_cfg = policy.load_conductor_host_config(
+                conductor, a.config, repo=worktree, git_dir=git_dir, common_git_dir=common_dir,
+            )
+            extra_secrets = attribution.collect_config_secrets(cond_cfg)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         env = {**env, **vault.start_run(h, root, hq, repo, worktree)}
         child_env = {**os.environ, **env}
@@ -3233,7 +3289,7 @@ def cmd_conduct(a):
         sys.stdout.flush()
         code = 1
         try:
-            code = _run_conductor_events(args, child_env, clog.parent / CONDUCTOR_EVENTS)
+            code = _run_conductor_events(args, child_env, clog.parent / CONDUCTOR_EVENTS, extra_secrets)
         finally:
             compat.mark_exit(clog.parent, code)
             vault.end_run(h, env)
@@ -3420,8 +3476,15 @@ def check_hq(root: Path, explicit: str | None = None) -> tuple[list[str], list[s
 def cmd_check(a):
     if a.base and a.what != "web":
         raise HqError("--base goes with `hq check web` only")
-    if a.what != "readiness" and any(getattr(a, k, None) for k in ("repo", "profile", "issue", "json")):
-        raise HqError("--repo, --profile, --issue and --json go with `hq check readiness` only")
+    readiness_flags = (
+        "repo", "profile", "issue", "json", "item", "measure_attribution",
+        "attribution_preview", "authorize_attribution", "batch_id",
+        "conductor", "config", "jflow",
+    )
+    if a.what != "readiness" and any(getattr(a, k, None) for k in readiness_flags):
+        raise HqError("readiness flags (--repo, --profile, --issue, --item, --measure-attribution, "
+                      "--attribution-preview, --authorize-attribution, --batch-id, --conductor, --config, --jflow, "
+                      "--json) go with `hq check readiness` only")
     if a.what == "readiness":
         root = find_root(a.root)
         report = readiness.evaluate_readiness(
@@ -3431,11 +3494,21 @@ def cmd_check(a):
             profile=a.profile or "supervised",
             issue=a.issue,
             explicit_hq=a.hq,
+            items=a.item,
+            measure_attribution=bool(a.measure_attribution),
+            attribution_preview=bool(a.attribution_preview),
+            authorize_attribution=bool(a.authorize_attribution),
+            batch_id=a.batch_id,
+            explicit_conductor=a.conductor,
+            explicit_config=a.config,
+            explicit_jflow=a.jflow,
         )
         if a.json:
             print(json.dumps(report, indent=2))
         else:
             print(readiness.format_readiness(sys.modules[__name__], report))
+        if report.get("authorization_required"):
+            raise SystemExit(2)
         if not report["ok"]:
             raise SystemExit(1)
         return
@@ -5710,15 +5783,22 @@ def trial_launch(pin: dict | None) -> tuple[list[str], dict]:
 def conduct_launch(root: Path, repo: str, number: int, worktree: Path, lane: str | None = None,
                    zero_human_merge: bool = False, roster: dict | None = None, *,
                    preserve_runtime_config: bool = False,
-                   pinned_config: Path | None = None) -> tuple[dict | None, list[str], dict]:
+                   pinned_config: Path | None = None,
+                   builder_fallback: dict | None = None,
+                   supports_selection_policy: bool = True) -> tuple[dict | None, list[str], dict]:
     """(trial_pin, extra_args, env) for launching conductor on repo#number in worktree.
-    A pinned builder trial keeps precedence; otherwise an instance with roster.yml writes a fresh runtime config
-    in the worktree's jflow folder and passes it through JFLOW_CONFIG."""
+    An explicit owner-approved builder fallback takes precedence over trials; otherwise a pinned builder trial
+    keeps precedence; otherwise an instance with roster.yml writes a fresh runtime config in the worktree's
+    jflow folder and passes it through JFLOW_CONFIG."""
     if preserve_runtime_config:
         pin = pin_trial(root, repo, number, worktree, lane, zero_human_merge, preserve_runtime_config=True)
         extra, _ = trial_launch(pin)
         env = {"JFLOW_CONFIG": str(pinned_config)} if pinned_config is not None else {}
         return pin, extra, env
+    if builder_fallback is not None:
+        path = write_runtime_config(run_dir(worktree, number) / ROSTER_CONFIG, builder_fallback["jflow_config"])
+        extra = ["--selection-policy", "fallback"] if supports_selection_policy else []
+        return None, extra, {"JFLOW_CONFIG": str(path)}
     if roster is None:
         return None, [], {}
     pin = pin_trial(root, repo, number, worktree, lane, zero_human_merge)
@@ -7124,6 +7204,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "the HQ sets zero_human_merge: false")
     sp.add_argument("--dry-run", action="store_true",
                     help="inspect effective policy and launch verdict read-only without creating a worktree or running conductor")
+    sp.add_argument("--builder-fallback", metavar="SEAT",
+                    help="dispatch using a named seat from the repo's configured build fallback chain without editing roster.yml (requires --approve-builder-fallback)")
+    sp.add_argument("--approve-builder-fallback", action="store_true",
+                    help="explicit owner approval to dispatch using --builder-fallback")
     sp.add_argument("--json", action="store_true", help="print --dry-run verdict as JSON")
     hq_flag(sp)
     sp.set_defaults(fn=cmd_conduct)
@@ -7246,6 +7330,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", help="readiness: target repository (owner/name or short name)")
     sp.add_argument("--profile", choices=["supervised", "unattended"], help="readiness: execution profile (default: supervised)")
     sp.add_argument("--issue", help="readiness: optional issue number, owner/repo#N, or URL to check gates for")
+    sp.add_argument("--item", action="append", help="readiness: batch item (owner/repo#N, repo#N, issue URL, or repo; repeatable)")
+    sp.add_argument("--measure-attribution", action="store_true",
+                    help="readiness: run optional builder attribution workflow (requires --authorize-attribution before any real model probe)")
+    sp.add_argument("--attribution-preview", action="store_true",
+                    help="readiness: read-only pre-start cost preview for builder attribution measurement with zero model calls or writes")
+    sp.add_argument("--authorize-attribution", action="store_true",
+                    help="readiness: explicit owner authorization allowing real Conductor --attribution probes during --measure-attribution")
+    sp.add_argument("--batch-id", help="readiness: batch scope identifier for the private host-local attribution cache")
+    sp.add_argument("--conductor", help="readiness: path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
+    sp.add_argument("--config", help="readiness: conductor host config override to inspect and pass to attribution probes")
+    sp.add_argument("--jflow", help="readiness: path to jflow.py")
     sp.add_argument("--json", action="store_true", help="readiness: print the readiness report as JSON")
     sp.add_argument("--root", default=argparse.SUPPRESS, help="path to the instance repo (default: $HQ_ROOT or found from cwd)")
     hq_flag(sp)
@@ -7520,7 +7615,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.fn(args)
     except (HqError, policy.PolicyDenied) as e:
-        print(compat.redact_text(sys.modules[__name__], f"hq: {e}"), file=sys.stderr)
+        print(attribution.redact_text(sys.modules[__name__], f"hq: {e}"), file=sys.stderr)
         return 1
     except SystemExit as e:
         return int(e.code or 0)
