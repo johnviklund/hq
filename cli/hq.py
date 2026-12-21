@@ -36,6 +36,7 @@ import yaml
 
 import org
 import privacy
+import readiness
 import vault
 import wake
 import web_parity
@@ -3381,6 +3382,25 @@ def check_hq(root: Path, explicit: str | None = None) -> tuple[list[str], list[s
 def cmd_check(a):
     if a.base and a.what != "web":
         raise HqError("--base goes with `hq check web` only")
+    if a.what != "readiness" and any(getattr(a, k, None) for k in ("repo", "profile", "issue", "json")):
+        raise HqError("--repo, --profile, --issue and --json go with `hq check readiness` only")
+    if a.what == "readiness":
+        root = find_root(a.root)
+        report = readiness.evaluate_readiness(
+            sys.modules[__name__],
+            root,
+            repo=a.repo,
+            profile=a.profile or "supervised",
+            issue=a.issue,
+            explicit_hq=a.hq,
+        )
+        if a.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(readiness.format_readiness(sys.modules[__name__], report))
+        if not report["ok"]:
+            raise SystemExit(1)
+        return
     if a.what == "pr":
         body = read_text_arg(a.body_file)
         files = Path(a.changed_files).read_text().split() if a.changed_files else []
@@ -7139,14 +7159,19 @@ def build_parser() -> argparse.ArgumentParser:
             tp.add_argument("--no-open", action="store_true", help="print the sign-in URL without opening a browser")
     sp.set_defaults(fn=cmd_t3)
 
-    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, hq web parity (engine source only), or all")
-    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "web", "all"])
+    sp = sub.add_parser("check", help="validate a PR body, an issue body, knowledge, routing, roster.yml seats, the j-skills pin, the check-seat benchmark gate, hq web parity (engine source only), factory readiness, or all")
+    sp.add_argument("what", choices=["pr", "issue", "knowledge", "routing", "seats", "skills", "benchmarks", "web", "readiness", "all"])
     sp.add_argument("--base", metavar="REV", help="web: also report config and view contract changes in REV..HEAD that "
                                                   "hq web pages did not follow; exit 2 with a Backlog issue to paste")
     sp.add_argument("--body-file", default="-", help="file with the PR/issue body, or - for stdin")
     sp.add_argument("--changed-files", help="file listing changed paths (pr)")
     sp.add_argument("--labels", help="comma-separated labels (pr)")
     sp.add_argument("--auto-screenshots", action="store_true", help="screenshots.yml produces screenshots (pr)")
+    sp.add_argument("--repo", help="readiness: target repository (owner/name or short name)")
+    sp.add_argument("--profile", choices=["supervised", "unattended"], help="readiness: execution profile (default: supervised)")
+    sp.add_argument("--issue", help="readiness: optional issue number, owner/repo#N, or URL to check gates for")
+    sp.add_argument("--json", action="store_true", help="readiness: print the readiness report as JSON")
+    sp.add_argument("--root", default=argparse.SUPPRESS, help="path to the instance repo (default: $HQ_ROOT or found from cwd)")
     hq_flag(sp)
     sp.set_defaults(fn=cmd_check)
 
