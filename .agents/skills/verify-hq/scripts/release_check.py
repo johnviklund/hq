@@ -414,9 +414,13 @@ def _run_layer2_conductor(venv_py: Path, verify_py: Path, jflow_script: Path, ru
     l2_env = {**env, "CONDUCTOR_JFLOW": str(jflow_script)}
     l2_env.pop("JFLOW_CONFIG", None)
     l2_env.pop("JFLOW_GH_LOCAL", None)
+    cmd = [str(venv_py), str(verify_py), "--jflow", str(jflow_script)]
+    if (verify_py.parent / "tests" / "test_verify.py").is_file():
+        cmd += ["--pattern", "test_verify.py"]
+    else:
+        cmd += ["--standalone"]
     proc = subprocess.run(
-        [str(venv_py), str(verify_py), "--jflow", str(jflow_script)],
-        capture_output=True, text=True, cwd=l2, env=l2_env, stdin=subprocess.DEVNULL, timeout=600,
+        cmd, capture_output=True, text=True, cwd=l2, env=l2_env, stdin=subprocess.DEVNULL, timeout=300,
     )
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     m = re.search(r"Summary:\s*executed_integration=(\d+),\s*skipped=(\d+)", combined)
@@ -663,9 +667,12 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
          "--conductor", str(cond_v1["script"]), "--jflow", str(jflow_v1["script"])],
         capture_output=True, text=True, cwd=l3, env=l3_env, stdin=subprocess.DEVNULL, timeout=180,
     )
-    wt1 = Path(json.loads(alpha_ctx.stdout)["worktree"])
-    wt1_git = Path(subprocess.run(["git", "-C", str(wt1), "rev-parse", "--absolute-git-dir"],
-                                  capture_output=True, text=True, check=True, env=l3_env).stdout.strip())
+    wt1 = Path(json.loads(alpha_ctx.stdout)["worktree"]) if alpha_ctx.returncode == 0 else l3 / "missing-wt1"
+    wt1_git = (
+        Path(subprocess.run(["git", "-C", str(wt1), "rev-parse", "--absolute-git-dir"],
+                            capture_output=True, text=True, check=True, env=l3_env).stdout.strip())
+        if wt1.is_dir() else l3 / "missing-wt1-git"
+    )
     rec1_path = wt1_git / "jflow" / "1" / "release-compatibility.json"
     rec1_stop = json.loads(rec1_path.read_text(encoding="utf-8")) if rec1_path.is_file() else {}
     stop_ok = (
@@ -723,8 +730,11 @@ def _run_layer3_hq(venv_dir: Path, venv_py: Path, hq_bin: Path, run_dir: Path, p
     ctx2 = json.loads(subprocess.run([str(hq_bin), "--root", str(alpha_fac), "context", "org/alpha#2", "--json"],
                                      capture_output=True, text=True, check=True, cwd=l3, env=l3_env).stdout)
     wt2 = Path(ctx2["worktree"])
-    wt2_git = Path(subprocess.run(["git", "-C", str(wt2), "rev-parse", "--absolute-git-dir"],
-                                  capture_output=True, text=True, check=True, env=l3_env).stdout.strip())
+    wt2_git = (
+        Path(subprocess.run(["git", "-C", str(wt2), "rev-parse", "--absolute-git-dir"],
+                            capture_output=True, text=True, check=True, env=l3_env).stdout.strip())
+        if wt2.is_dir() else l3 / "missing-wt2-git"
+    )
     rec2_path = wt2_git / "jflow" / "2" / "release-compatibility.json"
     rec2 = json.loads(rec2_path.read_text(encoding="utf-8")) if rec2_path.is_file() else {}
     clog2_path = wt2_git / "jflow" / "2" / "conductor.jsonl"

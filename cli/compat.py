@@ -404,11 +404,27 @@ def _extra_flags(extra: list[str]) -> list[str]:
     return [arg for arg in extra if arg.startswith("--")]
 
 
+def _existing_worktree(h: ModuleType, checkout: Path, number: int) -> Path | None:
+    """Return the existing linked worktree path for `jflow/<number>` if git already has one, else None."""
+    target_ref = f"refs/heads/jflow/{number}"
+    try:
+        out = h.git("-C", str(checkout), "worktree", "list", "--porcelain")
+    except h.HqError:
+        return None
+    for block in out.strip().split("\n\n"):
+        entry = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+        if entry.get("branch") == target_ref and entry.get("worktree"):
+            wt = Path(entry["worktree"])
+            if wt.is_dir():
+                return wt
+    return None
+
+
 def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
                    explicit_conductor: str | None = None, explicit_jflow: str | None = None) -> None:
     """Read-only pre-dispatch compatibility check for `hq wake` before claiming a lease or launching conduct."""
-    existing_wt, _ = h.jflow_worktree(checkout, repo, number, create=False)
-    if existing_wt.is_dir():
+    existing_wt = _existing_worktree(h, checkout, number)
+    if existing_wt is not None:
         folder = h.run_dir(existing_wt, number)
         existing_rec = read_record(h, folder)
         if is_active_pin(h, folder, existing_rec, answer=None):
@@ -457,10 +473,10 @@ def prepare_launch(
     - Fresh runs probe Conductor and JFlow before creating a worktree, then write the redacted JSON compatibility
       record in `<git-dir>/jflow/<N>/release-compatibility.json`.
     """
-    existing_wt, _ = h.jflow_worktree(checkout, repo, number, create=False)
+    existing_wt = _existing_worktree(h, checkout, number)
     existing_rec = None
     resuming = False
-    if existing_wt.is_dir():
+    if existing_wt is not None:
         folder = h.run_dir(existing_wt, number)
         existing_rec = read_record(h, folder)
         resuming = is_active_pin(h, folder, existing_rec, answer=answer)
