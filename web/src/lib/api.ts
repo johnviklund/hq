@@ -214,6 +214,105 @@ export type Inbox = {
   read_at?: string
 }
 
+export type ReviewStateKind = "merged" | "ready_for_review" | "in_progress" | "blocked" | "unknown"
+
+export const REVIEW_STATE_LABELS: Record<ReviewStateKind, string> = {
+  merged: "Merged",
+  ready_for_review: "Ready for review",
+  in_progress: "In progress",
+  blocked: "Blocked",
+  unknown: "Unknown",
+}
+
+export type ReviewStateItem = {
+  schema_version: number
+  target: {
+    repo: string
+    kind: "pr" | "issue"
+    number: number
+    pr: number | null
+    issue: number | null
+    linked_issues: number[]
+    title: string | null
+    url: string
+  }
+  state: ReviewStateKind
+  releases_dependents: boolean
+  pr_state: string
+  head: {
+    sha: string | null
+    ref: string | null
+    base_ref: string | null
+    verified: boolean
+    changed_during_read: boolean
+    rechecks: number
+    merged: boolean
+    merged_at: string | null
+  }
+  receipt: {
+    status: string
+    n: number | null
+    sha: string | null
+    matches_head: boolean
+    trusted: boolean | null
+    independent: boolean | null
+    clean: boolean
+    reason: string | null
+  }
+  suites: {
+    status: string
+    recorded_sha: string | null
+    matches_head: boolean | null
+    required: { name: string; status: string }[]
+  }
+  checks: {
+    status: string
+    failing: string[]
+    pending: string[]
+    missing: string[]
+    deferred: string[]
+  }
+  approvals: {
+    status: string
+    current: { user: string; commit_id: string | null }[]
+    stale: { user: string; approved_sha: string | null; current_head: string | null }[]
+  }
+  holds: { kind: string; reason: string; label?: string; user?: string }[]
+  board: {
+    configured: boolean
+    project: string | null
+    status: string
+    expected: string | null
+    discrepancies: { kind: string; target: string; actual: string | null; expected: string | null; message: string }[]
+    error: string | null
+  }
+  unverified: { code: string; area: string; name?: string; message: string }[]
+  summary: string
+}
+
+export type ReviewStateList = {
+  schema_version: number
+  factory: { id: string; name: string; root: string }
+  items: ReviewStateItem[]
+  errors: string[]
+  read_at?: string
+}
+
+export function matchReviewState(item: FeedItem, assessments: ReviewStateItem[]): ReviewStateItem | null {
+  const repoLow = item.repo.toLowerCase()
+  if (item.kind === "pr") {
+    return assessments.find((a) => a.target.repo.toLowerCase() === repoLow && a.target.pr === item.number) ?? null
+  }
+  const pulls = new Set(item.pulls ?? [])
+  return (
+    assessments.find(
+      (a) =>
+        a.target.repo.toLowerCase() === repoLow &&
+        ((a.target.pr !== null && pulls.has(a.target.pr)) || a.target.linked_issues.includes(item.number)),
+    ) ?? null
+  )
+}
+
 /** A factory's read-only views, in sidebar order. */
 export const VIEWS = ["overview", "queue", "setup", "quality", "improvement", "settings"] as const
 export type ViewName = (typeof VIEWS)[number]

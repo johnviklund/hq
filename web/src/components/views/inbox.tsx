@@ -6,6 +6,7 @@ import * as React from "react"
 import { StatusIcon } from "@/components/app-sidebar"
 import { Chat, Composer, useTimeline } from "@/components/chat"
 import { SessionComposer } from "@/components/live-chat"
+import { ReviewStateBadge, ReviewStateWarnings } from "@/components/review-state-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -16,6 +17,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   chatPath,
+  getJSON,
+  matchReviewState,
   openT3,
   post,
   stopHeadline,
@@ -25,6 +28,8 @@ import {
   type ChatSummary,
   type FeedItem,
   type Inbox as InboxData,
+  type ReviewStateItem,
+  type ReviewStateList,
   type State,
   type ThreadSummary,
 } from "@/lib/api"
@@ -95,7 +100,51 @@ export function Inbox({
   const [everyone, setEveryone] = React.useState(false)
   const everyoneInbox = useJSON<InboxData>("/api/inbox?everyone=1", { reloadOnFocus: true, enabled: everyone })
   const inbox = everyone ? everyoneInbox : mineInbox
+  const [assessmentsByFactory, setAssessmentsByFactory] = React.useState<Record<string, ReviewStateItem[]>>({})
+  const factoryIdsKey = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const item of inbox.data?.items ?? []) {
+      if (item.factory) ids.add(item.factory)
+    }
+    return [...ids].sort().join(",")
+  }, [inbox.data?.items])
+
+  const loadAssessments = React.useCallback(
+    async (force: boolean) => {
+      const ids = factoryIdsKey ? factoryIdsKey.split(",") : []
+      if (!ids.length) {
+        setAssessmentsByFactory({})
+        return
+      }
+      const entries = await Promise.all(
+        ids.map(async (fid) => {
+          try {
+            const data = await getJSON<ReviewStateList>(`/api/factories/${fid}/review-state${force ? "?refresh=1" : ""}`)
+            return [fid, data.items ?? []] as const
+          } catch {
+            return [fid, []] as const
+          }
+        }),
+      )
+      setAssessmentsByFactory(Object.fromEntries(entries))
+    },
+    [factoryIdsKey],
+  )
+
+  React.useEffect(() => {
+    void loadAssessments(false)
+  }, [loadAssessments])
+
+  const assessmentFor = React.useCallback(
+    (item: FeedItem): ReviewStateItem | null => {
+      const listForFactory = item.factory ? assessmentsByFactory[item.factory] : undefined
+      return listForFactory ? matchReviewState(item, listForFactory) : null
+    },
+    [assessmentsByFactory],
+  )
+
   const refresh = () => {
+    void loadAssessments(true)
     if (!everyone) {
       void mineInbox.reload(true)
       return
@@ -202,7 +251,14 @@ export function Inbox({
                     <ul className="divide-y">
                       {members.map((r) => (
                         <li key={r.key}>
-                          <RowButton row={r} state={state} active={r.key === current?.key} onPick={() => pick(r.key)} onMove={move} />
+                          <RowButton
+                            row={r}
+                            state={state}
+                            assessment={r.kind === "item" ? assessmentFor(r.item) : null}
+                            active={r.key === current?.key}
+                            onPick={() => pick(r.key)}
+                            onMove={move}
+                          />
                         </li>
                       ))}
                     </ul>
@@ -254,7 +310,14 @@ export function Inbox({
             ) : current?.kind === "chat" ? (
               <ChatPane key={current.key} chat={current.chat} state={state} onOpen={actions.onOpen} onStatus={onStatus} onNext={next} />
             ) : current?.kind === "item" ? (
-              <ItemPane key={current.key} item={current.item} state={state} everyone={everyone} actions={actions} />
+              <ItemPane
+                key={current.key}
+                item={current.item}
+                assessment={assessmentFor(current.item)}
+                state={state}
+                everyone={everyone}
+                actions={actions}
+              />
             ) : loading ? (
               <div className="space-y-3 p-6">
                 <Skeleton className="h-4 w-1/4" />
@@ -278,12 +341,14 @@ function factoryName(state: State, id: string | null | undefined) {
 function RowButton({
   row,
   state,
+  assessment,
   active,
   onPick,
   onMove,
 }: {
   row: Row
   state: State
+  assessment: ReviewStateItem | null
   active: boolean
   onPick: () => void
   onMove: (step: number) => void
@@ -346,6 +411,7 @@ function RowButton({
                 Draft
               </Badge>
             )}
+            {assessment && <ReviewStateBadge assessment={assessment} className="h-4 px-1 text-[10px]" />}
           </ItemDescription>
         </ItemContent>
       </button>
@@ -495,7 +561,19 @@ function ChatPane({
 }
 
 /** An escalated issue or a review: why it waits, what is known, and what to do with it. */
-function ItemPane({ item, state, everyone, actions }: { item: FeedItem; state: State; everyone: boolean; actions: InboxActions }) {
+function ItemPane({
+  item,
+  assessment,
+  state,
+  everyone,
+  actions,
+}: {
+  item: FeedItem
+  assessment: ReviewStateItem | null
+  state: State
+  everyone: boolean
+  actions: InboxActions
+}) {
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const act = async (fn: () => Promise<void>) => {
@@ -528,12 +606,44 @@ function ItemPane({ item, state, everyone, actions }: { item: FeedItem; state: S
       "Last run",
       [item.run.stage, item.run.seat, item.run.reason && `stopped: ${item.run.reason}`].filter(Boolean).join(" · ") || "started",
     ])
+  if (assessment) {
+    if (assessment.head.sha) {
+      facts.push([
+        "Published head",
+        <span className="font-mono text-xs">
+          {assessment.head.sha.slice(0, 12)}
+          {assessment.head.changed_during_read ? " (moved during read)" : ""}
+        </span>,
+      ])
+    }
+    facts.push([
+      "Proof receipt",
+      assessment.receipt.n !== null
+        ? `${assessment.receipt.status} · check-${assessment.receipt.n} @ ${(assessment.receipt.sha ?? "").slice(0, 12)}`
+        : assessment.receipt.status,
+    ])
+    if (assessment.suites.status !== "not_configured") {
+      facts.push(["Required suites", assessment.suites.status])
+    }
+    facts.push(["CI checks", assessment.checks.status])
+    if (assessment.board.configured) {
+      facts.push([
+        "Board",
+        `${assessment.board.project} · ${assessment.board.status}${
+          assessment.board.discrepancies.length ? ` (${assessment.board.discrepancies.length} mismatch)` : ""
+        }`,
+      ])
+    }
+  }
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <article className="mx-auto w-full max-w-2xl space-y-6 p-4 md:p-8">
         <header className="space-y-3">
           <div className="space-y-1">
-            <h2 className="text-xl font-semibold tracking-tight text-balance">{item.title}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-semibold tracking-tight text-balance">{item.title}</h2>
+              {assessment && <ReviewStateBadge assessment={assessment} />}
+            </div>
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground [&_svg]:size-3.5">
               {item.kind === "pr" ? <GitPullRequestIcon /> : <CircleDotIcon />}
               <span className="font-mono text-xs">{ref(item)}</span>
@@ -541,7 +651,8 @@ function ItemPane({ item, state, everyone, actions }: { item: FeedItem; state: S
               <span>{item.column + (item.order ? ` · ${item.order}` : "")}</span>
             </p>
           </div>
-          <p className="max-w-prose text-sm text-muted-foreground">{why}</p>
+          <p className="max-w-prose text-sm text-muted-foreground">{assessment?.summary || why}</p>
+          {assessment && <ReviewStateWarnings assessment={assessment} />}
         </header>
         <div className="flex flex-wrap gap-2">
           {item.kind === "issue" && !review && (

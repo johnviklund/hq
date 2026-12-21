@@ -5,6 +5,7 @@ import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
 import { PullRequestChip, SessionChip, StageBadge, WorktreeLinks } from "@/components/issue-links"
+import { ReviewStateBadge, ReviewStateWarnings } from "@/components/review-state-badge"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -18,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
+  matchReviewState,
   openT3,
   post,
   stopHeadline,
@@ -27,6 +29,8 @@ import {
   type FeedItem,
   type IssueSession,
   type PullRequestRef,
+  type ReviewStateItem,
+  type ReviewStateList,
   type State,
   type ViewData,
 } from "@/lib/api"
@@ -116,6 +120,10 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
   const queue = useJSON<ViewData<Queue>>(`/api/factories/${factory.id}/queue${backlog ? "?backlog=1" : ""}`, {
     reloadOnFocus: true,
   })
+  const reviewState = useJSON<ReviewStateList>(`/api/factories/${factory.id}/review-state`, {
+    reloadOnFocus: true,
+  })
+  const assessments = reviewState.data?.items ?? []
   const [target, setTarget] = React.useState("")
   const [busy, setBusy] = React.useState<string | null>(null)
   // The last failed action, keyed like `busy`: the toolbar's under the toolbar, a row's in its row.
@@ -143,7 +151,13 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
             <TabsTrigger value="backlog">With Backlog</TabsTrigger>
           </TabsList>
         </Tabs>
-        <RefreshButton loading={queue.loading} onClick={() => queue.reload(true)} />
+        <RefreshButton
+          loading={queue.loading || reviewState.loading}
+          onClick={() => {
+            void queue.reload(true)
+            void reviewState.reload(true)
+          }}
+        />
         <ReadAt at={queue.data?.read_at} />
         {count !== undefined && (
           <span className="text-xs text-muted-foreground tabular-nums" data-testid="queue-count">
@@ -217,6 +231,7 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
                       <QueueRow
                         key={ref(i)}
                         item={i}
+                        assessment={matchReviewState(i, assessments)}
                         factoryId={factory.id}
                         backend={state.chat_backend}
                         gate={g.column === gate}
@@ -286,6 +301,7 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
 
 function QueueRow({
   item: i,
+  assessment,
   factoryId,
   backend,
   gate,
@@ -299,6 +315,7 @@ function QueueRow({
   onSpec,
 }: {
   item: FeedItem
+  assessment: ReviewStateItem | null
   factoryId: string
   backend?: ChatBackend
   gate: boolean
@@ -391,8 +408,10 @@ function QueueRow({
             ) : null}
             <span className="line-clamp-2">{i.title}</span>
             <StageBadge stage={stage} label={STAGE_LABELS[stage]} />
+            {assessment && <ReviewStateBadge assessment={assessment} />}
           </ItemTitle>
           <ItemDescription className="text-xs">{facts.join(" · ")}</ItemDescription>
+          {assessment && <ReviewStateWarnings assessment={assessment} compact />}
           {primarySession && (
             <p
               className={cn(

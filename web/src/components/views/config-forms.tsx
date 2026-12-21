@@ -268,6 +268,16 @@ export type EffectiveRuleResult = {
   layers: { org: boolean | null; factory: boolean; repo: boolean | null; run_ceiling: boolean | null }
 }
 export type RepoRuleMap = Record<string, Partial<Record<"jev" | "hosted_agents", boolean>>>
+export type RepoReviewSuite = { name: string; command?: string | string[] }
+export type RepoReviewEntry = {
+  exact_head?: boolean
+  bookkeeping_paths?: string[]
+  required_suites?: RepoReviewSuite[]
+  required_checks?: string[]
+  after_draft_checks?: string[]
+  board?: string
+}
+export type RepoReviewMap = Record<string, RepoReviewEntry>
 export type DataRulesSummary = {
   effective: Partial<Record<"jev" | "hosted_agents", EffectiveRuleResult>>
   repo_rules: RepoRuleMap
@@ -508,10 +518,11 @@ function WakeStatusCard({
 }
 
 /** hq.yml's switches and repos in plain-language groups, always editable, with one save bar for the file. */
-export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
+export function SettingsForm({ switches, repos, repoRules, repoReview, dataRules, hq, owners, people, knowledge, dream, wake, wakeStatus, wakeReadAt, refreshing, onRefresh, state }: {
   switches: SettingsSwitches
   repos: RepoCheckout[]
   repoRules?: RepoRuleMap
+  repoReview?: RepoReviewMap
   dataRules?: DataRulesSummary
   hq: FactoryHq
   owners: string[]
@@ -529,6 +540,15 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
   const dreamHarnesses = dream?.harnesses ?? ["claude", "codex", "agy", "copilot"]
   const dreamEfforts = dream?.efforts ?? ["low", "medium", "high", "xhigh", "max"]
   const savedRepoRules = React.useMemo(() => repoRules ?? dataRules?.repo_rules ?? {}, [repoRules, dataRules?.repo_rules])
+  const savedRepoReview = React.useMemo(() => repoReview ?? {}, [repoReview])
+  const formatSuites = (suites?: RepoReviewSuite[]) =>
+    (suites ?? [])
+      .map((s) => {
+        if (s.command === undefined) return s.name
+        const cmd = Array.isArray(s.command) ? s.command.join(" ") : s.command
+        return `${s.name}=${cmd}`
+      })
+      .join(", ")
   const initial = React.useMemo(
     () => ({
       values: {
@@ -546,6 +566,29 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
           },
         ]),
       ) as Record<string, { jev: string; hosted_agents: string }>,
+      repoReview: Object.fromEntries(
+        Object.entries(savedRepoReview).map(([r, entry]) => [
+          r,
+          {
+            exact_head: entry.exact_head === true ? "true" : entry.exact_head === false ? "false" : "",
+            bookkeeping_paths: (entry.bookkeeping_paths ?? []).join(", "),
+            required_suites: formatSuites(entry.required_suites),
+            required_checks: (entry.required_checks ?? []).join(", "),
+            after_draft_checks: (entry.after_draft_checks ?? []).join(", "),
+            board: entry.board ?? "",
+          },
+        ]),
+      ) as Record<
+        string,
+        {
+          exact_head: string
+          bookkeeping_paths: string
+          required_suites: string
+          required_checks: string
+          after_draft_checks: string
+          board: string
+        }
+      >,
       dream: {
         writer: {
           harness: dreamValues.writer?.harness ?? "",
@@ -569,7 +612,7 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
       owners,
       people: people.map((p) => [p.login, p.handle] as [string, string]),
     }),
-    [switches, repos, savedRepoRules, hq.declared, owners, people, dreamValues, wake],
+    [switches, repos, savedRepoRules, savedRepoReview, hq.declared, owners, people, dreamValues, wake],
   )
   const [form, setForm] = React.useState(initial)
   const [adding, setAdding] = React.useState("")
@@ -587,6 +630,26 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
       if (!next.jev && !next.hosted_agents) delete updated[repo]
       else updated[repo] = next
       return { ...f, repoRules: updated }
+    })
+  const setRepoReviewField = (
+    repo: string,
+    field: "exact_head" | "bookkeeping_paths" | "required_suites" | "required_checks" | "after_draft_checks" | "board",
+    value: string,
+  ) =>
+    setForm((f) => {
+      const prev = f.repoReview[repo] ?? {
+        exact_head: "",
+        bookkeeping_paths: "",
+        required_suites: "",
+        required_checks: "",
+        after_draft_checks: "",
+        board: "",
+      }
+      const next = { ...prev, [field]: value }
+      const updated = { ...f.repoReview }
+      if (Object.values(next).every((x) => !x.trim())) delete updated[repo]
+      else updated[repo] = next
+      return { ...f, repoReview: updated }
     })
   const setWakeEnabled = (value: string | undefined) => setForm((f) => ({ ...f, wakeEnabled: value }))
   const setDream = (role: "writer" | "pruner", field: "harness" | "model" | "effort", value: string) =>
@@ -623,11 +686,34 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
       else if (entry.hosted_agents === "true") built.hosted_agents = true
       if (Object.keys(built).length) repoRulesMap[repo] = built
     }
+    const repoReviewMap: Record<string, Record<string, unknown>> = {}
+    for (const repo of form.repos) {
+      const entry = form.repoReview[repo]
+      if (!entry) continue
+      const built: Record<string, unknown> = {}
+      if (entry.exact_head === "true") built.exact_head = true
+      else if (entry.exact_head === "false") built.exact_head = false
+      const bp = list(entry.bookkeeping_paths)
+      if (bp.length) built.bookkeeping_paths = bp
+      const suites = list(entry.required_suites).map((tok) => {
+        const eq = tok.indexOf("=")
+        if (eq > 0) return { name: tok.slice(0, eq).trim(), command: tok.slice(eq + 1).trim() }
+        return { name: tok }
+      })
+      if (suites.length) built.required_suites = suites
+      const reqChecks = list(entry.required_checks)
+      if (reqChecks.length) built.required_checks = reqChecks
+      const afterDraft = list(entry.after_draft_checks)
+      if (afterDraft.length) built.after_draft_checks = afterDraft
+      if (entry.board.trim()) built.board = entry.board.trim()
+      if (Object.keys(built).length) repoReviewMap[repo] = built
+    }
     return {
       "hq.yml": {
         ...Object.fromEntries(TEXT_SWITCHES.map((k) => [k, v[k] ?? ""])),
         ...Object.fromEntries(BOOL_SWITCHES.map((k) => [k, unbool(v[k])])),
         repo_rules: Object.keys(repoRulesMap).length ? repoRulesMap : null,
+        repo_review: Object.keys(repoReviewMap).length ? repoReviewMap : null,
         brain: v.brain?.trim() ? v.brain.trim() : null,
         repos: form.repos,
         hq: v.hq?.trim() ? v.hq.trim() : null,
@@ -911,6 +997,95 @@ export function SettingsForm({ switches, repos, repoRules, dataRules, hq, owners
             </ul>
           )}
         </li>
+      </Group>
+
+      <Group
+        title="Review policy"
+        help={
+          <>
+            Per-repo review-state checks in <code className="font-mono text-xs">hq.yml</code>{" "}
+            <code className="font-mono text-xs">repo_review</code>: exact-head enforcement, required suites, CI checks,
+            post-draft checks and ProjectV2 board alignment.
+          </>
+        }
+      >
+        {form.repos.length === 0 ? (
+          <li className="px-4 py-3 text-sm text-muted-foreground">Connect a repo to configure per-repo review policy.</li>
+        ) : (
+          form.repos.map((repoName) => {
+            const empty = {
+              exact_head: "",
+              bookkeeping_paths: "",
+              required_suites: "",
+              required_checks: "",
+              after_draft_checks: "",
+              board: "",
+            }
+            const cur = form.repoReview[repoName] ?? empty
+            const orig = initial.repoReview[repoName] ?? empty
+            const rrDirty = JSON.stringify(cur) !== JSON.stringify(orig)
+            return (
+              <li key={repoName} className="space-y-3 px-4 py-3" data-testid={`repo-review-${repoName}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-medium">{repoName}</span>
+                  <code className="font-mono text-[11px] text-muted-foreground">repo_review</code>
+                  {rrDirty && <Unsaved />}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="grid gap-1 text-xs text-muted-foreground">
+                    Exact head
+                    <select
+                      aria-label={`${repoName} exact_head`}
+                      data-testid={`repo-review-exact-head-${repoName}`}
+                      className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+                      value={cur.exact_head}
+                      onChange={(e) => setRepoReviewField(repoName, "exact_head", e.target.value)}
+                    >
+                      <option value="">Inherit done_policy</option>
+                      <option value="true">True (require exact head)</option>
+                      <option value="false">False</option>
+                    </select>
+                  </label>
+                  <Field
+                    label="Board (OWNER/NUMBER)"
+                    value={cur.board}
+                    placeholder="owner/3"
+                    testid={`repo-review-board-${repoName}`}
+                    onChange={(val) => setRepoReviewField(repoName, "board", val)}
+                  />
+                  <Field
+                    label="Required checks (comma-separated)"
+                    value={cur.required_checks}
+                    placeholder="ci, lint"
+                    testid={`repo-review-required-checks-${repoName}`}
+                    onChange={(val) => setRepoReviewField(repoName, "required_checks", val)}
+                  />
+                  <Field
+                    label="After-draft checks (comma-separated)"
+                    value={cur.after_draft_checks}
+                    placeholder="deploy-preview, e2e"
+                    testid={`repo-review-after-draft-checks-${repoName}`}
+                    onChange={(val) => setRepoReviewField(repoName, "after_draft_checks", val)}
+                  />
+                  <Field
+                    label="Required suites (name or name=cmd)"
+                    value={cur.required_suites}
+                    placeholder="unit=pytest -q"
+                    testid={`repo-review-required-suites-${repoName}`}
+                    onChange={(val) => setRepoReviewField(repoName, "required_suites", val)}
+                  />
+                  <Field
+                    label="Bookkeeping paths (when exact_head is false)"
+                    value={cur.bookkeeping_paths}
+                    placeholder="WORKLOG.md"
+                    testid={`repo-review-bookkeeping-paths-${repoName}`}
+                    onChange={(val) => setRepoReviewField(repoName, "bookkeeping_paths", val)}
+                  />
+                </div>
+              </li>
+            )
+          })
+        )}
       </Group>
 
       <Group title="Knowledge base" help="Where hq brain searches research, lessons and decisions for this factory.">
