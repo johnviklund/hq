@@ -1142,3 +1142,45 @@ def test_local_only_vendor_route_preserved_in_probe_config(env_ws):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_config_override_replaces_default_sandbox_repos_map(env_ws):
+    """Check-2 defect 1: explicit --config sandbox.repos={} replaces default config's sandbox.repos map."""
+    factory = env_ws["factory"]
+    install = env_ws["tmp"] / "cond-install"
+    scripts = install / "scripts"
+    scripts.mkdir(parents=True)
+    (install / "config.json").write_text(json.dumps({
+        "schema_version": 1,
+        "transport": "acp",
+        "clis": {"anthropic": "claude", "openai": "codex", "google": "antigravity"},
+        "sandbox": {
+            "enabled": True,
+            "allowed_hosts": [],
+            "allow_write": [],
+            "deny_read": [],
+            "allow_unix_sockets": [],
+            "allow_local_unix_sockets": False,
+            "repos": {"demo": {"allowed_hosts": ["old.example.invalid"]}},
+        },
+        "routes": {},
+    }), encoding="utf-8")
+    fake = scripts / "conductor.py"
+    fake.write_text(env_ws["conductor"].read_text(encoding="utf-8"), encoding="utf-8")
+    fake.chmod(0o755)
+    (scripts / "conductor-state.json").write_text(
+        (env_ws["tmp"] / "conductor-state.json").read_text(encoding="utf-8"), encoding="utf-8",
+    )
+
+    override = env_ws["tmp"] / "clear-repos.json"
+    override.write_text(json.dumps({"schema_version": 1, "sandbox": {"repos": {}}}), encoding="utf-8")
+
+    res = env_ws["run"](
+        "--root", str(factory), "check", "readiness", "--repo", "acme/demo",
+        "--measure-attribution", "--authorize-attribution", "--batch-id", "defect-2-1",
+        "--conductor", str(fake), "--config", str(override),
+        "--jflow", str(env_ws["jflow"]), "--json",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    [call] = [c for c in env_ws["read_cond_log"]() if c["kind"] == "attribution"]
+    assert call["config_data"]["sandbox"]["repos"] == {}

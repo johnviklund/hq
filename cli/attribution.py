@@ -319,14 +319,7 @@ def load_conductor_env_config(
             transport = raw_ov["transport"]
             raw_host_config["transport"] = transport
         if isinstance(raw_ov.get("sandbox"), dict):
-            ov_sb = raw_ov["sandbox"]
-            for k, v in ov_sb.items():
-                if k == "repos" and isinstance(v, dict):
-                    merged_repos = dict(sandbox.get("repos") or {})
-                    merged_repos.update(copy.deepcopy(v))
-                    sandbox["repos"] = merged_repos
-                else:
-                    sandbox[k] = copy.deepcopy(v)
+            sandbox.update(copy.deepcopy(raw_ov["sandbox"]))
 
     return {
         **base,
