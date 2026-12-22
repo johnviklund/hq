@@ -6895,7 +6895,7 @@ def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in the host HQ's org.yml in turn, found through factories.yml `paths:` or beside the HQ
     checkout. Skips factories without a brain; continues past failures and exits non-zero naming every failed or
     missing factory."""
-    if has_cli_flag(rest, "--state", min_prefix=len("--stat")):
+    if has_cli_flag(rest, "--state", min_prefix=len("--st")):
         raise HqError("hq brain dream --all-factories: cannot combine with --state; "
                       "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
     hq_dir, listed = org.org_factories(sys.modules[__name__], a.hq)
