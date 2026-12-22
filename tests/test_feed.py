@@ -193,11 +193,21 @@ def test_gh_failure_is_one_hq_error(world, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize("body, top, expected", [
-    ("- **Order:** 3\n", 5, 3), ("Order: 0", 5, None), ("Order: 6", 5, None), ("Order: 6", 6, 6),
-    ("Order: " + "9" * 5000, 5, None), ("Order: soon", 5, None), ("", 5, None),
+    ("- **Order:** 3\n", 5, 3), ("Order: 03", 5, 3), ("Order: -1", 5, None), ("Order: 0", 5, None), ("Order: 6", 5, None),
+    ("Order: 6", 6, 6), ("Order: " + "9" * 5000, 5, None), ("Order: soon", 5, None), ("", 5, None),
 ])
 def test_issue_order_matches_roadmap_range(body, top, expected):
     assert hq.issue_order(body, top) == expected
+
+
+@pytest.mark.parametrize("value, order", [("0" * 5000 + "1", 1), ("0" * 5000, None)], ids=["zeros-then-1", "zeros"])
+def test_feed_lists_every_issue_past_an_order_with_thousands_of_zeros(world, capsys, monkeypatch, value, order):
+    root, _ = world
+    before = run_json(root, capsys, "feed")["items"]
+    monkeypatch.setitem(ISSUES, "org/beta", [issue(1, "Zeros", ["next"], body=f"Order: {value}"), *ISSUES["org/beta"][1:]])
+    items = run_json(root, capsys, "feed")["items"]
+    assert sorted(refs(items)) == sorted(refs(before))
+    assert next(i for i in items if i["repo"] == "org/beta")["order"] == order
 
 
 def step(name, at, **extra):

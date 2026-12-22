@@ -1144,6 +1144,22 @@ def test_approved_dispatch_dry_run_and_single_start(tmp_path):
     assert len(w.conductor_calls()) == 1
 
 
+@pytest.mark.parametrize("value, planned", [("0" * 5000 + "1", 2), ("0" * 5000, 1)], ids=["zeros-then-1", "zeros"])
+def test_order_with_thousands_of_zeros_still_plans_the_right_issue(tmp_path, value, planned):
+    w = WakeEnv(tmp_path, ["org/demo"])
+    st = w.read_gh_state()
+    st["repos"]["org/demo"]["issues"] = [
+        make_issue(1, "Second", ["ready-for-agent"], body="Order: 2\n"),
+        make_issue(2, "Zeros", ["ready-for-agent"], body=f"Order: {value}\n"),
+    ]
+    st["repos"]["org/demo"]["comments"] = [
+        *make_spec_comments(20, "org/demo", 1), *make_spec_comments(30, "org/demo", 2)]
+    w.write_gh_state(st)
+    dry = w.run("wake", "--dry-run", "--force", "--now", "2026-12-20T12:00:00+00:00", "--json")
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    assert json.loads(dry.stdout)["claimed"]["number"] == planned
+
+
 def test_refuses_non_intent_gated_ideas_and_invalid_specs(tmp_path):
     """#310 Proof row 2: non-intent labels, gates, passed ideas, untrusted/edited specs, and empty Proof never start."""
     w = WakeEnv(tmp_path, ["org/demo"])
