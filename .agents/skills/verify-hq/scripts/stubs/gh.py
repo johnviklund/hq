@@ -125,6 +125,25 @@ parts = path.strip("/").split("/")
 
 if parts == ["user"]:
     answer({"login": seed.get("login", "tester")})
+if parts == ["graphql"]:
+    gql_error = seed.get("graphql_error")
+    if gql_error:
+        sys.exit(str(gql_error))
+    owner = fields.get("o", "")
+    num = fields.get("n", "")
+    projects = seed.get("projects") or {}
+    key = f"{owner}/{num}"
+    proj = projects.get(key)
+    if isinstance(proj, dict) and proj.get("error"):
+        sys.exit(str(proj["error"]))
+    if proj is None:
+        answer({"data": {"repositoryOwner": {"projectV2": None}}})
+    items = proj.get("items") or []
+    answer({"data": {"repositoryOwner": {"projectV2": {
+        "id": proj.get("id", f"PVT_{owner}_{num}"),
+        "title": proj.get("title", f"Board {key}"),
+        "items": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": items},
+    }}}})
 if len(parts) >= 3 and parts[0] == "repos":
     repo, tail = f"{parts[1]}/{parts[2]}", parts[3:]
     if not tail:
@@ -157,6 +176,40 @@ if len(parts) >= 3 and parts[0] == "repos":
         if found:
             answer(found)
         sys.exit("gh: Not Found (HTTP 404)")
+    if len(tail) == 3 and tail[0] == "pulls" and tail[1].isdigit() and tail[2] == "reviews":
+        reviews_map = (seed.get("reviews") or {}).get(repo) or {}
+        answer(reviews_map.get(tail[1], []))
+    if len(tail) == 3 and tail[0] == "pulls" and tail[1].isdigit() and tail[2] == "commits":
+        commits_map = (seed.get("pr_commits") or {}).get(repo) or {}
+        answer(commits_map.get(tail[1], [{"sha": "0000000"}]))
+    if len(tail) == 3 and tail[0] == "commits" and tail[2] == "check-runs":
+        runs_map = (seed.get("check_runs") or {}).get(repo) or {}
+        runs = runs_map.get(tail[1], [])
+        answer({"total_count": len(runs), "check_runs": runs})
+    if len(tail) == 3 and tail[0] == "commits" and tail[2] == "statuses":
+        st_map = (seed.get("statuses") or {}).get(repo) or {}
+        answer(st_map.get(tail[1], []))
+    if len(tail) == 3 and tail[0] == "commits" and tail[2] == "status":
+        st_map = (seed.get("statuses") or {}).get(repo) or {}
+        sts = st_map.get(tail[1], [])
+        answer({"state": "success" if sts else "pending", "statuses": sts})
+    if len(tail) == 2 and tail[0] == "compare":
+        cmp_map = (seed.get("compare") or {}).get(repo) or {}
+        if tail[1] in cmp_map:
+            answer(cmp_map[tail[1]])
+        sys.exit("gh: Not Found (HTTP 404)")
+    if len(tail) == 4 and tail[0] == "branches" and tail[2:] == ["protection", "required_status_checks"]:
+        bp_map = (seed.get("branch_protection") or {}).get(repo) or {}
+        if tail[1] in bp_map:
+            answer(bp_map[tail[1]])
+        sys.exit("gh: Not Found (HTTP 404)")
+    if len(tail) >= 2 and tail[0] == "contents":
+        sys.exit("gh: Not Found (HTTP 404)")
     if tail[:1] == ["collaborators"]:
-        answer({"permission": seed.get("permission", "read")})
+        who = tail[1] if len(tail) > 1 else ""
+        perms = (seed.get("permissions") or {}).get(repo) or {}
+        perm = perms.get(who, seed.get("permission", "read"))
+        if perm == "404":
+            sys.exit("gh: Not Found (HTTP 404)")
+        answer({"permission": perm})
 sys.exit(f"gh stub: no offline answer for {path}")

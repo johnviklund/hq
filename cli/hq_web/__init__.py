@@ -123,6 +123,7 @@ ACTIVITY_STATUSES = frozenset(ACTIVITY_DOING)
 THREAD_ITEM_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)$")
 THREAD_PATH = re.compile(r"^/api/threads/([\w.-]+/[\w.-]+)/(\d+)/(events|answer|cancel|t3)$")
 VIEW_PATH = re.compile(r"^/api/factories/([\w-]+)/(\w+)$")
+REVIEW_STATE_PATH = re.compile(r"^/api/factories/([\w-]+)/review-state$")
 CONFIG_PATH = re.compile(r"^/api/factories/([\w-]+)/config$")
 FACTORY_ACTION_PATH = re.compile(r"^/api/factories/([\w-]+)/(proposals|dreaming|workflows)$")
 CHAT_ITEM_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)$")
@@ -2113,6 +2114,75 @@ class Console:
         self.bump_state()
         return self.settings()
 
+    def review_state(
+        self,
+        fid: str,
+        *,
+        target: str | None = None,
+        repo: str | None = None,
+        pr: str | None = None,
+        issue: str | None = None,
+        board: str | None = None,
+        refresh: bool = False,
+    ) -> dict:
+        """Read-only review-state assessment for one target or all open PRs in a factory."""
+        f = next((x for x in self.factories if x["id"] == fid), None)
+        if f is None:
+            raise NotFound(f"no local factory {fid}")
+        h, root = self.h, f["root"]
+        pr_num: int | None = None
+        issue_num: int | None = None
+        if pr is not None:
+            try:
+                pr_num = int(pr)
+                if pr_num < 1:
+                    raise ValueError
+            except ValueError:
+                raise BadRequest("pr must be a positive integer") from None
+        if issue is not None:
+            try:
+                issue_num = int(issue)
+                if issue_num < 1:
+                    raise ValueError
+            except ValueError:
+                raise BadRequest("issue must be a positive integer") from None
+        if board is not None:
+            try:
+                h.review_state.parse_board(h, board, "board")
+            except h.HqError as exc:
+                raise BadRequest(str(exc)) from None
+
+        explicit_hq = getattr(self.a, "hq", None)
+        if target or pr_num is not None or issue_num is not None:
+            def read_one():
+                try:
+                    return h.review_state.assess_target(
+                        h, root, target=target, repo=repo, pr=pr_num, issue=issue_num,
+                        board=board, explicit_hq=explicit_hq,
+                    )
+                except h.HqError as exc:
+                    raise BadRequest(str(exc)) from None
+
+            _, data = self.cached_entry(
+                ("review_state_item", fid, target or "", repo or "", pr_num, issue_num, board or ""),
+                refresh,
+                read_one,
+            )
+            return data
+
+        meta = {"id": f["id"], "name": f["name"], "root": str(root.resolve())}
+
+        def read_all():
+            try:
+                return h.review_state.assess_factory(
+                    h, root, repo=repo, board=board, explicit_hq=explicit_hq, factory_meta=meta,
+                )
+            except h.HqError as exc:
+                raise BadRequest(str(exc)) from None
+
+        ts, data = self.cached_entry(("review_state_factory", fid, repo or "", board or ""), refresh, read_all)
+        return {**data, "read_at": iso_utc(ts)}
+
     def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
         """One factory's read-only view; NotFound for an unknown factory or view."""
         f = next((f for f in self.factories if f["id"] == fid), None)
@@ -2857,6 +2927,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.settings())
             if path == "/api/t3/callback":
                 return self.t3_callback(c, query)
+            m = REVIEW_STATE_PATH.match(path)
+            if m:
+                return self.reply(200, c.review_state(
+                    m[1],
+                    target=(query.get("target") or [""])[0] or None,
+                    repo=(query.get("repo") or [""])[0] or None,
+                    pr=(query.get("pr") or [""])[0] or None,
+                    issue=(query.get("issue") or [""])[0] or None,
+                    board=(query.get("board") or [""])[0] or None,
+                    refresh=refresh,
+                ))
             m = VIEW_PATH.match(path)
             if m:
                 return self.reply(200, c.view(m[1], m[2], query.get("backlog") == ["1"], refresh))

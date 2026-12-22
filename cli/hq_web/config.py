@@ -19,7 +19,7 @@ from pathlib import Path
 
 # The keys each file's edits may set; null removes an optional key. Anything else in a file is kept as it is.
 EDITABLE = {
-    "hq.yml": ("name", "gate_label", "gate_column", "jev", "hosted_agents", "repo_rules", "brain", "hq",
+    "hq.yml": ("name", "gate_label", "gate_column", "jev", "hosted_agents", "repo_rules", "repo_review", "brain", "hq",
                "owners", "people", "repos", "lanes", "default_lane", "wake", "dream"),
     "roster.yml": ("seats", "repos", "different_vendors", "other_vendor", "tools", "secrets"),
 }

@@ -41,6 +41,7 @@ import org
 import policy
 import privacy
 import readiness
+import review_state
 import vault
 import wake
 import web_parity
@@ -303,6 +304,8 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
         errors += check_dream(data["dream"])
     if "repo_rules" in data:
         errors += policy.check_repo_rules(sys.modules[__name__], data)
+    if "repo_review" in data:
+        errors += review_state.check_repo_review(sys.modules[__name__], data)
     errors += vault.check_config(sys.modules[__name__], data)  # names only: `vault` and `repo_vaults` (#284)
     repos = data.get("repos", [])
     if not isinstance(repos, list):
@@ -7532,6 +7535,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-labels", help="comma-separated labels to ignore when syncing to the board")
     gate_flags(sp)
     sp.set_defaults(fn=cmd_board)
+
+    sp = sub.add_parser("review-state", help="read-only: assess PR or issue review readiness, proof freshness, suites, CI checks, holds and board alignment")
+    sp.add_argument("target", nargs="?", help="owner/repo#N, repo#N or a GitHub issue/PR URL")
+    sp.add_argument("--repo", help="connected repo: owner/name or unique short name")
+    target_num = sp.add_mutually_exclusive_group()
+    target_num.add_argument("--pr", type=int, metavar="N", help="pull request number (with --repo)")
+    target_num.add_argument("--issue", type=int, metavar="N", help="issue number (with --repo)")
+    sp.add_argument("--board", metavar="OWNER/NUMBER", help="GitHub ProjectV2 board to inspect read-only")
+    sp.add_argument("--json", action="store_true", help="print the assessment as JSON")
+    hq_flag(sp)
+    sp.set_defaults(fn=lambda a: review_state.cmd_review_state(sys.modules[__name__], a))
 
     sp = sub.add_parser("feed", help="read-only: open issues, pull requests and jflow runs across the connected repos, "
                                      "by board column")

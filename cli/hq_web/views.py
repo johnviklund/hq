@@ -698,6 +698,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
         "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
         "switches": switches,
         "repo_rules": data_rules["repo_rules"],
+        "repo_review": h.review_state.repo_review_map(h, root),
         "data_rules": data_rules,
         "hq": factory_hq(h, root, hq),
         "owners": [str(o) for o in cfg["owners"]] if isinstance(cfg.get("owners"), list) else [],
