@@ -333,10 +333,8 @@ def test_dry_run_is_the_default_and_takes_the_spec_seat_or_the_flags(fac, tmp_pa
     o = improve(fac, "--harness", "codex", "--model", "gpt-6.1-sol", "--effort", "medium", STUB_EDIT=SKILL_EDIT)
     assert o.returncode == 0, o.stdout + o.stderr
     first, second = (c["argv"] for c in agent_calls(tmp_path))
-    spec = yaml.safe_load((fac / "roster.yml").read_text())["seats"]["spec"]
-    command = yaml.safe_load((fac / "harnesses" / f"{spec['harness']}.yml").read_text())["command"]
-    assert Path(first[0]).name == command.split()[0] and first[first.index("--model") + 1] == spec["model"]
-    assert first[first.index("--effort") + 1] == spec["effort"]
+    assert Path(first[0]).name == "agy" and first[first.index("--model") + 1] == "gemini-4-neon"
+    assert first[first.index("--effort") + 1] == "high"
     assert Path(second[0]).name == "codex" and second[second.index("-m") + 1] == "gpt-6.1-sol"
     assert 'model_reasoning_effort="medium"' in second
     assert writes(tmp_path) == [] and branches(tmp_path / "j-skills.git") == [] and ledger(fac) == []

@@ -30,6 +30,7 @@ def _no_conductor_git_hooks():
     """Keep outer conductor hooks and CI destination env out of disposable test repos (including module-scoped templates)."""
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+        mp.delenv("GIT_CONFIG_COUNT", raising=False)
         mp.delenv("CONDUCTOR_STEP_COMMITS", raising=False)
         mp.delenv("GITHUB_ACTIONS", raising=False)
         mp.delenv("GITHUB_REPOSITORY", raising=False)
