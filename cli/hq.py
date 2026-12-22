@@ -4674,9 +4674,10 @@ ORDER_RE = re.compile(r"(?im)^[\s#>*-]*\**Order\**\s*:\**\s*(\S*)")
 def issue_order(body: str, top: int) -> int | None:
     """A Next card's `Order:` line as `roadmap.py next` reads it: a whole number from 1 to top, else None."""
     m = ORDER_RE.search(body or "")
-    # Compare as text first: int() refuses a number with thousands of digits.
-    if m and re.fullmatch(r"[0-9]+", m[1]) and len(m[1].lstrip("0")) <= len(str(top)):
-        return int(m[1]) if 1 <= int(m[1]) <= top else None
+    # Drop leading zeros and compare the length first: int() refuses text with thousands of digits, zeros included.
+    digits = m[1].lstrip("0") if m and re.fullmatch(r"[0-9]+", m[1]) else ""
+    if digits and len(digits) <= len(str(top)) and int(digits) <= top:
+        return int(digits)
     return None
 
 
