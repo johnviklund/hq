@@ -436,13 +436,14 @@ def test_context_writes_roster_jflow_config_outside_git_trees(ws):  # #238 row 5
         assert subprocess.run(["git", "-C", str(repo_dir), "status", "--porcelain"],
                               capture_output=True, text=True, check=True).stdout == ""
     data = json.loads(cfg_path.read_text())
-    assert data["seats"]["spec"]["model"] == "gemini-4-neon"
+    spec_model = yaml.safe_load((inst / "roster.yml").read_text())["seats"]["spec"]["model"]
+    assert data["seats"]["spec"]["model"] == spec_model != "claude-haiku-5-5"
     assert data["knowledge"] == hq.KNOWLEDGE
     if JFLOW:
         seat = json.loads(subprocess.run(
             [sys.executable, str(JFLOW), "seat", "spec", "--repo", ctx["jflow_repo"], "--config", str(cfg_path)],
             capture_output=True, text=True, check=True).stdout)
-        assert seat["model"] == "gemini-4-neon"
+        assert seat["model"] == spec_model
     for path in (REPO / "AGENTS.md", REPO / "cli" / "hq_templates" / "AGENTS.md"):
         text = path.read_text()
         assert "--config <jflow_config>" in text and "--repo <jflow_repo>" in text

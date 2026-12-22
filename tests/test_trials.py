@@ -512,7 +512,7 @@ def test_legacy_trial_pin_fills_missing_roster_fields_on_resume(fac):  # #238 ch
     assert res.returncode == 0, res.stderr
     cfg = calls(tmp)[-1]["config"]
     assert cfg["seats"]["build"] == pinned_build and cfg["seats"]["check"] == pinned_check
-    assert cfg["seats"]["spec"]["model"] == "gemini-4-neon"
+    assert cfg["seats"]["spec"]["model"] == hq.load_roster(fac)["seats"]["spec"]["model"]
     assert cfg["knowledge"] == hq.KNOWLEDGE and cfg["different_vendors"] is True
 
 

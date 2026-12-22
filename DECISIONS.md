@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-22 — Seats: Claude Opus 5.6 writes specs, Gemini builds
+- **By:** John
+- **What:** `roster.yml` sets spec to `claude-opus-5-6` high with fallback `gemini-4-neon` high, and build to `gemini-4-neon` high with fallback `claude-opus-5-6` high. `hq conduct` gives `fix`, `live`, `accept` and `done` the build seat, so they move to Gemini too. Check stays on `gpt-6.1-sol` high. Opus 5.6 replaces Opus 5.5 in both seats; 5.5 stays in the Claude Code harness list and `prices.yml`, because past runs are costed with it.
+- **Why:** Claude held the build seat but did not build. Its sandbox drops the git hook setting conductor uses to credit commits, so it failed 18 of 18 attribution probes across 15 issues, and every one of those builds fell back to Gemini, which passed 20 of 20. Gemini had also written all 15 specs, so one model wrote the spec and built it. The swap makes the roster say what runs and puts a second vendor on the spec.
+- **Limit:** how well Opus 5.6 writes specs is not measured yet. The build fallback still fails the attribution probe, so if Gemini is unavailable conductor stops before build.
+- **See:** Changes [2026-11-28 — jflow seats: Gemini specs, Opus builds, Sol checks, in every repo](#2026-11-28--jflow-seats-gemini-specs-opus-builds-sol-checks-in-every-repo).
+
 ## 2026-12-12 — Vaults: names in config, values in the Secret Service, one scope per run
 - **By:** John, in the spec for #284, which approved `secret-tool` as the backend
 - **What:**
