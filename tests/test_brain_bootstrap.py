@@ -392,14 +392,30 @@ def test_brain_init_survives_git_commit_and_clone(tmp_path, isolated_env, stub_s
     assert "brain check passed" in capfd.readouterr().out
 
 
-def test_dream_all_factories_refuses_shared_state_flag(tmp_path, isolated_env, stub_script, capsys):
+@pytest.mark.parametrize("joined", [False, True], ids=["space", "equals"])
+@pytest.mark.parametrize("flag", ["--st", "--sta", "--stat", "--state"])  # brain.py reads each as --state (#288)
+def test_dream_all_factories_refuses_shared_state_flag(tmp_path, isolated_env, stub_script, capfd, flag, joined):
     fac_a, _ = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
     register(tmp_path, fac_a)
+    shared = tmp_path / "shared.json"
 
-    capsys.readouterr()
+    capfd.readouterr()
     assert hq.main(["brain", "--brain-script", str(stub_script), "dream", "--all-factories",
-                    "--state", str(tmp_path / "shared.json")]) != 0
-    assert "--state" in capsys.readouterr().err
+                    *([f"{flag}={shared}"] if joined else [flag, str(shared)])]) != 0
+    cap = capfd.readouterr()
+    assert "cannot combine with --state" in cap.err
+    assert cap.out == ""  # the stub prints one line per dream
+    assert not shared.exists()
+
+
+@pytest.mark.parametrize("flag", ["--st", "--state"])
+def test_dream_one_factory_keeps_callers_state_flag(tmp_path, isolated_env, stub_script, capfd, flag):
+    fac_a, _ = make_factory(tmp_path, "fac-a", "org/repo-a", script=stub_script)
+    mine = tmp_path / "mine.json"
+
+    capfd.readouterr()
+    assert hq.main(["--root", str(fac_a), "brain", "--brain-script", str(stub_script), "dream", flag, str(mine)]) == 0
+    assert json.loads(capfd.readouterr().out)["state"] == str(mine)
 
 
 def test_dream_all_factories_handles_malformed_projects_yml(tmp_path, isolated_env, stub_script, capfd):
