@@ -5,7 +5,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-12-22 — Builder attribution readiness (#346) is removed
 - **By:** John
 - **What:** PR #347 is reverted: `cli/attribution.py`, `hq check readiness` `--measure-attribution`, `--attribution-preview` and `--authorize-attribution`, and `hq conduct` `--builder-fallback` and `--approve-builder-fallback` are gone. Conductor's own attribution probe before each build stays, and so does its move to the seat's named fallback.
-- **Why:** #346 measured, priced and cached a fault with one known cause: Claude Code's sandbox drops the git hook setting. Conductor already catches that before every build and falls back without a build prompt. Moving the build seat to a builder that passes, or fixing the hook setting in conductor, removes the need. 1,828 lines and 1,186 lines of tests to forecast it do not pay for themselves.
+- **Why:** #346 measured, priced and cached a fault with one known cause: Claude Code's sandbox drops the git hook setting. johnviklund/conductor#63 fixes that cause, so Claude passes. Conductor still probes before every build and falls back without a build prompt if another client ever fails. 1,828 lines and 1,186 lines of tests to forecast it do not pay for themselves.
 - **Limit:** `hq conduct` no longer masks secret patterns in conductor's plain output and stderr, which came with the same change. Event records are still masked.
 - **See:** [memory/conductor-claude-builder-commits-unattributed.md](memory/conductor-claude-builder-commits-unattributed.md).
 
