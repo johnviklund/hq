@@ -27,3 +27,4 @@
 - [conductor-claude-builder-commits-unattributed](memory/conductor-claude-builder-commits-unattributed.md) — Check builder attribution before batch approval when a sandbox drops Git hook settings. Keep per-run checks enabled. · occurrences 2 · 2026-12-21
 - [hq-privacy-readers-fail-closed-and-reverify](memory/hq-privacy-readers-fail-closed-and-reverify.md) — Historical decisions and indexed scores can expose restricted data when readers trust cached permissions or skip filters. · occurrences 1 · 2026-12-20
 - [hq-test-fixtures-clear-ci-destination-env](memory/hq-test-fixtures-clear-ci-destination-env.md) — Inherited GITHUB_ACTIONS and GITHUB_REPOSITORY caused 78 failures in each Python CI job despite six passing proof rows. · occurrences 1 · 2026-12-20
+- [session-index-factory-ownership](memory/session-index-factory-ownership.md) — Shared repositories and stale index entries can expose sessions across factory boundaries. · occurrences 1 · 2026-12-22
