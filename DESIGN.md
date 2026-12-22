@@ -689,7 +689,7 @@ Harnesses wake in one of four ways, and `harnesses/<name>.yml` says which:
 
 Who wakes whom:
 
-- **The human** opens a session with the conductor, in any interface, on a model such as Opus 5.5 or
+- **The human** opens a session with the conductor, in any interface, on a model such as Opus 5.6 or
   Sonnet 5.5. A chat assistant can be that interface. Which model and effort suit the conductor is
   a seat question for the scoreboard.
 - **The operator** wakes a conductor by starting a T3 Code thread on its host with `hq conduct
