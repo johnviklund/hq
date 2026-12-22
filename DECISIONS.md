@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-22 — Builder attribution readiness (#346) is removed
+- **By:** John
+- **What:** PR #347 is reverted: `cli/attribution.py`, `hq check readiness` `--measure-attribution`, `--attribution-preview` and `--authorize-attribution`, and `hq conduct` `--builder-fallback` and `--approve-builder-fallback` are gone. Conductor's own attribution probe before each build stays, and so does its move to the seat's named fallback.
+- **Why:** #346 measured, priced and cached a fault with one known cause: Claude Code's sandbox drops the git hook setting. johnviklund/conductor#63 fixes that cause, so Claude passes. Conductor still probes before every build and falls back without a build prompt if another client ever fails. 1,828 lines and 1,186 lines of tests to forecast it do not pay for themselves.
+- **Limit:** `hq conduct` no longer masks secret patterns in conductor's plain output and stderr, which came with the same change. Event records are still masked.
+- **See:** [memory/conductor-claude-builder-commits-unattributed.md](memory/conductor-claude-builder-commits-unattributed.md).
+
 ## 2026-12-22 — Seats: Opus 5.6 replaces Opus 5.5; Opus keeps the build seat
 - **By:** John
 - **What:** `roster.yml` build is `claude-opus-5-6` high with fallback `gemini-4-neon` high, and the spec seat's fallback is `claude-opus-5-6` high. Gemini still writes specs and `gpt-6.1-sol` still checks. Opus 5.5 stays in the Claude Code harness list and `prices.yml`, because past runs are costed with it.
