@@ -5,4 +5,4 @@ Fix: Before batch approval, use an authorized Conductor attribution probe in a d
 Evidence: dream:sessions/codex/01a2712b-a7aa-78f0-8d0f-aec3a9e57a56.jsonl, dream:sessions/codex/01a27b85-df2c-75e1-a6c7-8afc5d1e56fd.jsonl, dream:sessions/codex/01a27b5e-b363-7981-8f7d-37f3b87d766c.jsonl
 Evidence: [HQ #346](https://github.com/johnviklund/hq/issues/346) (batch ending at PR #344)
 Occurrences: 2 · Last confirmed: 2026-12-21 · Status: active
-Enforced by: pending — [HQ #346](https://github.com/johnviklund/hq/issues/346)
+Enforced by: conductor's attribution probe before each build

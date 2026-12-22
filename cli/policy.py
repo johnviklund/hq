@@ -870,7 +870,6 @@ def effective_jflow_config(
     worktree_or_checkout: Path | None = None,
     jflow_path: Path | None = None,
     jflow_config_override: str | None = None,
-    jflow_config_data: dict | None = None,
     roster: dict | None = None,
 ) -> dict:
     """Reconstruct the exact effective jflow seat config a run will read."""
@@ -883,9 +882,7 @@ def effective_jflow_config(
         repo_cfg = _read_json_dict(worktree_or_checkout / ".jflow" / "config.json")
         if repo_cfg:
             layers.append(repo_cfg)
-    if jflow_config_data is not None:
-        layers.append(jflow_config_data)
-    elif jflow_config_override:
+    if jflow_config_override:
         ov = _read_json_dict(Path(jflow_config_override))
         if ov is None:
             raise PolicyDenied("policy", "jflow config override cannot be read")
@@ -977,13 +974,7 @@ def check_run_seats(
                 continue
             checked_keys.add(dedup)
             try:
-                if harness is not None:
-                    classify_adapter(harness=harness)
-                cli = (
-                    classify_adapter(vendor=vendor, clis=clis)
-                    if vendor is not None
-                    else classify_adapter(harness=harness)
-                )
+                cli = classify_adapter(harness=harness, vendor=vendor, clis=clis)
                 if not effective_hosted:
                     verify_local_route(cli=cli, vendor=vendor, model=model, conductor_cfg=conductor_cfg)
             except PolicyDenied as exc:
@@ -1026,7 +1017,6 @@ def evaluate_launch(
     explicit_jflow: str | None = None,
     jflow_path: Path | None = None,
     jflow_config_override: str | None = None,
-    jflow_config_data: dict | None = None,
     roster: dict | None = None,
     need_hq_checkout: bool = True,
     apply_saved_ceiling: bool = False,
@@ -1180,8 +1170,7 @@ def evaluate_launch(
         try:
             jflow_cfg = effective_jflow_config(
                 h, root, repo=repo, worktree_or_checkout=target_dir,
-                jflow_path=jflow_path, jflow_config_override=jflow_config_override,
-                jflow_config_data=jflow_config_data, roster=roster,
+                jflow_path=jflow_path, jflow_config_override=jflow_config_override, roster=roster,
             )
         except PolicyDenied as exc:
             denials.append({"capability": exc.capability, "reason": exc.reason, "seat": None})
