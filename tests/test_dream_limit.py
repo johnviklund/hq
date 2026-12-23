@@ -8,7 +8,7 @@ import pytest
 from test_repo_brain import git, hq_cmd, note, page, session, world  # noqa: F401 - world is a fixture
 
 LIMIT = 1_048_576
-# Stands in for both clients. The analyzer returns one candidate per topic, the pruner echoes its candidates, and the
+# Stands in for both clients. The analyzer returns one candidate per topic and fix, the pruner echoes its candidates, and the
 # reconciler does what $RECONCILE says. $FAIL="<repo>:<n>" fails the nth pruner-seat call that holds that repo.
 STUB = """#!{python}
 import json, os, pathlib, re, sys
@@ -36,7 +36,7 @@ if stage == "analyzer":
     for e in index:
         for m in re.finditer(r"dream-mock:\\s*(\\{{.*\\}})", files["items/" + e["file"]]):
             c = json.loads(m[1])
-            topics.setdefault(c["topic"], dict(c, items=[]))["items"].append(e["id"])
+            topics.setdefault((c["topic"], c["fix"]), dict(c, items=[]))["items"].append(e["id"])
     reply = dict(candidates=list(topics.values()))
 elif stage == "reconciler" and os.environ.get("RECONCILE") != "echo":
     ids = calls[-1]["cited"]
@@ -125,12 +125,23 @@ def test_several_pruner_calls_reconcile_into_one_note(dream, tmp_path, mode, cod
     assert dream.marked() == ["alpha", "beta"] and (mode != "off topic" or "alpha00.jsonl: off topic" in r.stderr)
 
 
-def test_a_lesson_two_chunks_repeat_lands_once_with_all_its_sources(dream, tmp_path):
-    fill(tmp_path, dream.repos, "alpha", 8, kind="lesson")
+@pytest.mark.parametrize(("kind", "fixes", "want"), [
+    ("lesson", ["Retry"], "Retry"),
+    ("lesson", ["Retry", "Limit"], "(1) Retry (2) Limit"),
+    ("memory", ["Retry", "Limit"], "(1) Retry (2) Limit")])
+def test_a_topic_two_chunks_repeat_lands_once_with_every_claim_and_source(dream, tmp_path, kind, fixes, want):
+    for n, sid in enumerate(ALL[:8]):
+        fix = fixes[n % len(fixes)]
+        claim = {**note("downloads"), "kind": kind, "title": f"{fix} downloads", "tags": ["x", "y"], "fix": fix}
+        session(tmp_path / "sessions", sid, dream.repos["alpha"], claim, pad=15)
+        os.utime(tmp_path / "sessions/claude-code" / f"{sid}.jsonl", (2e9 - n, 2e9 - n))
     r, calls = dream()
     assert r.returncode == 0 and sum(c["stage"] == "analyzer" for c in calls) == 2, r.stdout + r.stderr
-    [path] = git(dream.factory, "diff", "--name-only", "main", "dream/alpha-note", "--", "brain/wiki/lessons").split()
-    assert set(re.findall(r"alpha\d\d", git(dream.factory, "show", f"dream/alpha-note:{path}"))) == set(ALL[:8])
+    repo, folder = (dream.factory, "brain/wiki/lessons") if kind == "lesson" else (dream.repos["alpha"], "memory")
+    [path] = git(repo, "diff", "--name-only", "main", "dream/downloads", "--", folder).split()
+    text = git(repo, "show", f"dream/downloads:{path}")
+    assert re.search(r"Fix:\**\s*(.*)", text)[1] == want, text
+    assert set(re.findall(r"alpha\d\d", text)) == set(ALL[:8]) and dream.marked() == ["alpha"]
 
 
 @pytest.mark.parametrize(("flags", "count", "known"), [

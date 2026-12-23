@@ -3241,6 +3241,20 @@ def same_note(kind, a, b):
     return kind != 'preference' and all(a.get(f) == b.get(f) for f in ('path', 'lesson'))
 
 
+def merge_notes(cands):
+    """One candidate for several that are one note. Whether two wordings make the same claim is not decided here, so
+    every distinct text stays, numbered to keep each symptom, cause and fix together; exact repeats collapse."""
+    fields = ('title', 'summary', 'symptom', 'cause', 'fix')
+    texts = list(dict.fromkeys(tuple(' '.join(str(c.get(f) or '').split()) for f in fields) for c in cands))
+    if len(texts) == 1:
+        return cands[0]
+    if len({title for title, *_ in texts}) > 1:  # the note keeps the first title, so the summary carries them all
+        texts = [(title, ': '.join(filter(None, (title, summary))), *rest) for title, summary, *rest in texts]
+    merged = {f: said[0] if len(set(said)) == 1 else ' '.join(f'({n}) {t}' for n, t in enumerate(said, 1) if t)
+              for f, said in list(zip(fields, zip(*texts)))[1:]}
+    return {**cands[0], **merged}
+
+
 def dream(root, args):
     writer = stage_vendor(args.writer_harness, args.writer_model, '--writer-model')
     pruner = stage_vendor(args.pruner_harness, args.pruner_model, '--pruner-model')
@@ -3448,14 +3462,16 @@ def dream(root, args):
         public = homes[0] != 'hq-brain' or args.allow_public_lessons or kind == 'preference'
         refs = [i['ref'] for i in cited if public or not private(i)] or ['dream:private-session']
         group = groups.setdefault((homes[0], topic), dict(cands=[], items=set(), all_items=not cited))
-        twin = next((n for n, (k, other, _) in enumerate(group['cands']) if k == kind and same_note(kind, other, c)), None)
+        twin = next((n for n, (k, same, _) in enumerate(group['cands']) if k == kind and same_note(kind, same[0], c)), None)
         if twin is None:
-            group['cands'].append((kind, c, refs))
+            group['cands'].append((kind, [c], refs))
         else:
             print(f'dream: merged a repeated {kind} candidate into {homes[0]} {topic}', file=sys.stderr)
-            _, first, cites = group['cands'][twin]
-            group['cands'][twin] = (kind, first, list(dict.fromkeys(cites + refs)))
+            _, same, cites = group['cands'][twin]
+            group['cands'][twin] = (kind, [*same, c], list(dict.fromkeys(cites + refs)))
         group['items'] |= {uid(i) for i in cited}
+    for group in groups.values():
+        group['cands'] = [(kind, merge_notes(same), refs) for kind, same, refs in group['cands']]
     blocked, block_all, count = set(), False, 0
     batches, offline = {}, set()
     today = dt.date.today().isoformat()
