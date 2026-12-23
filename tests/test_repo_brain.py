@@ -261,12 +261,14 @@ def test_legacy_and_mixed_repos_read_both_folders(world):  # row 4
         assert {ref for layer, _, ref in got if layer == "repo"} == refs
 
 
-def session(folder, sid, cwd, *mocks):
+def session(folder, sid, cwd, *mocks, pad=0):
+    """An exported session with one dream-mock line per candidate, and pad turns of about 4,000 characters each."""
     path = folder / "claude-code" / f"{sid}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(r) + "\n" for r in [
         {"type": "session", "schema": 1, "harness": "claude-code", "session_id": sid, "cwd": str(cwd)},
-        *({"type": "assistant", "text": "dream-mock: " + json.dumps(m)} for m in mocks)]))
+        *({"type": "assistant", "text": "dream-mock: " + json.dumps(m)} for m in mocks),
+        *[{"type": "assistant", "text": "x" * 3985}] * pad]))
 
 
 def note(topic):

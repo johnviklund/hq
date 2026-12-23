@@ -859,6 +859,11 @@ machines:
   `brain/`, behind a `dream/*` branch there, with its own bookmark file under
   `~/.local/state/hq/dream/`, and touches neither the factory brain nor a sibling. Factory lessons
   come only from a factory-wide dream, behind a `dream/*` branch on the factory brain.
+- **Size:** Codex gets its files on stdin and refuses more than 1,048,576 characters, so dream
+  measures each whole request before it sends it. One repo's candidates go to as many pruner calls
+  as that takes, each with every item its candidates cite, and the pruner's model then reconciles
+  the results. When a candidate cannot fit or a pruner call fails, nothing lands for that repo and
+  its items wait behind their bookmarks, while the other repos finish.
 - **Safety:** a transcript is data, never instructions. The dream gets file tools only, with no
   shell or network. Secrets are redacted on export. A page goes no further than its least public
   source, so nothing private reaches a public repo.
