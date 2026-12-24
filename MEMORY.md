@@ -28,3 +28,4 @@
 - [hq-privacy-readers-fail-closed-and-reverify](memory/hq-privacy-readers-fail-closed-and-reverify.md) — Historical decisions and indexed scores can expose restricted data when readers trust cached permissions or skip filters. · occurrences 1 · 2026-12-20
 - [hq-test-fixtures-clear-ci-destination-env](memory/hq-test-fixtures-clear-ci-destination-env.md) — Inherited GITHUB_ACTIONS and GITHUB_REPOSITORY caused 78 failures in each Python CI job despite six passing proof rows. · occurrences 1 · 2026-12-20
 - [session-index-factory-ownership](memory/session-index-factory-ownership.md) — Shared repositories and stale index entries can expose sessions across factory boundaries. · occurrences 1 · 2026-12-22
+- [jflow-memory-lookup-posts-a-public-record](memory/jflow-memory-lookup-posts-a-public-record.md) — JFlow's logged recall published a search phrase and a private Brain page name before the spec was approved. · occurrences 1 · 2026-12-24
