@@ -30,3 +30,4 @@
 - [session-index-factory-ownership](memory/session-index-factory-ownership.md) — Shared repositories and stale index entries can expose sessions across factory boundaries. · occurrences 1 · 2026-12-22
 - [jflow-memory-lookup-posts-a-public-record](memory/jflow-memory-lookup-posts-a-public-record.md) — JFlow's logged recall published a search phrase and a private Brain page name before the spec was approved. · occurrences 1 · 2026-12-24
 - [lock-worktrees-before-hq-launch](memory/lock-worktrees-before-hq-launch.md) — HQ automatically prunes eligible merged worktrees and local branches, including ignored evidence files. · occurrences 1 · 2026-12-24
+- [dream-merge-keeps-every-distinct-fix](memory/dream-merge-keeps-every-distinct-fix.md) — Two candidates with different fixes became one note containing only the first fix while both sources were marked complete. · occurrences 1 · 2026-12-24
