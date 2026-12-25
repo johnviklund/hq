@@ -28,3 +28,4 @@
 - [hq-privacy-readers-fail-closed-and-reverify](memory/hq-privacy-readers-fail-closed-and-reverify.md) — Historical decisions and indexed scores can expose restricted data when readers trust cached permissions or skip filters. · occurrences 1 · 2026-12-20
 - [hq-test-fixtures-clear-ci-destination-env](memory/hq-test-fixtures-clear-ci-destination-env.md) — Inherited GITHUB_ACTIONS and GITHUB_REPOSITORY caused 78 failures in each Python CI job despite six passing proof rows. · occurrences 1 · 2026-12-20
 - [session-index-factory-ownership](memory/session-index-factory-ownership.md) — Shared repositories and stale index entries can expose sessions across factory boundaries. · occurrences 1 · 2026-12-22
+- [conductor-rejected-fix-outbox-recovery](memory/conductor-rejected-fix-outbox-recovery.md) — A premature PR push during fix causes Conductor to reject the entire queue. Archiving it intact allows independent verification to resume. · occurrences 1 · 2026-12-25
