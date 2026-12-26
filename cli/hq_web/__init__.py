@@ -7,14 +7,15 @@ from conductor's own log, `<git-dir>/jflow/<N>/conductor.jsonl` in the issue's j
 restart of the server keeps every timeline. Git, conductor.jsonl, scores/decisions.jsonl and GitHub stay the record.
 
 The local factories are the active --root, the factories the host HQ's org.yml lists and each --factory. An issue's
-thread belongs to the first factory that connects its repo, unless a request names the factory.
+thread belongs to the first factory that connects its repo, unless a request names the factory. The factories of any
+other HQ registered on this host are listed in Settings and reached by nothing else here (serving.py, #357).
 
 HTTP endpoints, all JSON but the page and the streams:
   GET  /api/state                            in-memory snapshot with ETag/304: factories, repos, active/waiting/open sessions + 20 newest past
   GET  /api/activity?q&factory&status&offset&limit   paged sessions across all factories newest first, with bucket counts
   GET  /api/issues                           `hq feed` items of the active factory's repos, and per-repo errors
   GET  /api/inbox?everyone=1&refresh=1       waiting runs and every factory's `hq queue` items, and per-repo errors
-  GET  /api/settings                         the factories and their sources, skipped entries, bind URL and flags
+  GET  /api/settings                         the factories and their sources, every HQ on this host, bind URL and flags
   POST /api/settings/permissions {mode}      set the default chat permissions: saved to factories.yml, used at once
   GET  /api/factories/<id>/<view>?backlog=1&refresh=1   one factory's read-only view, from views.VIEWS
   POST /api/factories/<id>/config {edits: {"hq.yml"|"roster.yml": {key: value}}, mode: commit|pr}   edit its config
@@ -25,6 +26,8 @@ HTTP endpoints, all JSON but the page and the streams:
   POST /api/threads/<owner>/<repo>/<N>/answer {answer, reason}   rerun conductor with --answer
   POST /api/threads/<owner>/<repo>/<N>/cancel     SIGTERM the running conductor
   POST /api/threads/<owner>/<repo>/<N>/t3 {factory?}   T3 Code's thread for the issue run, launched once (t3.py)
+       every /api/threads/<owner>/<repo>/<N> request takes ?factory=<id>, and needs it for a repo that a factory hq web
+       does not serve connects too
   POST /api/t3/login                         start a T3 Code OAuth sign-in: {authorize_url} for the browser (t3_auth.py)
   GET  /api/t3/callback?code&state&iss       where T3 Code's authorization server sends the browser back; an HTML page
   POST /api/t3/logout                        revoke and forget the stored T3 Code sign-in
@@ -66,7 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import cards, chat, config, t3, views
+from . import cards, chat, config, serving, t3, views
 from .chat import Busy
 
 HOST = "127.0.0.1"
@@ -961,7 +964,9 @@ class Console:
     """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
     def __init__(self, h, a, factories: list[dict], default_permissions: str = "auto", bridge: t3.Bridge | None = None):
-        self.h, self.a, self.factories, self.t3 = h, a, factories, bridge
+        self.h, self.a, self.found, self.t3 = h, a, factories, bridge
+        self.serving = serving.Serving(h, factories, getattr(a, "hq", None))
+        self.serving.refresh(force=True)
         self.default_permissions = default_permissions
         self.skipped: list[dict] = []  # org.yml factories discover() skipped, with why
         self.url, self.allowed_hosts = "", set()
@@ -1018,16 +1023,53 @@ class Console:
             self._factory_cache[root] = (sig, meta)
         return sig, meta
 
+    @property
+    def factories(self) -> list[dict]:
+        """The factories served right now."""
+        return [f for f in self.found if self.serving.serves(f)]
+
+    def recheck(self, force: bool = False):
+        """Read factory ownership again, and drop the chats, threads and T3 Code projects that hq web stopped serving. A
+        conductor it started keeps running and stays hidden, and still stops with hq web."""
+        if not self.serving.refresh(force):
+            return
+        gone = self.t3.withdraw(self) if self.t3 else set()
+        with self.lock:
+            chats = [c for c in self.chats.values()
+                     if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
+            for c in chats:
+                self.chats.pop(c.id, None)
+            for key, t in list(self.threads.items()):
+                if t.proc is None and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory)):
+                    self.threads.pop(key)  # load_threads reads back the runs that are the factory's own
+                    t._close_ext_fd()
+        for c in chats:
+            c.stop()
+        self.clear_cache()
+
+    def shown_threads(self) -> list[Timeline]:
+        with self.lock:
+            return [t for t in self.threads.values() if self.serving.serves(t.factory)]
+
+    def shown_chats(self) -> list[chat.Chat]:
+        with self.lock:
+            return [c for c in self.chats.values() if self.serving.serves(c.factory)]
+
     def repos(self) -> list[str]:
-        return self.h.connected_repos(self.root)
+        return self.h.connected_repos(self.factory(None)["root"])
+
+    def known(self, fid: str) -> dict:
+        """A served factory by its id or canonical id; NotFound for any other, an inventory-only one included."""
+        for f in self.factories:
+            if fid in (f["id"], f.get("canonical_id")):
+                return f
+        raise NotFound(f"no local factory {fid}")
 
     def factory(self, fid: str | None) -> dict:
-        if not fid:
-            return self.active
-        found = next((f for f in self.factories if f["id"] == fid), None)
-        if found is None:
-            raise self.h.HqError(f"no local factory {fid}")
-        return found
+        try:
+            return self.known(fid or self.active["id"])
+        except NotFound as e:
+            raise self.h.HqError(str(e)) from None
 
     def locate(self, target: str, fid: str | None = None) -> tuple[dict, str, int]:
         """The factory, owner/name and number of an issue target: in the named factory, else the factory of its
@@ -1042,10 +1084,13 @@ class Console:
             except self.h.HqError as e:
                 error = error or e
                 continue
+            if self.serving.is_shared(repo):
+                raise self.h.HqError(f"{repo} is connected by more than one organization's factories, so name the "
+                                     "factory to use")
             with self.lock:
                 known = self.threads.get(f"{repo}#{number}")
             return (known.factory if known and known.factory and known.has_run() else f), repo, number
-        raise error
+        raise error or self.h.HqError("hq web serves no factory")
 
     def common_dir(self, root: Path, repo: str) -> Path | None:
         """The repo checkout's common git dir, cached once found so polling runs no git subprocesses."""
@@ -1068,6 +1113,21 @@ class Console:
         return common
 
     def _issue_dir_entries(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
+        """The factory's run directories by issue: in a shared repo, only the runs that name this factory."""
+        found = self._scan_issue_dirs(root, repo)
+        if not self.serving.is_shared(repo):
+            return found
+        own = {n: [e for e in entries if self.serving.owns_run(root, repo, e[0])] for n, entries in found.items()}
+        return {n: entries for n, entries in own.items() if entries}
+
+    def refuse_other_run(self, root: Path, repo: str, number: int):
+        """Stop before touching the jflow/N worktree of a run that another factory started in a shared repo."""
+        if self.serving.is_shared(repo) and any(
+                self.serving.run_factory(e[0]) not in (None, self.serving.repos.get(root))
+                for e in self._scan_issue_dirs(root, repo).get(number, [])):
+            raise Busy(f"{repo}#{number} has a run in another factory")
+
+    def _scan_issue_dirs(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
         """Cached per-issue (Path, dir_str, jsonl_str, lock_str) entries; rescans only when jflow/ or worktrees/
         changes on disk, plus any worktree that did not yet have a jflow/<N> folder."""
         common = self.common_dir(root, repo)
@@ -1163,7 +1223,8 @@ class Console:
                     if not gd.is_absolute():
                         gd = (Path(entry.path) / gd).resolve()
                     wt_dir = gd.parent
-                    if wt_dir.is_dir() and gd.exists():
+                    if wt_dir.is_dir() and gd.exists() and \
+                            self.serving.owns_run(root, repo, Path(entry.path) / "jflow" / num_str):
                         out[int(num_str)] = str(wt_dir)
         except OSError:
             pass
@@ -1303,13 +1364,14 @@ class Console:
         for t in threads:
             if t.id not in seen and t.ext_holder is not None:
                 t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
-        return [t for t in threads if t.has_run()]
+        return [t for t in self.shown_threads() if t.has_run()]
 
     def start_poller(self):
         """Poll connected repos' conductor logs and locks, and T3 Code projects when configured."""
         def poll():
             while not self.stopping.wait(POLL):
                 with contextlib.suppress(Exception):
+                    self.recheck()
                     self.load_threads(wait=False)
         threading.Thread(target=poll, daemon=True, name="hq-web-poll").start()
         if self.t3:
@@ -1335,9 +1397,8 @@ class Console:
             key = (ver, tuple(factory_sigs), perms, json.dumps(backend, sort_keys=True))
             if self._snapshot_key == key and self._snapshot_data is not None:
                 return self._snapshot_etag, self._snapshot_bytes, self._snapshot_data
-        with self.lock:
-            all_threads = [t for t in self.threads.values() if t.has_run()]
-            all_chats = list(self.chats.values())
+        all_threads = [t for t in self.shown_threads() if t.has_run()]
+        all_chats = self.shown_chats()
         live_threads, past_threads = [], []
         for t in all_threads:
             s = t.summary()
@@ -1425,10 +1486,9 @@ class Console:
 
     def _collect_sessions(self) -> tuple[list[dict], list[dict]]:
         """Redacted summaries of every conductor run and every live, T3, or archived T3 chat."""
-        with self.lock:
-            all_threads = [t for t in self.threads.values() if t.has_run()]
-            all_chats = list(self.chats.values())
-            chat_ids = set(self.chats.keys())
+        all_threads = [t for t in self.shown_threads() if t.has_run()]
+        all_chats = self.shown_chats()
+        chat_ids = {c.id for c in all_chats}
         runs = [self.h.redact_data(t.summary()) for t in all_threads]
         chats = [self.h.redact_data(c.summary()) for c in all_chats]
         if self.t3 is not None:
@@ -1471,10 +1531,8 @@ class Console:
             return None
         t3_tid = (chat_summary.get("t3") or {}).get("threadId")
         issue = chat_summary.get("issue")
-        with self.lock:
-            threads = list(self.threads.values())
         by_issue = None
-        for t in threads:
+        for t in self.shown_threads():
             s = t.summary()
             if not s["active"]:
                 continue
@@ -1704,9 +1762,8 @@ class Console:
 
     def _factory_for_repo(self, fid: str | None, repo: str) -> dict | None:
         if fid:
-            found = next((f for f in self.factories if f["id"] == fid), None)
-            if found is not None:
-                return found
+            with contextlib.suppress(NotFound):
+                return self.known(fid)
         for f in self.factories:
             if repo in self._factory_meta(f)[1]["repos"]:
                 return f
@@ -1735,6 +1792,8 @@ class Console:
         ):
             raise BadRequest(f"unknown status filter {status!r}")
         factory_norm = factory.strip()
+        if factory_norm and factory_norm != "all":
+            factory_norm = self.known(factory_norm)["id"]
         words = q.strip().lower()
 
         runs, chats = self._collect_sessions()
@@ -2090,8 +2149,7 @@ class Console:
                     items = []
                 else:
                     items = [i for i in items if h.waits_on(i, person.casefold())]
-        with self.lock:
-            waiting_chats = [s for c in self.chats.values() if (s := c.summary())["status"] == "waiting"]
+        waiting_chats = [s for c in self.shown_chats() if (s := c.summary())["status"] == "waiting"]
         read_at = iso_utc(min(times)) if times else iso_utc(time.time())
         return h.redact_data({"person": person, "everyone": everyone, "runs": waiting, "chats": waiting_chats,
                               "items": items, "errors": errors, "read_at": read_at})
@@ -2102,8 +2160,8 @@ class Console:
             "url": self.url, "allowed_hosts": sorted(self.allowed_hosts),
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
-                           "active": f["active"]} for f in self.factories],
-            "skipped": self.skipped, "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
+                           "active": f["active"], "canonical_id": f.get("canonical_id")} for f in self.factories],
+            "skipped": self.skipped, "hqs": views.host_inventory(self.h, getattr(a, "hq", None)), "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
                 ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})
@@ -2126,9 +2184,8 @@ class Console:
         refresh: bool = False,
     ) -> dict:
         """Read-only review-state assessment for one target or all open PRs in a factory."""
-        f = next((x for x in self.factories if x["id"] == fid), None)
-        if f is None:
-            raise NotFound(f"no local factory {fid}")
+        f = self.known(fid)
+        fid = f["id"]
         h, root = self.h, f["root"]
         pr_num: int | None = None
         issue_num: int | None = None
@@ -2185,8 +2242,9 @@ class Console:
 
     def view(self, fid: str, name: str, backlog: bool, refresh: bool) -> dict:
         """One factory's read-only view; NotFound for an unknown factory or view."""
-        f = next((f for f in self.factories if f["id"] == fid), None)
-        if f is None or name not in views.VIEWS:
+        f = self.known(fid)
+        fid = f["id"]
+        if name not in views.VIEWS:
             raise NotFound(f"no view {name} for factory {fid}")
         h, root = self.h, f["root"]
         if name == "overview":
@@ -2199,7 +2257,8 @@ class Console:
                 full = views.queue(h, root, True,
                                    open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
                                                                      stale_deps=stale_deps),
-                                   writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force))
+                                   writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force),
+                                   shared=self.serving.is_shared)
                 return _Stamped(min(times) if times else time.time(), full, deps)
 
             ts, full = self.cached_entry(("feed", fid), refresh,
@@ -2317,9 +2376,8 @@ class Console:
 
     def proposal_action(self, fid: str, body: dict) -> dict:
         """Act on an `improve-agent` proposal PR or issue in this factory's ledger without modifying improvements.jsonl."""
-        f = next((x for x in self.factories if x["id"] == fid), None)
-        if f is None:
-            raise NotFound(f"no local factory {fid}")
+        f = self.known(fid)
+        fid = f["id"]
         h, root = self.h, f["root"]
         action = str(body.get("action") or "").strip().lower()
         repo = str(body.get("repo") or "").strip()
@@ -2393,9 +2451,8 @@ class Console:
 
     def dreaming_action(self, fid: str, body: dict) -> dict:
         """Act on a `dream/*` pull request in this factory's configured hq-brain repo."""
-        f = next((x for x in self.factories if x["id"] == fid), None)
-        if f is None:
-            raise NotFound(f"no local factory {fid}")
+        f = self.known(fid)
+        fid = f["id"]
         h, root = self.h, f["root"]
         action = str(body.get("action") or "").strip().lower()
         repo = str(body.get("repo") or "").strip()
@@ -2465,9 +2522,8 @@ class Console:
 
     def workflow_action(self, fid: str, body: dict) -> dict:
         """Enable, disable, or dispatch a workflow file inside this factory's .github/workflows/ folder."""
-        f = next((x for x in self.factories if x["id"] == fid), None)
-        if f is None:
-            raise NotFound(f"no local factory {fid}")
+        f = self.known(fid)
+        fid = f["id"]
         h, root = self.h, f["root"]
         action = str(body.get("action") or "").strip().lower()
         file = body.get("file")
@@ -2504,9 +2560,7 @@ class Console:
 
     def save_config(self, fid: str, edits, mode: str) -> dict:
         """Edit a factory's hq.yml or roster.yml through `hq check all` and git (config.py)."""
-        f = next((f for f in self.factories if f["id"] == fid), None)
-        if f is None:
-            raise NotFound(f"no local factory {fid}")
+        f = self.known(fid)
         if not isinstance(edits, dict):
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
         result = config.save(self.h, f["root"], edits, mode, getattr(self.a, "hq", None))
@@ -2650,9 +2704,9 @@ class Console:
     def chat(self, cid: str) -> chat.Chat:
         with self.lock:
             existing = self.chats.get(cid)
-        if existing is not None:
+        if existing is not None and self.serving.serves(existing.factory):
             return existing
-        if self.t3 is not None:
+        if self.t3 is not None and existing is None:
             tid = t3.thread_id_from_chat(cid)
             if tid:
                 found = self.t3.open_thread(self, tid)
@@ -2684,13 +2738,15 @@ class Console:
         with self.lock:
             existing = self.threads.get(key)
         root = (existing.factory if existing and existing.factory and existing.has_run() else factory)["root"]
+        self.refuse_other_run(root, repo, number)
         worktree = self.worktree(root, repo, number)
         worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
         folder = self.h.find_checkout(root, repo)
         seat = chat.spec_seat(self.h, root, repo)
         self.enforce_chat_policy(root, repo, backend="t3", seat=seat)
         return self.t3.open_issue(key, folder, seat, worktree,
-                                  f"https://github.com/{repo}/issues/{number}")
+                                  f"https://github.com/{repo}/issues/{number}",
+                                  find=not self.serving.is_shared(repo))
 
     def issues(self) -> dict:
         def read(force: bool, stale_deps: dict[str, int] | None = None) -> _Stamped:
@@ -2710,7 +2766,7 @@ class Console:
                             self.h.redact_data({"items": [i for items, _ in found for i in items],
                                                 "errors": [e for _, e in found if e]}), deps)
 
-        ts, data = self.cached_entry(("issues", self.active["id"]), False,
+        ts, data = self.cached_entry(("issues", self.factory(None)["id"]), False,
                                      lambda sd=None: read(False, sd), lambda: read(True))
         return {**data, "read_at": iso_utc(ts)}
 
@@ -2736,6 +2792,7 @@ class Console:
                 raise h.HqError("the answer is blank")
             if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
+        self.refuse_other_run(factory["root"], repo, number)
         t = self.sync_issue(factory, repo, number)
         with t.cond:
             # The thread stays held from here until conductor runs, so two requests in two factories can neither
@@ -2762,9 +2819,9 @@ class Console:
                 t.starting = False
         return t
 
-    def cancel(self, target: str) -> Timeline:
+    def cancel(self, target: str, fid: str | None = None) -> Timeline:
         """Stop a running conductor: hq web's own child, or an external holder's PID alone (never its group)."""
-        factory, repo, number = self.locate(target)
+        factory, repo, number = self.locate(target, fid)
         t = self.sync_issue(factory, repo, number)
         if t.proc is not None:
             t.cancel()
@@ -2893,6 +2950,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         c = self.server.console
         try:
+            if path.startswith("/api/"):
+                with contextlib.suppress(c.h.HqError):  # an unreadable factories.yml keeps the last answer for reads
+                    c.recheck()
             if path == "/api/state":
                 etag, raw, _ = c.state_snapshot()
                 if etag_matches(self.headers.get("If-None-Match"), etag):
@@ -2903,6 +2963,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 return self.reply(200, raw, "application/json", etag=etag)
             query = parse_qs(urlsplit(self.path).query)
+            fid = (query.get("factory") or [""])[0] or None
             if path == "/api/activity":
                 try:
                     offset = int((query.get("offset") or ["0"])[0])
@@ -2944,12 +3005,12 @@ class Handler(BaseHTTPRequestHandler):
             m = THREAD_ITEM_PATH.match(path)
             if m:
                 key = f"{m[1]}#{m[2]}"
-                summary = c.sync_issue(*c.locate(key)).summary()
+                summary = c.sync_issue(*c.locate(key, fid)).summary()
                 linked = [s for s in c.issue_linked_sessions(key) if s["id"] != key]
                 return self.reply(200, c.h.redact_data({**summary, "linked_sessions": linked}))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
-                return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}")))
+                return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}", fid)))
             m = CHAT_ITEM_PATH.match(path)
             if m:
                 summary = c.chat(m[1]).summary()
@@ -2986,7 +3047,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         m = THREAD_PATH.match(path)
         chat_m = CHAT_PATH.match(path)
+        named = str(body.get("factory") or "") or (parse_qs(urlsplit(self.path).query).get("factory") or [""])[0] or None
         try:
+            c.recheck(force=True)
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
@@ -3005,10 +3068,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/t3/logout":
                 return self.reply(200, c.t3_logout())
             if path == "/api/threads":
-                return self.reply(202, c.run(str(body.get("target") or ""), fid=str(body.get("factory") or "") or None)
-                                  .summary())
+                return self.reply(202, c.run(str(body.get("target") or ""), fid=named).summary())
             if path == "/api/chats":
-                return self.reply(201, c.new_chat(str(body.get("factory") or "") or None, str(body.get("text") or ""),
+                return self.reply(201, c.new_chat(named, str(body.get("text") or ""),
                                                   str(body.get("issue") or ""),
                                                   str(body.get("permissions") or "") or None).summary())
             if chat_m and chat_m[2] != "events":
@@ -3029,12 +3091,13 @@ class Handler(BaseHTTPRequestHandler):
                     live.pick(str(body.get("card") or ""), str(body.get("option") or ""))
                 return self.reply(202, live.summary())
             if m and m[3] == "answer":
-                t = c.run(f"{m[1]}#{m[2]}", str(body.get("answer") or ""), str(body.get("reason") or ""))
+                t = c.run(f"{m[1]}#{m[2]}", str(body.get("answer") or ""), str(body.get("reason") or ""),
+                          fid=named)
                 return self.reply(202, t.summary())
             if m and m[3] == "t3":
-                return self.reply(200, c.open_in_t3(f"{m[1]}#{m[2]}", str(body.get("factory") or "") or None))
+                return self.reply(200, c.open_in_t3(f"{m[1]}#{m[2]}", named))
             if m and m[3] == "cancel":
-                return self.reply(202, c.cancel(f"{m[1]}#{m[2]}").summary())
+                return self.reply(202, c.cancel(f"{m[1]}#{m[2]}", named).summary())
         except config.Invalid as e:
             errors = [c.h.redact(x) for x in e.errors]
             return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",

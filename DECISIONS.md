@@ -2,6 +2,19 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-26 — One host registers several HQs under `hqs:`, each pinned to its own repo and vault scope
+- **By:** John, in the spec for #357 and a yes to its approach
+- **What:**
+  - **Registry:** `factories.yml` gains `hqs:`, a list of HQs with an id, path, GitHub repo, root commit and vault scope. `hq:` still picks the default HQ, and an HQ in both counts once. Each `org.yml` stays the only list of an HQ's factories, and `factories:` and `brains:` stay retired.
+  - **Commands:** `hq org list`, `register`, `update` and `unregister` are the only writers. Reading never changes the file. Each takes `--json`, and a refusal gives a stable reason and the next step.
+  - **Ids:** an HQ is `org-<hash>` and a factory is `<repo name>-<hash>`, made from the repo and never from a display name or an order. Numbered ids such as `studio-2` are gone, so a link that used one stops working. A short name such as `studio` works only for a factory hq web serves, while no other served factory has it.
+  - **Ownership:** the one HQ that lists a factory sets its rules, whichever HQ `hq:` names. Two HQs that list one factory stop it. A factory nobody lists stops while a registered HQ cannot be read, because that HQ may own it.
+  - **Credentials:** a vault scope follows a move or a changed remote only when the root commit is unchanged, the old checkout is gone and the owner names both the id and the scope. A copy, a reused path, a claimed remote or rewritten history gets nothing. `unregister` keeps the id and scope in `retired_scopes:` so no other HQ can take them.
+  - **hq web:** it serves the default HQ's factories and standalone ones. Every other HQ's factories are listed in Settings and nothing more until #358 binds sessions and actions to an HQ.
+- **Why:** hq web made ids from display names and discovery order, so two factories named `Studio` swapped targets when the order changed. A local HQ's credentials were stored under its path, so a move lost them and another HQ at that path inherited them. A factory only a second HQ listed ran as standalone, without that HQ's rules.
+- **Limit:** a host that registers nothing works as before, without these checks. A write by `hq org` or Settings drops comments from `factories.yml`. A missing HQ also stops standalone factories until it is restored or unregistered.
+- **See:** Extends [2026-12-12 — An HQ is its own repo with `org.yml`](#2026-12-12--an-hq-is-its-own-repo-with-orgyml-upstream-brains-and-the-host-factory-list-are-retired), which gave a host one HQ, and keeps to [2026-12-03 — One host first](#2026-12-03--one-host-first-hq-web-later-switches-between-hosts-so-work-for-one-host-must-not-block-several).
+
 ## 2026-12-22 — Builder attribution readiness (#346) is removed
 - **By:** John
 - **What:** PR #347 is reverted: `cli/attribution.py`, `hq check readiness` `--measure-attribution`, `--attribution-preview` and `--authorize-attribution`, and `hq conduct` `--builder-fallback` and `--approve-builder-fallback` are gone. Conductor's own attribution probe before each build stays, and so does its move to the seat's named fallback.

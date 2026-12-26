@@ -35,6 +35,7 @@ from urllib.request import Request, urlopen
 import yaml
 
 import compat
+import hosts
 import org
 import policy
 import privacy
@@ -4799,10 +4800,13 @@ def run_state(records: list[dict]) -> dict:
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
-              writer_fn=None) -> tuple[list[dict], list[dict]]:
+              writer_fn=None, shared=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
-    item with its open jflow run, and the checkout's open .jflow/ runs."""
+    item with its open jflow run, and the checkout's open .jflow/ runs. A `shared` repo's checkout is not read: its
+    local runs may be another organization's (#357)."""
     def local_runs():
+        if shared and shared(nwo):
+            return None, {}, {}
         try:
             checkout = find_checkout(root, nwo)
         except HqError:
@@ -4883,7 +4887,7 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None, open_fn=None, writer_fn=None) -> tuple[list[str], list[dict], list[dict]]:
+         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
     columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if backlog else [])))
@@ -4891,7 +4895,8 @@ def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_
 
     def one(nwo: str):
         try:
-            return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn), None
+            return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn,
+                             shared=shared), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise
@@ -7074,7 +7079,7 @@ def build_parser() -> argparse.ArgumentParser:
     hq_flag(sp)
     sp.set_defaults(fn=cmd_context)
 
-    sp = sub.add_parser("org", help="the HQ repo: scaffold one, or check its org.yml")
+    sp = sub.add_parser("org", help="the HQ repo: scaffold one, check its org.yml, or register it on this host")
     osub = sp.add_subparsers(dest="org_cmd", required=True)
     op = osub.add_parser("init", help="scaffold an HQ repo: org.yml with strict defaults, and git init")
     op.add_argument("dir", help="the HQ repo folder")
@@ -7083,7 +7088,29 @@ def build_parser() -> argparse.ArgumentParser:
     op = osub.add_parser("check", help="validate an HQ repo: org.yml, no brain, docs inside it, vault names only")
     op.add_argument("dir", nargs="?", help="the HQ repo (default: --hq, $HQ_ORG, factories.yml hq, else the cwd)")
     hq_flag(op)
+    op = osub.add_parser("list", help="every HQ on this host and its factories, each ok, unavailable or conflict; "
+                                      "read-only")
+    op.add_argument("--json", action="store_true")
+    hq_flag(op)
+    op = osub.add_parser("register", help="add an HQ to this host's `hqs:`, pinned to its remote and root commit")
+    op.add_argument("dir", nargs="?", help="the HQ's main checkout (default: the cwd)")
+    op.add_argument("--id", help="the organization id (default: made from its remote or root commit)")
+    op.add_argument("--confirm-scope", metavar="SCOPE", help="with --id: keep this existing vault scope")
+    op.add_argument("--fresh-scope", action="store_true",
+                    help="give it a new, empty vault scope when its default one is claimed or retired")
+    op.add_argument("--json", action="store_true")
+    op = osub.add_parser("update", help="accept a registered HQ's new folder, or its first or changed GitHub remote")
+    op.add_argument("id", help="the organization id, from `hq org list`")
+    op.add_argument("--path", metavar="DIR", help="the folder it moved to; the old checkout must be gone")
+    op.add_argument("--confirm-scope", metavar="SCOPE", help="the vault scope it keeps, from `hq org list`")
+    op.add_argument("--json", action="store_true")
+    op = osub.add_parser("unregister", help="remove a registered HQ and retire its id and vault scope")
+    op.add_argument("id", help="the organization id, from `hq org list`")
+    op.add_argument("--json", action="store_true")
     sp.set_defaults(fn=lambda a: org.cmd_org(sys.modules[__name__], a))
+    for name, act in (("list", None), ("register", hosts.register), ("update", hosts.update),
+                      ("unregister", hosts.unregister)):
+        osub.choices[name].set_defaults(fn=lambda a, act=act: hosts.cmd(sys.modules[__name__], a, act))
 
     sp = sub.add_parser("vault", help="credentials for the HQ, the factory and its repos: names in config, values in "
                                       "the Secret Service, given only to the tool a run selects them for")

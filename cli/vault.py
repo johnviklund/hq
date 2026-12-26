@@ -112,7 +112,8 @@ def scope(h: ModuleType, root: Path, hq: dict | None, repo: str | None) -> dict:
     cfg = trusted_config(h, root)
     main = h.main_checkout(root)
     factory = (hq or {}).get("factory") or h.git_origin(main) or str(main)
-    top = [("hq", hq["repo"] or str(hq["path"]))] if hq else []
+    top = [("hq", hq["scope"])] if hq else []
+    hq_name = (hq["repo"] or str(hq["path"])) if hq else None
     levels = [("hq", top, hq["org"].get("vault") or [])] if hq else []
     levels.append(("factory", [*top, ("factory", factory)], cfg.get("vault") or []))
     if repo:
@@ -121,8 +122,9 @@ def scope(h: ModuleType, root: Path, hq: dict | None, repo: str | None) -> dict:
     entries: dict[str, list[dict]] = {}
     for level, parts, names in levels:
         for name in names:
-            entries.setdefault(name, []).append({"level": level, "owner": parts[-1][1], "scope": scope_key(parts)})
-    return {"hq": top[0][1] if top else None, "factory": factory, "repo": repo.casefold() if repo else None,
+            entries.setdefault(name, []).append({"level": level, "owner": hq_name if level == "hq" else parts[-1][1],
+                                                 "scope": scope_key(parts)})
+    return {"hq": hq_name, "factory": factory, "repo": repo.casefold() if repo else None,
             "entries": entries}
 
 

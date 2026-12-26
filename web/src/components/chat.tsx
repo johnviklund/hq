@@ -9,7 +9,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from "@/components/ui/input"
 import { Markdown } from "@/components/markdown"
 import { Textarea } from "@/components/ui/textarea"
-import { isYes, openT3, post, threadPath, type ChatBackend } from "@/lib/api"
+import { isYes, openT3, post, threadPath, under, type ChatBackend } from "@/lib/api"
 import { apply, empty, follow, type Item, type Timeline } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, CircleXIcon, ExternalLinkIcon, LoaderIcon, WrenchIcon } from "lucide-react"
@@ -30,6 +30,19 @@ export function useTimeline(path: string): Timeline {
     return () => abort.abort()
   }, [path])
   return timeline
+}
+
+/** An issue's timeline and server path, which names the factory the thread is `known` to be in. Otherwise the server picks
+ * it, and when it answers 404, as for a repo that another organization's factory also connects, the path names `factory`. */
+export function useThread(id: string, known?: string | null, factory = known): { path: string; timeline: Timeline } {
+  const [named, setNamed] = React.useState(known ?? undefined)
+  const path = threadPath(id, named)
+  const timeline = useTimeline(path)
+  const retry = timeline.notFound && !!factory && factory !== named
+  React.useEffect(() => {
+    if (retry) setNamed(factory)
+  }, [retry, factory])
+  return { path, timeline: retry ? empty : timeline }
 }
 
 /** Shown when `/events` returns HTTP 404: stops retrying, hides the composer and links back to Home and Activity. */
@@ -77,7 +90,7 @@ export function SessionNotFound({
   )
 }
 
-/** Where a timeline's cards belong: an issue's thread or a live chat. */
+/** Where a timeline's cards belong: an issue's thread, by its server path, or a live chat, by its id. */
 export type Scope = { thread: string } | { chat: string }
 
 /** One message. Only a live chat's assistant replies render Markdown: the human's words and conductor's stop text
@@ -208,7 +221,7 @@ function Entry({ scope, item }: { scope: Scope; item: Item }) {
   }
 }
 
-export function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
+export function Composer({ path, timeline }: { path: string; timeline: Timeline }) {
   const [answer, setAnswer] = React.useState("")
   const [reason, setReason] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
@@ -226,7 +239,7 @@ export function Composer({ id, timeline }: { id: string; timeline: Timeline }) {
     }
     setSending(true)
     try {
-      await post(`${threadPath(id)}/answer`, { answer: answer.trim(), reason: reason.trim() })
+      await post(under(path, "answer"), { answer: answer.trim(), reason: reason.trim() })
       setAnswer("")
       setReason("")
     } catch (err) {

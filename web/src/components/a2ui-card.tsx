@@ -5,13 +5,13 @@ import { A2uiSurface, MarkdownContext } from "@a2ui/react"
 import { MessageProcessor, type ActionPayload } from "@a2ui/web_core"
 import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1"
 
-import { chatPath, post, threadPath } from "@/lib/api"
+import { chatPath, post, under } from "@/lib/api"
 
 export type CardContent = { state: string; kind: string; messages: unknown[] }
 
 /** What a card's buttons can open: a live chat to spec an issue. App provides it. */
 export const CardActions = React.createContext<{
-  specChat: (target: string) => Promise<void>
+  specChat: (target: string, factory?: string) => Promise<void>
 }>({ specChat: async () => {} })
 
 /** A card's button press as the answer conductor gets: a wait point's approve is `yes`, any other option its
@@ -23,7 +23,7 @@ export function answerFor(context: Record<string, unknown>): { answer: string; r
   return { answer: `${String(context.letter ?? "A")}. ${reason}`, reason }
 }
 
-/** A card in an issue's thread (`thread` is owner/repo#N) or in a live chat (`chat` is its id). */
+/** A card in an issue's thread (`thread` is its server path) or in a live chat (`chat` is its id). */
 export function A2uiCard({ thread, chat, content }: { thread?: string; chat?: string; content: CardContent }) {
   const actions = React.useContext(CardActions)
   // Each snapshot is a complete card, so a new one gets a fresh processor rather than a second createSurface.
@@ -39,9 +39,9 @@ export function A2uiCard({ thread, chat, content }: { thread?: string; chat?: st
         if (action.name === "answer" && thread && content.state === "waiting") {
           const answer = answerFor(c)
           if ("error" in answer) return say(answer.error)
-          await post(`${threadPath(thread)}/answer`, answer)
+          await post(under(thread, "answer"), answer)
         } else if (action.name === "spec_chat") {
-          await actions.specChat(String(c.target))
+          await actions.specChat(String(c.target), new URLSearchParams(thread?.split("?")[1]).get("factory") ?? undefined)
         } else if (action.name === "permission" && chat && content.state === "waiting") {
           await post(`${chatPath(chat)}/permission`, { card: c.card, option: c.option })
         } else if (action.name === "start" && chat && content.state === "waiting") {

@@ -371,10 +371,13 @@ export const closeChat = (id: string) => post<ChatSummary>(`/api/chats/${id}/clo
 /** A live chat's server path. */
 export const chatPath = (id: string) => `/api/chats/${id}`
 
-/** `owner/repo#N` as the server's path, `owner/repo/N`. */
-export function threadPath(id: string): string {
-  return `/api/threads/${id.replace("#", "/")}`
+/** `owner/repo#N` as the server's path, `owner/repo/N`, in the named factory or the one the server picks. */
+export function threadPath(id: string, factory?: string): string {
+  return `/api/threads/${id.replace("#", "/")}${factory ? `?factory=${encodeURIComponent(factory)}` : ""}`
 }
+
+/** An endpoint under a server path, which may carry a query. */
+export const under = (path: string, name: string) => path.replace(/(?=\?|$)/, `/${name}`)
 
 export const isYes = (answer: string) => ["yes", "y"].includes(answer.trim().toLowerCase())
 

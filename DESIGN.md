@@ -282,6 +282,30 @@ in that file and never reach git. `factories.yml` keeps `chat_permissions` and `
 with a migration error. The exception is `hq check all`, which only warns about `factories:`, since
 that key names other factories and not the one being checked.
 
+A host can register more HQs under `hqs:` in the same file. `hq:`, `--hq` or `$HQ_ORG` still selects
+one of them, the default HQ, and only its factories run under `hq brain dream --all-factories`. An HQ in
+both `hq:` and `hqs:` counts once. `cli/hosts.py` holds the registry, and reading it never writes:
+
+- **An entry** holds `id`, `path`, `root_commit`, `vault_scope` and, with a GitHub remote, `repo`. The root
+  commit is the first commit of the checkout's history. Each `org.yml` stays the only list of an HQ's factories.
+- **Ids** match `[\w-]+`. An HQ is `org-` and a hash of its repo, or of its root commit when it has no
+  GitHub remote. A factory is its repo's name and a hash of its HQ's id and its own repo, so a display
+  name, an order, a move or a missing checkout never changes it.
+- **`hq org list`** shows every HQ and factory as `ok`, `unavailable` or `conflict`, with a reason. Conflicts are
+  a path that holds another repo, a second clone, a copy with the same root commit, a symlink or linked
+  worktree, a remote or history that changed, and a repo, scope, id or factory that two HQs claim. A
+  conflict stops that HQ and its factories, and the healthy ones keep working.
+- **`hq org register`** adds a committed HQ. One already in use through `hq:` keeps its credentials only when the
+  owner passes back its `--id` and `--confirm-scope`. Without them the command stops and writes nothing.
+- **`hq org update`** accepts one confirmed change: a move, once the old checkout is gone, or a first or
+  changed remote. The root commit must be the registered one.
+- **`hq org unregister`** removes an entry and keeps its id and scope in `retired_scopes:`. Only the same HQ,
+  with the same root commit, remote and path, can take them back.
+
+On a host that uses the registry, the HQ that lists a factory sets its rules, whichever one `hq:` names. A
+factory that two HQs list stops, and so does one that no HQ lists while a registered HQ cannot be read. A
+`--hq` or `$HQ_ORG` that names an HQ other than the owner is refused. A host with no registry skips all of this.
+
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
 factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
 
@@ -321,7 +345,9 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
 - **Storage.** `secret-tool`, from libsecret, is the only backend. Each value is stored under the full scope of the
   level that names it, as the attributes `service hq-vault`, `scope` and `name`. The same name in two factories,
   or in two repos of one factory, holds two values. A name that two levels of one scope both list is ambiguous, and
-  a lookup refuses it.
+  a lookup refuses it. The HQ part of the scope is its `vault_scope` in `hqs:`, so a confirmed move or remote change
+  keeps every level's values. An HQ that is not registered uses its repo, else its path, as before. An HQ in
+  conflict stops before any lookup.
 - **Runs.** `hq conduct` and hq web's run launch write the run's names to a record in
   `~/.local/state/hq/vault/runs/`, outside the worktree, and give conductor only the record's id in
   `$HQ_VAULT_RUN`. A launch replaces the worktree's earlier record, and the record goes when conductor exits.
@@ -970,9 +996,20 @@ waits for the access-control decision in `PRODUCT.md`:
 - Approve on a wait-point card sends `yes`. Any other option needs a reason, which goes to the
   decision log and, at a blocker, to the builder. A new run settles the card it answered, so after a
   reload or restart an answered card has no buttons. The text composer stays as a fallback.
-- One `hq web` serves every local factory: the active `--root`, each factory the host HQ's
+- One `hq web` serves the active `--root`, each factory the default HQ's
   `org.yml` lists, found as [The HQ](#the-hq) says, and each `--factory PATH`. Without an HQ only
-  `--root` and `--factory` count. Each must hold a valid `hq.yml`; a bad `--factory` stops the
+  `--root` and `--factory` count. A factory's id in the API and in links is its name's slug while no
+  other served factory has it, and its canonical id always works.
+- Until #358 binds sessions and actions to an HQ, factories of any other registered HQ are inventory only.
+  Ownership decides this, not the flag that found them: `--factory` on one leaves it listed, and
+  `--root` on one stops the server. `/api/settings` gives each HQ and factory's id, name, repo, path,
+  status and reason, and for an HQ whether it is the default. Nothing else about them reaches a page, a count,
+  a search or an error, and hq web makes no `gh` call, log read or T3 Code match for them. Ownership is
+  read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. When
+  such a factory also connects a repo that a served factory has, a request for that repo must name the
+  served factory. The repo matches no T3 Code project, and only runs whose `hq-context.json` names the
+  served factory show.
+- On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the
   server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
   that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one
   `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
@@ -1021,7 +1058,8 @@ waits for the access-control decision in `PRODUCT.md`:
   factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
   factory with its local checkout, and its `org.yml` policy, owners, docs and vault names, read
   fresh on each load and read-only, with a warning instead of an error when the HQ is broken, or a
-  note on how to point at one), Server (the bind URL, `--allow-host` entries and the factories file),
+  note on how to point at one), HQs on this host (every HQ and its factories, each with a status in
+  words and the reason, read-only), Server (the bind URL, `--allow-host` entries and the factories file),
   and the conductor and session flags hq web started with.
 - A factory folder holds six views:
   - Overview is the factory's front page: its `PRODUCT.md` purpose, three lines until opened with its
@@ -1239,8 +1277,8 @@ schema's `web/src/` page, such as `config-forms.tsx` for `hq.yml`. The check mat
 with no TypeScript parsing. A key hq web does not show is listed in `cli/web_parity.yml` with a
 category and a reason:
 
-- `permanent` means hq web never needs it, such as `schema_version`, the locked `roster.yml` `rules`
-  and the `t3` link-template keys.
+- `permanent` means hq web never needs it, such as `schema_version`, the locked `roster.yml` `rules`,
+  the `t3` link-template keys and `factories.yml` `retired_scopes`.
 - `deferred` means hq web should show it and does not yet, such as `hq.yml` `people` and the
   `Retrieval` scores table from #207.
 
@@ -1268,6 +1306,8 @@ stays an addition rather than a rebuild:
 - The page reads and writes only through its server's API, with relative paths, and keeps nothing
   in the browser beyond what is on screen. Pointing it at another host's server is then a base
   address, not a new data path.
+- One host can hold several HQs, listed in its `factories.yml` as [The HQ](#the-hq) says. A
+  registered HQ's ids come from its repo or first commit, never from a machine path.
 - Each host keeps its own settings, sign-ins and live state: its `factories.yml`, its
   `t3-auth.json` entries keyed by endpoint URL, and direct ACP chats in its server's memory while
   T3-backed sessions live in the host's T3 Code server. Several hosts sit side by side with nothing

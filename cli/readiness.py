@@ -540,18 +540,25 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
     except h.HqError as exc:
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
                                  remedy="Fix ~/.config/hq/factories.yml so `hq:` and `paths:` match the current schema.")
+    registered = h.hosts.registered(host)
     try:
-        hq_dir, source = h.org.host_hq(h, explicit_hq, host)
+        if registered:
+            found = h.org.resolve(h, root, explicit_hq, host=host)
+            hq_dir, source = (found["path"], found["source"]) if found else (None, None)
+        else:
+            hq_dir, source = h.org.host_hq(h, explicit_hq, host)
     except h.HqError as exc:
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
-                                 remedy=f"Point at a valid HQ checkout ({h.org.HOW_TO_POINT}).")
+                                 remedy="Fix the HQ that `hq org list` shows as unavailable or in conflict." if registered
+                                 else f"Point at a valid HQ checkout ({h.org.HOW_TO_POINT}).")
 
     if hq_dir is None:
         if declared:
             return None, _make_check(h, "hq_policy", "factory", "fail",
                                      f"hq.yml declares hq: {declared}, but this host has no HQ checkout configured",
                                      owner="operator", remedy=f"Clone HQ {declared} and {h.org.HOW_TO_POINT}.")
-        return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ configured)")
+        return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ on this host lists it)" if registered
+                                 else "standalone factory (no HQ configured)")
 
     org_data, read_errs = h.org.read_org(h, hq_dir)
     factory_id = h.org.factory_repo(h, root, host)

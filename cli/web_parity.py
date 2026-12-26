@@ -65,7 +65,7 @@ VIEW_PAGES = {
     "brain_github_repo": (VIEWS_DIR + "improvement.tsx",), "redact_gh_error": (VIEWS_DIR + "improvement.tsx", VIEWS_DIR + "factory.tsx"),
     "agents": SETUP, "lanes": SETUP, "setup": SETUP, "seat_chain": SETUP, "names": SETUP,
     "settings": SETUP, "people": SETUP, "knowledge": SETUP, "own_brain": SETUP, "workflows": SETUP, "triggers": SETUP,
-    "checkout": SETUP, "host_hq": (GLOBAL,), "factory_hq": SETUP, "wake_config": SETUP, "wake_status": SETUP,
+    "checkout": SETUP, "host_hq": (GLOBAL,), "host_inventory": (GLOBAL,), "factory_hq": SETUP, "wake_config": SETUP, "wake_status": SETUP,
     "dream_config": SETUP, "workflows_github": SETUP, "factory_github_repo": SETUP,
 }
 

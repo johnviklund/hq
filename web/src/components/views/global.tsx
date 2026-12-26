@@ -33,10 +33,44 @@ type SettingsData = {
     vault: string[]
     warning: string | null
   }
+  /** Every HQ on this host, read-only: `hq:` and the `hqs:` entries in factories.yml. hq web serves only the default
+   * one's factories; `path` is null for a factory with no checkout. */
+  hqs: (HostEntry & { default: boolean; factories: HostEntry[] })[]
   default_permissions: PermissionMode
   chat_backend: ChatBackend
   overrides: Record<string, string | null>
 }
+
+type HostEntry = {
+  id: string
+  name: string
+  repo: string | null
+  path: string | null
+  status: "ok" | "unavailable" | "conflict"
+  reason: string | null
+}
+
+/** `hq org list`'s reason codes in words. */
+const REASON: Record<string, string> = {
+  missing_checkout: "No local checkout.",
+  invalid_org: "Its org.yml is missing or invalid.",
+  path_reused: "Its path now holds another repo.",
+  remote_changed: "Its GitHub remote is not the registered one.",
+  root_changed: "Its history has another root commit than the registered one.",
+  second_clone: "Another entry points at a second clone of the same HQ.",
+  copied_root: "Another entry points at a copy with the same root commit.",
+  symlink_alias: "Its path is a symlink, not the checkout itself.",
+  worktree_alias: "Its path is a linked worktree, not the main checkout.",
+  repo_claimed: "Another entry claims the same GitHub repo.",
+  scope_claimed: "Another entry claims the same vault scope.",
+  id_claimed: "Another entry has the same ID.",
+  scope_retired: "Its ID or vault scope belongs to an HQ that was unregistered.",
+  invalid_factory: "The checkout has no valid hq.yml.",
+  origin_mismatch: "The checkout belongs to another repo.",
+  claimed_twice: "More than one HQ lists this factory.",
+}
+
+const STATUS = { ok: "OK", unavailable: "Unavailable", conflict: "Conflict" }
 
 const SOURCE: Record<string, string> = {
   "--root": "The active factory: --root, $HQ_ROOT or the folder hq web started in",
@@ -196,6 +230,37 @@ export function GlobalSettings() {
                 )}
               </Group>
 
+              {s.hqs.length > 0 && (
+                <Group
+                  title="HQs on this host"
+                  help={
+                    <>
+                      Every HQ that factories.yml names in <code className="font-mono text-xs">hq:</code> and{" "}
+                      <code className="font-mono text-xs">hqs:</code>, with the factories its org.yml lists. This hq web
+                      serves the default HQ's factories; the others are only listed. Change the list with{" "}
+                      <code className="font-mono text-xs">hq org register</code>,{" "}
+                      <code className="font-mono text-xs">update</code> and{" "}
+                      <code className="font-mono text-xs">unregister</code>.
+                    </>
+                  }
+                >
+                  {s.hqs.map((o, n) => (
+                    <li key={`${o.id}-${n}`} className="space-y-3 px-4 py-3" data-testid="host-hq" data-status={o.status}>
+                      <HostRow entry={o} isDefault={o.default} />
+                      {o.factories.length > 0 && (
+                        <ul aria-label={`Factories of ${o.name}`} className="space-y-3 border-l pl-3">
+                          {o.factories.map((f) => (
+                            <li key={f.id} data-testid="host-factory" data-status={f.status}>
+                              <HostRow entry={o.status === "ok" ? f : { ...f, reason: "Its HQ cannot be used." }} />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </Group>
+              )}
+
               <Group title="Server">
                 <Setting label="Address" help="hq web serves on 127.0.0.1 only." stack>
                   <Path>{s.url}</Path>
@@ -210,7 +275,7 @@ export function GlobalSettings() {
                 </Setting>
                 <Setting
                   label="Factories file"
-                  help="Points at your HQ checkout, maps factory checkouts, and holds the default permissions and any T3 Code settings."
+                  help="Points at your HQ checkout, registers other HQs, maps factory checkouts, and holds the default permissions and any T3 Code settings."
                   stack
                 >
                   <Path>{s.factories_file}</Path>
@@ -240,6 +305,29 @@ export function GlobalSettings() {
         }}
       </Loaded>
     </Page>
+  )
+}
+
+/** One HQ or factory of the host list: its status is a word, so it never rests on color. */
+function HostRow({ entry, isDefault }: { entry: HostEntry; isDefault?: boolean }) {
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{entry.name}</span>
+        {isDefault && <Badge variant="secondary">Default</Badge>}
+        <Badge variant={entry.status === "ok" ? "outline" : "destructive"}>{STATUS[entry.status]}</Badge>
+      </div>
+      {entry.reason && <p className="text-xs">{REASON[entry.reason] ?? entry.reason}</p>}
+      <p className="text-xs text-muted-foreground">
+        <Path>{entry.id}</Path>
+      </p>
+      <p className="text-xs text-muted-foreground">{entry.repo ? <Path>{entry.repo}</Path> : "No GitHub remote"}</p>
+      {entry.path && (
+        <p className="text-xs text-muted-foreground">
+          <Path>{entry.path}</Path>
+        </p>
+      )}
+    </div>
   )
 }
 
