@@ -2,7 +2,8 @@
 
 A factory of any other registered HQ is inventory only until #358: Settings lists it with the fields hosts.inventory
 allows, and no route, poller, gh call or T3 Code match reaches it. Ownership decides, not how the factory was found, and
-it is read again before each action, so an HQ registered while hq web runs takes effect. A work repo that such a
+it is read again before each action, so an HQ registered while hq web runs takes effect. While it cannot be read, no
+factory is served. A work repo that such a
 factory also connects is `shared`: a request must name its factory, and only that factory's own runs show.
 """
 from __future__ import annotations
@@ -17,11 +18,12 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import ModuleType
 
+ANY = "*"  # in `shared`: every repo
 TTL = 30  # seconds before ownership is read again when no watched file changed; every action reads it fresh
 
 
-def judge(h: ModuleType, roots: list[Path], hq: str | None) -> dict:
-    """`refused` says why a root is not served, `ids` and `repos` hold each root's canonical id and owner/name, `shared`
+def judge(h: ModuleType, roots: list[Path], hq: str | None, connects: dict | None = None) -> dict:
+    """`connects` keeps the repos last read from each factory hq web does not serve, for when its hq.yml breaks. `refused` says why a root is not served, `ids` and `repos` hold each root's canonical id and owner/name, `shared`
     the repos that a factory hq web does not serve connects too, and `watch` the files that can change the answer."""
     host = h.org.read_host(h)
     registry, orgs = h.hosts.registered(host), h.hosts.organizations(h, hq, host)
@@ -49,9 +51,13 @@ def judge(h: ModuleType, roots: list[Path], hq: str | None) -> dict:
                    and (not o["default"] or f["reason"] == "claimed_twice")]
         out["watch"] += [o["path"].parent, *(o["path"] / p for p in (h.org.ORG_FILE, ".git/config", ".git/HEAD",
                                                                     ".git/logs/HEAD", ".git/packed-refs"))]
+    connects = {} if connects is None else connects
     for path in others:
-        repos = h.load_instance(path).get("repos")
-        out["shared"] |= {r.casefold() for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+        cfg = h.load_instance(path)
+        repos = cfg.get("repos", [] if cfg or not (path / "hq.yml").exists() else None)
+        if isinstance(repos, list):
+            connects[path] = {r.casefold() for r in repos if isinstance(r, str)}
+        out["shared"] |= connects.get(path, {ANY})  # never read yet: it may connect any repo
     out["watch"] += [p / name for p in (*roots, *others) for name in ("hq.yml", ".git/config")]
     return out
 
@@ -62,7 +68,9 @@ class Serving:
     def __init__(self, h: ModuleType, factories: list[dict], hq: str | None):
         self.h, self.roots, self.hq, self.lock = h, [f["root"] for f in factories], hq, threading.Lock()
         self.refused: dict[Path, str] = {}
-        self.repos: dict[Path, str | None] = {}
+        self.names: dict[Path, str] = {}  # each root as its runs record it (org.factory_name)
+        self.connects: dict[Path, set[str]] = {}
+        self.error: str | None = None  # why ownership cannot be read
         self.shared: set[str] = set()
         self.watch: list[Path] = []
         self.sig: tuple | None = None
@@ -78,18 +86,25 @@ class Serving:
         return tuple(stat(p) for p in (self.h.factories_file(), *self.watch))
 
     def refresh(self, force: bool = False) -> bool:
-        """Read ownership again when `force`, a watched file changed or TTL passed; True when the answer changed."""
+        """Read ownership again when `force`, a watched file changed or TTL passed; True when the answer changed. When it
+        cannot be read, `error` says why and every root is refused, until a later call can read it."""
         with self.lock:
             sig = self._sig()
             if not force and self.sig == sig and (not self.watch or time.monotonic() - self.at < TTL):
                 return False
-            found = {"refused": {}, "repos": {}, "shared": set(), "watch": []}
-            if self.h.hosts.registered(self.h.org.read_host(self.h)):
-                found = judge(self.h, self.roots, self.hq)
+            found, self.error = {"refused": {}, "shared": set(), "watch": []}, None
+            try:
+                host = self.h.org.read_host(self.h)
+                if self.h.hosts.registered(host):
+                    found = judge(self.h, self.roots, self.hq, self.connects)
+                    self.names = {r: self.h.org.factory_name(self.h, r, host) for r in self.roots}
+            except (self.h.HqError, OSError, ValueError) as e:
+                self.error = str(e)
+                found.update(refused=dict.fromkeys(self.roots, self.error), shared=self.shared)
             changed = (found["refused"], found["shared"]) != (self.refused, self.shared)
             # The signature was taken before the read, so a change during it is read again next time.
-            self.sig = sig if found["watch"] == self.watch else None
-            self.refused, self.repos = found["refused"], found["repos"]
+            self.sig = sig if not self.error and found["watch"] == self.watch else None
+            self.refused = found["refused"]
             self.shared, self.watch, self.at = found["shared"], found["watch"], time.monotonic()
             return changed
 
@@ -97,18 +112,19 @@ class Serving:
         return factory is None or factory["root"] not in self.refused
 
     def is_shared(self, repo: str) -> bool:
-        return repo.casefold() in self.shared
+        return ANY in self.shared or repo.casefold() in self.shared
 
     def owns_run(self, root: Path, repo: str, run_dir: Path) -> bool:
-        """Whether a run in a shared repo's checkout is this factory's: its hq-context.json must name the factory."""
-        if not self.is_shared(repo):
-            return True
-        return self.repos.get(root) is not None and self.run_factory(run_dir) == self.repos[root]
+        """Whether a run in a shared repo's checkout is this factory's: the run's own record must name the factory."""
+        return not self.is_shared(repo) or self.run_factory(run_dir) == self.names[root]
 
     def run_factory(self, run_dir: Path) -> str | None:
-        try:
-            data = json.loads((run_dir / self.h.org.CONTEXT_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        name = data.get("factory") if isinstance(data, dict) else None
-        return name.casefold() if isinstance(name, str) else None
+        """The factory that started a run, from what org.write_context left in its folder; None when nothing says."""
+        for file in (self.h.org.CONTEXT_FILE, self.h.org.STANDALONE_FILE):
+            try:
+                data = json.loads((run_dir / file).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            name = data.get("factory") if isinstance(data, dict) else None
+            return name.casefold() if isinstance(name, str) else None
+        return None

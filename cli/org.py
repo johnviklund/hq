@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 ORG_FILE = "org.yml"
 CONTEXT_FILE = "hq-context.json"  # in a run's <git-dir>/jflow/<N>/, written by hq conduct and hq web run launch
+STANDALONE_FILE = "hq-standalone.json"  # there instead when the run's factory has no HQ: {"factory": its name}
 DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn it on
 PRINCIPLES = ("different_vendors", "zero_human_merge")
 REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
@@ -249,6 +250,11 @@ def factory_repo(h: ModuleType, root: Path, host: dict) -> str | None:
     return None
 
 
+def factory_name(h: ModuleType, root: Path, host: dict) -> str:
+    """What a factory's runs record it as: its owner/name, else its main checkout's path; casefolded."""
+    return (factory_repo(h, root, host) or str(h.main_checkout(root))).casefold()
+
+
 def check_declared(h: ModuleType, cfg: dict) -> list[str]:
     """hq.yml `hq`: syntax only, so `hq check all` passes without a local HQ checkout."""
     if "hq" not in cfg:
@@ -421,13 +427,16 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
             "vault": list(org.get("vault") or [])}
 
 
-def write_context(run_dir: Path, ctx: dict | None) -> Path | None:
-    """Record the run's HQ in its <git-dir>/jflow/<N>/; a standalone run removes a stale record."""
-    path = run_dir / CONTEXT_FILE
+def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) -> Path | None:
+    """Record the run's HQ in its <git-dir>/jflow/<N>/, or, for a standalone factory, the factory alone. An earlier
+    run's other record goes."""
+    path, alone = run_dir / CONTEXT_FILE, run_dir / STANDALONE_FILE
+    run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
         path.unlink(missing_ok=True)
+        alone.write_text(json.dumps({"factory": factory_name(h, root, read_host(h))}) + "\n", encoding="utf-8")
         return None
-    run_dir.mkdir(parents=True, exist_ok=True)
+    alone.unlink(missing_ok=True)
     path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")
     return path
 

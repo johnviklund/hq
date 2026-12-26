@@ -327,6 +327,7 @@ no HQ checkout passes `hq check all` on syntax alone. `hq context` and `hq condu
 say how to point at the HQ. `hq context` prints `hq: <path>` and an `hq <doc>: <path>` line for each
 doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch write the resolved HQ to
 `<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
+A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone.
 No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
 
@@ -1007,8 +1008,9 @@ waits for the access-control decision in `PRODUCT.md`:
   a search or an error, and hq web makes no `gh` call, log read or T3 Code match for them. Ownership is
   read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. When
   such a factory also connects a repo that a served factory has, a request for that repo must name the
-  served factory. The repo matches no T3 Code project, and only runs whose `hq-context.json` names the
-  served factory show.
+  served factory. The repo matches no T3 Code project, and only runs whose own record names the
+  served factory show. While ownership cannot be read, such as during a broken edit of `factories.yml`, hq
+  web serves no factory and refuses every action, and Settings says why.
 - On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the
   server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
   that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one

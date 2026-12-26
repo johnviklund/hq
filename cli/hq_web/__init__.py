@@ -1030,10 +1030,15 @@ class Console:
 
     def recheck(self, force: bool = False):
         """Read factory ownership again, and drop the chats, threads and T3 Code projects that hq web stopped serving. A
-        conductor it started keeps running and stays hidden, and still stops with hq web."""
+        conductor it started keeps running and stays hidden, and still stops with hq web. While ownership cannot be
+        read, everything is hidden, and chats and threads are kept for when it can."""
         if not self.serving.refresh(force):
             return
         gone = self.t3.withdraw(self) if self.t3 else set()
+        self.clear_cache()
+        self.bump_state()
+        if self.serving.error:
+            return
         with self.lock:
             chats = [c for c in self.chats.values()
                      if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
@@ -1045,7 +1050,10 @@ class Console:
                     t._close_ext_fd()
         for c in chats:
             c.stop()
-        self.clear_cache()
+
+    def shows(self, t: Timeline | chat.Chat) -> bool:
+        """Whether an open event stream may go on: its factory is served, and its thread was not dropped."""
+        return self.serving.serves(t.factory) and (not isinstance(t, Timeline) or self.threads.get(t.id) is t)
 
     def shown_threads(self) -> list[Timeline]:
         with self.lock:
@@ -1085,8 +1093,8 @@ class Console:
                 error = error or e
                 continue
             if self.serving.is_shared(repo):
-                raise self.h.HqError(f"{repo} is connected by more than one organization's factories, so name the "
-                                     "factory to use")
+                raise self.h.HqError(f"another organization's factory connects {repo}, or may, so name the factory "
+                                     "to use")
             with self.lock:
                 known = self.threads.get(f"{repo}#{number}")
             return (known.factory if known and known.factory and known.has_run() else f), repo, number
@@ -1123,7 +1131,7 @@ class Console:
     def refuse_other_run(self, root: Path, repo: str, number: int):
         """Stop before touching the jflow/N worktree of a run that another factory started in a shared repo."""
         if self.serving.is_shared(repo) and any(
-                self.serving.run_factory(e[0]) not in (None, self.serving.repos.get(root))
+                self.serving.run_factory(e[0]) not in (None, self.serving.names[root])
                 for e in self._scan_issue_dirs(root, repo).get(number, [])):
             raise Busy(f"{repo}#{number} has a run in another factory")
 
@@ -1359,9 +1367,7 @@ class Console:
                     known_threads[key] = t
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
-        with self.lock:
-            threads = list(self.threads.values())
-        for t in threads:
+        for t in self.shown_threads():
             if t.id not in seen and t.ext_holder is not None:
                 t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
         return [t for t in self.shown_threads() if t.has_run()]
@@ -2887,7 +2893,7 @@ class Console:
                 finally:
                     h.vault.end_run(h, env)
                     h.worktrees.release_conduct_lock(lock_fd)
-            h.org.write_context(clog.parent, h.org.context(h, hq))
+            h.org.write_context(h, root, clog.parent, h.org.context(h, hq))
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}
             if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
@@ -2951,8 +2957,7 @@ class Handler(BaseHTTPRequestHandler):
         c = self.server.console
         try:
             if path.startswith("/api/"):
-                with contextlib.suppress(c.h.HqError):  # an unreadable factories.yml keeps the last answer for reads
-                    c.recheck()
+                c.recheck()
             if path == "/api/state":
                 etag, raw, _ = c.state_snapshot()
                 if etag_matches(self.headers.get("If-None-Match"), etag):
@@ -3050,6 +3055,8 @@ class Handler(BaseHTTPRequestHandler):
         named = str(body.get("factory") or "") or (parse_qs(urlsplit(self.path).query).get("factory") or [""])[0] or None
         try:
             c.recheck(force=True)
+            if c.serving.error:
+                raise c.h.HqError(c.serving.error)
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
@@ -3150,6 +3157,8 @@ class Handler(BaseHTTPRequestHandler):
                         t.cond.wait(GONE)
                     batch = t.events[sent:]
                 sent += len(batch)
+                if not self.server.console.shows(t):
+                    return
                 if batch or time.monotonic() - last >= KEEP_ALIVE:
                     self.wfile.write("".join(f"data: {json.dumps(redact_data(e))}\n\n" for e in batch).encode() if batch
                                      else b": keep-alive\n\n")

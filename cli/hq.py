@@ -3210,7 +3210,7 @@ def cmd_conduct(a):
         worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
-        org.write_context(clog.parent, org.context(h, hq))
+        org.write_context(h, root, clog.parent, org.context(h, hq))
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                 "--events", "json"]

@@ -243,6 +243,50 @@ def test_ids_stay_put_and_a_short_name_never_moves_to_another_factory(web, tmp_p
     assert raw(web, f"/api/factories/{first[gone][0]}/setup")[0] == 404
 
 
+def test_reads_stop_while_ownership_cannot_be_read(hosted):  # check-1 defect 1
+    web = hosted
+    web.start()
+    assert web.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    web.events("org/demo#7", finished(1))
+    file = hq.factories_file()
+    good = yaml.safe_load(file.read_text())
+    broken = yaml.safe_dump({**good, "hq": str(web.org_b), "hqs": [*good["hqs"], {"id": "unfinished"}]})
+    with urllib.request.urlopen(f"{web.url}/api/threads/org/demo/7/events", timeout=10) as stream:
+        assert stream.readline().startswith(b"data: ")
+        file.write_text(broken)
+        for path in ("/api/factories/inst/overview", "/api/threads/org/demo/7", "/api/threads/org/demo/7/events",
+                     "/api/issues"):
+            code, text = raw(web, path)
+            assert code == 404 and OURS not in text, path
+        stream.read()  # the open stream ends too, else this times out
+    state = web.call("GET", "/api/state")[1]
+    assert state["factories"] == state["threads"] == [] and web.call("GET", "/api/activity")[1]["total"] == 0
+    assert "hqs entry" in web.call("GET", "/api/settings")[1]["hq"]["warning"]
+    code, got = web.call("POST", "/api/threads", {"target": "org/demo#8"})
+    assert code == 400 and "hqs entry" in got["error"]
+    file.write_text(yaml.safe_dump(good))
+    assert OURS in raw(web, "/api/factories/inst/overview")[1] and web.state("org/demo#7")["status"] == "waiting"
+
+
+def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-1 defect 2
+    web = hosted
+    data = yaml.safe_load(hq.factories_file().read_text())
+    hq.factories_file().write_text(yaml.safe_dump({"hqs": data["hqs"]}))
+    cfg = yaml.safe_load((web.root / "hq.yml").read_text())
+    (web.root / "hq.yml").write_text(yaml.safe_dump({k: v for k, v in cfg.items() if k != "hq"}))
+    web.start()
+    assert web.call("POST", "/api/threads", {"target": "acme/shared#7", "factory": "inst"})[0] == 202
+    wait_until(lambda: any(t["status"] == "waiting" for t in web.call("GET", "/api/state")[1]["threads"]))
+    web.stop()
+    for number, cwd in ((8, web.root), (12, web.studio)):
+        r = hq_cmd("conduct", f"acme/shared#{number}", "--conductor", str(web.ws / "stub.py"), cwd=cwd)
+        assert r.returncode == 2, r.stderr
+    (web.studio / "hq.yml").write_text("repos: [")  # a broken edit there does not open the shared repo
+    web.start()
+    shown = {t["id"]: t["status"] for t in web.call("GET", "/api/state")[1]["threads"]}
+    assert shown == {"acme/shared#7": "waiting", "acme/shared#8": "waiting"}
+
+
 def test_t3_threads_of_another_hqs_factory_never_attach(bridge, tmp_path, monkeypatch):  # row 5
     monkeypatch.delenv("GITHUB_REPOSITORY")
     work = tmp_path / "work"
