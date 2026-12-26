@@ -167,7 +167,7 @@ conductor adapt to these interfaces and can change as much as needed.
 
 ### 2. Next step out: built
 
-`jflow.py next <slug> --json`, shipped in j-skills [`43121e6`](https://github.com/johnviklund/j-skills/commit/43121e6), in the shape of `workflow`'s
+`jflow.py next <slug> --json`, shipped in j-skills [`8b797a5`](https://github.com/johnviklund/j-skills/commit/8b797a5b57d7d4bb07e333a6d4380777d406e69f), in the shape of `workflow`'s
 `next-step.py`, so conductor changes little:
 
 ```json
