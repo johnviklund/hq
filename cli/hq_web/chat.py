@@ -383,6 +383,7 @@ class Chat:
         self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
         self.on_change = None  # optional callback notified when summary-visible state changes
+        self.console = None  # the Console that shows the chat, for `held`
         self.route_env: dict[str, str] = {}
         self.local_endpoint: str | None = None
 
@@ -538,13 +539,18 @@ class Chat:
             client.close()  # a cancelled or failed turn leaves no ACP process; the next one starts a new one
         self.finish(cancelled, error)
 
+    def held(self) -> bool:
+        """Whether reads for the chat wait: hq web does not serve its factory now, such as while ownership cannot be
+        read (#357)."""
+        return self.console is not None and not self.console.serving.serves(self.factory)
+
     def finish(self, cancelled: bool, error: str | None, check_ready: bool = True):
         found: list[tuple[str, int]] = []
         if not cancelled and not error and check_ready:  # GitHub is asked outside the lock, so the chat stays readable meanwhile
             with self.cond:
                 named = self.unready + [t for t in issue_refs(self.text, self.repos) if t not in self.unready]
                 named = [t for t in named if t not in self.offered]
-            found = ready_issues(named)
+            found = [] if self.held() else ready_issues(named)  # what is not found is asked again on a later turn
             with self.cond:
                 cancelled, client = self.cancelling, None  # a Cancel during the lookup still cancels the turn
                 if cancelled:

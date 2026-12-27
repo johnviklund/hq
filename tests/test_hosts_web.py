@@ -19,6 +19,8 @@ from test_org import git, host
 from test_vault import FAKE_SECRET_TOOL, hq_cmd
 from test_web import finished, wait_until
 
+from hq_web.t3 import chat_id
+
 web = test_web.web  # the running hq web fixture: factory `inst`, a stub conductor and an offline gh
 bridge, _bridge_template = test_web_t3.bridge, test_web_t3._bridge_template  # hq web in process, with a T3 Code stub
 
@@ -306,4 +308,33 @@ def test_t3_threads_of_another_hqs_factory_never_attach(bridge, tmp_path, monkey
     time.sleep(3 * test_web_t3.TEST_LIST_POLL)
     chats = bridge.call("GET", "/api/state")[1]["chats"]
     assert [c["title"] for c in chats] == ["demo thread"], chats
+    for name in ("studio", "shared"):
+        assert bridge.call("GET", f"/api/chats/{chat_id(f't-{name}')}")[0] == 404
     assert not [args for _, args in stub.calls if "t-studio" in str(args) or "t-shared" in str(args)]
+
+
+@pytest.mark.parametrize("started_in", ["hq web", "T3 Code"])
+def test_t3_reads_wait_while_ownership_cannot_be_read(bridge, started_in):  # check-2 defect 1
+    stub = bridge.stub(mode="waiting")
+    bridge.start("--t3-url", stub.url)
+    cid = bridge.call("POST", "/api/chats", {"text": "first"})[1]["id"]
+    status = lambda: bridge.call("GET", f"/api/chats/{cid}")[1].get("status")  # noqa: E731 - polled below
+    asks = lambda: status() == stub.threads["t-1"]["status"] == "waiting"  # noqa: E731 - as status
+    test_web_t3.wait_until(asks)
+    if started_in == "T3 Code":  # then the chat's watcher follows the turn, not the turn's own thread
+        stub.answer()
+        test_web_t3.wait_until(lambda: status() == "idle")
+        stub.say("second")
+        test_web_t3.wait_until(asks)
+    file = hq.factories_file()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("hqs: [{id: unfinished}]")
+    assert bridge.call("GET", f"/api/chats/{cid}")[0] == 404
+    time.sleep(3 * test_web_t3.TEST_POLL)  # a read under way may end
+    before = [name for name, _ in stub.calls]
+    time.sleep(10 * test_web_t3.TEST_POLL)
+    assert {name for name, _ in stub.calls[len(before):]} <= {"t3_project_list"}
+    file.unlink()
+    stub.answer()
+    test_web_t3.wait_until(lambda: status() == "idle")
+    assert "Next is org/demo#7." in json.dumps(bridge.chat_events(cid, finished(1 + (started_in == "T3 Code"))))

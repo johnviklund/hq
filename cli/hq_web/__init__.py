@@ -2619,7 +2619,7 @@ class Console:
             pid = self.t3.projects.get(str(factory["root"].resolve()))
             self.t3.register_project(factory, repos, factory["root"], pid)
             c = t3.T3Chat(self.t3, *args, thread_id=tid, project_id=pid, loaded=True)
-            c.on_change = self.bump_state
+            c.on_change, c.console = self.bump_state, self
             if bound:
                 c.issue_source = "linked"
             with self.lock:
@@ -2636,7 +2636,7 @@ class Console:
         c = chat.Chat(*args)
         c.route_env = route_env
         c.local_endpoint = local_endpoint
-        c.on_change = self.bump_state
+        c.on_change, c.console = self.bump_state, self
         with self.lock:
             self.chats[c.id] = c
         self.bump_state()

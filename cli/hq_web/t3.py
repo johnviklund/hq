@@ -529,6 +529,10 @@ class Bridge:
         with self.lock:
             self.matched_projects.setdefault(str(project_id), (factory, list(project_repos), str(folder.resolve())))
 
+    def follows(self, console, pid: str, factory: dict) -> bool:
+        """Whether hq web may still read this project: it is matched, and its factory is served."""
+        return pid in self.matched_projects and console.serving.serves(factory)
+
     def withdraw(self, console) -> set[str]:
         """Forget the projects of factories hq web stopped serving, and of repos now shared with one (#357)."""
         with self.lock:
@@ -657,6 +661,7 @@ class Bridge:
         c.last_run = str(item.get("latestRunId") or item.get("activeRunId") or "") or None
         c.issue_sig = _thread_sig(item)
         c.issue_source = source
+        c.console = console
         return c
 
     def discover_thread(self, console, item: dict, factory: dict, project_repos: list[str], project_id: str) -> T3Chat:
@@ -760,7 +765,7 @@ class Bridge:
                 continue
             if item.get("projectId") and str(item["projectId"]) != pid:
                 continue
-            if pid not in self.matched_projects:
+            if not self.follows(console, pid, factory):
                 return  # withdrawn while this page was read
             tid = str(item["threadId"])
             with self.lock:
@@ -780,7 +785,7 @@ class Bridge:
     def _poll_project(self, console, pid: str, factory: dict, project_repos: list[str]):
         cursor, seen_cursors, seen_archived = None, set(), set()
         for _ in range(50):
-            if self.halt.is_set():
+            if self.halt.is_set() or not self.follows(console, pid, factory):
                 return
             args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
             if cursor is not None:
@@ -848,14 +853,20 @@ class Bridge:
         return text
 
     def open_thread(self, console, tid: str) -> T3Chat | None:
-        """Load an older factory thread on demand by threadId, refusing subagents and unrelated projects (None -> 404)."""
+        """Load an older factory thread on demand by threadId, refusing subagents and unrelated projects (None -> 404).
+        Only a thread that a served factory's project lists is read, so no other HQ's transcript is (#357)."""
         cid = chat_id(tid)
         with self.opening_threads:
             with console.lock:
                 existing = console.chats.get(cid)
             if existing is not None:
                 return existing
-            self.environment()
+            if cid not in self.archived:
+                self.poll_projects(console)
+                with console.lock:
+                    existing = console.chats.get(cid)
+                if existing is not None or cid not in self.archived:
+                    return existing
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
             except T3NotFound:
@@ -868,11 +879,7 @@ class Bridge:
             pid = str(pid)
             with self.lock:
                 match = self.matched_projects.get(pid)
-            if match is None:
-                self.refresh_projects(console)
-                with self.lock:
-                    match = self.matched_projects.get(pid)
-            if match is None:
+            if match is None or not console.serving.serves(match[0]):
                 return None
             factory, project_repos, _ = match
             c = self._build_chat(console, thread, factory, project_repos, pid)
@@ -1234,10 +1241,16 @@ class T3Chat(chat.Chat):
 
     def follow(self):
         """Stream hq web's turn from t3_thread_read until it ends. While T3 Code waits on the human it posts one
-        t3.waiting notice and goes on reading, so the reply streams on once the human answers in T3 Code. T3Error
-        when no run starts within STARTUP seconds, or the thread has failed before one did."""
+        t3.waiting notice and goes on reading, so the reply streams on once the human answers in T3 Code. While `held`
+        it reads nothing; the turn goes on in T3 Code and the next read catches up. T3Error when no run starts within
+        STARTUP seconds, or the thread has failed before one did."""
         started, deadline = False, time.monotonic() + STARTUP
         while not self.cancelling:
+            if self.held():
+                deadline = time.monotonic() + STARTUP
+                with self.cond:
+                    self.cond.wait(POLL)
+                continue
             thread, got = self.poll()
             started = got or started
             status = str(thread.get("status") or "")
@@ -1264,6 +1277,9 @@ class T3Chat(chat.Chat):
                     mine = self.synced is not None and self.run_id == self.synced
                     if mine and self.cancelling:
                         break
+                    if self.held():
+                        self.cond.wait(POLL)
+                        continue
                     if mine or (self.run_id is None and (self.viewers or self.nudged)):
                         left = self.due - time.monotonic()
                         if left <= 0:

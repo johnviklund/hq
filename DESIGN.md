@@ -1010,7 +1010,8 @@ waits for the access-control decision in `PRODUCT.md`:
   such a factory also connects a repo that a served factory has, a request for that repo must name the
   served factory. The repo matches no T3 Code project, and only runs whose own record names the
   served factory show. While ownership cannot be read, such as during a broken edit of `factories.yml`, hq
-  web serves no factory and refuses every action, and Settings says why.
+  web serves no factory and refuses every action, and Settings says why. A chat's turn already under way
+  goes on, but hq web reads no T3 Code thread and asks GitHub nothing for it until ownership can be read again.
 - On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the
   server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
   that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one
