@@ -2330,7 +2330,7 @@ class Console:
                                    open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
                                                                      stale_deps=stale_deps),
                                    writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force),
-                                   shared=self.serving.is_shared, owns=lambda d: self.serving.owns_run(root, d))
+                                   owns=lambda d: self.serving.owns_run(root, d))
                 return _Stamped(min(times) if times else time.time(), full, deps)
 
             ts, full = self.cached_entry(("feed", fid), refresh,

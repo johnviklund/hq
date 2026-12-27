@@ -34,6 +34,8 @@ if a[:1] == ["api"] and len(a) > 1 and a[1].startswith("repos/") and a[1].count(
     print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
 elif a[:2] == ["issue", "view"]:
     print(json.dumps({"labels": []}))
+elif a[:1] == ["api"] and any(x.endswith(("/issues", "/pulls")) for x in a):
+    print("[[]]" if "--slurp" in a else "[]")
 else:
     sys.exit("gh: offline stub")
 """
@@ -437,6 +439,36 @@ def test_the_queue_reads_only_the_factorys_own_local_runs(tmp_path):  # #365 row
         (folder / "conductor.jsonl").write_text(json.dumps({"step": "conductor", "event": "start", "for": "build"}) + "\n")
     assert set(hq.checkout_runs(demo)[1]) == {1, 2}
     assert set(hq.checkout_runs(demo, lambda d: hq.org.run_owner(d) == "org/inst")[1]) == {1}
+
+
+def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 finding F-7aa804bee6b7
+    web = hosted
+    stop = json.dumps({"step": "conductor", "event": "stop", "exit": 2, "reason": OTHERS, "at": "2026-12-27T00:00:00Z"})
+    for repo in ("demo", "shared"):  # Studio connects only acme/shared now, but it left a run in both checkouts
+        for slug, file, text in (("ours", "hq-context.json", '{"factory": "org/inst"}'),
+                                 ("foreign", "hq-context.json", '{"factory": "org-b/studio"}'),
+                                 ("alone", "hq-standalone.json", '{"factory": "org-b/studio"}'),
+                                 ("corrupt", "hq-context.json", "{"), ("unrecorded", None, None)):
+            folder = web.ws / "work" / repo / ".jflow" / slug
+            folder.mkdir(parents=True)
+            (folder / "run.jsonl").write_text((stop.replace(OTHERS, OURS) if slug == "ours" else stop) + "\n")
+            if file:
+                (folder / file).write_text(text)
+
+    def local_runs():
+        code, text = raw(web, "/api/factories/inst/queue?refresh=1")
+        got = json.loads(text)
+        assert code == 200 and got["errors"] == [], got
+        return {(r["repo"], r["slug"]) for r in got["local_runs"]}, text
+
+    web.start()
+    runs, text = local_runs()
+    assert runs == {("org/demo", "ours"), ("acme/shared", "ours")} and OURS in text and OTHERS not in text
+    # A host with no registered HQs shows every run, as before.
+    hosts = yaml.safe_load(hq.factories_file().read_text())
+    hq.factories_file().write_text(yaml.safe_dump({k: v for k, v in hosts.items() if k != "hqs"}))
+    assert {slug for repo, slug in local_runs()[0] if repo == "org/demo"} == \
+        {"ours", "foreign", "alone", "corrupt", "unrecorded"}
 
 
 def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-1 defect 2

@@ -748,11 +748,11 @@ def overview(h, root: Path, runs: list[dict]) -> dict:
             "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
 
 
-def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, shared=None, owns=None) -> dict:
+def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, owns=None) -> dict:
     """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
     repos, errors = h.connected_repos(root), []
     columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors, open_fn=open_fn,
-                                   writer_fn=writer_fn, shared=shared, owns=owns)
+                                   writer_fn=writer_fn, owns=owns)
     return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
 
 

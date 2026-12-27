@@ -4754,7 +4754,7 @@ def checkout_runs(checkout: Path | None, owns=None) -> tuple[dict, dict]:
     if checkout is None:
         return {}, {}
     files = {run.name: read_jsonl(run / "run.jsonl") for run in sorted((checkout / ".jflow").glob("*/"))
-             if (run / "run.jsonl").is_file()}
+             if (run / "run.jsonl").is_file() and (owns is None or owns(run))}
     common = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             capture_output=True, text=True).stdout.strip()
     logs = defaultdict(list)
@@ -4800,17 +4800,16 @@ def run_state(records: list[dict]) -> dict:
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
-              writer_fn=None, shared=None, owns=None) -> tuple[list[dict], list[dict]]:
+              writer_fn=None, owns=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
-    item with its open jflow run, and the checkout's open .jflow/ runs. Only the conductor logs in folders that `owns`
-    accepts count, and a `shared` repo's .jflow/ runs do not: they may be another organization's (#357, #365)."""
+    item with its open jflow run, and the checkout's open .jflow/ runs. Only the run folders that `owns` accepts
+    count, conductor logs and .jflow/ runs alike: another may be another organization's (#357, #365)."""
     def local_runs():
         try:
             checkout = find_checkout(root, nwo)
         except HqError:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        files, logs = checkout_runs(checkout, owns)
-        return checkout, {} if shared and shared(nwo) else files, logs
+        return checkout, *checkout_runs(checkout, owns)
 
     fetch_open = open_fn or open_items
     if with_runs:
@@ -4886,7 +4885,7 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None,
+         errors: list[str] | None = None, open_fn=None, writer_fn=None,
          owns=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
@@ -4896,7 +4895,7 @@ def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_
     def one(nwo: str):
         try:
             return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn,
-                             shared=shared, owns=owns), None
+                             owns=owns), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise
