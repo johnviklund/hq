@@ -1349,7 +1349,7 @@ class Console:
                 t.factory = factory
                 t.on_change = self.bump_state
                 t.redact_data = self.h.redact_data
-                t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
+                t.details_for = lambda: self.card_details(root, repo, number)
                 self.threads[key] = t
             return self.threads[key]
 
@@ -1375,6 +1375,11 @@ class Console:
             return self.h.jflow_worktree(self.h.find_checkout(root, repo), repo, number, create=False)[0]
         except (self.h.HqError, OSError, subprocess.SubprocessError):
             return None
+
+    def card_details(self, root: Path, repo: str, number: int) -> dict | None:
+        """A stop card's details, from the factory's own `.jflow/` runs in the issue's worktree, else from GitHub."""
+        return cards.details(repo, number, self.worktree(root, repo, number),
+                             owns=lambda d: self.serving.owns_run(root, d))
 
     def load_threads(self, *, initial: bool = False, wait: bool = False) -> list[Timeline]:
         """Every factory's conductor runs from its repos' logs and locks, synced live. An issue logged in two
@@ -2412,7 +2417,8 @@ class Console:
                 "read_at": iso_utc(ts),
             }
         elif name == "settings":
-            wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(h, root))
+            wake_ts, wake_live = self.cached_entry(("wake_status", fid), refresh, lambda: views.wake_status(
+                h, root, owns=lambda d: self.serving.owns_run(root, d)))
             wf_ts, wf_live = self.cached_entry(("workflows_gh", fid), refresh, lambda: views.workflows_github(h, root))
             data = {
                 **views.settings(
@@ -2879,7 +2885,7 @@ class Console:
                 if t.events or busy:
                     raise Busy(f"{t.id} runs in the {t.factory['name']} factory, not {factory['name']}")
                 t.factory = factory
-                t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
+                t.details_for = lambda: self.card_details(factory["root"], repo, number)
                 self.bump_state()
             if busy:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
@@ -2932,6 +2938,7 @@ class Console:
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         env: dict = {}
         try:
+            self.refuse_other_run(root, repo, number)  # again, before anything in the run's folders is touched
             launch = h.compat.prepare_launch(
                 h, root, repo, number, checkout,
                 explicit_conductor=self.a.conductor, explicit_jflow=self.a.jflow, explicit_config=self.a.config,
@@ -2964,7 +2971,7 @@ class Console:
                 finally:
                     h.vault.end_run(h, env)
                     h.worktrees.release_conduct_lock(lock_fd)
-            self.refuse_other_run(root, repo, number)  # again: another factory may have started it meanwhile
+            self.refuse_other_run(root, repo, number)  # the conduct lock is shared, so another factory may have started it meanwhile
             h.org.write_context(h, root, clog.parent, h.org.context(h, hq))
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}

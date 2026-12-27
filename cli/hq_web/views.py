@@ -527,8 +527,9 @@ def wake_config(h, root: Path) -> dict:
     }
 
 
-def wake_status(h, root: Path) -> dict:
-    """Live `hq wake` status built through cli/wake.py helpers; read-only and degrades cleanly offline."""
+def wake_status(h, root: Path, owns=None) -> dict:
+    """Live `hq wake` status built through cli/wake.py helpers; read-only and degrades cleanly offline. A lease is
+    locked only by a run in a folder that `owns` accepts."""
     raw_cfg = h.load_instance(root).get("wake")
     cfg = dict(h.wake.WAKE_DEFAULTS)
     if isinstance(raw_cfg, dict):
@@ -546,7 +547,7 @@ def wake_status(h, root: Path) -> dict:
 
     for nwo in repos:
         try:
-            scanned = h.wake.scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
+            scanned = h.wake.scan_repo(h, root, nwo, gate_label, gate_column, trust, now, owns)
         except (h.HqError, ValueError) as exc:
             errors.append(redact_gh_error(h, f"{nwo}: {exc}"))
             continue

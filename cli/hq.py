@@ -984,9 +984,14 @@ def check_secrets(root: Path, paths: list[Path]) -> list[str]:
     """Names each file and line that looks like it holds a secret, never the secret itself."""
     errors = []
     for path in paths:
-        if path.is_file():
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
+        if os.path.isfile(path):
+            name = path.relative_to(root).as_posix()
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as e:
+                errors.append(f"{name}: cannot read: {type(e).__name__}")
+                continue
+            errors.extend(f"{name}:{n}: looks like it contains a secret; remove it"
                           for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
     return errors
 

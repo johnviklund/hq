@@ -45,7 +45,7 @@ HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, se
 
 def read_org(h: ModuleType, hq_dir: Path) -> tuple[dict | None, list[str]]:
     path = hq_dir / ORG_FILE
-    if not path.is_file():
+    if not os.path.isfile(path):  # False, not an error, in a folder hq may not open: another HQ's stops no one else
         return None, [f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one"]
     try:
         data = h.yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -61,9 +61,9 @@ def check_org(h: ModuleType, hq_dir: Path) -> list[str]:
     is not a name, and any line that looks like a secret. A secret value is never repeated."""
     hq_dir = hq_dir.resolve()
     data, errors = read_org(h, hq_dir)
-    if (hq_dir / "brain").exists():
+    if os.path.exists(hq_dir / "brain"):
         errors.append("brain/: an HQ has no brain; brains live in factories, so move it into one and delete it here")
-    errors += h.check_secrets(hq_dir, [hq_dir / ORG_FILE])
+    errors += [e for e in h.check_secrets(hq_dir, [hq_dir / ORG_FILE]) if e not in errors]  # read_org said it too
     if data is None:
         return errors
     if "brain" in data:
@@ -112,7 +112,7 @@ def check_docs(hq_dir: Path, docs) -> list[str]:
             errors.append(f"{ORG_FILE}: docs entry {entry} leaves the HQ repo; list paths inside it")
         elif path.suffix.lower() != ".md":
             errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
-        elif not target.is_file():
+        elif not os.path.isfile(target):
             errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
     return errors
 
@@ -206,15 +206,20 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
 
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
-    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call."""
+    checkout whose origin is the repo; None when neither has it, or hq may not look there. `beside` keeps the origins
+    found for the next call."""
     for key, raw in (host.get("paths") or {}).items():
         if key.casefold() == repo.casefold():
             path = host_path(h, raw)
-            return path if path.is_dir() else None
+            return path if os.path.isdir(path) else None
     beside = {} if beside is None else beside
     if not beside:
+        try:
+            siblings = [*hq_dir.parent.iterdir()]
+        except OSError:
+            return None
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
-        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
+        for sibling in sorted(siblings, key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
             if os.path.exists(sibling / ".git"):  # False, not an error, for a folder hq may not open
                 beside.setdefault(h.git_origin(sibling), sibling)
     found = beside.get(repo.casefold())

@@ -1014,15 +1014,17 @@ waits for the access-control decision in `PRODUCT.md`:
   goes on, but hq web reads no T3 Code thread and asks GitHub nothing for it until ownership can be read again.
 - On a host with `hqs:` or `retired_scopes:`, each run belongs to the factory its own folder names in `hq-context.json`
   or `hq-standalone.json`, in every repo and after a restart. Pages, the event stream, the worktree map and Queue's
-  local runs, `.jflow/` folders included, show a factory only its own runs. Start, answer, Cancel and Open in T3
-  return HTTP 409 for an issue with another factory's run. A run folder with no valid record, two records or run
-  state without a record is nobody's: it is hidden and refused too. Pruning a worktree keeps the record beside the
-  archived log.
+  local runs, `.jflow/` folders included, show a factory only its own runs. A stop card's Proof rows come from the
+  factory's own `.jflow/` runs, else from GitHub, and a wake lease in Settings is locked only by its own run. Start,
+  answer, Cancel and Open in T3 return HTTP 409 for an issue with another factory's run. A run folder with no valid
+  record, two records or run state without a record is nobody's: it is hidden and refused too. Pruning a worktree
+  keeps the record beside the archived log.
 - On such a host a repo is shared when a factory hq web does not serve connects it, was last seen to connect it, or
   has a run in its checkout, and when that checkout holds a run with no valid record. A request for a shared repo must
-  name the factory, and the repo matches no T3 Code project. A missing factory or HQ checkout shares nothing by
-  itself, so the default HQ works on. Only a factory checkout that is there with an `hq.yml` hq web never could read
-  makes every repo shared.
+  name the factory, and the repo matches no T3 Code project. A factory or HQ checkout that is missing, or that
+  hq cannot find because it may not look into the folder around it, shares nothing by itself. Neither does an HQ whose
+  `org.yml` hq cannot read, so the default HQ works on. Only a factory checkout that is there with an `hq.yml` hq web
+  never could read makes every repo shared.
 - Known limit until #358: after a restart hq web does not remember that a missing factory connected a repo in which it
   never started a run. An unlabelled T3 Code thread opened in that repo's checkout can then attach to a served factory.
 - On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the

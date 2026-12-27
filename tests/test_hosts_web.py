@@ -19,6 +19,7 @@ from test_org import git, host
 from test_vault import FAKE_SECRET_TOOL, hq_cmd
 from test_web import finished, wait_until
 
+import hq_web
 from hq_web.serving import ANY, judge
 from hq_web.t3 import chat_id
 
@@ -30,7 +31,12 @@ GH = """import json, os, sys
 a = sys.argv[1:]
 with open(os.environ["STUB_GH_LOG"], "a") as out:
     out.write(json.dumps(a) + "\\n")
-if a[:1] == ["api"] and len(a) > 1 and a[1].startswith("repos/") and a[1].count("/") == 2:
+seed = os.environ["STUB_GH_LOG"] + ".seed"  # {endpoint: answer}, from seed_gh
+seeded = json.load(open(seed)) if os.path.exists(seed) else {}
+path = next((x.split("?")[0] for x in a if x.startswith("repos/")), None)
+if path in seeded:
+    print(json.dumps([seeded[path]] if "--slurp" in a else seeded[path]))
+elif a[:1] == ["api"] and len(a) > 1 and a[1].startswith("repos/") and a[1].count("/") == 2:
     print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
 elif a[:2] == ["issue", "view"]:
     print(json.dumps({"labels": []}))
@@ -99,6 +105,14 @@ def hosted(web, tmp_path, monkeypatch):
 
 def lines(path):
     return path.read_text().splitlines() if path.exists() else []
+
+
+def seed_gh(web, repo, **found):
+    """What the stub gh answers for a repo's list endpoints, such as issues=[...]; `tester` may write to it."""
+    file = web.ws / "gh.jsonl.seed"
+    seeded = json.loads(file.read_text()) if file.exists() else {}
+    seeded[f"repos/{repo}/collaborators/tester/permission"] = {"permission": "write"}
+    file.write_text(json.dumps({**seeded, **{f"repos/{repo}/{k}": v for k, v in found.items()}}))
 
 
 def effects(web):
@@ -420,6 +434,10 @@ def test_an_unreadable_checkout_of_another_hq_stops_no_one_else(tmp_path, monkey
     assert shared(seen) == {"acme/shared"}
     (other / "hq.yml").write_text("repos: [")
     assert shared(seen) == {"acme/shared"} and shared({}) == {ANY}
+    broken, away = other / "hq.yml", other / "hq.yml.away"
+    broken.rename(away)
+    assert shared({}) == set()  # a checkout with no hq.yml connects nothing
+    away.rename(broken)
     # A folder found only by its origin is unknown once hq may not open it; one that `paths:` maps is there, unread.
     for folder, unread in ((other, {ANY} if found == "paths" else set()), (org_b, set())):
         folder.chmod(0)
@@ -427,6 +445,51 @@ def test_an_unreadable_checkout_of_another_hq_stops_no_one_else(tmp_path, monkey
             assert shared(seen) == {"acme/shared"} and shared({}) == unread
         finally:
             folder.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens every file")
+def test_another_hqs_locked_files_never_stop_the_default_hq(hosted, monkeypatch):  # #365 finding F-1954a6cb5155 A
+    web, b, far = hosted, hosted.ws / "b", hosted.ws / "far"
+    # HQ B and its factory each move under a folder of their own, so that folder alone can be locked.
+    (web.org_b / "docs").mkdir()
+    (web.org_b / "docs" / "RULES.md").write_text("# Rules\n")
+    org = web.org_b / "org.yml"
+    org.write_text(yaml.safe_dump({**yaml.safe_load(org.read_text()), "docs": ["docs/RULES.md"]}))
+    b.mkdir()
+    far.mkdir()
+    web.org_b, web.studio = web.org_b.rename(b / "hq-b"), web.studio.rename(far / "studio")
+    file = hq.factories_file()
+    data = yaml.safe_load(file.read_text())
+    data["hqs"][0]["path"] = str(web.org_b)
+    mapped = {**data, "paths": {**data["paths"], "org-b/studio": str(web.studio)}}
+    conduct(web, "org/demo#5", web.root)
+    file.write_text(yaml.safe_dump(mapped))
+    web.start()
+    assert [(f["status"], f["reason"]) for f in listing(web.ws)[1]["factories"]] == [("ok", None)]
+    for number, (locked, mode, hosts, org_reason) in enumerate((
+            (web.org_b / "org.yml", 0, mapped, "invalid_org"), (web.org_b / "docs", 0, mapped, "invalid_org"),
+            (far, 0, mapped, None), (b, 0o111, data, None)), 20):
+        file.write_text(yaml.safe_dump(hosts))
+        before = locked.stat().st_mode
+        locked.chmod(mode)
+        try:
+            assert ids(web) >= {"org/demo#5"}, locked
+            assert OURS in raw(web, "/api/factories/inst/overview")[1]
+            code, got = web.call("POST", "/api/threads", {"target": f"org/demo#{number}"})  # bare: nothing is shared
+            assert code == 202, (locked, got)
+            theirs = web.call("GET", "/api/settings")[1]["hqs"][1]
+            assert theirs["reason"] == org_reason and [f["reason"] for f in theirs["factories"]] == \
+                ([] if org_reason else ["missing_checkout"])
+            assert judge(hq, [web.root], None, {})["shared"] == set()
+            for args in (("context", "org/demo#5"), ("org", "list")):
+                r = hq_cmd(*args, cwd=web.root)
+                assert r.returncode == 0, (locked, args, r.stderr)
+            assert "Traceback" not in hq_cmd("check", "all", cwd=web.root).stderr
+            if org_reason:
+                r = hq_cmd("org", "check", str(web.org_b), cwd=web.root)
+                assert r.returncode == 1 and r.stdout.count("org.yml: ") == 1 and not r.stderr
+        finally:
+            locked.chmod(before)
 
 
 def test_the_queue_reads_only_the_factorys_own_local_runs(tmp_path):  # #365 row 4
@@ -437,8 +500,12 @@ def test_the_queue_reads_only_the_factorys_own_local_runs(tmp_path):  # #365 row
         folder.mkdir(parents=True)
         (folder / "hq-context.json").write_text(json.dumps({"factory": name}))
         (folder / "conductor.jsonl").write_text(json.dumps({"step": "conductor", "event": "start", "for": "build"}) + "\n")
-    assert set(hq.checkout_runs(demo)[1]) == {1, 2}
-    assert set(hq.checkout_runs(demo, lambda d: hq.org.run_owner(d) == "org/inst")[1]) == {1}
+        local = demo / ".jflow" / f"run-{number}"
+        local.mkdir(parents=True)
+        (local / "hq-context.json").write_text(json.dumps({"factory": name}))
+        (local / "run.jsonl").write_text(json.dumps({"v": 1, "step": "build"}) + "\n")
+    assert [set(x) for x in hq.checkout_runs(demo)] == [{"run-1", "run-2"}, {1, 2}]
+    assert [set(x) for x in hq.checkout_runs(demo, lambda d: hq.org.run_owner(d) == "org/inst")] == [{"run-1"}, {1}]
 
 
 def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 findings F-7aa804bee6b7, F-bc73eb9ddc32
@@ -478,6 +545,161 @@ def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 fi
         {"ours", "foreign", "alone", "corrupt", "unrecorded"}
 
 
+# A run's record of another factory, none, and one that cannot be read.
+NOT_OURS = ('{"factory": "org-b/studio"}', None, "{")
+
+
+def record(folder, text):
+    folder.mkdir(parents=True, exist_ok=True)
+    if text is None:
+        (folder / "hq-context.json").unlink(missing_ok=True)
+    else:
+        (folder / "hq-context.json").write_text(text)
+
+
+def test_issues_and_review_state_leave_out_runs_that_are_not_the_factorys(hosted):  # #365 finding F-1954a6cb5155 E1, E3
+    web, numbers = hosted, (14, 15, 16, 17)
+    cfg = yaml.safe_load((web.root / "hq.yml").read_text())
+    (web.root / "hq.yml").write_text(yaml.safe_dump(
+        {**cfg, "repo_review": {"org/demo": {"required_suites": [{"name": "unit"}]}}}))
+    for number, text in zip(numbers, ('{"factory": "org/inst"}', *NOT_OURS)):
+        conduct(web, f"org/demo#{number}", web.root)
+        folder = run_dir(web, "demo", number)
+        record(folder, text)
+        (folder / "suites.json").write_text(json.dumps({"v": 1, "sha": "a" * 40, "suites": {
+            "unit": {"name": "unit", "command": "pytest", "status": "passed", "returncode": 0}}}))
+    issue = {"title": "t", "state": "open", "labels": [], "comments": 0}
+    pulls = [{**issue, "number": n + 10, "draft": True, "body": "", "head": {"sha": "a" * 40, "ref": f"jflow/{n}"},
+              "base": {"ref": "main"}} for n in numbers]
+    seed_gh(web, "org/demo", issues=[{**issue, "number": n} for n in numbers], pulls=pulls,
+            **{f"pulls/{p['number']}": p for p in pulls})
+
+    def shown():
+        """The issues with a run, with a worktree and with suite results."""
+        queue = web.call("GET", "/api/factories/inst/queue?backlog=1")[1]
+        items = queue["items"]
+        assert queue["errors"] == [] and {i["number"] for i in items if i["repo"] == "org/demo"} == {*numbers}
+        reviews = web.call("GET", "/api/factories/inst/review-state?repo=org/demo")[1]["items"]
+        assert len(reviews) == len(numbers)
+        return [{i["number"] for i in items if i["run"]}, {i["number"] for i in items if i["worktree"]},
+                {i["target"]["issue"] for i in reviews if i["suites"]["status"] == "passed"}]
+
+    web.start()
+    assert shown() == [{14}] * 3
+    record(run_dir(web, "demo", 14), "{")  # the next ordinary read drops it, though GitHub's answers are cached
+    assert shown() == [set()] * 3
+
+
+def test_a_stop_card_reads_only_the_factorys_own_file_runs(hosted):  # #365 finding F-1954a6cb5155 B
+    web, cases = hosted, dict(zip((5, 6, 7, 8), (*NOT_OURS, '{"factory": "org/inst"}')))
+    proof = "# s\n\n## Proof\n| # | Claim |\n|---|---|\n| 1 | {} |\n"
+    seed_gh(web, "org/demo", pulls=[], **{f"issues/{n}/comments": [
+        {"user": {"login": "tester"}, "body": "<!-- jflow:spec v1 -->\n" + proof.format("claim-on-github")}] for n in cases})
+    for number, text in cases.items():
+        conduct(web, f"org/demo#{number}", web.root)
+        folder = web.ws / "state" / "hq" / "worktrees" / "org" / "demo" / str(number) / ".jflow" / "other"
+        record(folder, text)
+        (folder / "receipts").mkdir()
+        (folder / "spec.md").write_text(proof.format("claim-in-file"))
+        (folder / "receipts" / "check-1.md").write_text("# check-1\n\n## Defects\n- defect-in-file\n")
+    web.start()
+    for number in cases:
+        text = raw(web, f"/api/threads/org/demo/{number}/events?factory=inst")[1]
+        assert [m in text for m in ("claim-on-github", "claim-in-file", "defect-in-file")] == \
+            ([False, True, True] if number == 8 else [True, False, False]), number
+
+
+def test_wake_status_sees_only_the_factorys_own_lock(hosted):  # #365 finding F-1954a6cb5155 C
+    web = hosted
+    for number, cwd in ((13, web.studio), (14, web.root), (15, web.root), (16, web.root)):
+        web.live(f"acme/shared#{number}", cwd)
+    record(run_dir(web, "shared", 15), None)
+    record(run_dir(web, "shared", 16), "{")
+    lease = hq.wake.format_lease_comment({"state": "active", "holder": "h", "expires_at": "2099-01-01T00:00:00+00:00"})
+    seed_gh(web, "acme/shared", issues=[{"number": n, "title": "t", "state": "open", "labels": [{"name": "in-progress"}]}
+                                        for n in (13, 14, 15, 16)],
+            **{"issues/comments": [{"id": n, "issue_url": f"x/{n}", "user": {"login": "tester"}, "body": lease}
+                                   for n in (13, 14, 15, 16)]})
+    web.start()
+    leases = web.call("GET", "/api/factories/inst/settings")[1]["wake_status"]["leases"]
+    assert {x["number"]: x["locked"] for x in leases} == {13: False, 14: True, 15: False, 16: False}
+
+
+def test_cancel_leaves_a_run_that_is_not_the_factorys_alone(hosted, monkeypatch):  # #365 finding F-1954a6cb5155 E6
+    web = hosted
+    web.live("org/demo#8", web.root)
+    monkeypatch.setenv("STUB_SLOW", "1")
+    web.start()
+    assert web.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202  # hq web's own child, with a Timeline
+    wait_until(lambda: "\n".join(lines(web.signals)).count("PID") == 3)
+    for number in (7, 8):
+        folder, path = run_dir(web, "demo", number), f"/api/threads/org/demo/{number}/cancel?factory=inst"
+        good = (folder / "hq-context.json").read_text()
+        for text, why in zip(NOT_OURS, ("another factory", "no valid record", "no valid record")):
+            record(folder, text)
+            code, got = web.call("POST", path, {})
+            assert code == 409 and why in got["error"], (number, text, got)
+        assert not [x for x in lines(web.signals) if x.startswith("SIGTERM")]
+        record(folder, good)
+    assert web.call("POST", path, {})[0] == 202
+    wait_until(lambda: [x for x in lines(web.signals) if x.startswith("SIGTERM")])
+
+
+def two_hqs(bridge, tmp_path):
+    """The in-process hq web's factory under the default HQ, and Studio under HQ B; both connect acme/shared."""
+    cfg = yaml.safe_load((bridge.root / "hq.yml").read_text())
+    (bridge.root / "hq.yml").write_text(yaml.safe_dump({**cfg, "repos": ["org/demo", "acme/shared"]}))
+    git(bridge.root, "init", "-q", "-b", "main")
+    git(bridge.root, "remote", "add", "origin", "https://github.com/org/inst.git")
+    other = studio(tmp_path, "studio", "org-b/studio", repos=["acme/shared"])
+    host(tmp_path, hq=str(org_at(tmp_path, "hq-a", ["org/inst"], jev=True, hosted_agents=True, zero_human_merge=True)))
+    add_org(tmp_path, "hq-b", ["org-b/studio"])
+    return other
+
+
+def test_start_run_and_the_worktree_refuse_a_run_that_is_not_the_factorys(bridge, tmp_path, monkeypatch):
+    # #365 finding F-1954a6cb5155 E4, E5
+    monkeypatch.delenv("GITHUB_REPOSITORY")
+    two_hqs(bridge, tmp_path)
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    cid = bridge.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]
+    [card] = test_web_t3.snapshots(bridge.chat_events(cid, finished(1)))
+    folder = bridge.checkout / ".git" / "jflow" / "7"
+    assert bridge.console.worktree(bridge.root, "org/demo", 7) is not None
+    for text, why in zip(NOT_OURS, ("another factory", "no valid record", "no valid record")):
+        record(folder, text)
+        (folder / "conductor.jsonl").touch()
+        code, got = bridge.call("POST", f"/api/chats/{cid}/start", {"card": card})
+        assert code == 409 and why in got["error"], got
+        assert test_web_t3.snapshots(bridge.chat_events(cid, finished(1)))[card]["state"] == "waiting"
+        assert bridge.console.worktree(bridge.root, "org/demo", 7) is None
+    assert not [a for a in stub.args("t3_thread_send") if a["message"].startswith("conductor")]
+
+
+def test_launch_touches_nothing_of_a_run_another_factory_started_meanwhile(bridge, tmp_path, monkeypatch):
+    # #365 finding F-1954a6cb5155 D
+    monkeypatch.delenv("GITHUB_REPOSITORY")
+    two_hqs(bridge, tmp_path)
+    (bridge.root / "roster.yml").unlink()
+    bridge.start()
+    console, folder, prepared = bridge.console, bridge.checkout / ".git" / "jflow" / "7", []
+
+    def prepare(*args, **kw):
+        """The other factory's run starts while this one prepares: the conduct lock is shared, so it can."""
+        prepared.append(args)
+        record(folder, NOT_OURS[0])
+        return {"worktree": bridge.checkout, "conductor": "c", "jflow": "j", "extra": [], "env": {}}
+
+    monkeypatch.setattr(hq.compat, "prepare_launch", prepare)
+    t = console.thread(console.factory("inst"), "org/demo", 7)
+    for calls in (1, 1):  # it starts during the first launch, and is there before the second
+        with pytest.raises(hq_web.Busy, match="another factory"):
+            console.launch(t, bridge.root, "org/demo", 7, None, "")
+        assert len(prepared) == calls and [p.name for p in folder.iterdir()] == ["hq-context.json"]
+        assert (folder / "hq-context.json").read_text() == NOT_OURS[0]
+
+
 def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-1 defect 2
     web = hosted
     data = yaml.safe_load(hq.factories_file().read_text())
@@ -500,14 +722,8 @@ def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-
 def test_t3_threads_of_another_hqs_factory_never_attach(bridge, tmp_path, monkeypatch):  # row 5
     monkeypatch.delenv("GITHUB_REPOSITORY")
     work = tmp_path / "work"
-    cfg = yaml.safe_load((bridge.root / "hq.yml").read_text())
-    (bridge.root / "hq.yml").write_text(yaml.safe_dump({**cfg, "repos": ["org/demo", "acme/shared"]}))
     target_repo(work / "shared", "acme/shared")
-    git(bridge.root, "init", "-q", "-b", "main")
-    git(bridge.root, "remote", "add", "origin", "https://github.com/org/inst.git")
-    other = studio(tmp_path, "studio", "org-b/studio", repos=["acme/shared"])
-    host(tmp_path, hq=str(org_at(tmp_path, "hq-a", ["org/inst"], jev=True, hosted_agents=True)))
-    add_org(tmp_path, "hq-b", ["org-b/studio"])
+    other = two_hqs(bridge, tmp_path)
     stub = bridge.stub()
     for name, path in {"studio": other, "shared": work / "shared", "demo": bridge.checkout}.items():
         stub.seed_thread(stub.seed_project(str(path), name, f"p-{name}"), f"t-{name}", title=f"{name} thread")

@@ -118,9 +118,10 @@ def check_number(text: str) -> int:
     return int(m[1]) if m else 0
 
 
-def local_run(worktree: Path) -> tuple[str | None, list[str]]:
-    """The spec and receipts of the worktree's newest `.jflow/<slug>/` run, done or not, or nothing."""
-    runs = [p.parent for p in worktree.glob(".jflow/*/spec.md")]
+def local_run(worktree: Path, owns=None) -> tuple[str | None, list[str]]:
+    """The spec and receipts of the worktree's newest `.jflow/<slug>/` run that `owns` accepts, done or not, or
+    nothing."""
+    runs = [p.parent for p in worktree.glob(".jflow/*/spec.md") if owns is None or owns(p.parent)]
     if not runs:
         return None, []
     run = max(runs, key=lambda r: max(p.stat().st_mtime for p in [r / "spec.md", *r.glob("receipts/*.md")]))
@@ -168,9 +169,10 @@ def github_run(repo: str, number: int) -> tuple[str | None, list[str]]:
     return (specs[-1] if specs else None), sorted(receipts, key=check_number)
 
 
-def details(repo: str, number: int, worktree: Path | None) -> dict | None:
-    """The card details from local files first, then GitHub; None when neither has a spec or a receipt."""
-    sources = [lambda: local_run(worktree)] if worktree and worktree.is_dir() else []
+def details(repo: str, number: int, worktree: Path | None, owns=None) -> dict | None:
+    """The card details from local files first, less the run folders that `owns` turns down, then GitHub; None when
+    neither has a spec or a receipt."""
+    sources = [lambda: local_run(worktree, owns)] if worktree and worktree.is_dir() else []
     sources.append(lambda: github_run(repo, number))
     for source in sources:
         try:
