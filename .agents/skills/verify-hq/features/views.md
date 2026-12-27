@@ -15,7 +15,8 @@ which edit `hq.yml` and `roster.yml`.
 - `views-settings` one page in grouped rows: Sessions (default permissions, the backend and, with T3 Code, its sign-in),
   Factories (each with its folder, source and a link to its Settings), HQ (the seeded HQ `acme/hq` read-only: its
   checkout, its factories with their checkouts, its policy, owners, `BRAND.md` and the `STRIPE_KEY` vault name),
-  Server and the startup flags that were set.
+  HQs on this host (test ids `host-hq` and `host-factory`: every HQ in `hq:` and `hqs:` with its factories, each with
+  `OK`, `Unavailable` or `Conflict` and the reason in words), Server and the startup flags that were set.
 - `views-factory` the six views of one factory: `overview`, `queue`, `setup`, `quality`, `improvement`,
   `settings`. Queue groups the feed by board column, the board read right to left, each with a count; a row shows its hq web
   session and its checkout's run, and one action for its column (Decide, Review, Answer or Open session, Start run,
@@ -45,6 +46,10 @@ Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.
   `f/two/queue` → `Review the release notes`; `f/inst/settings` → `inst CI`.
 - **Phone width.** `control open f/two/overview --width 390`, then `shot` and `snapshot`.
 - All of it, both widths: `control ui views --out DIR`.
+- **Several HQs.** `control ui hosts --out DIR` registers four HQs in its own instance: `acme` with two long-named
+  factories, `globex` whose private names must not show, `initech` with no checkout and `hooli` with a changed remote.
+  It checks `settings` at both widths for the status words, overflow, and that Tab reaches every control. `globex`
+  also connects `org/demo`, so it then starts `demo#7` by naming `inst` and answers it in the page.
 
 ## Gotchas
 - At 390 px the sidebar is a sheet behind `Toggle Sidebar`; routes reach every view without it.

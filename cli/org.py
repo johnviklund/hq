@@ -3,8 +3,9 @@
 An HQ is its own git repo. Its `org.yml` holds what code can check: the factories it runs, its data rules (`jev`,
 `hosted_agents`), its enforceable principles (`different_vendors`, `zero_human_merge`), optional `owners`, optional
 `docs` (relative Markdown steering docs for rules only a model can follow) and optional `vault` entry names. An HQ
-has no brain. Each host points at its HQ checkout with `hq:` in ~/.config/hq/factories.yml, $HQ_ORG or --hq, and
-maps factory checkouts with `paths:` there or finds them beside the HQ checkout, so machine paths stay local.
+has no brain. Each host points at its HQ checkout with `hq:` in ~/.config/hq/factories.yml, $HQ_ORG or --hq, may
+register more HQs under `hqs:` there (hosts.py), and maps factory checkouts with `paths:` or finds them beside the HQ
+checkout, so machine paths stay local.
 
 A factory belongs to an HQ when its hq.yml says `hq: owner/name`, or when the host's HQ lists the factory. A factory
 under an HQ cannot loosen the HQ's rules, and every run reads the HQ checkout without writing to it.
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 ORG_FILE = "org.yml"
 CONTEXT_FILE = "hq-context.json"  # in a run's <git-dir>/jflow/<N>/, written by hq conduct and hq web run launch
+STANDALONE_FILE = "hq-standalone.json"  # there instead when the run's factory has no HQ: {"factory": its name}
 DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn it on
 PRINCIPLES = ("different_vendors", "zero_human_merge")
 REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
@@ -150,8 +152,8 @@ def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) 
 # ---------------------------------------------------------------- the host: factories.yml
 
 def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)) -> dict:
-    """~/.config/hq/factories.yml as a map, {} when absent or blank. `hq` and `paths` are checked; a key in `retired`
-    stops with its migration error."""
+    """~/.config/hq/factories.yml as a map, {} when absent or blank. `hq`, `paths`, `hqs` and `retired_scopes` are
+    checked; a key in `retired` stops with its migration error."""
     file = h.factories_file()
     if not file.is_file():
         return {}
@@ -163,7 +165,7 @@ def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)
     if data is None and not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
         return {}  # a blank or comment-only file; null, ~, [], false, 0 or "" are not mappings and are refused below
     if not isinstance(data, dict):
-        raise h.HqError(f"{file}: must be a mapping with `hq:`, `paths:`, `chat_permissions:` or `t3:`")
+        raise h.HqError(f"{file}: must be a mapping with `hq:`, `hqs:`, `paths:`, `chat_permissions:` or `t3:`")
     errors = [f"{file}: `{key}:` is retired (#283): {RETIRED_HOST_KEYS[key]}" for key in retired if key in data]
     if "hq" in data and (not isinstance(data["hq"], str) or not data["hq"].strip()):
         errors.append(f"{file}: hq must be the path of your HQ checkout")
@@ -173,6 +175,7 @@ def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)
     for repo, path in paths.items() if isinstance(paths, dict) else []:
         if not isinstance(repo, str) or not h.REPO_RE.fullmatch(repo) or not isinstance(path, str) or not path.strip():
             errors.append(f"{file}: paths entry {h.redact(repr(repo))} must map owner/name to a local checkout path")
+    errors += [f"{file}: {e}" for e in h.hosts.check_registry(h, data.get("hqs"), data.get("retired_scopes"))]
     if errors:
         raise h.HqError("\n".join(errors))
     return data
@@ -199,28 +202,38 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
     return None, None
 
 
-def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict) -> Path | None:
+def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
-    checkout whose origin is the repo; None when neither has it."""
+    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call."""
     for key, raw in (host.get("paths") or {}).items():
         if key.casefold() == repo.casefold():
             path = host_path(h, raw)
             return path if path.is_dir() else None
-    # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
-    for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not (p / ".git").is_dir(), p.name)):
-        if (sibling / ".git").exists() and h.git_origin(sibling) == repo.casefold():
-            return sibling.resolve()
-    return None
+    beside = {} if beside is None else beside
+    if not beside:
+        # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
+        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not (p / ".git").is_dir(), p.name)):
+            if (sibling / ".git").exists():
+                beside.setdefault(h.git_origin(sibling), sibling)
+    found = beside.get(repo.casefold())
+    return found.resolve() if found else None
 
 
 def org_factories(h: ModuleType, explicit: str | None = None) -> tuple[Path, list[tuple[str, Path | None]]]:
-    """(HQ checkout, [(owner/name, local checkout or None)]) for each factory the host's HQ lists."""
+    """(HQ checkout, [(owner/name, local checkout or None)]) for each factory the one HQ lists that --hq, $HQ_ORG or
+    `hq:` selects. HQs only registered under `hqs:` never count here."""
     host = read_host(h)
     hq_dir, _ = host_hq(h, explicit, host)
     if not hq_dir:
         raise h.HqError(f"no HQ is configured, so hq does not know your factories; {HOW_TO_POINT}")
+    if h.hosts.registered(host):
+        chosen = h.hosts.organizations(h, explicit, host)[0]
+        if chosen["reason"]:
+            raise h.HqError(h.hosts.refusal(chosen))
+        hq_dir = chosen["path"]
     org = load_org(h, hq_dir)
-    return hq_dir, [(repo, factory_checkout(h, hq_dir, repo, host)) for repo in org["factories"]]
+    beside: dict = {}
+    return hq_dir, [(repo, factory_checkout(h, hq_dir, repo, host, beside)) for repo in org["factories"]]
 
 
 # ---------------------------------------------------------------- a factory under its HQ
@@ -237,6 +250,11 @@ def factory_repo(h: ModuleType, root: Path, host: dict) -> str | None:
     return None
 
 
+def factory_name(h: ModuleType, root: Path, host: dict) -> str:
+    """What a factory's runs record it as: its owner/name, else its main checkout's path; casefolded."""
+    return (factory_repo(h, root, host) or str(h.main_checkout(root))).casefold()
+
+
 def check_declared(h: ModuleType, cfg: dict) -> list[str]:
     """hq.yml `hq`: syntax only, so `hq check all` passes without a local HQ checkout."""
     if "hq" not in cfg:
@@ -249,28 +267,38 @@ def check_declared(h: ModuleType, cfg: dict) -> list[str]:
 
 def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkout: bool = True,
             host: dict | None = None) -> dict | None:
-    """The HQ that applies to the factory at `root`, as {repo, path, source, org, factory}, or None when the factory
-    is standalone. Without a local HQ checkout a factory that declares `hq:` stops when `need_checkout`, and is
-    None otherwise, so `hq check all` checks the syntax alone."""
+    """The HQ that applies to the factory at `root`, as {repo, path, scope, source, org, factory}, or None when the
+    factory is standalone. Without a local HQ checkout a factory that declares `hq:` stops when `need_checkout`, and
+    is None otherwise, so `hq check all` checks the syntax alone. On a host with registered HQs the one that lists the
+    factory applies, whichever `hq:` names, and a claim hq cannot settle stops (hosts.owner)."""
     cfg = h.load_instance(root)
     errors = check_declared(h, cfg)
     if errors:
         raise h.HqError("\n".join(errors))
     declared = cfg.get("hq")
     host = read_host(h) if host is None else host
-    hq_dir, source = host_hq(h, explicit, host)
+    repo = factory_repo(h, root, host)
+    found = None
+    if h.hosts.registered(host):
+        found = h.hosts.owner(h, repo, declared, h.hosts.organizations(h, explicit, host),
+                              bool(explicit or os.environ.get("HQ_ORG")))
+        if not found and not declared:
+            return None
+        hq_dir, source = (found["path"], found["source"]) if found else (None, None)
+    else:
+        hq_dir, source = host_hq(h, explicit, host)
     if not hq_dir:
         if declared and need_checkout:
             raise h.HqError(f"hq.yml says this factory belongs to HQ {declared}, but this host has no HQ checkout; "
                             f"{HOW_TO_POINT}")
         return None
     org = load_org(h, hq_dir)
-    repo = factory_repo(h, root, host)
     listed = bool(repo) and repo in (f.casefold() for f in org["factories"])
     if not declared and not listed:
         return None
-    return {"repo": h.git_origin(hq_dir), "path": hq_dir, "source": source, "org": org, "factory": repo,
-            "declared": declared, "listed": listed}
+    hq_repo = h.git_origin(hq_dir)
+    return {"repo": hq_repo, "path": hq_dir, "scope": found["vault_scope"] if found else hq_repo or str(hq_dir),
+            "source": source, "org": org, "factory": repo, "declared": declared, "listed": listed}
 
 
 def read_config(h: ModuleType, path: Path) -> dict | None:
@@ -399,13 +427,16 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
             "vault": list(org.get("vault") or [])}
 
 
-def write_context(run_dir: Path, ctx: dict | None) -> Path | None:
-    """Record the run's HQ in its <git-dir>/jflow/<N>/; a standalone run removes a stale record."""
-    path = run_dir / CONTEXT_FILE
+def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) -> Path | None:
+    """Record the run's HQ in its <git-dir>/jflow/<N>/, or, for a standalone factory, the factory alone. An earlier
+    run's other record goes."""
+    path, alone = run_dir / CONTEXT_FILE, run_dir / STANDALONE_FILE
+    run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
         path.unlink(missing_ok=True)
+        alone.write_text(json.dumps({"factory": factory_name(h, root, read_host(h))}) + "\n", encoding="utf-8")
         return None
-    run_dir.mkdir(parents=True, exist_ok=True)
+    alone.unlink(missing_ok=True)
     path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -415,7 +446,8 @@ def cmd_org(h: ModuleType, a) -> None:
         for path in init_org(h, Path(a.dir), a.name, a.factory or []):
             print(path)
         print("hq: HQ ready; list it on each host with `hq: <this folder>` in ~/.config/hq/factories.yml, and set "
-              "`hq: owner/name` in each factory's hq.yml", file=sys.stderr)
+              "`hq: owner/name` in each factory's hq.yml; to add it beside another HQ, commit it and run "
+              "`hq org register`", file=sys.stderr)
         return
     hq_dir = Path(a.dir).resolve() if a.dir else host_hq(h, a.hq)[0] or Path.cwd()
     errors = check_org(h, hq_dir)

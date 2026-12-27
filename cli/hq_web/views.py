@@ -609,16 +609,33 @@ def host_hq(h, explicit: str | None = None) -> dict:
         hq_dir, source = h.org.host_hq(h, explicit, host)
         if not hq_dir:
             return out
+        if h.hosts.registered(host):
+            chosen = h.hosts.organizations(h, explicit, host)[0]
+            hq_dir = chosen["path"]
+            out.update(path=str(hq_dir), source=source)
+            if chosen["reason"]:
+                raise h.HqError(h.hosts.refusal(chosen))
         out.update(path=str(hq_dir), source=source, repo=h.git_origin(hq_dir))
         org = h.org.load_org(h, hq_dir)
     except h.HqError as e:
         out["warning"] = str(e)
         return out
+    beside: dict = {}
     ctx = h.org.context(h, {"repo": out["repo"], "path": hq_dir, "source": source, "org": org, "factory": None})
     out.update(name=ctx["name"], policy=ctx["policy"], owners=ctx["owners"], docs=ctx["docs"], vault=ctx["vault"],
                factories=[{"repo": repo, "checkout": str(path) if path else None}
-                          for repo, path in ((r, h.org.factory_checkout(h, hq_dir, r, host)) for r in org["factories"])])
+                          for repo, path in ((r, h.org.factory_checkout(h, hq_dir, r, host, beside)) for r in org["factories"])])
     return out
+
+
+def host_inventory(h, explicit: str | None = None) -> list[dict]:
+    """Global Settings' list of every HQ on this host and its factories, `hqs:` in factories.yml included, with only the
+    fields hosts.inventory allows. Empty when factories.yml or the selected HQ cannot be read: `hq` says why."""
+    try:
+        host = h.org.read_host(h)
+        return h.hosts.inventory(h, h.hosts.organizations(h, explicit, host), host)
+    except h.HqError:
+        return []
 
 
 def factory_hq(h, root: Path, explicit: str | None = None) -> dict:
@@ -731,11 +748,11 @@ def overview(h, root: Path, runs: list[dict]) -> dict:
             "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
 
 
-def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None) -> dict:
+def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, shared=None) -> dict:
     """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
     repos, errors = h.connected_repos(root), []
     columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors, open_fn=open_fn,
-                                   writer_fn=writer_fn)
+                                   writer_fn=writer_fn, shared=shared)
     return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
 
 

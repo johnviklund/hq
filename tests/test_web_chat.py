@@ -441,6 +441,24 @@ def test_a_named_issue_gets_its_card_once_ready_on_a_later_turn(chats, monkeypat
     assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#11"]
 
 
+def test_a_turn_that_ends_while_ownership_cannot_be_read_asks_github_later(chats, monkeypatch, tmp_path):  # #357
+    monkeypatch.setenv("STUB_ACP_REPLY", "Noted: {text}" + " and so on" * 160)  # about two seconds
+    chats.issues({"org/demo#10": READY})
+    chats.start()
+    c = chats.call("POST", "/api/chats", {"text": "look at #10"})[1]
+    file = tmp_path / "config" / "hq" / "factories.yml"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("hqs: [{id: unfinished}]")
+    assert chats.call("GET", f"/api/chats/{c['id']}")[0] == 404
+    time.sleep(4)
+    assert not (tmp_path / "gh.jsonl").exists()
+    file.unlink()
+    evs = chats.chat_events(c["id"], finished(1), timeout=2)  # it ended meanwhile
+    assert starts(evs) == [] and not (tmp_path / "gh.jsonl").exists()
+    chats.call("POST", f"/api/chats/{c['id']}/messages", {"text": "and now?"})
+    assert starts(chats.chat_events(c["id"], finished(2))) == ["org/demo#10"]
+
+
 def test_cancel_during_the_github_lookup_cancels_the_turn(chats, monkeypatch, tmp_path):
     monkeypatch.setenv("STUB_ACP_REPLY", "Noted: {text}")
     monkeypatch.setenv("STUB_GH_PAUSE", "2")

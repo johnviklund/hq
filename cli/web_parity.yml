@@ -75,3 +75,7 @@ allow:
     key: --no-open
     category: permanent
     reason: A start-up flag that only decides whether a browser opens.
+  - schema: factories.yml
+    key: retired_scopes
+    category: permanent
+    reason: The ledger of unregistered HQs' vault scopes (#357), written by `hq org unregister`; Settings never shows a vault scope.

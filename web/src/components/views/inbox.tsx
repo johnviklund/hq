@@ -4,7 +4,7 @@
 import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
-import { Chat, Composer, useTimeline } from "@/components/chat"
+import { Chat, Composer, useThread, useTimeline } from "@/components/chat"
 import { SessionComposer } from "@/components/live-chat"
 import { ReviewStateBadge, ReviewStateWarnings } from "@/components/review-state-badge"
 import { Badge } from "@/components/ui/badge"
@@ -22,7 +22,6 @@ import {
   openT3,
   post,
   stopHeadline,
-  threadPath,
   waitingChats,
   waitingThreads,
   type ChatSummary,
@@ -449,7 +448,7 @@ function SessionPane({
   onStatus: () => void
   onNext?: () => void
 }) {
-  const timeline = useTimeline(threadPath(session.id))
+  const { path, timeline } = useThread(session.id, session.factory)
   React.useEffect(() => {
     onStatus()
   }, [timeline.status, onStatus])
@@ -480,8 +479,8 @@ function SessionPane({
           )}
         </div>
       </div>
-      <Chat scope={{ thread: session.id }} timeline={timeline} empty="Loading the session…">
-        <Composer id={session.id} timeline={timeline} />
+      <Chat scope={{ thread: path }} timeline={timeline} empty="Loading the session…">
+        <Composer path={path} timeline={timeline} />
       </Chat>
     </>
   )

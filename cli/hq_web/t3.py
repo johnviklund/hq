@@ -529,6 +529,20 @@ class Bridge:
         with self.lock:
             self.matched_projects.setdefault(str(project_id), (factory, list(project_repos), str(folder.resolve())))
 
+    def follows(self, console, pid: str, factory: dict) -> bool:
+        """Whether hq web may still read this project: it is matched, and its factory is served."""
+        return pid in self.matched_projects and console.serving.serves(factory)
+
+    def withdraw(self, console) -> set[str]:
+        """Forget the projects of factories hq web stopped serving, and of repos now shared with one (#357)."""
+        with self.lock:
+            gone = {pid for pid, (f, repos, root) in self.matched_projects.items() if not console.serving.serves(f)
+                    or (root != str(f["root"].resolve()) and any(map(console.serving.is_shared, repos)))}
+            self.matched_projects = {k: v for k, v in self.matched_projects.items() if k not in gone}
+            self.archived = {k: v for k, v in self.archived.items() if v[0] not in gone}
+            self.projects_refreshed = 0.0
+        return gone
+
     def track(self, c: T3Chat):
         """List the chat's thread from now on; starts the poller if not running."""
         with self.lock:
@@ -547,7 +561,8 @@ class Bridge:
         self.wake.set()
 
     def workspace_map(self, console) -> dict[str, tuple[dict, list[str]]]:
-        """Map each factory root and connected repo checkout to (factory, project_repos); first factory wins."""
+        """Map each factory root and connected repo checkout to (factory, project_repos); first factory wins. A repo
+        that a factory hq web does not serve connects too matches nothing: its threads may be that factory's."""
         workspaces: dict[str, tuple[dict, list[str]]] = {}
         for f in console.factories:
             try:
@@ -556,6 +571,8 @@ class Bridge:
                 repos = []
             workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
             for repo in repos:
+                if console.serving.is_shared(repo):
+                    continue
                 try:
                     checkout = console.h.find_checkout(f["root"], repo)
                 except console.h.HqError:
@@ -581,10 +598,11 @@ class Bridge:
 
     def refresh_projects(self, console) -> dict[str, tuple[dict, list[str], str]]:
         """List T3 projects and match them against factories' roots and connected repo checkouts."""
-        workspaces = self.workspace_map(console)
+        projects = self._list_projects()
+        workspaces = self.workspace_map(console)  # after the slow call, so it holds today's owners
         matched: dict[str, tuple[dict, list[str], str]] = {}
         by_root: dict[str, str] = {}
-        for p in self._list_projects():
+        for p in projects:
             root = _first(p, "workspaceRoot", "cwd", "path")
             pid = _first(p, "projectId", "id")
             if not root or not pid:
@@ -643,6 +661,7 @@ class Bridge:
         c.last_run = str(item.get("latestRunId") or item.get("activeRunId") or "") or None
         c.issue_sig = _thread_sig(item)
         c.issue_source = source
+        c.console = console
         return c
 
     def discover_thread(self, console, item: dict, factory: dict, project_repos: list[str], project_id: str) -> T3Chat:
@@ -746,6 +765,8 @@ class Bridge:
                 continue
             if item.get("projectId") and str(item["projectId"]) != pid:
                 continue
+            if not self.follows(console, pid, factory):
+                return  # withdrawn while this page was read
             tid = str(item["threadId"])
             with self.lock:
                 c = self.tracked.get(tid)
@@ -764,7 +785,7 @@ class Bridge:
     def _poll_project(self, console, pid: str, factory: dict, project_repos: list[str]):
         cursor, seen_cursors, seen_archived = None, set(), set()
         for _ in range(50):
-            if self.halt.is_set():
+            if self.halt.is_set() or not self.follows(console, pid, factory):
                 return
             args = {"environmentId": self.environment(), "projectId": pid, "limit": LIST_LIMIT}
             if cursor is not None:
@@ -832,14 +853,20 @@ class Bridge:
         return text
 
     def open_thread(self, console, tid: str) -> T3Chat | None:
-        """Load an older factory thread on demand by threadId, refusing subagents and unrelated projects (None -> 404)."""
+        """Load an older factory thread on demand by threadId, refusing subagents and unrelated projects (None -> 404).
+        Only a thread that a served factory's project lists is read, so no other HQ's transcript is (#357)."""
         cid = chat_id(tid)
         with self.opening_threads:
             with console.lock:
                 existing = console.chats.get(cid)
             if existing is not None:
                 return existing
-            self.environment()
+            if cid not in self.archived:
+                self.poll_projects(console)
+                with console.lock:
+                    existing = console.chats.get(cid)
+                if existing is not None or cid not in self.archived:
+                    return existing
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
             except T3NotFound:
@@ -852,11 +879,7 @@ class Bridge:
             pid = str(pid)
             with self.lock:
                 match = self.matched_projects.get(pid)
-            if match is None:
-                self.refresh_projects(console)
-                with self.lock:
-                    match = self.matched_projects.get(pid)
-            if match is None:
+            if match is None or not console.serving.serves(match[0]):
                 return None
             factory, project_repos, _ = match
             c = self._build_chat(console, thread, factory, project_repos, pid)
@@ -960,15 +983,17 @@ class Bridge:
             raise T3Error("t3_thread_launch gave no threadId")
         return str(tid)
 
-    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "") -> dict:
-        """The issue run's T3 thread and its link: launched once, then reused before and after restarts."""
+    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "",
+                   find: bool = True) -> dict:
+        """The issue run's T3 thread and its link: launched once, then reused before and after restarts. Without `find`,
+        an older thread of the same title is not reused, since in a shared repo it may be another factory's."""
         with self.opening:
             tid = self.issue_threads.get(key)
             reused = tid is not None
             if not tid:
                 number = key.rsplit("#", 1)[1]
                 title = f"jflow/{number} {key}"
-                tid = self._find_issue_thread(folder, title)
+                tid = self._find_issue_thread(folder, title) if find else None
                 if tid:
                     reused = True
                     self.issue_threads[key] = tid
@@ -1216,10 +1241,16 @@ class T3Chat(chat.Chat):
 
     def follow(self):
         """Stream hq web's turn from t3_thread_read until it ends. While T3 Code waits on the human it posts one
-        t3.waiting notice and goes on reading, so the reply streams on once the human answers in T3 Code. T3Error
-        when no run starts within STARTUP seconds, or the thread has failed before one did."""
+        t3.waiting notice and goes on reading, so the reply streams on once the human answers in T3 Code. While `held`
+        it reads nothing; the turn goes on in T3 Code and the next read catches up. T3Error when no run starts within
+        STARTUP seconds, or the thread has failed before one did."""
         started, deadline = False, time.monotonic() + STARTUP
         while not self.cancelling:
+            if self.held():
+                deadline = time.monotonic() + STARTUP
+                with self.cond:
+                    self.cond.wait(POLL)
+                continue
             thread, got = self.poll()
             started = got or started
             status = str(thread.get("status") or "")
@@ -1246,6 +1277,9 @@ class T3Chat(chat.Chat):
                     mine = self.synced is not None and self.run_id == self.synced
                     if mine and self.cancelling:
                         break
+                    if self.held():
+                        self.cond.wait(POLL)
+                        continue
                     if mine or (self.run_id is None and (self.viewers or self.nudged)):
                         left = self.due - time.monotonic()
                         if left <= 0:

@@ -150,6 +150,10 @@ hq instance [--repo PATH] [--json]                   # find the instance that ow
 hq context <repo>#<N>                                # print checkout, issue URL, and steering docs, the HQ's included
 hq org init <dir> [--factory O/R]                    # scaffold an HQ repo: org.yml with strict defaults
 hq org check [<dir>]                                 # validate an HQ repo's org.yml, docs and vault names
+hq org list [--json]                                 # every HQ on this host and its factories, with status and reason
+hq org register [<dir>] [--id ID --confirm-scope S]  # add an HQ to this host's factories.yml `hqs:`
+hq org update <id> [--path DIR] --confirm-scope S    # accept a registered HQ's new folder or GitHub remote
+hq org unregister <id>                               # remove a registered HQ and retire its vault scope
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
 hq vault names [--repo R]                            # list the vault entry names a run or the factory may select
 hq vault set NAME [--repo R] < value                 # store or replace an entry's value from stdin

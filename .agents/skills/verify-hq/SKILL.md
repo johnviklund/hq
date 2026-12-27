@@ -54,7 +54,7 @@ $S/control wait --text waiting
 $S/control click --role button --name "Approve: Yes"
 ```
 
-`$S/control ui <runs|cards|chat|views|t3|t3-auth|all> --out DIR` runs a whole scenario proof on its own fresh instance
+`$S/control ui <runs|cards|chat|views|hosts|t3|t3-auth|all> --out DIR` runs a whole scenario proof on its own fresh instance
 and stops it after; its JSON lists every check, the console errors and the evidence files.
 
 `$S/control install` archives `HEAD`, builds one wheel, checks `Requires-Python >=3.9`, installs the wheel into fresh

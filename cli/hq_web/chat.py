@@ -14,6 +14,7 @@ the same chat: the card settles and `conductor <issue URL>` is the chat's next t
 """
 from __future__ import annotations
 
+import collections
 import concurrent.futures
 import contextlib
 import itertools
@@ -30,7 +31,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import cards
+from . import cards, serving
 
 ACP_TIMEOUT = 120  # seconds for each request before the prompt: initialize, session/new or load, model and effort
 CANCEL_WAIT = 5  # seconds the agent gets to end its turn after session/cancel, before its process group is killed
@@ -82,18 +83,12 @@ def default_permissions(h, explicit: str | None = None) -> str:
 
 def save_default_permissions(h, mode: str) -> str:
     """Write chat_permissions to factories.yml, keeping its other keys; a file that is not a YAML mapping stays as it
-    is and raises HqError. The write is atomic: a temporary file in the same folder, then a rename."""
+    is and raises HqError. The write is atomic, and waits for any `hq org` command that is writing."""
     validate_permissions(h, mode, "mode")
-    file = factories_file()
-    data = read_factories_config(h)
-    data["chat_permissions"] = mode
-    file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_text(h.yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        os.replace(tmp, file)
-    finally:
-        tmp.unlink(missing_ok=True)
+    with h.hosts.host_lock(h):
+        data = read_factories_config(h)
+        data["chat_permissions"] = mode
+        h.hosts.write_host(h, data)
     return mode
 
 
@@ -113,7 +108,10 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
     factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
     --factory count. A bad --factory stops hq web; an HQ factory with no usable checkout is skipped with a warning,
     so one missing clone does not keep the page from opening. Each factory names its source; a skipped entry goes
-    to `skipped` with why."""
+    to `skipped` with why. A checkout and its linked worktree are one factory. A factory that another registered HQ
+    owns, or whose owner is not clear, is not served: as the active root it stops hq web (serving.py).
+
+    A factory's id is its name's slug while no other served factory has it, else its canonical id, which always works."""
     found: list[tuple[Path, str]] = [(root, "--root")]
     if h.org.host_hq(h, hq, read_factories_config(h))[0]:
         _, listed = h.org.org_factories(h, hq)
@@ -132,19 +130,28 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
         if why:
             raise h.HqError(f"--factory {raw}: not a factory: {why}")
         found.append((path, "--factory"))
-    out, ids = [], set()
-    sources: dict[Path, str] = {}
-    for path, source in found:  # each folder once, in order, with the first source that named it
-        sources.setdefault(path, source)
-    for path, source in sources.items():
+    sources: dict[Path, tuple[Path, str]] = {}
+    for path, source in found:  # each checkout once, in order, with the first folder and source that named it
+        sources.setdefault(h.main_checkout(path), (path, source))
+    verdict = serving.judge(h, [path for path, _ in sources.values()], hq)
+    out = []
+    for path, source in sources.values():
+        why = verdict["refused"].get(path)
+        if why and path == root:
+            raise h.HqError(f"hq web cannot serve {root}: {why}")
+        if why:
+            print(f"hq web: not serving {path}: {why}", file=sys.stderr, flush=True)
+            if skipped is not None:
+                skipped.append({"entry": verdict["repos"][path] or str(path), "warning": why})
+            continue
         name = str((h.load_instance(path) or {}).get("name") or path.name)
-        fid = base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "factory"
-        for n in itertools.count(2):
-            if fid not in ids:
-                break
-            fid = f"{base}-{n}"
-        ids.add(fid)
-        out.append({"id": fid, "name": name, "root": path, "active": path == root, "source": source})
+        out.append({"id": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "factory", "name": name, "root": path,
+                    "active": path == root, "source": source, "canonical_id": verdict["ids"][path]})
+    for key in ("canonical_id", "id"):  # two clones of one repo add their path; two equal slugs use the canonical id
+        seen = collections.Counter(f[key] for f in out)
+        for f in out:
+            if seen[f[key]] > 1:
+                f[key] = h.hosts.factory_id(f[key], None, f["root"]) if key == "canonical_id" else f["canonical_id"]
     return out
 
 
@@ -376,6 +383,7 @@ class Chat:
         self.closed = False  # closed in hq web, or settled in T3 Code: off Active sessions until its next turn
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
         self.on_change = None  # optional callback notified when summary-visible state changes
+        self.console = None  # the Console that shows the chat, for `held`
         self.route_env: dict[str, str] = {}
         self.local_endpoint: str | None = None
 
@@ -531,13 +539,18 @@ class Chat:
             client.close()  # a cancelled or failed turn leaves no ACP process; the next one starts a new one
         self.finish(cancelled, error)
 
+    def held(self) -> bool:
+        """Whether reads for the chat wait: hq web does not serve its factory now, such as while ownership cannot be
+        read (#357)."""
+        return self.console is not None and not self.console.serving.serves(self.factory)
+
     def finish(self, cancelled: bool, error: str | None, check_ready: bool = True):
         found: list[tuple[str, int]] = []
         if not cancelled and not error and check_ready:  # GitHub is asked outside the lock, so the chat stays readable meanwhile
             with self.cond:
                 named = self.unready + [t for t in issue_refs(self.text, self.repos) if t not in self.unready]
                 named = [t for t in named if t not in self.offered]
-            found = ready_issues(named)
+            found = [] if self.held() else ready_issues(named)  # what is not found is asked again on a later turn
             with self.cond:
                 cancelled, client = self.cancelling, None  # a Cancel during the lookup still cancels the turn
                 if cancelled:

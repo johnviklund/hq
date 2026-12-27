@@ -2,7 +2,7 @@ import * as React from "react"
 
 import { CardActions } from "@/components/a2ui-card"
 import { AppSidebar, StatusIcon } from "@/components/app-sidebar"
-import { Chat, Composer, SessionNotFound, useTimeline } from "@/components/chat"
+import { Chat, Composer, SessionNotFound, useThread } from "@/components/chat"
 import { LiveChat } from "@/components/live-chat"
 import { FactoryView } from "@/components/views/factory"
 import { Activity } from "@/components/views/activity"
@@ -15,7 +15,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Separator } from "@/components/ui/separator"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type IssueSession, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
+import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, under, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type IssueSession, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { chatToSession, sortIssueSessions } from "@/lib/sessions"
 import { notifyWaitingSession } from "@/lib/notifications"
 import { useJSON } from "@/components/views/page"
@@ -61,7 +61,7 @@ function Thread({
   onSpec: (target: string, factory?: string) => Promise<void>
   onOpen: (id: string) => void
 }) {
-  const timeline = useTimeline(threadPath(id))
+  const { path, timeline } = useThread(id, summary?.factory, factory)
   const [fetched, setFetched] = React.useState<ThreadSummary | null>(null)
   // The sidebar polls every 2 s; a status change here refreshes it at once.
   React.useEffect(() => {
@@ -72,14 +72,14 @@ function Thread({
   React.useEffect(() => {
     if (timeline.notFound) return
     const abort = new AbortController()
-    fetch(threadPath(id), { cache: "no-store", signal: abort.signal })
+    fetch(path, { cache: "no-store", signal: abort.signal })
       .then((res) => (res.ok ? (res.json() as Promise<ThreadSummary>) : null))
       .then((data) => {
         if (!abort.signal.aborted && data) setFetched(data)
       })
       .catch(() => {})
     return () => abort.abort()
-  }, [id, timeline.status, timeline.notFound])
+  }, [path, timeline.status, timeline.notFound])
   const linkedChat: IssueSession | undefined = React.useMemo(() => {
     const byId = new Map<string, IssueSession>()
     for (const s of fetched?.linked_sessions ?? []) {
@@ -107,7 +107,7 @@ function Thread({
   const cancel = async () => {
     setError(null)
     try {
-      await post(`${threadPath(id)}/cancel`, {})
+      await post(under(path, "cancel"), {})
     } catch (e) {
       setError((e as Error).message)
     }
@@ -219,8 +219,8 @@ function Thread({
           Loading {id}…
         </div>
       ) : (
-        <Chat scope={{ thread: id }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
-          <Composer id={id} timeline={timeline} />
+        <Chat scope={{ thread: path }} timeline={timeline} empty={`No conductor runs for ${id} yet.`}>
+          <Composer path={path} timeline={timeline} />
         </Chat>
       )}
     </>

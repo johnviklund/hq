@@ -1,14 +1,14 @@
 // Sessions with a local factory's conductor: the composer every session shares, and an open session.
 import * as React from "react"
 
-import { Chat, SessionNotFound, StepCard, useTimeline } from "@/components/chat"
+import { Chat, SessionNotFound, StepCard, useThread, useTimeline } from "@/components/chat"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, STATUS_WORD, stopHeadline, threadPath, type ChatBackend, type ChatSummary, type Factory, type PermissionMode, type ThreadSummary } from "@/lib/api"
+import { chatPath, closeChat, formatBackend, formatSeat, openT3, post, STATUS_WORD, stopHeadline, type ChatBackend, type ChatSummary, type Factory, type PermissionMode, type ThreadSummary } from "@/lib/api"
 import type { Item } from "@/lib/timeline"
 import { cn } from "@/lib/utils"
 import { ArrowUpIcon, CheckIcon, CircleAlertIcon, CircleXIcon, ExternalLinkIcon, LoaderIcon, ShieldCheckIcon, SquareIcon, TerminalIcon, XIcon } from "lucide-react"
@@ -153,14 +153,16 @@ function Header({ children }: { children: React.ReactNode }) {
 /** Live steps and tool calls from an external `hq conduct` run executing for this T3-backed chat. */
 function LiveConductorProgress({
   runId,
+  factory,
   onOpen,
   onStatus,
 }: {
   runId: string
+  factory?: string
   onOpen: (id: string) => void
   onStatus: () => void
 }) {
-  const runTimeline = useTimeline(threadPath(runId))
+  const { timeline: runTimeline } = useThread(runId, null, factory)
   React.useEffect(() => {
     onStatus()
   }, [runTimeline.status, onStatus])
@@ -400,7 +402,7 @@ export function LiveChat({
           scope={{ chat: id }}
           timeline={timeline}
           empty={effective ? "Starting the conductor…" : "Loading the session…"}
-          inlineFooter={pinnedRunId ? <LiveConductorProgress runId={pinnedRunId} onOpen={onOpen} onStatus={onStatus} /> : undefined}
+          inlineFooter={pinnedRunId ? <LiveConductorProgress runId={pinnedRunId} factory={summary?.factory} onOpen={onOpen} onStatus={onStatus} /> : undefined}
         >
           <SessionComposer
             className="mx-auto max-w-3xl px-3 pb-3 md:px-4 md:pb-4"

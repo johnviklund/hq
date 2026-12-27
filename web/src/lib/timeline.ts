@@ -2,6 +2,8 @@
 import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client"
 import { EventType, type BaseEvent } from "@ag-ui/core"
 
+import { under } from "@/lib/api"
+
 export type Tool = { id: string; name: string; status: string }
 export type Item =
   | { kind: "run"; id: string }
@@ -150,7 +152,7 @@ export function follow(
     if (signal.aborted) return
     let res: Response
     try {
-      res = await fetch(`${path}/events`, { signal })
+      res = await fetch(under(path, "events"), { signal })
     } catch {
       retry()
       return

@@ -1,5 +1,5 @@
 """verify-hq's browser side, run by `control` under `uv run --with playwright`: the generic drive verbs on an instance's
-Chromium, and the five `ui` scenarios. It connects over the DevTools port `control up` opened and starts no server.
+Chromium, and the `ui` scenarios. It connects over the DevTools port `control up` opened and starts no server.
 
 Called as `browser.py '<job JSON>'`; prints one JSON line. Every saved text and printed line is masked."""
 from __future__ import annotations
@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -585,6 +586,91 @@ def views(s: Scenario):
             s.capture(f"{size['width']}-{route.replace('/', '-')}")
 
 
+def hosts(s: Scenario):
+    """Settings with four HQs on the host (#357), at 1440 px and 390 px: the default one with two long-named factories, a
+    healthy one whose private names stay out, one with no checkout and one whose remote changed."""
+    page, work, env = s.page, s.scratch / "work", hv.child_env(s.scratch, None)
+
+    def org(*args: str) -> dict:
+        r = subprocess.run([*hv.server_python(), str(hv.HQ), "org", *args, "--json"], capture_output=True, text=True, env=env,
+                           cwd=s.scratch)
+        return json.loads(r.stdout or "{}")
+
+    def git(path: Path, *args: str):
+        subprocess.run(["git", "-C", str(path), *args], check=True, env=env, capture_output=True)
+
+    long = "A factory with a deliberately long display name that has to wrap on a phone"
+    for folder in ("inst", "factory-two"):
+        file = work / folder / "hq.yml"
+        file.write_text(re.sub(r"(?m)^name: .*$", f"name: {long} {folder}", file.read_text()))
+    ours = org("list")["organizations"][0]
+    org("register", str(work / "hq-org"), "--id", ours["id"], "--confirm-scope", ours["vault_scope"])
+    hv.factory(work / "studio", "Studio", "org/demo", "ZQ-PRIVATE purpose", env)
+    git(work / "studio", "remote", "add", "origin", "https://github.com/globex/studio.git")
+    for name in ("globex", "initech", "hooli"):
+        path = work / f"hq-{name}"
+        path.mkdir()
+        (path / "org.yml").write_text(
+            f"schema_version: 1\nname: {name}\nfactories: [{name}/studio]\njev: true\nhosted_agents: true\n"
+            "different_vendors: true\nzero_human_merge: false\nowners: [zq-private-owner]\ndocs: [ZQ-PRIVATE.md]\n"
+            "vault: [ZQ_PRIVATE_KEY]\n")
+        (path / "ZQ-PRIVATE.md").write_text("ZQ-PRIVATE\n")
+        for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", name],
+                     ["remote", "add", "origin", f"https://github.com/{name}/hq.git"]):
+            git(path, *args)
+        s.check(f"register {name}", org("register", str(path)).get("ok"))
+    shutil.rmtree(work / "hq-initech")
+    git(work / "hq-hooli", "remote", "set-url", "origin", "https://github.com/hooli/renamed.git")
+
+    for size in (DESKTOP, PHONE):
+        at = f"at {size['width']} px"
+        page.set_viewport_size(size)
+        s.go("settings")
+        rows = page.get_by_test_id("host-hq")
+        s.attempt(f"every HQ and its factories show {at}", lambda rows=rows: (
+            expect(rows).to_have_count(4), expect(rows.get_by_test_id("host-factory").first).to_be_visible()))
+        for name, words in (("acme", ["Default", "OK", long]), ("globex", ["OK", "Studio", "globex/studio"]),
+                            ("initech", ["Unavailable", "No local checkout."]),
+                            ("hooli", ["Conflict", "Its GitHub remote is not the registered one.", "Its HQ cannot be used."])):
+            row = rows.filter(has_text=f"{name}/hq")
+            s.attempt(f"{name} says {words} {at}", lambda row=row, words=words: [
+                expect(row).to_contain_text(w) for w in words] and True)
+        s.check(f"nothing private of another HQ shows {at}", not re.search(r"zq.private", page.content(), re.I))
+        width = page.evaluate("[document.documentElement.scrollWidth, innerWidth, ...[...document.querySelectorAll("
+                              "'main, main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && "
+                              "!e.closest('.sr-only')).map(e => e.outerHTML.slice(0, 120))]")
+        s.check(f"nothing is wider than the page {at}", width[0] <= width[1] and len(width) == 2, width[:5])
+        wanted = page.evaluate("""() => [...document.querySelectorAll('main a[href], main button, main input, main select')]
+            .filter(e => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length)
+            .map((e, n) => (e.dataset.stop = n, e.textContent.trim() || e.getAttribute('aria-label') || e.id))""")
+        page.evaluate("() => { document.activeElement?.blur(); window.scrollTo(0, 0) }")
+        seen = set()
+        for _ in range(len(wanted) + 60):
+            page.keyboard.press("Tab")
+            seen.add(page.evaluate("() => document.activeElement?.dataset.stop ?? null"))
+        missed = [w for n, w in enumerate(wanted) if str(n) not in seen]
+        s.check(f"Tab reaches every control {at}", wanted and not missed, {"controls": len(wanted), "missed": missed})
+        page.get_by_role("heading", name="HQs on this host").scroll_into_view_if_needed()
+        page.get_by_role("heading", name="HQs on this host").evaluate("e => e.scrollIntoView()")
+        s.capture(f"{size['width']}-settings-hqs")
+        rows.last.scroll_into_view_if_needed()
+        s.capture(f"{size['width']}-settings-hqs-end")
+
+    page.set_viewport_size(DESKTOP)  # globex's Studio connects org/demo too, so only a request that names inst runs it
+    s.check("a bare start in the shared repo is refused",
+            s.api("POST", "/api/threads", {"target": "org/demo#7"})[0] == 400 and not s.thread("org/demo#7"))
+    code, _ = s.api("POST", "/api/threads", {"target": "org/demo#7", "factory": "inst"})
+    s.check("inst starts it", code == 202 and s.wait_until(lambda: s.thread("org/demo#7").get("status") == "waiting"), code)
+    s.attempt("the page watches and answers it", lambda: (
+        page.get_by_role("button", name="org/demo#7").first.click(), s.status("waiting"),
+        page.get_by_role("button", name="Approve: Yes").click(), s.status("finished")))
+    s.capture("shared-repo-answered")
+    page.goto("about:blank")
+    s.go("org/demo/7")
+    s.attempt("a direct link finds the factory too", lambda: s.status("finished"))
+    s.errors[:] = [e for e in s.errors if "404" not in e]  # the server first refuses the bare link, then the page names inst
+
+
 def t3(s: Scenario):
     """T3-backed live chat, Open in T3 Code on a chat and on an issue run, Settings naming the T3 backend and
     changing Default chat permissions, and a T3 approval pause that streams on once answered in T3 Code."""
@@ -723,7 +809,7 @@ def t3_auth(s: Scenario):
     s.capture("t3-signed-out-again")
 
 
-SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "t3": t3, "t3-auth": t3_auth}
+SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "hosts": hosts, "t3": t3, "t3-auth": t3_auth}
 
 
 def ui(pw, job: dict) -> dict:
