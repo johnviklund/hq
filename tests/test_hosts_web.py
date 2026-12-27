@@ -441,7 +441,7 @@ def test_the_queue_reads_only_the_factorys_own_local_runs(tmp_path):  # #365 row
     assert set(hq.checkout_runs(demo, lambda d: hq.org.run_owner(d) == "org/inst")[1]) == {1}
 
 
-def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 finding F-7aa804bee6b7
+def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 findings F-7aa804bee6b7, F-bc73eb9ddc32
     web = hosted
     stop = json.dumps({"step": "conductor", "event": "stop", "exit": 2, "reason": OTHERS, "at": "2026-12-27T00:00:00Z"})
     for repo in ("demo", "shared"):  # Studio connects only acme/shared now, but it left a run in both checkouts
@@ -455,8 +455,8 @@ def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 fi
             if file:
                 (folder / file).write_text(text)
 
-    def local_runs():
-        code, text = raw(web, "/api/factories/inst/queue?refresh=1")
+    def local_runs(query="?refresh=1"):
+        code, text = raw(web, "/api/factories/inst/queue" + query)
         got = json.loads(text)
         assert code == 200 and got["errors"] == [], got
         return {(r["repo"], r["slug"]) for r in got["local_runs"]}, text
@@ -464,6 +464,13 @@ def test_the_queue_hides_file_runs_that_are_not_the_factorys(hosted):  # #365 fi
     web.start()
     runs, text = local_runs()
     assert runs == {("org/demo", "ours"), ("acme/shared", "ours")} and OURS in text and OTHERS not in text
+    # A run that stops being the factory's leaves the next ordinary read too, which GitHub's cache answers.
+    record = web.ws / "work" / "shared" / ".jflow" / "ours" / "hq-context.json"
+    for change in (lambda: record.write_text("{"), lambda: record.write_text('{"factory": "org-b/studio"}'), record.unlink):
+        change()
+        assert local_runs("")[0] == {("org/demo", "ours")}
+        record.write_text('{"factory": "org/inst"}')
+        assert local_runs("")[0] == runs
     # A host with no registered HQs shows every run, as before.
     hosts = yaml.safe_load(hq.factories_file().read_text())
     hq.factories_file().write_text(yaml.safe_dump({k: v for k, v in hosts.items() if k != "hqs"}))

@@ -2335,6 +2335,9 @@ class Console:
 
             ts, full = self.cached_entry(("feed", fid), refresh,
                                          lambda sd=None: read_queue(False, sd), lambda: read_queue(True))
+            # A cached .jflow/ run may have stopped being the factory's; sweep_runs watches only the git dirs' runs.
+            full = {**full, "local_runs": [r for r in full["local_runs"]
+                                           if self.serving.owns_run(root, Path(r["path"]))]}
             filtered = views.filter_queue(h, root, full, backlog)
             # Enrich open issue items outside the 60s GitHub cache with live worktrees, linked PR details (from
             # cached open_items, zero extra gh calls) and linked sessions across conductor runs and T3/live chats.
