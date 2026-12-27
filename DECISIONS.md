@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-27 — A config file hq cannot read stops what depends on it, and is never taken for an absent one
+- **By:** John, in the spec for #368
+- **What:**
+  - **Registry:** an unreadable `factories.yml` stops every command that needs it. An empty `hqs:` or `retired_scopes:` counts as a registry.
+  - **Aliases:** a registered HQ whose only path is a symlink or a linked worktree stops the factories it may own. Beside a readable entry for the same checkout, an alias changes nothing.
+  - **Vault:** `hq vault set` needs valid config, and resolves the factory, HQ, git anchors, rules and scope again after it reads the value. A change stores nothing, even when the new scope is valid.
+  - **hq web:** a served factory whose `hq.yml` breaks is blocked alone and can be repaired from Settings. When another HQ's paths are broken, hq web refuses to start wherever it did before.
+- **Why:** pathlib raises on a denied path in Python 3.9 and calls it missing in 3.14. So the same host crashed on one and ran without its HQ's rules on the other. A value typed after a remote or a grant had changed was stored in the wrong scope.
+- **Limit:** where hq web already served beside another HQ's broken checkout, it can still show that HQ's runs in a shared repo. #365 closes that. Until then, do not register another HQ on a real host.
+- **See:** Extends [2026-12-26 — One host registers several HQs](#2026-12-26--one-host-registers-several-hqs-under-hqs-each-pinned-to-its-own-repo-and-vault-scope).
+
 ## 2026-12-26 — One host registers several HQs under `hqs:`, each pinned to its own repo and vault scope
 - **By:** John, in the spec for #357 and a yes to its approach
 - **What:**

@@ -536,7 +536,7 @@ class Bridge:
     def withdraw(self, console) -> set[str]:
         """Forget the projects of factories hq web stopped serving, and of repos now shared with one (#357)."""
         with self.lock:
-            gone = {pid for pid, (f, repos, root) in self.matched_projects.items() if not console.serving.serves(f)
+            gone = {pid for pid, (f, repos, root) in self.matched_projects.items() if console.serving.dropped(f)
                     or (root != str(f["root"].resolve()) and any(map(console.serving.is_shared, repos)))}
             self.matched_projects = {k: v for k, v in self.matched_projects.items() if k not in gone}
             self.archived = {k: v for k, v in self.archived.items() if v[0] not in gone}

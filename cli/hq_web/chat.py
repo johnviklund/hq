@@ -92,17 +92,6 @@ def save_default_permissions(h, mode: str) -> str:
     return mode
 
 
-def factory_error(h, path: Path) -> str | None:
-    """Why path is not a factory, or None: a factory is a folder with a valid hq.yml."""
-    if not (path / "hq.yml").is_file():
-        return f"{path} has no hq.yml"
-    try:
-        h.connected_repos(path)
-    except h.HqError as e:
-        return f"{path}/hq.yml: {str(e).splitlines()[0]}"
-    return None
-
-
 def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None, hq: str | None = None) -> list[dict]:
     """The local factories: the active root first, then each factory the host HQ's org.yml lists, found through
     factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
@@ -116,7 +105,7 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
     if h.org.host_hq(h, hq, read_factories_config(h))[0]:
         _, listed = h.org.org_factories(h, hq)
         for repo, path in listed:
-            why = factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
+            why = h.hosts.factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
                                                      "or clone it beside the HQ checkout"
             if why:
                 print(f"hq web: skipping org.yml factory {repo}: {why}", file=sys.stderr, flush=True)
@@ -126,7 +115,7 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
                 found.append((path, "org.yml"))
     for raw in flags:
         path = Path(os.path.expanduser(raw)).resolve()
-        why = factory_error(h, path)
+        why = h.hosts.factory_error(h, path)
         if why:
             raise h.HqError(f"--factory {raw}: not a factory: {why}")
         found.append((path, "--factory"))

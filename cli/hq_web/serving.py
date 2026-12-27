@@ -5,6 +5,8 @@ allows, and no route, poller, gh call or T3 Code match reaches it. Ownership dec
 it is read again before each action, so an HQ registered while hq web runs takes effect. While it cannot be read, no
 factory is served. A work repo that such a
 factory also connects is `shared`: a request must name its factory, and only that factory's own runs show.
+
+A served factory whose own hq.yml breaks is `broken`: it alone is blocked until the file is valid again.
 """
 from __future__ import annotations
 
@@ -22,17 +24,51 @@ ANY = "*"  # in `shared`: every repo
 TTL = 30  # seconds before ownership is read again when no watched file changed; every action reads it fresh
 
 
-def judge(h: ModuleType, roots: list[Path], hq: str | None, connects: dict | None = None) -> dict:
-    """`connects` keeps the repos last read from each factory hq web does not serve, for when its hq.yml breaks. `refused` says why a root is not served, `ids` and `repos` hold each root's canonical id and owner/name, `shared`
+def stop_unread(h: ModuleType, orgs: list[dict], host: dict) -> None:
+    """Stop when another HQ's org.yml cannot be read, or when this Python's pathlib raises on a path of that HQ: until
+    #365 checks each run's owner, hq web would show that HQ's runs in a shared repo as the served factory's own.
+
+    Before Python 3.14 pathlib raises on a denied folder, and before 3.13 on a symlink loop, so hq web never started
+    there. Later ones call the path missing, and hq web already served without it. Both stay as they were."""
+    for o in orgs:
+        if o["default"]:
+            continue
+        path = o["path"]
+        try:
+            path.resolve()
+            (path / ".git").exists()
+            if o["reason"] in ("missing_checkout", "path_reused", *h.hosts.ALIASES):
+                continue
+            if os.path.isfile(path / h.org.ORG_FILE):
+                (path / h.org.ORG_FILE).read_bytes()
+            docs = (h.org.read_org(h, path)[0] or {}).get("docs")
+            for doc in docs if isinstance(docs, list) else []:
+                (path / str(doc)).resolve()
+            beside: dict = {}
+            for repo in h.hosts.listed(o):
+                found = h.org.factory_checkout(h, path, repo, host, beside) or h.org.mapped_path(h, repo, host)
+                for folder in [found] if found else path.parent.iterdir():  # not found: any sibling may be it
+                    folder.resolve()
+                    (folder / ".git").exists()
+        except (OSError, RuntimeError) as e:
+            why = h.denied(e) if isinstance(e, OSError) else str(e)
+            raise h.HqError(f"hq web cannot tell which repos HQ {h.hosts.label(o)} connects, so it serves nothing: "
+                            f"{why}; make it readable again") from None
+
+
+def judge(h: ModuleType, roots: list[Path], hq: str | None, connects: dict | None = None, broken=()) -> dict:
+    """`broken` names the roots whose hq.yml cannot be used. `connects` keeps the repos last read from each factory hq web does not serve, for when its hq.yml breaks. `refused` says why a root is not served, `ids` and `repos` hold each root's canonical id and owner/name, `shared`
     the repos that a factory hq web does not serve connects too, and `watch` the files that can change the answer."""
     host = h.org.read_host(h)
     registry, orgs = h.hosts.registered(host), h.hosts.organizations(h, hq, host)
+    if registry:
+        stop_unread(h, orgs, host)
     out: dict = {"refused": {}, "ids": {}, "repos": {}, "shared": set(), "watch": []}
     for root in roots:
         repo = out["repos"][root] = h.org.factory_repo(h, root, host)
         own = next((o for o in orgs if repo in h.hosts.listed(o)), None)
         if registry:
-            declared = h.load_instance(root).get("hq")
+            declared = None if root in broken else h.load_instance(root).get("hq")
             try:
                 own = h.hosts.owner(h, repo, declared if isinstance(declared, str) else None, orgs,
                                     bool(hq or os.environ.get("HQ_ORG")))
@@ -53,8 +89,8 @@ def judge(h: ModuleType, roots: list[Path], hq: str | None, connects: dict | Non
                                                                     ".git/logs/HEAD", ".git/packed-refs"))]
     connects = {} if connects is None else connects
     for path in others:
-        cfg = h.load_instance(path)
-        repos = cfg.get("repos", [] if cfg or not (path / "hq.yml").exists() else None)
+        cfg = h.load_instance(path) if os.path.isfile(path / "hq.yml") else {}
+        repos = cfg.get("repos", [] if cfg or not os.path.exists(path / "hq.yml") else None)
         if isinstance(repos, list):
             connects[path] = {r.casefold() for r in repos if isinstance(r, str)}
         out["shared"] |= connects.get(path, {ANY})  # never read yet: it may connect any repo
@@ -68,6 +104,7 @@ class Serving:
     def __init__(self, h: ModuleType, factories: list[dict], hq: str | None):
         self.h, self.roots, self.hq, self.lock = h, [f["root"] for f in factories], hq, threading.Lock()
         self.refused: dict[Path, str] = {}
+        self.broken: dict[Path, str] = {}  # each root whose own hq.yml is broken, and why
         self.names: dict[Path, str] = {}  # each root as its runs record it (org.factory_name)
         self.connects: dict[Path, set[str]] = {}
         self.error: str | None = None  # why ownership cannot be read
@@ -82,8 +119,8 @@ class Serving:
                 st = path.stat()
             except OSError:
                 return None
-            return st.st_ino, st.st_size, st.st_mtime_ns
-        return tuple(stat(p) for p in (self.h.factories_file(), *self.watch))
+            return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns  # ctime: a chmod changes nothing else
+        return tuple(stat(p) for p in (self.h.factories_file(), *(r / "hq.yml" for r in self.roots), *self.watch))
 
     def refresh(self, force: bool = False) -> bool:
         """Read ownership again when `force`, a watched file changed or TTL passed; True when the answer changed. When it
@@ -93,23 +130,28 @@ class Serving:
             if not force and self.sig == sig and (not self.watch or time.monotonic() - self.at < TTL):
                 return False
             found, self.error = {"refused": {}, "shared": set(), "watch": []}, None
+            broken = {r: why for r in self.roots if (why := self.h.hosts.factory_error(self.h, r))}
             try:
                 host = self.h.org.read_host(self.h)
                 if self.h.hosts.registered(host):
-                    found = judge(self.h, self.roots, self.hq, self.connects)
+                    found = judge(self.h, self.roots, self.hq, self.connects, broken)
                     self.names = {r: self.h.org.factory_name(self.h, r, host) for r in self.roots}
             except (self.h.HqError, OSError, ValueError) as e:
                 self.error = str(e)
                 found.update(refused=dict.fromkeys(self.roots, self.error), shared=self.shared)
-            changed = (found["refused"], found["shared"]) != (self.refused, self.shared)
+            changed = (found["refused"], found["shared"], broken) != (self.refused, self.shared, self.broken)
             # The signature was taken before the read, so a change during it is read again next time.
             self.sig = sig if not self.error and found["watch"] == self.watch else None
-            self.refused = found["refused"]
+            self.refused, self.broken = found["refused"], broken
             self.shared, self.watch, self.at = found["shared"], found["watch"], time.monotonic()
             return changed
 
     def serves(self, factory: dict | None) -> bool:
-        return factory is None or factory["root"] not in self.refused
+        return factory is None or not (self.dropped(factory) or factory["root"] in self.broken)
+
+    def dropped(self, factory: dict | None) -> bool:
+        """Whether hq web may not serve the factory at all. A broken one is only hidden, and comes back as it was."""
+        return factory is not None and factory["root"] in self.refused
 
     def is_shared(self, repo: str) -> bool:
         return ANY in self.shared or repo.casefold() in self.shared

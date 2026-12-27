@@ -114,8 +114,8 @@ def write_host(h: ModuleType, data: dict) -> None:
 
 
 def registered(host: dict) -> bool:
-    """False for a host that never used the registry: every rule here is then off."""
-    return bool(host.get("hqs") or host.get("retired_scopes"))
+    """False for a host that never used the registry: every rule here is then off. An empty list counts as used."""
+    return "hqs" in host or "retired_scopes" in host
 
 
 # ---------------------------------------------------------------- git anchors
@@ -168,8 +168,8 @@ def written_path(h: ModuleType, entry: dict) -> Path:
 
 def anchor(h: ModuleType, entry: dict, path: Path) -> str | None:
     """Why the checkout at a registered path is not the one its owner registered, or None."""
-    if not (path / ".git").exists():
-        return "path_reused" if (path / h.org.ORG_FILE).exists() else "missing_checkout"
+    if not os.path.exists(path / ".git"):  # os.path: a denied folder is missing here on every Python, never a crash
+        return "path_reused" if os.path.exists(path / h.org.ORG_FILE) else "missing_checkout"
     repo, pinned = h.git_origin(path), (entry.get("repo") or "").casefold() or None
     if root_commit(path) != entry["root_commit"]:
         rewritten = (pinned and repo == pinned) or git(path, "cat-file", "-e", entry["root_commit"]) is not None
@@ -210,8 +210,8 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     if same:
         same[0].update(default=True, source=source)
     elif chosen:
-        there = (chosen / h.org.ORG_FILE).is_file()
-        repo, root = (h.git_origin(chosen), root_commit(chosen) if (chosen / ".git").exists() else None)
+        there = os.path.isfile(chosen / h.org.ORG_FILE)
+        repo, root = (h.git_origin(chosen), root_commit(chosen) if os.path.exists(chosen / ".git") else None)
         orgs.append({"id": org_id(repo, root, chosen), "repo": repo, "path": chosen, "at": chosen, "root_commit": root,
                      "vault_scope": repo or str(chosen), "registered": False, "default": True, "source": source,
                      "reason": None if there else "missing_checkout"})
@@ -219,10 +219,9 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     for o in orgs:
         o["org"] = None
         if o["reason"] not in ("missing_checkout", "path_reused", *ALIASES):
-            if h.org.check_org(h, o["path"]):
+            o["org"] = None if h.org.check_org(h, o["path"]) else h.org.read_org(h, o["path"])[0]
+            if o["org"] is None:
                 o["reason"] = o["reason"] or "invalid_org"
-            else:
-                o["org"] = h.org.read_org(h, o["path"])[0]
         o["status"] = OK if not o["reason"] else UNAVAILABLE if o["reason"] in ("missing_checkout", "invalid_org") \
             else CONFLICT
         o["name"] = o["org"]["name"] if o["org"] else (o["repo"] or o["path"].name)
@@ -263,6 +262,17 @@ def listed(o: dict) -> list[str]:
     return [f.casefold() for f in o["org"]["factories"]] if o["org"] else []
 
 
+def factory_error(h: ModuleType, path: Path) -> str | None:
+    """Why a folder is not a factory, or None: a factory has a valid hq.yml that hq can read."""
+    if not os.path.isfile(path / "hq.yml"):
+        return f"{path} has no hq.yml that hq can read"
+    try:
+        errors = h.check_instance(path)
+    except OSError as e:
+        return h.denied(e)
+    return f"{path}/hq.yml: {errors[0]}" if errors else None
+
+
 def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict]:
     """Each factory an organization's org.yml lists, with its canonical id, checkout, status and reason."""
     out, beside = [], {}
@@ -273,7 +283,7 @@ def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict
             status, reason = UNAVAILABLE, "missing_checkout"
         elif h.org.factory_repo(h, path, host) != repo:
             status, reason = CONFLICT, "origin_mismatch"
-        elif not (path / "hq.yml").is_file() or h.check_instance(path):
+        elif factory_error(h, path):
             status, reason = UNAVAILABLE, "invalid_factory"
         else:
             name = str(h.load_instance(path)["name"])
@@ -315,7 +325,10 @@ def owner(h: ModuleType, repo: str | None, declared: str | None, orgs: list[dict
         if pinned and found is not chosen:
             raise h.HqError(f"{who} belongs to HQ {label(found)}, not {label(chosen)}, which {chosen['source']} names")
         return found
-    unread = [o for o in orgs if o["org"] is None and o["reason"] not in ALIASES]
+    # An alias hides nothing when the checkout it names is listed too and could be read. Alone, it may hide a claim.
+    read = {o["path"] for o in orgs if o["org"] is not None}
+    unread = [o for o in orgs if o["org"] is None
+              and not (o["reason"] in ALIASES and h.main_checkout(o["path"]) in read)]
     if unread:
         raise h.HqError(f"no HQ on this host lists {who}, but {', '.join(sorted(label(o) for o in unread))} cannot be "
                         f"read, so hq cannot tell whether it does: {refusal(unread[0])}")
@@ -337,7 +350,10 @@ def refusal(o: dict) -> str:
     fix = {"remote_changed": f"confirm it with `hq org update {o['id']} --confirm-scope SCOPE`",
            "missing_checkout": f"restore it, or confirm a move with `hq org update {o['id']} --path DIR --confirm-scope "
                                "SCOPE`"}.get(o["reason"] if o["registered"] else "", "see `hq org list`")
-    return f"HQ {label(o)} at {o['path']} is not usable: {REASONS[o['reason']]}; {fix}"
+    why = REASONS[o["reason"]]
+    if o["reason"] == "missing_checkout" and os.path.lexists(o["path"]) and not os.access(o["path"], os.R_OK | os.X_OK):
+        why = "its checkout is there but cannot be read"
+    return f"HQ {label(o)} at {o['at']} is not usable: {why}; {fix}"
 
 
 # ---------------------------------------------------------------- hq org register, update, unregister

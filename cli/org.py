@@ -12,6 +12,7 @@ under an HQ cannot loosen the HQ's rules, and every run reads the HQ checkout wi
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -43,7 +44,7 @@ HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, se
 
 def read_org(h: ModuleType, hq_dir: Path) -> tuple[dict | None, list[str]]:
     path = hq_dir / ORG_FILE
-    if not path.is_file():
+    if not os.path.isfile(path):
         return None, [f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one"]
     try:
         data = h.yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -57,11 +58,12 @@ def read_org(h: ModuleType, hq_dir: Path) -> tuple[dict | None, list[str]]:
 def check_org(h: ModuleType, hq_dir: Path) -> list[str]:
     """Every error in an HQ repo: org.yml's schema, a brain anywhere, a doc path outside the repo, a vault entry that
     is not a name, and any line that looks like a secret. A secret value is never repeated."""
-    hq_dir = hq_dir.resolve()
+    hq_dir = Path(os.path.realpath(hq_dir))
     data, errors = read_org(h, hq_dir)
-    if (hq_dir / "brain").exists():
+    if os.path.exists(hq_dir / "brain"):
         errors.append("brain/: an HQ has no brain; brains live in factories, so move it into one and delete it here")
-    errors += h.check_secrets(hq_dir, [hq_dir / ORG_FILE])
+    with contextlib.suppress(OSError):  # an org.yml that cannot be read: read_org said so
+        errors += h.check_secrets(hq_dir, [hq_dir / ORG_FILE])
     if data is None:
         return errors
     if "brain" in data:
@@ -105,21 +107,22 @@ def check_docs(hq_dir: Path, docs) -> list[str]:
             errors.append(f"{ORG_FILE}: docs entry {entry!r} must be a relative Markdown path")
             continue
         path = Path(entry)
-        target = (hq_dir / path).resolve()
+        target = Path(os.path.realpath(hq_dir / path))
         if path.is_absolute() or entry.startswith("~") or not target.is_relative_to(hq_dir):
             errors.append(f"{ORG_FILE}: docs entry {entry} leaves the HQ repo; list paths inside it")
         elif path.suffix.lower() != ".md":
             errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
-        elif not target.is_file():
+        elif not os.path.isfile(target):
             errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
     return errors
 
 
 def load_org(h: ModuleType, hq_dir: Path) -> dict:
     errors = check_org(h, hq_dir)
-    if errors:
-        raise h.HqError(f"HQ at {hq_dir} is invalid; run `hq org check {hq_dir}`:\n" + "\n".join(errors))
-    return read_org(h, hq_dir)[0]
+    org, unread = read_org(h, hq_dir)
+    if errors or unread:
+        raise h.HqError(f"HQ at {hq_dir} is invalid; run `hq org check {hq_dir}`:\n" + "\n".join(errors or unread))
+    return org
 
 
 def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) -> list[str]:
@@ -153,13 +156,16 @@ def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) 
 
 def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)) -> dict:
     """~/.config/hq/factories.yml as a map, {} when absent or blank. `hq`, `paths`, `hqs` and `retired_scopes` are
-    checked; a key in `retired` stops with its migration error."""
+    checked; a key in `retired` stops with its migration error. A file that may be there but cannot be read stops too:
+    without it hq would take every factory for a standalone one."""
     file = h.factories_file()
-    if not file.is_file():
-        return {}
     try:
         text = file.read_text(encoding="utf-8")
         data = h.yaml.safe_load(text)
+    except (FileNotFoundError, NotADirectoryError):
+        if os.path.islink(file):
+            raise h.HqError(f"{file}: cannot read: it is a symlink to a missing file") from None
+        return {}
     except (OSError, UnicodeError, h.yaml.YAMLError) as e:
         raise h.HqError(f"{file}: cannot read: {type(e).__name__}") from e
     if data is None and not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
@@ -183,7 +189,7 @@ def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)
 
 def host_path(h: ModuleType, raw: str) -> Path:
     """A path from factories.yml: ~ expands, and a relative path counts from the file's folder."""
-    return (h.factories_file().parent / Path(raw).expanduser()).resolve()
+    return Path(os.path.realpath(h.factories_file().parent / Path(raw).expanduser()))
 
 
 def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None) -> tuple[Path | None, str | None]:
@@ -194,26 +200,32 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
                                 (f"{h.factories_file()} hq", host.get("hq"), None)):
         if not value:
             continue
-        path = host_path(h, value) if base is None else (base / Path(value).expanduser()).resolve()
-        if not (path / ORG_FILE).is_file():
+        path = host_path(h, value) if base is None else Path(os.path.realpath(base / Path(value).expanduser()))
+        if not os.path.isfile(path / ORG_FILE):
             raise h.HqError(f"{source} points at {path}, which is not an HQ checkout (no {ORG_FILE}); clone your HQ "
                             f"repo there or fix {source}")
         return path, source
     return None, None
 
 
+def mapped_path(h: ModuleType, repo: str, host: dict) -> Path | None:
+    """The folder factories.yml `paths:` maps a factory to, there or not; None when it maps none."""
+    return next((host_path(h, raw) for key, raw in (host.get("paths") or {}).items()
+                 if key.casefold() == repo.casefold()), None)
+
+
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
-    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call."""
-    for key, raw in (host.get("paths") or {}).items():
-        if key.casefold() == repo.casefold():
-            path = host_path(h, raw)
-            return path if path.is_dir() else None
+    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call.
+    A sibling that cannot be read is passed over."""
+    path = mapped_path(h, repo, host)
+    if path:
+        return path if os.path.isdir(path) else None
     beside = {} if beside is None else beside
     if not beside:
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
-        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not (p / ".git").is_dir(), p.name)):
-            if (sibling / ".git").exists():
+        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
+            if os.path.exists(sibling / ".git"):
                 beside.setdefault(h.git_origin(sibling), sibling)
     found = beside.get(repo.casefold())
     return found.resolve() if found else None
@@ -301,13 +313,17 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
             "source": source, "org": org, "factory": repo, "declared": declared, "listed": listed}
 
 
-def read_config(h: ModuleType, path: Path) -> dict | None:
-    """A jflow config or roster.yml as a map, None when absent or unreadable: jflow and `hq check all` report those."""
+def read_config(h: ModuleType, path: Path) -> dict:
+    """A jflow config or roster.yml as a map, {} when absent or blank. One that cannot be read stops: it may turn off
+    a rule its HQ sets."""
     try:
-        data = h.yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None  # JSON is YAML
-    except (OSError, UnicodeError, h.yaml.YAMLError):
-        return None
-    return data if isinstance(data, dict) else None
+        data = h.yaml.safe_load(path.read_text(encoding="utf-8")) if h.present(path) else None  # JSON is YAML
+    except (OSError, UnicodeError, h.yaml.YAMLError) as e:
+        raise h.HqError(f"{path}: cannot read: {type(e).__name__}, so hq cannot tell whether it keeps the HQ's "
+                        "different_vendors rule") from None
+    if data is not None and not isinstance(data, dict):
+        raise h.HqError(f"{path}: must be a map, so hq cannot tell whether it keeps the HQ's different_vendors rule")
+    return data or {}
 
 
 def vendors_off(h: ModuleType, root: Path, run: tuple[Path, str | None] | None = None) -> Path | None:
@@ -320,14 +336,14 @@ def vendors_off(h: ModuleType, root: Path, run: tuple[Path, str | None] | None =
     has one, where the key defaults to true, else the factory's own .jflow/config.json."""
     if run is None:
         roster = root / "roster.yml"
-        layers = [roster if roster.is_file() else root / ".jflow" / "config.json"]
+        layers = [roster if h.present(roster) else root / ".jflow" / "config.json"]
     else:
         worktree, top = run
         layers = [worktree / ".jflow" / "config.json", *([Path(top)] if top else [])]
     off = None
     for path in layers:
         data = read_config(h, path)
-        if data and "different_vendors" in data:
+        if "different_vendors" in data:
             off = path if data["different_vendors"] is False else None
     return off
 

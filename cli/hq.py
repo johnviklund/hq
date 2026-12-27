@@ -23,6 +23,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -189,6 +190,11 @@ class HqError(Exception):
     """A user-facing error: printed without a traceback, exit code 1."""
 
 
+def denied(e: OSError) -> str:
+    """A refused file access in one line."""
+    return f"{e.filename or 'a file'}: {e.strerror or type(e).__name__}"
+
+
 class AmbiguousInstance(HqError):
     """More than one instance lists a repo: no command may guess which factory's data it reads."""
 
@@ -199,9 +205,20 @@ def today() -> dt.date:
     return dt.date.today()
 
 
+def present(path: Path) -> bool:
+    """Whether a config file is there. One that cannot be checked raises PermissionError on every Python: from 3.14
+    on, `Path.is_file` calls it absent, and a rule in it would be skipped."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        raise PermissionError(e.errno, e.strerror, str(path)) from None
+
+
 def is_instance(path: Path) -> bool:
     """An instance has hq.yml; a legacy checkout has routing.yml and learnings/."""
-    return (path / "hq.yml").is_file() or ((path / "routing.yml").is_file() and (path / "learnings").is_dir())
+    return present(path / "hq.yml") or ((path / "routing.yml").is_file() and (path / "learnings").is_dir())
 
 
 def find_root(explicit: str | None = None) -> Path:
@@ -254,9 +271,10 @@ DEFAULT_LANE = "jflow"
 
 
 def load_instance(root: Path | None) -> dict:
-    """hq.yml as a dict, {} when absent or unreadable (`hq check all` reports the errors)."""
+    """hq.yml as a dict, {} when absent or not a YAML map (`hq check all` reports the errors). One that cannot be read
+    raises PermissionError, so no command goes on without its rules."""
     path = root / "hq.yml" if root else None
-    if not path or not path.is_file():
+    if not path or not present(path):
         return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -2840,7 +2858,7 @@ SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
 
 def connected_repos(root: Path) -> list[str]:
     """The connected owner/name repos: hq.yml `repos`, none when it is omitted."""
-    if (root / "hq.yml").is_file():
+    if present(root / "hq.yml"):
         errors = check_instance(root)
         if errors:
             raise HqError("\n".join(errors))
@@ -2858,24 +2876,25 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
-    path = path.resolve()
-    if (path / ".git").is_file():
+    path = Path(os.path.realpath(path))  # os.path, here and below: no Python raises on a loop or a denied folder
+    if os.path.isfile(path / ".git"):
         common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                 capture_output=True, text=True).stdout.strip()
         main = Path(common).parent.resolve() if common else None
-        if main and main != path and (main / ".git").is_dir():
+        if main and main != path and os.path.isdir(main / ".git"):
             return main
     return path
 
 
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
-    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones."""
+    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. A sibling
+    that cannot be read is passed over, and named when no other one matches."""
     root = root.resolve()
     bases = list(dict.fromkeys([root, main_checkout(root)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
-        if not mapping.is_file():
+        if not present(mapping):
             continue
         try:
             data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
@@ -2886,16 +2905,19 @@ def find_checkout(root: Path, repo: str) -> Path:
         for key, value in data.items():
             if str(key).casefold() == repo.casefold():
                 path = base / Path(str(value)).expanduser()
-                if not (path / ".git").exists():
+                if not os.path.exists(path / ".git"):
                     raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
                 resolved = path.resolve()
                 origin = git_origin(resolved)
                 if origin is not None and origin != repo.casefold():
                     raise HqError(f"{mapping} maps {repo} to a checkout with a mismatched origin")
                 return resolved
+    unreadable = []
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
-            if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
+            if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
+                if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
+                    unreadable.append(sibling.name)
                 continue
             origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
                                     capture_output=True, text=True).stdout.strip()
@@ -2903,7 +2925,8 @@ def find_checkout(root: Path, repo: str) -> Path:
             if m and m.group(1).casefold() == repo.casefold():
                 return sibling
     home = bases[-1]
-    raise HqError(f"no local checkout of {repo} beside {home}. Clone it with\n"
+    unread = f" ({', '.join(unreadable)} cannot be read, so hq did not look there)" if unreadable else ""
+    raise HqError(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
                   f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
                   f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
 
@@ -3713,7 +3736,7 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
         return None
     remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
                             capture_output=True, text=True).stdout.strip()
@@ -6918,7 +6941,7 @@ def dream_all_factories(a, rest: list[str]) -> int:
                   f"beside {hq_dir}", file=sys.stderr)
             failed.append(label)
             continue
-        if not is_instance(path):
+        if not os.access(path, os.X_OK) or not is_instance(path):
             print(f"hq brain dream: {label} ({path}): no hq.yml found", file=sys.stderr)
             failed.append(label)
             continue
@@ -7563,6 +7586,9 @@ def main(argv: list[str] | None = None) -> int:
         args.fn(args)
     except (HqError, policy.PolicyDenied) as e:
         print(compat.redact_text(sys.modules[__name__], f"hq: {e}"), file=sys.stderr)
+        return 1
+    except PermissionError as e:  # a file hq needs and cannot read, or cannot write: stop, and say which
+        print(compat.redact_text(sys.modules[__name__], f"hq: {denied(e)}"), file=sys.stderr)
         return 1
     except SystemExit as e:
         return int(e.code or 0)

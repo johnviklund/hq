@@ -1031,7 +1031,8 @@ class Console:
     def recheck(self, force: bool = False):
         """Read factory ownership again, and drop the chats, threads and T3 Code projects that hq web stopped serving. A
         conductor it started keeps running and stays hidden, and still stops with hq web. While ownership cannot be
-        read, everything is hidden, and chats and threads are kept for when it can."""
+        read, everything is hidden, and chats and threads are kept for when it can. So are those of one factory while
+        its own hq.yml is broken."""
         if not self.serving.refresh(force):
             return
         gone = self.t3.withdraw(self) if self.t3 else set()
@@ -1041,11 +1042,11 @@ class Console:
             return
         with self.lock:
             chats = [c for c in self.chats.values()
-                     if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
+                     if self.serving.dropped(c.factory) or getattr(c, "project_id", None) in gone]
             for c in chats:
                 self.chats.pop(c.id, None)
             for key, t in list(self.threads.items()):
-                if t.proc is None and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory)):
+                if t.proc is None and (self.serving.is_shared(t.repo) or self.serving.dropped(t.factory)):
                     self.threads.pop(key)  # load_threads reads back the runs that are the factory's own
                     t._close_ext_fd()
         for c in chats:
@@ -1066,10 +1067,14 @@ class Console:
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.factory(None)["root"])
 
-    def known(self, fid: str) -> dict:
-        """A served factory by its id or canonical id; NotFound for any other, an inventory-only one included."""
-        for f in self.factories:
-            if fid in (f["id"], f.get("canonical_id")):
+    def known(self, fid: str, repair: bool = False) -> dict:
+        """A served factory by its id or canonical id; NotFound for any other, an inventory-only one included. One whose
+        hq.yml is broken is found only to `repair` it, by a save in Settings."""
+        for f in self.found:
+            if fid in (f["id"], f.get("canonical_id")) and not self.serving.dropped(f):
+                why = self.serving.broken.get(f["root"])
+                if why and not repair:
+                    raise NotFound(f"factory {f['id']} is blocked until its hq.yml is fixed: {why}")
                 return f
         raise NotFound(f"no local factory {fid}")
 
@@ -2167,7 +2172,8 @@ class Console:
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"], "canonical_id": f.get("canonical_id")} for f in self.factories],
-            "skipped": self.skipped, "hqs": views.host_inventory(self.h, getattr(a, "hq", None)), "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
+            "skipped": self.skipped + [{"entry": f["name"], "warning": self.serving.broken[f["root"]]} for f in self.found
+                                       if f["root"] in self.serving.broken and not self.serving.dropped(f)], "hqs": views.host_inventory(self.h, getattr(a, "hq", None)), "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
                 ("--chat-permissions", "chat_permissions"), ("--t3-url", "t3_url"))}})
@@ -2566,7 +2572,7 @@ class Console:
 
     def save_config(self, fid: str, edits, mode: str) -> dict:
         """Edit a factory's hq.yml or roster.yml through `hq check all` and git (config.py)."""
-        f = self.known(fid)
+        f = self.known(fid, repair=True)
         if not isinstance(edits, dict):
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
         result = config.save(self.h, f["root"], edits, mode, getattr(self.a, "hq", None))
@@ -3030,6 +3036,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": c.h.redact(str(e))})
         except (c.h.HqError, NotFound) as e:
             return self.reply(404, {"error": c.h.redact(str(e))})
+        except PermissionError as e:
+            return self.reply(404, {"error": c.h.redact(c.h.denied(e))})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         if path.startswith("/api/"):
@@ -3119,6 +3127,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BadRequest, c.h.HqError) as e:
             extra = getattr(e, "extra", None) or {}
             return self.reply(400, {"error": c.h.compat.redact_text(c.h, str(e)), **extra})
+        except PermissionError as e:
+            return self.reply(400, {"error": c.h.compat.redact_text(c.h, c.h.denied(e))})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         self.reply(404, {"error": f"no such endpoint {path}"})
