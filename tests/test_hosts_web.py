@@ -19,6 +19,7 @@ from test_org import git, host
 from test_vault import FAKE_SECRET_TOOL, hq_cmd
 from test_web import finished, wait_until
 
+from hq_web.serving import ANY, judge
 from hq_web.t3 import chat_id
 
 web = test_web.web  # the running hq web fixture: factory `inst`, a stub conductor and an offline gh
@@ -74,15 +75,24 @@ def hosted(web, tmp_path, monkeypatch):
     stub = ["--conductor", str(tmp_path / "stub.py")]
     waits = hq_cmd("conduct", "hqs/repo#9", *stub, cwd=other, env={"STUB_TOOL_TITLE": OTHERS})
     assert waits.returncode == 2, waits.stderr
-    live = subprocess.Popen([sys.executable, str(HQ), "conduct", "hqs/repo#10", *stub], cwd=other, start_new_session=True,
-                            env={**os.environ, "STUB_SLOW": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    wait_until(lambda: web.signals.exists() and "PID" in web.signals.read_text())
-    web.ws, web.studio, web.org_b, web.entry = tmp_path, other, path, entry
+    running = []
+
+    def live(target, cwd):
+        """A run started from the CLI that holds its lock until the test ends."""
+        running.append(subprocess.Popen(
+            [sys.executable, str(HQ), "conduct", target, *stub], cwd=cwd, start_new_session=True,
+            env={**os.environ, "STUB_SLOW": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        wait_until(lambda: "\n".join(lines(web.signals)).count("PID") == len(running))
+
+    live("hqs/repo#10", other)
+    web.live, web.ws, web.studio, web.org_b, web.entry = live, tmp_path, other, path, entry
     web.fid = next(f["id"] for o in listing(tmp_path) if o["id"] == entry["id"] for f in o["factories"])
     (tmp_path / "gh.jsonl").unlink()  # from here on, every call is hq web's
     yield web
-    live.terminate()
-    live.wait(10)
+    for proc in running:
+        proc.terminate()
+    for proc in running:
+        proc.wait(10)
 
 
 def lines(path):
@@ -160,12 +170,12 @@ def test_a_factory_two_hqs_claim_starts_nothing(hosted):  # row 5
 def raw(web, path):
     """Status and the first bytes: an event stream never ends, so a second of it is enough to look for a marker."""
     try:
-        with urllib.request.urlopen(web.url + path, timeout=1 if path.endswith("/events") else 20) as r:
+        with urllib.request.urlopen(web.url + path, timeout=1 if "/events" in path else 20) as r:
             text = b""
             try:
                 while chunk := r.read1(65536):
                     text += chunk
-            except TimeoutError:
+            except OSError:  # Python 3.9 raises socket.timeout, which is no TimeoutError
                 pass
             return r.status, text.decode()
     except urllib.error.HTTPError as e:
@@ -270,6 +280,165 @@ def test_reads_stop_while_ownership_cannot_be_read(hosted):  # check-1 defect 1
     assert OURS in raw(web, "/api/factories/inst/overview")[1] and web.state("org/demo#7")["status"] == "waiting"
 
 
+def conduct(web, target, cwd):
+    r = hq_cmd("conduct", target, "--conductor", str(web.ws / "stub.py"), cwd=cwd)
+    assert r.returncode == 2, r.stderr
+
+
+def run_dir(web, checkout, number):
+    [found] = (web.ws / "work" / checkout / ".git" / "worktrees").glob(f"*/jflow/{number}")
+    return found
+
+
+def ids(web):
+    return {t["id"] for t in web.call("GET", "/api/state")[1]["threads"]}
+
+
+def test_another_hqs_run_stays_hidden_when_its_factory_or_hq_is_gone(hosted):  # #365 row 1
+    web, shared = hosted, "/api/threads/acme/shared/"
+    conduct(web, "acme/shared#12", web.studio)
+    web.live("acme/shared#13", web.studio)
+    log = run_dir(web, "shared", 12) / "conductor.jsonl"
+    log.write_text(log.read_text().replace("approve the approach", OTHERS))
+
+    def nothing_shows():
+        before = effects(web)
+        for number in (12, 13):
+            got = web.call("GET", f"{shared}{number}?factory=inst")[1]
+            assert (got["status"], got["question"], got["started_at"], got["updated_at"]) == ("new", None, None, None)
+        for path in (f"{shared}12/events?factory=inst", "/api/state", "/api/activity", "/api/inbox?everyone=1",
+                     "/api/factories/inst/queue"):
+            code, text = raw(web, path)
+            assert code == 200 and not [m for m in (OTHERS, "shared#12", "shared#13") if m in text], (path, text)
+        assert web.call("GET", f"/api/activity?q={OTHERS}")[1]["total"] == 0
+        for path, body in ((f"{shared}12/answer", {"answer": "yes"}), (f"{shared}13/cancel", {}), (f"{shared}12/t3", {}),
+                           ("/api/threads", {"target": "acme/shared#12"})):
+            for query in ("", "?factory=inst"):
+                code, got = web.call("POST", path + query, body)
+                assert code in (400, 404, 409) and OTHERS not in json.dumps(got), (path, code, got)
+        after = effects(web)
+        assert {k: after[k] for k in ("trees", "signals", "logs", "vault")} == \
+            {k: before[k] for k in ("trees", "signals", "logs", "vault")}
+        assert lines(web.root / "scores" / "decisions.jsonl") == []
+
+    web.start()
+    with urllib.request.urlopen(f"{web.url}{shared}12/events?factory=inst", timeout=20) as stream:
+        effects_studio, away = web.studio, web.ws / "away"
+        away.mkdir()
+        web.studio.rename(away / "studio")
+        web.studio = away / "studio"  # `effects` reads it there
+        nothing_shows()
+        web.stop()  # ends the stream, so it can be read whole
+        assert OTHERS.encode() not in stream.read()
+    web.start()
+    nothing_shows()
+    web.studio.rename(effects_studio)
+    web.studio = effects_studio
+    web.org_b.rename(away / "hq-b")
+    nothing_shows()
+    web.stop()
+    web.start()
+    nothing_shows()
+
+
+def test_a_run_with_no_valid_record_is_nobodys(hosted):  # #365 row 3
+    web = hosted
+    for number in (14, 15, 16):
+        conduct(web, f"org/demo#{number}", web.root)
+    web.start()
+    assert ids(web) == {"org/demo#14", "org/demo#15", "org/demo#16"}
+    (run_dir(web, "demo", 14) / "hq-context.json").unlink()
+    (run_dir(web, "demo", 15) / "hq-context.json").write_text("{")
+    (run_dir(web, "demo", 16) / "hq-standalone.json").write_text('{"factory": "org/inst"}')  # two records
+    for _ in range(2):
+        before = effects(web)
+        for number in (14, 15, 16):
+            path = f"/api/threads/org/demo/{number}"
+            got = web.call("GET", f"{path}?factory=inst")[1]
+            assert (got["status"], got["question"]) == ("new", None)
+            for action, body in (("answer", {"answer": "yes"}), ("cancel", {}), ("t3", {})):
+                code, _ = web.call("POST", f"{path}/{action}?factory=inst", body)
+                assert code == (400 if action == "t3" else 409), action  # no T3 Code is configured
+            assert web.call("POST", "/api/threads", {"target": f"org/demo#{number}", "factory": "inst"})[0] == 409
+        assert ids(web) == set() and effects(web) == before
+        web.stop()
+        web.start()
+    # An issue with no run starts, in a repo that now needs its factory named.
+    assert web.call("POST", "/api/threads", {"target": "org/demo#17"})[0] == 400
+    assert web.call("POST", "/api/threads", {"target": "org/demo#17", "factory": "inst"})[0] == 202
+
+
+def test_the_default_hq_works_on_when_another_hqs_factory_is_missing(hosted):  # #365 row 4
+    web = hosted
+    data = yaml.safe_load((web.org_b / "org.yml").read_text())
+    (web.org_b / "org.yml").write_text(yaml.safe_dump({**data, "factories": ["org-b/studio", "org-b/never-cloned"]}))
+    for n in (0, 100):
+        for number in (5, 6):
+            conduct(web, f"org/demo#{number + n}", web.root)
+            conduct(web, f"acme/shared#{number + n}", web.root)
+        web.live(f"org/demo#{8 + n}", web.root)
+        web.live(f"acme/shared#{9 + n}", web.root)
+        if n:
+            conduct(web, "acme/shared#12", web.studio)
+            web.studio.rename(web.ws / "studio-away")
+            web.stop()
+        web.start()
+        assert {f"org/demo#{5 + n}", f"org/demo#{8 + n}", f"acme/shared#{5 + n}", f"acme/shared#{9 + n}"} <= ids(web)
+        assert "acme/shared#12" not in ids(web)
+        for repo, query, held in (("org/demo", "", 8), ("acme/shared", "?factory=inst", 9)):
+            assert web.call("GET", f"/api/threads/{repo}/{5 + n}{query}")[1]["status"] == "waiting"
+            for path, body in (("", {"target": f"{repo}#{7 + n}"}), (f"/{repo}/{5 + n}/answer", {"answer": "yes"}),
+                               (f"/{repo}/{held + n}/cancel", {})):
+                code, got = web.call("POST", f"/api/threads{path}{query}", body)
+                assert code == 202, (repo, path, got)
+        assert web.call("POST", "/api/threads", {"target": f"acme/shared#{8 + n}"})[0] == 400
+        assert web.call("GET", "/api/factories/inst/queue")[0] == 200
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens every folder")
+@pytest.mark.parametrize("found", ["beside", "paths"])
+def test_an_unreadable_checkout_of_another_hq_stops_no_one_else(tmp_path, monkeypatch, found):  # #365 goal 3
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    for key in ("GITHUB_REPOSITORY", "HQ_ORG"):
+        monkeypatch.delenv(key, raising=False)
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@t")
+    ours, other = studio(tmp_path, "mine", "org-a/mine"), studio(tmp_path, "studio", "org-b/studio", repos=["Acme/Shared"])
+    paths = {"org-b/studio": str(other)} if found == "paths" else {}
+    host(tmp_path, hq=str(org_at(tmp_path, "hq-a", ["org-a/mine"])), paths=paths)
+    org_b, _ = add_org(tmp_path, "hq-b", ["org-b/studio", "org-b/never-cloned"])
+
+    def shared(connects):
+        got = judge(hq, [ours], None, connects)
+        assert got["refused"] == {}
+        return got["shared"]
+
+    seen: dict = {}
+    assert shared(seen) == {"acme/shared"}
+    (other / "hq.yml").write_text("repos: [")
+    assert shared(seen) == {"acme/shared"} and shared({}) == {ANY}
+    # A folder found only by its origin is unknown once hq may not open it; one that `paths:` maps is there, unread.
+    for folder, unread in ((other, {ANY} if found == "paths" else set()), (org_b, set())):
+        folder.chmod(0)
+        try:
+            assert shared(seen) == {"acme/shared"} and shared({}) == unread
+        finally:
+            folder.chmod(0o755)
+
+
+def test_the_queue_reads_only_the_factorys_own_local_runs(tmp_path):  # #365 row 4
+    demo = tmp_path / "demo"
+    git(tmp_path, "init", "-q", "demo")
+    for number, name in ((1, "org/inst"), (2, "org-b/studio")):
+        folder = demo / ".git" / "jflow" / str(number)
+        folder.mkdir(parents=True)
+        (folder / "hq-context.json").write_text(json.dumps({"factory": name}))
+        (folder / "conductor.jsonl").write_text(json.dumps({"step": "conductor", "event": "start", "for": "build"}) + "\n")
+    assert set(hq.checkout_runs(demo)[1]) == {1, 2}
+    assert set(hq.checkout_runs(demo, lambda d: hq.org.run_owner(d) == "org/inst")[1]) == {1}
+
+
 def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-1 defect 2
     web = hosted
     data = yaml.safe_load(hq.factories_file().read_text())
@@ -310,6 +479,17 @@ def test_t3_threads_of_another_hqs_factory_never_attach(bridge, tmp_path, monkey
     assert [c["title"] for c in chats] == ["demo thread"], chats
     for name in ("studio", "shared"):
         assert bridge.call("GET", f"/api/chats/{chat_id(f't-{name}')}")[0] == 404
+    # The factory goes away and hq web restarts: the run it left in the shared checkout still withholds the repo.
+    left = work / "shared" / ".git" / "jflow" / "12"
+    left.mkdir(parents=True)
+    (left / "hq-context.json").write_text('{"factory": "org-b/studio"}')
+    other.rename(tmp_path / "studio-away")
+    bridge.start("--t3-url", stub.url)
+    test_web_t3.wait_until(lambda: bridge.call("GET", "/api/state")[1]["chats"])
+    time.sleep(3 * test_web_t3.TEST_LIST_POLL)
+    assert [c["title"] for c in bridge.call("GET", "/api/state")[1]["chats"]] == ["demo thread"]
+    assert bridge.call("POST", "/api/threads/acme/shared/12/t3?factory=inst", {})[0] == 409
+    assert "t3_thread_launch" not in [name for name, _ in stub.calls]
     assert not [args for _, args in stub.calls if "t-studio" in str(args) or "t-shared" in str(args)]
 
 

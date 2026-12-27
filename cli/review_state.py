@@ -1043,8 +1043,9 @@ def _evaluate_receipt(
 
 # ---------------------------------------------------------------- required suites (`suites.json`)
 
-def _find_suites_file(checkout: Path | None, idents: list[str], head_sha: str) -> Path | None:
-    """Locate `<git-dir>/jflow/<id>/suites.json` across the checkout and its linked worktrees."""
+def _find_suites_file(checkout: Path | None, idents: list[str], head_sha: str, owns=None) -> Path | None:
+    """Locate `<git-dir>/jflow/<id>/suites.json` across the checkout and its linked worktrees, in the run folders that
+    `owns` accepts: hq web leaves out another factory's (#365)."""
     if checkout is None:
         return None
     rc_dir, git_dir_s = _git_out(checkout, "rev-parse", "--path-format=absolute", "--git-dir")
@@ -1066,7 +1067,7 @@ def _find_suites_file(checkout: Path | None, idents: list[str], head_sha: str) -
     for base in roots:
         for ident in idents:
             p = base / "jflow" / str(ident) / "suites.json"
-            if p.is_file():
+            if p.is_file() and (owns is None or owns(p.parent)):
                 candidates.append(p)
     if not candidates:
         return None
@@ -1087,6 +1088,7 @@ def _evaluate_suites(
     head_sha: str,
     policy: dict,
     is_draft: bool,
+    owns=None,
 ) -> tuple[dict, list[dict]]:
     required = policy.get("required_suites") or []
     if not required:
@@ -1099,7 +1101,7 @@ def _evaluate_suites(
         }, []
 
     unverified: list[dict] = []
-    path = _find_suites_file(checkout, idents, head_sha)
+    path = _find_suites_file(checkout, idents, head_sha, owns)
     data = None
     if path is not None:
         try:
@@ -1948,6 +1950,7 @@ def _assess_pr_object(
     board_override: str | None = None,
     explicit_hq: str | None = None,
     explicit_issue: int | None = None,
+    owns=None,
 ) -> dict:
     pr_num = int(pr["number"])
     gate_label, gate_column = (
@@ -2041,7 +2044,8 @@ def _assess_pr_object(
             h, repo, head_before, is_draft, pr_commits_count, comments, policy, model_map, checkout, perm_cache,
         )
         idents = [str(n) for n in linked_issues] + [str(pr_num)]
-        suites, suites_unv = _evaluate_suites(checkout, idents, head_before, policy, is_draft)
+        suites, suites_unv = _evaluate_suites(
+            checkout, idents, head_before, policy, is_draft, owns and (lambda d: owns(repo, d)))
         checks, checks_unv = _evaluate_checks(observed_checks, checks_err, policy, is_draft)
         pr_labels = [lbl["name"] for lbl in (cur_pr.get("labels") or []) if isinstance(lbl, dict) and lbl.get("name")]
         approvals, holds = _evaluate_reviews_and_holds(
@@ -2174,6 +2178,7 @@ def assess_target(
     issue: int | None = None,
     board: str | None = None,
     explicit_hq: str | None = None,
+    owns=None,
 ) -> dict:
     """Assess one PR or issue read-only. Never raises on GitHub API failures (returns `state: unknown`)."""
     if board:
@@ -2188,14 +2193,14 @@ def assess_target(
             return h.redact_data(_unknown_assessment(nwo, "pr", number, str(exc), pr_num=number, board_project=rr_board))
         if not isinstance(pr_obj, dict):
             return h.redact_data(_unknown_assessment(nwo, "pr", number, "unexpected pull request response", pr_num=number, board_project=rr_board))
-        return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq)
+        return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq, owns=owns)
 
     if kind_hint is None:
         # Try PR first; if 404, fall back to issue.
         try:
             pr_obj = h.gh("api", f"repos/{nwo}/pulls/{number}", parse_json=True)
             if isinstance(pr_obj, dict) and pr_obj.get("number") is not None:
-                return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq)
+                return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq, owns=owns)
         except h.HqError as exc:
             if "404" not in str(exc) and "Not Found" not in str(exc) and "no offline answer" not in str(exc):
                 return h.redact_data(_unknown_assessment(nwo, "pr", number, str(exc), pr_num=number, board_project=rr_board))
@@ -2210,14 +2215,14 @@ def assess_target(
             pr_obj = h.gh("api", f"repos/{nwo}/pulls/{number}", parse_json=True)
         except h.HqError as exc:
             return h.redact_data(_unknown_assessment(nwo, "pr", number, str(exc), pr_num=number, board_project=rr_board))
-        return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq)
+        return _assess_pr_object(h, root, nwo, pr_obj, board_override=board, explicit_hq=explicit_hq, owns=owns)
 
     try:
         linked_pr = _find_pr_for_issue(h, nwo, number)
     except h.HqError as exc:
         return h.redact_data(_unknown_assessment(nwo, "issue", number, str(exc), issue_num=number, board_project=rr_board))
     if linked_pr is not None:
-        return _assess_pr_object(h, root, nwo, linked_pr, board_override=board, explicit_hq=explicit_hq, explicit_issue=number)
+        return _assess_pr_object(h, root, nwo, linked_pr, board_override=board, explicit_hq=explicit_hq, owns=owns, explicit_issue=number)
 
     # Issue with no pull request yet.
     gate_label, gate_column = (
@@ -2289,6 +2294,7 @@ def assess_factory(
     explicit_hq: str | None = None,
     factory_meta: dict | None = None,
     open_pulls_fn=None,
+    owns=None,
 ) -> dict:
     """Assess all open pull requests across the factory's connected repos (or one `--repo`)."""
     if board:
@@ -2305,7 +2311,7 @@ def assess_factory(
             errors.append(f"{nwo}: {exc}")
             continue
         items.extend(
-            _assess_pr_object(h, root, nwo, pr, board_override=board, explicit_hq=explicit_hq)
+            _assess_pr_object(h, root, nwo, pr, board_override=board, explicit_hq=explicit_hq, owns=owns)
             for pr in sorted((p for p in pulls if isinstance(p, dict) and p.get("number") is not None), key=lambda p: int(p["number"]))
         )
 

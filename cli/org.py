@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 ORG_FILE = "org.yml"
 CONTEXT_FILE = "hq-context.json"  # in a run's <git-dir>/jflow/<N>/, written by hq conduct and hq web run launch
 STANDALONE_FILE = "hq-standalone.json"  # there instead when the run's factory has no HQ: {"factory": its name}
+# Any of these in a run's folder means a run was there, so its factory must be on record (run_owner).
+RUN_STATE = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "outbox.jsonl", "snapshot.json"}
 DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn it on
 PRINCIPLES = ("different_vendors", "zero_human_merge")
 REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
@@ -212,8 +214,8 @@ def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside:
     beside = {} if beside is None else beside
     if not beside:
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
-        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not (p / ".git").is_dir(), p.name)):
-            if (sibling / ".git").exists():
+        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
+            if os.path.exists(sibling / ".git"):  # False, not an error, for a folder hq may not open
                 beside.setdefault(h.git_origin(sibling), sibling)
     found = beside.get(repo.casefold())
     return found.resolve() if found else None
@@ -434,11 +436,42 @@ def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) ->
     run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
         path.unlink(missing_ok=True)
-        alone.write_text(json.dumps({"factory": factory_name(h, root, read_host(h))}) + "\n", encoding="utf-8")
+        h.compat._write_json_atomic(alone, {"factory": factory_name(h, root, read_host(h))})
         return None
     alone.unlink(missing_ok=True)
-    path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")
+    h.compat._write_json_atomic(path, ctx)  # in one step: hq web may read it meanwhile and hides a half-written one
     return path
+
+
+def run_owner(run_dir: Path) -> str | None:
+    """The factory a run's folder belongs to, as `factory_name` gives it, from what write_context left there. None when
+    the folder holds no run, "" when it does but no single valid record says whose (#365)."""
+    try:
+        there = {*os.listdir(run_dir)}
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return ""
+    records = there & {CONTEXT_FILE, STANDALONE_FILE}
+    if len(records) != 1:
+        return "" if records or there & RUN_STATE else None
+    try:
+        data = json.loads((run_dir / records.pop()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    name = data.get("factory") if isinstance(data, dict) else None
+    return name.casefold() if isinstance(name, str) else ""
+
+
+def archive_record(h: ModuleType, src: Path, dst: Path) -> None:
+    """Keep a pruned run's record beside its archived log. An archive that already holds another factory's run, or one
+    with no valid record, keeps none, so hq web shows that mix to no factory."""
+    owner, held = run_owner(src), run_owner(dst)
+    for name in (CONTEXT_FILE, STANDALONE_FILE):
+        if owner and held in (None, owner) and (src / name).is_file():
+            h.compat._write_json_atomic(dst / name, json.loads((src / name).read_text(encoding="utf-8")))
+        else:
+            (dst / name).unlink(missing_ok=True)
 
 
 def cmd_org(h: ModuleType, a) -> None:

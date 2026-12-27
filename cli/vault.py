@@ -309,7 +309,12 @@ def cmd_set(h: ModuleType, a) -> None:
                         "repo_vaults (with --repo) first")
     owner = owner_of(h, sc, a.name, 1)
     tool = backend(h)
-    store(h, tool, a.name, owner, read_value(h, a.name))
+    value = read_value(h, a.name)
+    # Reading can wait for minutes, so the owner, its anchors and the entry's scope must still hold now (#365).
+    if owner_of(h, terminal_scope(h, a), a.name, 1) != owner:
+        raise h.HqError(f"the vault scope of {a.name} changed while hq waited for its value, so nothing was stored; "
+                        "run the same command again")
+    store(h, tool, a.name, owner, value)
     print(f"hq: stored {a.name} for {owner['level']} {owner['owner']}", file=sys.stderr)
 
 

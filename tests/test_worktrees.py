@@ -276,6 +276,7 @@ def test_prune_archives_logs_and_keeps_feed_and_web_activity(factory):
     url = f"http://127.0.0.1:{server.server_address[1]}"
     console.url = url + "/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    (_wt_git_dir(wt10) / "jflow" / "10" / "hq-standalone.json").write_text('{"factory": "org/inst"}')
     try:
         before_count_10 = console.threads["org/demo#10"].log_count
         assert before_count_10 == 2
@@ -304,6 +305,7 @@ def test_prune_archives_logs_and_keeps_feed_and_web_activity(factory):
             assert archived.is_file()
             got = [json.loads(line) for line in archived.read_text(encoding="utf-8").splitlines() if line.strip()]
             assert got == expected
+        assert hq.org.run_owner(common / "jflow" / "10") == "org/inst"  # the log keeps its factory (#365)
 
         # `hq feed` still shows both runs from archived conductor.jsonl.
         feed_res = _run_hq(inst, "feed", "--json")
@@ -355,6 +357,20 @@ def test_prune_dry_run_leaves_disk_untouched(factory):
     assert wt10.is_dir() and wt11.is_dir()
     assert {"jflow/10", "jflow/11"} <= _branches(demo)
     assert not common_jflow.exists()
+
+
+@pytest.mark.parametrize("held, owner", [(None, "org/inst"), ("org/inst", "org/inst"), ("org/other", ""), ("", "")])
+def test_an_archive_of_two_factories_runs_belongs_to_neither(tmp_path, held, owner):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    for folder, name in ((src, "org/inst"), (dst, held)):
+        folder.mkdir()
+        if name is not None:
+            (folder / "conductor.jsonl").write_text("{}\n")
+        if name:
+            (folder / "hq-context.json").write_text(json.dumps({"factory": name}))
+    hq.org.archive_record(hq, src, dst)
+    (dst / "conductor.jsonl").write_text("{}\n")
+    assert hq.org.run_owner(dst) == owner
 
 
 def test_prune_merges_existing_log_and_keeps_worktree_on_archive_error(factory):

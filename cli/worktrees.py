@@ -770,6 +770,7 @@ def prune_worktrees(
             if fresh_src_log.is_file():
                 try:
                     if fresh_src_log.resolve() != dst_log.resolve():
+                        h.org.archive_record(h, fresh_src_log.parent, dst_log.parent)
                         archived_lines = archive_conductor_log(fresh_src_log, dst_log)
                     archive_path = str(dst_log)
                 except OSError as exc:
