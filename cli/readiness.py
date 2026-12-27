@@ -94,7 +94,13 @@ def _git_readonly(path: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _scan_secrets(h: ModuleType, base: Path, paths: list[Path]) -> list[str]:
     """Check `paths` for SECRET_RE and EXTRA_SECRET_RE without echoing matched lines."""
-    errors = list(h.check_secrets(base, paths))
+    def scan(path: Path) -> list[str]:
+        try:
+            return h.check_secrets(base, [path])
+        except OSError as exc:  # a finding, so the report still prints
+            return [f"{path.name}: cannot read: {type(exc).__name__}"]
+
+    errors = [e for path in paths for e in scan(path)]
     seen = set(errors)
     for path in paths:
         if not path.is_file():
@@ -541,12 +547,16 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
                                  remedy="Fix ~/.config/hq/factories.yml so `hq:` and `paths:` match the current schema.")
     registered = h.hosts.registered(host)
+    factory_id = None
     try:
         if registered:
             found = h.org.resolve(h, root, explicit_hq, host=host)
             hq_dir, source = (found["path"], found["source"]) if found else (None, None)
         else:
             hq_dir, source = h.org.host_hq(h, explicit_hq, host)
+        if hq_dir is not None:
+            factory_id = h.org.factory_repo(h, root, host, active=True)
+            h.hosts.check_git(h, hq_dir)
     except h.HqError as exc:
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
                                  remedy="Fix the HQ that `hq org list` shows as unavailable or in conflict." if registered
@@ -561,7 +571,6 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
                                  else "standalone factory (no HQ configured)")
 
     org_data, read_errs = h.org.read_org(h, hq_dir)
-    factory_id = h.org.factory_repo(h, root, host)
     raw_factories = org_data.get("factories") if isinstance(org_data, dict) else None
     listed = (
         bool(factory_id)
@@ -578,7 +587,10 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
 
     hq_info = {"repo": h.git_origin(hq_dir), "path": hq_dir, "source": source, "org": org_data,
                "factory": factory_id, "declared": declared, "listed": listed}
-    viol = h.org.violations(h, root, hq_info)
+    try:
+        viol = h.org.violations(h, root, hq_info)
+    except h.HqError as exc:  # roster.yml or .jflow/config.json cannot be read, so the vendor rule is not proved
+        viol = [str(exc)]
     if viol:
         return hq_info, _make_check(h, "hq_policy", "factory", "fail", "; ".join(viol), owner="human",
                                     remedy="Align hq.yml, roster.yml, and HQ org.yml so registration, owners, data rules, and principles match.")

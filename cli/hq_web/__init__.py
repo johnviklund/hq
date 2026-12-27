@@ -968,7 +968,6 @@ class Console:
         self.serving = serving.Serving(h, factories, getattr(a, "hq", None))
         self.serving.refresh(force=True)
         self.default_permissions = default_permissions
-        self.skipped: list[dict] = []  # org.yml factories discover() skipped, with why
         self.url, self.allowed_hosts = "", set()
         self.cache_lock = threading.Lock()
         self.cache: dict = {}  # GitHub reads by key, as (time, value), kept FEED_TTL seconds
@@ -1024,6 +1023,15 @@ class Console:
         return sig, meta
 
     @property
+    def skipped(self) -> list[dict]:
+        """The org.yml factories discover() skipped, with why."""
+        return self.serving.skipped
+
+    @skipped.setter
+    def skipped(self, found: list[dict]):
+        self.serving.skipped = found
+
+    @property
     def factories(self) -> list[dict]:
         """The factories served right now."""
         return [f for f in self.found if self.serving.serves(f)]
@@ -1054,11 +1062,47 @@ class Console:
 
     def shows(self, t: Timeline | chat.Chat) -> bool:
         """Whether an open event stream may go on: its factory is served, and its thread was not dropped."""
-        return self.serving.serves(t.factory) and (not isinstance(t, Timeline) or self.threads.get(t.id) is t)
+        return self.serving.serves(t.factory) and (
+            not isinstance(t, Timeline) or (self.threads.get(t.id) is t and not self.blocked_thread(t)))
 
     def shown_threads(self) -> list[Timeline]:
         with self.lock:
-            return [t for t in self.threads.values() if self.serving.serves(t.factory)]
+            threads = [t for t in self.threads.values() if self.serving.serves(t.factory)]
+        return [t for t in threads if not self.blocked_thread(t)]
+
+    def blocked_thread(self, t: Timeline) -> str | None:
+        return self.blocked_run(t.factory["root"], t.repo, t.number) if t.factory else None
+
+    def blocked_run(self, root: Path, repo: str, number: int) -> str | None:
+        """Why the factory at `root` may not show or touch this issue's run, or None. The run's own record says whose
+        it is. While the factory it names is blocked, no other factory that connects the repo takes the run over, and
+        nothing starts beside it. A run that names no factory may be the blocked one's, so it is blocked too."""
+        blocked = self.serving.blocked(repo)
+        if not blocked:
+            return None
+        names = {self.serving.name(r): why for r, why in blocked.items()}
+        unnamed = False
+        for r in (root, *blocked):  # a blocked factory may keep its own checkout of the repo
+            entries = self._scan_issue_dirs(r, repo).get(number, [])
+            runs = [(self.serving.run_factory(d), log, lock) for d, _, log, lock in entries]
+            why = next((names[name] for name, *_ in runs if name in names), None)
+            if why:
+                return f"{repo}#{number} cannot be used here: {why}"
+            if any(name for name, *_ in runs):
+                return None
+            unnamed = unnamed or any(os.path.exists(log) or os.path.exists(lock) for _, log, lock in runs)
+        with self.lock:
+            t = self.threads.get(f"{repo}#{number}")
+        why = blocked.get(t.factory["root"]) if t and t.factory and t.has_run() else None
+        if why or unnamed:
+            return f"{repo}#{number} cannot be used here: " + (
+                why or f"no record says which factory started its run, and {next(iter(blocked.values()))}")
+        return None
+
+    def refuse_blocked(self, root: Path, repo: str, number: int):
+        why = self.blocked_run(root, repo, number)
+        if why:
+            raise self.h.HqError(why)
 
     def shown_chats(self) -> list[chat.Chat]:
         with self.lock:
@@ -1089,7 +1133,9 @@ class Console:
         known thread, else the first factory that connects the repo, the active one first."""
         if fid:
             f = self.factory(fid)
-            return (f, *self.h.resolve_target(f["root"], target))
+            repo, number = self.h.resolve_target(f["root"], target)
+            self.refuse_blocked(f["root"], repo, number)
+            return f, repo, number
         error = None
         for f in self.factories:
             try:
@@ -1100,9 +1146,16 @@ class Console:
             if self.serving.is_shared(repo):
                 raise self.h.HqError(f"another organization's factory connects {repo}, or may, so name the factory "
                                      "to use")
+            self.refuse_blocked(f["root"], repo, number)
             with self.lock:
                 known = self.threads.get(f"{repo}#{number}")
             return (known.factory if known and known.factory and known.has_run() else f), repo, number
+        for f in self.found:  # only a blocked factory connects the repo: say so, not that nothing does
+            why = self.serving.broken.get(f["root"])
+            if why and not self.serving.dropped(f):
+                with contextlib.suppress(self.h.HqError):
+                    self.h.resolve_target(f["root"], target, sorted(self.serving.repos.get(f["root"], ())))
+                    error = self.h.HqError(f"factory {f['id']} is blocked until its hq.yml is fixed: {why}")
         raise error or self.h.HqError("hq web serves no factory")
 
     def common_dir(self, root: Path, repo: str) -> Path | None:
@@ -1126,8 +1179,11 @@ class Console:
         return common
 
     def _issue_dir_entries(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
-        """The factory's run directories by issue: in a shared repo, only the runs that name this factory."""
+        """The factory's run directories by issue, without a blocked factory's runs: in a shared repo, only the runs
+        that name this factory."""
         found = self._scan_issue_dirs(root, repo)
+        if self.serving.blocked(repo):
+            found = {n: entries for n, entries in found.items() if not self.blocked_run(root, repo, n)}
         if not self.serving.is_shared(repo):
             return found
         own = {n: [e for e in entries if self.serving.owns_run(root, repo, e[0])] for n, entries in found.items()}
@@ -1237,7 +1293,8 @@ class Console:
                         gd = (Path(entry.path) / gd).resolve()
                     wt_dir = gd.parent
                     if wt_dir.is_dir() and gd.exists() and \
-                            self.serving.owns_run(root, repo, Path(entry.path) / "jflow" / num_str):
+                            self.serving.owns_run(root, repo, Path(entry.path) / "jflow" / num_str) and \
+                            not self.blocked_run(root, repo, int(num_str)):
                         out[int(num_str)] = str(wt_dir)
         except OSError:
             pass
@@ -1503,10 +1560,11 @@ class Console:
         runs = [self.h.redact_data(t.summary()) for t in all_threads]
         chats = [self.h.redact_data(c.summary()) for c in all_chats]
         if self.t3 is not None:
+            served = {f["id"] for f in self.factories}
             chats.extend(
                 self.h.redact_data(archived)
                 for archived in self.t3.archived_summaries()
-                if archived["id"] not in chat_ids
+                if archived["id"] not in chat_ids and archived["factory"] in served
             )
         return runs, chats
 
@@ -2172,7 +2230,7 @@ class Console:
             "factories_file": str(chat.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"], "canonical_id": f.get("canonical_id")} for f in self.factories],
-            "skipped": self.skipped + [{"entry": f["name"], "warning": self.serving.broken[f["root"]]} for f in self.found
+            "skipped": [{"entry": x["entry"], "warning": x["warning"]} for x in self.skipped] + [{"entry": f["name"], "warning": self.serving.broken[f["root"]]} for f in self.found
                                        if f["root"] in self.serving.broken and not self.serving.dropped(f)], "hqs": views.host_inventory(self.h, getattr(a, "hq", None)), "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
             "overrides": {flag: getattr(a, attr, None) or None for flag, attr in (
                 ("--conductor", "conductor"), ("--jflow", "jflow"), ("--config", "config"),
@@ -2270,7 +2328,8 @@ class Console:
                                    open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
                                                                      stale_deps=stale_deps),
                                    writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force),
-                                   shared=self.serving.is_shared)
+                                   shared=self.serving.is_shared,
+                                   hidden=lambda r, n: self.blocked_run(root, r, n) is not None)
                 return _Stamped(min(times) if times else time.time(), full, deps)
 
             ts, full = self.cached_entry(("feed", fid), refresh,
@@ -2575,11 +2634,15 @@ class Console:
         f = self.known(fid, repair=True)
         if not isinstance(edits, dict):
             raise self.h.HqError("edits must map hq.yml or roster.yml to the keys to change")
+        # A save works from the committed file, so it can repair a bad value. It needs to read the file on disk all the
+        # same: check that here, before a pull request goes out.
+        self.h.load_instance(f["root"])
         result = config.save(self.h, f["root"], edits, mode, getattr(self.a, "hq", None))
         self.clear_cache()  # gate settings and connected repos may have changed
         if self.t3:
             self.t3.projects_refreshed = 0.0
-        f["name"] = str(self.h.load_instance(f["root"]).get("name") or f["name"])  # the id stays, so links hold
+        with contextlib.suppress(self.h.HqError, OSError):  # saved by now: a file that broke meanwhile shows as blocked
+            f["name"] = str(self.h.load_instance(f["root"]).get("name") or f["name"])  # the id stays, so links hold
         self.bump_state()
         return self.h.redact_data(result)
 
@@ -2721,6 +2784,9 @@ class Console:
         if self.t3 is not None and existing is None:
             tid = t3.thread_id_from_chat(cid)
             if tid:
+                owner = next((x["factory"] for x in self.t3.archived_summaries() if x["id"] == cid), None)
+                if owner:
+                    self.known(owner)  # a blocked factory's chat says why, and its transcript is not read
                 found = self.t3.open_thread(self, tid)
                 if found is not None:
                     return found
@@ -2855,6 +2921,7 @@ class Console:
     def enforce_launch(self, root: Path, repo: str, number: int) -> dict | None:
         """Check the factory and current issue before a Queue launch or a chat's Start run turn."""
         h = self.h
+        self.refuse_blocked(root, repo, number)
         hq = h.org.enforce(h, root, getattr(self.a, "hq", None))
         h.org.enforce_labels(h, hq, repo, number)
         return hq
@@ -3217,6 +3284,7 @@ def serve(h, a):
     skipped: list[dict] = []
     console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped, getattr(a, "hq", None)),
                       perms, bridge)
+    console.skipped = skipped
     console.load_threads(initial=True, wait=True)
     console.start_poller()
     server = ThreadingHTTPServer((HOST, a.port), Handler)
@@ -3224,7 +3292,7 @@ def serve(h, a):
     server.console = console
     server.allowed_hosts = allowed
     url = f"http://{HOST}:{server.server_address[1]}/"
-    console.skipped, console.url, console.allowed_hosts = skipped, url, allowed
+    console.url, console.allowed_hosts = url, allowed
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
     if bridge:
         auth = bridge.creds.status()

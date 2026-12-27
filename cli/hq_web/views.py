@@ -224,14 +224,14 @@ def agents(h, root: Path) -> dict:
             return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
         try:
             seats = json.loads(config.read_text(encoding="utf-8")).get("seats") or {}
-        except (ValueError, AttributeError) as e:
+        except (OSError, ValueError, AttributeError, RecursionError) as e:
             return {"source": ".jflow/config.json", "error": f".jflow/config.json: cannot read: {type(e).__name__}"}
         return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS
                                                           if isinstance(seats.get(step), dict)}}
     try:
         roster = h.load_roster(root)
-    except h.HqError as e:
-        return {"source": "roster.yml", "error": str(e)}
+    except (h.HqError, OSError) as e:
+        return {"source": "roster.yml", "error": h.denied(e) if isinstance(e, OSError) else str(e)}
     roles, role_errors = h.load_roles(root)
     harnesses, harness_errors = h.load_harnesses(root)
     seats = roster.get("seats") if isinstance(roster.get("seats"), dict) else {}
@@ -748,11 +748,11 @@ def overview(h, root: Path, runs: list[dict]) -> dict:
             "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
 
 
-def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, shared=None) -> dict:
+def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, shared=None, hidden=None) -> dict:
     """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
     repos, errors = h.connected_repos(root), []
     columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors, open_fn=open_fn,
-                                   writer_fn=writer_fn, shared=shared)
+                                   writer_fn=writer_fn, shared=shared, hidden=hidden)
     return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
 
 

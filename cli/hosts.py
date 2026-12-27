@@ -121,10 +121,38 @@ def registered(host: dict) -> bool:
 # ---------------------------------------------------------------- git anchors
 
 def git(path: Path, *args: str) -> str | None:
-    """git's output in `path`, None when it fails. A caller's GIT_DIR and replace refs cannot change the answer."""
+    """git's output in `path`, None when it fails. A caller's GIT_DIR and replace refs cannot change the answer, nor can
+    a repo in a folder above."""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+    env["GIT_CEILING_DIRECTORIES"] = str(path.parent)
     out = subprocess.run(["git", "--no-replace-objects", "-C", str(path), *args], capture_output=True, text=True, env=env)
     return out.stdout.strip() if out.returncode == 0 else None
+
+
+def check_git(h: ModuleType, path: Path) -> bool:
+    """Whether the folder is a git repo. One git cannot read stops: a failed read looks like a repo with no remote, and
+    hq would then drop its HQ's rules or use another vault scope."""
+    dot = path / ".git"
+    if not os.path.lexists(dot) or (os.path.isdir(dot) and os.access(dot, os.X_OK) and not os.path.lexists(dot / "HEAD")):
+        return False
+    if git(path, "rev-parse", "--git-dir") is None:
+        raise h.HqError(f"git cannot read the repo at {path}, so hq cannot tell whose it is; run `git -C {path} status` "
+                        "to see why")
+    return True
+
+
+def anchors(h: ModuleType, path: Path) -> tuple:
+    """Everything git says a checkout is: its folder, GitHub repo, raw remote settings and root commit. A failed read
+    stops, and is never taken for no remote or no commit. The remotes may hold a credential, so never print them."""
+    if not check_git(h, path):
+        return str(path), None, None, None
+    head, root = git(path, "rev-parse", "--verify", "--quiet", "HEAD"), root_commit(path)
+    remotes = git(path, "config", "--null", "--get-regexp", r"^(remote|url)\.")  # None: there are none
+    unborn = head is None and git(path, "symbolic-ref", "--quiet", "HEAD") is not None
+    if not unborn and root is None and git(path, "rev-parse", "--is-shallow-repository") != "true":
+        raise h.HqError(f"git cannot read the first commit of the repo at {path}, so hq cannot tell whose it is; run "
+                        f"`git -C {path} fsck` to see why")
+    return str(path), h.git_origin(path), remotes, root
 
 
 def root_commit(path: Path) -> str | None:
@@ -168,8 +196,8 @@ def written_path(h: ModuleType, entry: dict) -> Path:
 
 def anchor(h: ModuleType, entry: dict, path: Path) -> str | None:
     """Why the checkout at a registered path is not the one its owner registered, or None."""
-    if not os.path.exists(path / ".git"):  # os.path: a denied folder is missing here on every Python, never a crash
-        return "path_reused" if os.path.exists(path / h.org.ORG_FILE) else "missing_checkout"
+    if not h.exists(path / ".git"):
+        return "path_reused" if h.exists(path / h.org.ORG_FILE) else "missing_checkout"
     repo, pinned = h.git_origin(path), (entry.get("repo") or "").casefold() or None
     if root_commit(path) != entry["root_commit"]:
         rewritten = (pinned and repo == pinned) or git(path, "cat-file", "-e", entry["root_commit"]) is not None
@@ -210,8 +238,8 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     if same:
         same[0].update(default=True, source=source)
     elif chosen:
-        there = os.path.isfile(chosen / h.org.ORG_FILE)
-        repo, root = (h.git_origin(chosen), root_commit(chosen) if os.path.exists(chosen / ".git") else None)
+        there = h.is_file(chosen / h.org.ORG_FILE)
+        repo, root = (h.git_origin(chosen), root_commit(chosen) if h.exists(chosen / ".git") else None)
         orgs.append({"id": org_id(repo, root, chosen), "repo": repo, "path": chosen, "at": chosen, "root_commit": root,
                      "vault_scope": repo or str(chosen), "registered": False, "default": True, "source": source,
                      "reason": None if there else "missing_checkout"})
@@ -264,11 +292,13 @@ def listed(o: dict) -> list[str]:
 
 def factory_error(h: ModuleType, path: Path) -> str | None:
     """Why a folder is not a factory, or None: a factory has a valid hq.yml that hq can read."""
-    if not os.path.isfile(path / "hq.yml"):
+    if not h.is_file(path / "hq.yml"):
         return f"{path} has no hq.yml that hq can read"
     try:
         errors = h.check_instance(path)
     except OSError as e:
+        if h.RAW_PATHS.get():
+            raise
         return h.denied(e)
     return f"{path}/hq.yml: {errors[0]}" if errors else None
 
@@ -279,11 +309,13 @@ def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict
     for repo in sorted(listed(o)):
         path = h.org.factory_checkout(h, o["path"], repo, host, beside)
         name, status, reason = repo.split("/")[1], OK, None
+        with h.raw_paths(h.RAW_PATHS.get() and not o["default"]):  # a broken factory of the HQ in use stops only itself
+            broken = factory_error(h, path) if path else None
         if path is None:
             status, reason = UNAVAILABLE, "missing_checkout"
         elif h.org.factory_repo(h, path, host) != repo:
             status, reason = CONFLICT, "origin_mismatch"
-        elif factory_error(h, path):
+        elif broken:
             status, reason = UNAVAILABLE, "invalid_factory"
         else:
             name = str(h.load_instance(path)["name"])

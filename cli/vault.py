@@ -191,30 +191,31 @@ def terminal_scope(h: ModuleType, a) -> dict:
     return scope(h, *terminal(h, a))
 
 
-def anchors(h: ModuleType, path: Path) -> tuple:
-    """What git says a checkout is. A repo git cannot read stops: without its origin a value would land in another
-    scope."""
-    if os.path.lexists(path / ".git") and h.hosts.git(path, "rev-parse", "--git-dir") is None:
-        raise h.HqError(f"git cannot read the repo at {path}, so hq cannot tell which vault scope is its own")
-    return str(path), h.git_origin(path), h.hosts.root_commit(path)
-
-
-def destination(h: ModuleType, a) -> tuple[dict, tuple]:
-    """(the one level that owns the entry `hq vault set` names, everything that makes it the owner). Each hq.yml it
-    reads must be valid, since a broken one hides the rules in it."""
-    folder = h.find_root(a.root)
+def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path]]:
+    """(the one level that owns the entry `hq vault set` names, everything that makes it the owner, the config files
+    that said so). Each hq.yml it reads must be valid, since a broken one hides the rules in it."""
+    folder, files = h.find_root(a.root), set()
     for path in dict.fromkeys((h.main_checkout(folder), Path(os.path.realpath(folder)))):
-        errors = h.check_instance(path) if h.present(path / "hq.yml") else []
+        if not h.present(path / "hq.yml"):
+            continue
+        files.add(path / "hq.yml")
+        errors = h.check_instance(path)
         if errors:
             raise h.HqError(f"{path / 'hq.yml'} is not valid; run `hq check all` there:\n" + "\n".join(errors))
     root, hq, repo = terminal(h, a)
-    seen = (anchors(h, h.main_checkout(root)), anchors(h, hq["path"]) if hq else None)
+    if hq and hq["org"]["different_vendors"]:
+        files |= {p for p in (root / "roster.yml", root / ".jflow" / "config.json") if h.present(p)}
+    seen = (h.hosts.anchors(h, h.main_checkout(root)), h.hosts.anchors(h, hq["path"]) if hq else None)
+    if hq and hq["id"] and not hq["repo"] and h.hosts.git(hq["path"], "config", "--get-all", "remote.origin.url"):
+        raise h.HqError(f"HQ {hq['id']} at {hq['path']} is registered without a GitHub remote, but it has an origin that "
+                        "nobody confirmed. Set origin to its GitHub URL and confirm it with "
+                        f"`hq org update {hq['id']} --confirm-scope SCOPE`, or remove it")
     sc = scope(h, root, hq, repo)
     if a.name not in sc["entries"] and NAME_RE.fullmatch(a.name):
         raise h.HqError(f"{a.name} is not named in {where(sc)}; list it in org.yml vault, hq.yml vault or hq.yml "
                         "repo_vaults (with --repo) first")
     owner = owner_of(h, sc, a.name, 1)
-    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen)
+    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen), files
 
 
 def selected(h: ModuleType, a) -> dict:
@@ -332,11 +333,15 @@ def cmd_names(h: ModuleType, a) -> None:
 def cmd_set(h: ModuleType, a) -> None:
     if current_run(h) is not None:
         raise h.HqError("a run cannot set vault values; a person sets them with `hq vault set` outside the run")
-    owner, before = destination(h, a)
+    owner, before, files = destination(h, a)
     tool = backend(h)
     value = read_value(h, a.name)
     # Reading may wait on a person for as long as they like, so everything is resolved again before the store.
-    if destination(h, a)[1] != before:
+    _, now, left = destination(h, a)
+    if files - left:
+        raise h.HqError(f"{min(files - left)} is gone since hq started to read the value of {a.name}, so nothing was "
+                        "stored; put it back, or run the command again without it")
+    if now != before:
         raise h.HqError(f"the factory, HQ or level that owns {a.name} changed while hq read its value, so nothing was "
                         "stored; check `hq vault names` and run the command again")
     store(h, tool, a.name, owner, value)

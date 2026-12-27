@@ -406,7 +406,7 @@ def compute_effective_rules(
     else:
         try:
             loaded = h.yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, h.yaml.YAMLError) as exc:
+        except (OSError, *h.BAD_CONFIG) as exc:
             raise h.HqError(f"hq.yml: cannot read: {type(exc).__name__}") from None
         if not isinstance(loaded, dict):
             raise h.HqError("hq.yml: must be a map")

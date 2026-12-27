@@ -308,17 +308,24 @@ whose path is a symlink or a linked worktree counts as an HQ that cannot be read
 leads to is also listed and could be read. A `--hq` or `$HQ_ORG` that names an HQ other than the owner is refused.
 A host with neither `hqs:` nor `retired_scopes:` skips all of this. An empty list of either counts as a registry.
 
-**Absent and unreadable differ.** An optional file that is not there keeps its default. A file that is there, or
-may be, but that hq cannot read stops what depends on it, with one line that names the file:
+**Absent and unreadable differ.** An optional file that is not there, is blank or holds only comments keeps its
+default. A file is absent only when nothing has its name and the nearest folder above it is a real one that hq can
+search. A broken symlink, a folder or pipe in the file's place, or a file in its folder's place is not absent. A file
+that is there, or may be, but that hq cannot read stops what depends on it, with one line that names the file. So
+does one that does not parse, or that holds something other than a map:
 
 - `factories.yml`, or a folder above it, stops every command that needs the host's HQs, and hq web.
-- An unreadable `hq.yml` stops each command that reads it. A broken `roster.yml` or `.jflow/config.json` stops a
-  factory whose HQ sets `different_vendors: true`, since the file may turn that off.
+- An unreadable `hq.yml` stops each command that reads it. A broken `roster.yml` or `.jflow/config.json`, or a
+  `different_vendors` there that is not `true` or `false`, stops a factory whose HQ sets `different_vendors: true`,
+  since the file may turn that off.
+- A checkout whose git remotes or first commit hq cannot read stops the factory or HQ in use. It is never taken for
+  one with no remote, since that would drop its HQ's rules or change its vault scope.
 - Another HQ's broken checkout, doc or factory does not stop a factory that its own HQ lists. `hq context`
   passes over a sibling folder it cannot read, and names it when it finds no checkout.
 
 Python before 3.14 raises an error on a folder it may not read, and before 3.13 on a symlink loop. Later versions
-call both missing. The rules above hold on every version.
+call both missing. The rules above hold on every version. Only hq web's start depends on it, as
+[UI](#ui) says.
 
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
 factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
@@ -372,9 +379,12 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   entry stops before the tool starts. A run cannot pass `--root`, `--hq` or `--repo` to reach another scope, and
   cannot set values.
 - **People.** `hq vault set NAME [--repo R]` stores or replaces a value read from stdin, never an argument, under the
-  level that names it. It needs a valid `hq.yml`, `org.yml` and vendor setting. Once the value is read, it resolves
-  everything again just before the store: the factory and HQ checkouts, their remotes and root commits, the rules
-  and the entry's one owner. If any of them changed, it stores nothing, even when the new owner is valid. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+  level that names it. It needs a valid `hq.yml`, `org.yml` and vendor setting. Once the value is read, it checks
+  that the write is still authorized just before the store. The factory and HQ checkouts, their git remotes and root
+  commits, and the entry's one owner must be the same as before the wait, even when a new owner is valid. The config
+  files must still be there and valid, and the HQ's rules must still hold. A rule that changed and still allows the
+  write does not stop it. A registered HQ with a remote nobody confirmed stops it. A change in the moment between that
+  check and the store is not seen. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
 
 Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
 The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
@@ -1031,12 +1041,19 @@ waits for the access-control decision in `PRODUCT.md`:
 - Each factory is judged by its own `hq.yml`. On discovery, a bad `--root` or `--factory` stops the
   server, and an HQ factory with no usable checkout is skipped with a warning. When a served factory's `hq.yml`
   breaks later, hq web blocks that factory alone, says why, and brings its runs and chats back once the file is
-  valid. Only a save in its Settings still works, since that can repair the file.
-- Until every run records its owner and #365 checks it, hq web neither starts where it used to refuse nor stops where
-  it used to serve, except when it can still hide the other HQ's runs. It refuses to serve when another registered HQ's
-  `org.yml` is there but unreadable. When that HQ's checkout, doc or factory path is denied or a symlink loop, it
-  refuses on the Python versions that raise an error there and serves on the later ones. An unreadable folder that
-  has nothing to do with another HQ stops nothing.
+  valid. Its runs are blocked in every factory that connects the same repo: no page shows them, and no other factory
+  can answer, cancel or start over them. A conductor that is already running goes on. A run whose record names no
+  factory is blocked too, since it may be that one's. A factory that was already broken when hq web started comes back
+  at the next start.
+- Settings can still save to a blocked factory, but a save starts from the file committed at `HEAD`. So it repairs an
+  `hq.yml` that hq can read, that has no uncommitted edits, and that is a map with a bad value, such as a wrong owner.
+  A locked file, one with uncommitted edits and one that is not valid YAML need a repair by hand.
+- Until every run records its owner and #365 checks it, hq web looks for the HQs on a host with a registry through the
+  same path checks as before #368, and refuses to serve where one raises an error. So it starts and stops exactly where
+  it used to. An unreadable `org.yml` of another registered HQ stops it on every Python. A denied folder stops it
+  before Python 3.14, and a symlink loop before 3.13, when it is at another HQ's checkout, doc or factory, or is a
+  folder that the search for a checkout passes. Later versions call such a path missing and serve. This holds at start
+  and while hq web runs.
 - A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error. An issue
   runs in one factory, since it has one `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
   has a run, a request for another factory is refused. A start request holds the issue from

@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+import contextvars
 import datetime as dt
+import errno
 import hashlib
 import itertools
 import json
@@ -195,6 +197,11 @@ def denied(e: OSError) -> str:
     return f"{e.filename or 'a file'}: {e.strerror or type(e).__name__}"
 
 
+class Unreadable(PermissionError):
+    """A config file that is there, or may be, and that hq cannot read. Not an HqError: callers that pass over one of
+    those would go on without the file's rules."""
+
+
 class AmbiguousInstance(HqError):
     """More than one instance lists a repo: no command may guess which factory's data it reads."""
 
@@ -205,20 +212,91 @@ def today() -> dt.date:
     return dt.date.today()
 
 
+# What PyYAML and json raise on a value they cannot build: ValueError for the date 2026-02-31, KeyError for `!!bool x`.
+BAD_CONFIG = (yaml.YAMLError, ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError)
+
+
 def present(path: Path) -> bool:
-    """Whether a config file is there. One that cannot be checked raises PermissionError on every Python: from 3.14
-    on, `Path.is_file` calls it absent, and a rule in it would be skipped."""
+    """Whether a config file is there. It is absent only when nothing has its name and the nearest folder above it that
+    exists is a real one. Anything else raises Unreadable on every Python, before the file is opened: a denied path, a
+    broken link, a folder or a pipe in its place. `Path.is_file` calls those absent, and a rule in the file would be
+    skipped."""
+    path = path.absolute()
+    for place in (path, *path.parents):
+        try:
+            mode = place.stat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if os.path.islink(place):
+                raise Unreadable(errno.ENOENT, f"{'it' if place == path else place} is a symlink to a missing file",
+                                 str(path)) from None
+            continue
+        except OSError as e:
+            raise Unreadable(e.errno, e.strerror, str(path)) from None
+        if place == path and not stat.S_ISREG(mode):
+            raise Unreadable(errno.EINVAL, "it is not a regular file", str(path))
+        if place != path and not stat.S_ISDIR(mode):
+            raise Unreadable(errno.ENOTDIR, f"{place} is not a folder", str(path))
+        return place == path
+    return False
+
+
+def read_map(path: Path, parse=yaml.safe_load) -> dict | None:
+    """A config file as a map: None when absent, {} when blank or only comments. Raises HqError for one that cannot be
+    read or parsed, and for a value that is not a map, null included."""
     try:
-        return stat.S_ISREG(path.stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+        if not present(path):
+            return None
+        text = path.read_text(encoding="utf-8")
+        if not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
+            return {}
+        data = parse(text)
     except OSError as e:
-        raise PermissionError(e.errno, e.strerror, str(path)) from None
+        raise HqError(f"{path}: cannot read: {e.strerror or type(e).__name__}") from None
+    except BAD_CONFIG as e:
+        raise HqError(f"{path}: cannot read: {type(e).__name__}") from None
+    if not isinstance(data, dict):
+        raise HqError(f"{path}: must be a map")
+    return data
+
+
+RAW_PATHS: contextvars.ContextVar[bool] = contextvars.ContextVar("raw_paths", default=False)
+
+
+@contextlib.contextmanager
+def raw_paths(on: bool = True):
+    """Discovery checks each path with pathlib itself, which raises on a denied folder before Python 3.14 and on a
+    symlink loop before 3.13. hq web looks for HQs this way, so it stops wherever it always has (serving.strict).
+    Without it, as in every command, os.path calls such a path missing on every Python."""
+    token = RAW_PATHS.set(on)
+    try:
+        yield
+    finally:
+        RAW_PATHS.reset(token)
+
+
+def exists(path: Path) -> bool:
+    return path.exists() if RAW_PATHS.get() else os.path.exists(path)
+
+
+def is_file(path: Path) -> bool:
+    return path.is_file() if RAW_PATHS.get() else os.path.isfile(path)
+
+
+def is_dir(path: Path) -> bool:
+    return path.is_dir() if RAW_PATHS.get() else os.path.isdir(path)
+
+
+def resolved(path: Path) -> Path:
+    return path.resolve() if RAW_PATHS.get() else Path(os.path.realpath(path))
 
 
 def is_instance(path: Path) -> bool:
     """An instance has hq.yml; a legacy checkout has routing.yml and learnings/."""
-    return present(path / "hq.yml") or ((path / "routing.yml").is_file() and (path / "learnings").is_dir())
+    return present(path / "hq.yml") or is_legacy(path)
+
+
+def is_legacy(path: Path) -> bool:
+    return not os.path.lexists(path / "hq.yml") and os.path.isfile(path / "routing.yml") and os.path.isdir(path / "learnings")
 
 
 def find_root(explicit: str | None = None) -> Path:
@@ -278,7 +356,7 @@ def load_instance(root: Path | None) -> dict:
         return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError):
+    except BAD_CONFIG:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -286,10 +364,13 @@ def load_instance(root: Path | None) -> dict:
 def check_instance(root: Path, lanes: bool = False) -> list[str]:
     """hq.yml errors; lanes only for `hq check all`, so commands that read repos work before lanes exist."""
     path = root / "hq.yml"
+    present(path)  # a folder or a pipe in its place raises here, before it is opened
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeError) as e:
         return [f"hq.yml: cannot read: {str(e).splitlines()[0]}"]
+    except BAD_CONFIG as e:  # its message may repeat the value
+        return [f"hq.yml: cannot read: {type(e).__name__}, a value YAML cannot build, such as the date 2026-02-31"]
     if not isinstance(data, dict):
         return ["hq.yml: must be a map"]
     errors = []
@@ -1012,11 +1093,13 @@ def check_secrets(root: Path, paths: list[Path]) -> list[str]:
 def check_jflow_config(root: Path) -> tuple[list[str], list[str]]:
     """Locked rules and build/check vendor independence in .jflow/config.json. Returns (errors, warnings)."""
     path = root / ".jflow" / "config.json"
-    if not path.is_file():
-        return [], []
     try:
+        if not path.is_file():
+            return [], []
         config = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeError) as e:
+    except OSError as e:
+        return [f".jflow/config.json: cannot read: {e.strerror or type(e).__name__}"], []
+    except (ValueError, RecursionError) as e:
         return [f".jflow/config.json: cannot read: {e}"], []
     if not isinstance(config, dict):
         return [".jflow/config.json: must be an object"], []
@@ -1082,7 +1165,7 @@ def read_yaml(root: Path, path: Path) -> tuple[object, list[str]]:
     """(data, errors) for one YAML file; errors name the file, never a line of it."""
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8")), []
-    except (yaml.YAMLError, UnicodeError) as e:
+    except (OSError, *BAD_CONFIG) as e:
         return None, [f"{path.relative_to(root).as_posix()}: cannot read: {type(e).__name__}"]
 
 
@@ -2876,12 +2959,12 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
-    path = Path(os.path.realpath(path))  # os.path, here and below: no Python raises on a loop or a denied folder
-    if os.path.isfile(path / ".git"):
+    path = resolved(path)
+    if is_file(path / ".git"):
         common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                 capture_output=True, text=True).stdout.strip()
         main = Path(common).parent.resolve() if common else None
-        if main and main != path and os.path.isdir(main / ".git"):
+        if main and main != path and is_dir(main / ".git"):
             return main
     return path
 
@@ -2894,18 +2977,19 @@ def find_checkout(root: Path, repo: str) -> Path:
     bases = list(dict.fromkeys([root, main_checkout(root)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
-        if not present(mapping):
-            continue
         try:
+            if not present(mapping):
+                continue
             data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError, UnicodeError) as e:
-            raise HqError(f"{mapping}: cannot read: {str(e).splitlines()[0]}") from e
+        except (OSError, *BAD_CONFIG) as e:  # HqError: only what needs this checkout stops, not all of hq web
+            why = e.strerror if isinstance(e, OSError) and e.strerror else str(e).splitlines()[0]
+            raise HqError(f"{mapping}: cannot read: {why}") from e
         if not isinstance(data, dict):
             raise HqError(f"{mapping}: must map owner/repo to a local path")
         for key, value in data.items():
             if str(key).casefold() == repo.casefold():
                 path = base / Path(str(value)).expanduser()
-                if not os.path.exists(path / ".git"):
+                if not exists(path / ".git"):
                     raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
                 resolved = path.resolve()
                 origin = git_origin(resolved)
@@ -2915,7 +2999,7 @@ def find_checkout(root: Path, repo: str) -> Path:
     unreadable = []
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
-            if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
+            if not is_dir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
                 if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
                     unreadable.append(sibling.name)
                 continue
@@ -2979,7 +3063,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
     for p in [top, *top.parents]:
         if is_instance(p) and searched(p):
             return result(p)
-    siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
+    siblings = {s.resolve() for s in main.parent.iterdir() if os.path.isfile(s / "hq.yml")} - {main}
     hits = [s for s in sorted(siblings) if searched(s)]
     if len(hits) > 1:
         raise AmbiguousInstance(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
@@ -3736,7 +3820,7 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
+    if not exists(path / ".git"):  # a folder inside another checkout has no origin of its own
         return None
     remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
                             capture_output=True, text=True).stdout.strip()
@@ -4823,10 +4907,10 @@ def run_state(records: list[dict]) -> dict:
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
-              writer_fn=None, shared=None) -> tuple[list[dict], list[dict]]:
+              writer_fn=None, shared=None, hidden=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
     item with its open jflow run, and the checkout's open .jflow/ runs. A `shared` repo's checkout is not read: its
-    local runs may be another organization's (#357)."""
+    local runs may be another organization's (#357). `hidden(repo, number)` leaves one issue's local run out."""
     def local_runs():
         if shared and shared(nwo):
             return None, {}, {}
@@ -4834,7 +4918,8 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
             checkout = find_checkout(root, nwo)
         except HqError:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        return checkout, *checkout_runs(checkout)
+        files, logs = checkout_runs(checkout)
+        return checkout, files, {n: rows for n, rows in logs.items() if not hidden or not hidden(nwo, n)}
 
     fetch_open = open_fn or open_items
     if with_runs:
@@ -4910,7 +4995,8 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None) -> tuple[list[str], list[dict], list[dict]]:
+         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None,
+         hidden=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
     columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if backlog else [])))
@@ -4919,7 +5005,7 @@ def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_
     def one(nwo: str):
         try:
             return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn,
-                             shared=shared), None
+                             shared=shared, hidden=hidden), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise

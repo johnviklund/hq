@@ -562,11 +562,15 @@ class Bridge:
 
     def workspace_map(self, console) -> dict[str, tuple[dict, list[str]]]:
         """Map each factory root and connected repo checkout to (factory, project_repos); first factory wins. A repo
-        that a factory hq web does not serve connects too matches nothing: its threads may be that factory's."""
+        that a factory hq web does not serve connects too matches nothing: its threads may be that factory's. A
+        factory that is blocked for now keeps its places, so its threads do not move to the next one that connects them."""
         workspaces: dict[str, tuple[dict, list[str]]] = {}
-        for f in console.factories:
+        for f in console.found:
+            if console.serving.dropped(f):
+                continue
             try:
-                repos = console.h.connected_repos(f["root"])
+                repos = console.h.connected_repos(f["root"]) if console.serving.serves(f) else \
+                    sorted(console.serving.repos.get(f["root"], ()))
             except console.h.HqError:
                 repos = []
             workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
@@ -578,7 +582,7 @@ class Bridge:
                 except console.h.HqError:
                     continue
                 workspaces.setdefault(str(checkout.resolve()), (f, [repo]))
-        return workspaces
+        return {k: v for k, v in workspaces.items() if console.serving.serves(v[0])}
 
     def _list_projects(self) -> list[dict]:
         """Every T3 project across all cursor pages."""
@@ -867,6 +871,10 @@ class Bridge:
                     existing = console.chats.get(cid)
                 if existing is not None or cid not in self.archived:
                     return existing
+            with self.lock:
+                match = self.matched_projects.get(self.archived[cid][0]) if cid in self.archived else None
+            if match is None or not console.serving.serves(match[0]):
+                return None
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
             except T3NotFound:
