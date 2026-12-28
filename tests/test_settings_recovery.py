@@ -347,6 +347,7 @@ ROUTES = {"agents": {"one": {"name": "One", "family": "a", "build": "m", "plan_r
 BAD_ROUTES = {"not a map": ["x"], "no map of agents": {**ROUTES, "agents": ["one"]},
               "a wip in words": {**ROUTES, "agents": {"one": {**ROUTES["agents"]["one"], "wip": "two"}}},
               "a list as maker": {**ROUTES, "task_types": {"code": {"label": "Code", "maker": ["one"]}}},
+              "an empty list as maker": {**ROUTES, "task_types": {"code": {"label": "Code", "maker": []}}},
               "a number as rubrics": {**ROUTES, "task_types": {"code": {"label": "Code", "rubrics": 3}}},
               "a type without its label": {**ROUTES, "task_types": {"code": {"maker": "one"}}}}
 
@@ -518,6 +519,8 @@ def test_wake_refuses_such_a_path_before_it_takes_its_lease(tmp_path, how):  # r
 OWNER = '{"schema_version": 1, "done_policy": {"exact_head": true}}'
 BAD_REVIEW = {"a repeated key": '{"done_policy": {"exact_head": true, "exact_head": false}}', "a comment": f"# {OWNER}",
               "a list as policy": '{"done_policy": []}', "text as exact_head": '{"done_policy": {"exact_head": "true"}}',
+              "a suite without its command": '{"done_policy": {"required_suites": [{"name": "unit"}]}}',
+              "text as protected_paths": '{"done_policy": {"protected_paths": "docs/"}}',
               "a list": "[]", "not JSON": "{", "NaN": '{"done_policy": {"exact_head": NaN}}'}
 
 
@@ -948,7 +951,11 @@ PROFILES = {
     "config.json, named by a flag": ("json", False, '{"schema_version": 1}', [{"different_vendors": True}, {"schema_version": 2}]),
     ".hq/repos.yml": ("yaml", True, "org/a: /x\n", [{"a": "/x"}, {"org/a": 3}, {"org/a": "~no_such_user_hq/x"}, {"org/a": "a\0b"},
                                                     {"org/a": "/x", "ORG/A": "/y"}]),
-    "routing.yml": ("yaml", True, "agents: {}\n", [{"agents": []}, {"task_types": {"a": 1}}, {"jev": {"act_above": "high"}}]),
+    "routing.yml": ("yaml", True, "agents: {}\n", [
+        {"agents": []}, {"task_types": {"a": 1}}, {"jev": {"act_above": "high"}},
+        *({key: {"a": {field: wrong}}} for key, field in (("agents", "name"), ("agents", "family"), ("task_types", "label"),
+                                                          ("task_types", "maker"), ("task_types", "reviewer"))
+          for wrong in ([], {}, False, 0))]),
 }
 
 

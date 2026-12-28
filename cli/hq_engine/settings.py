@@ -1068,7 +1068,13 @@ def check_done_policy(value) -> list[str]:
     if not isinstance(value, dict):
         return ["done_policy must be a map"]
     known = ("bookkeeping_paths", "protected_paths", "exact_head", "required_suites")
-    return [f"done_policy: unknown key {redact(str(k))!r}" for k in value if k not in known] + check_review_rules("done_policy", value)
+    errors = [f"done_policy: unknown key {redact(str(k))!r}" for k in value if k not in known] + check_review_rules("done_policy", value)
+    paths, suites = value.get("protected_paths", []), value.get("required_suites")
+    if not isinstance(paths, list) or not all(isinstance(p, str) and _valid_relative_path(p) for p in paths):
+        errors.append("done_policy.protected_paths must be a list of relative paths")
+    # jflow runs each suite, so its command is optional only in hq.yml's repo_review
+    return errors + [f"done_policy.required_suites[{i}].command is missing" for i, s in enumerate(suites if isinstance(suites, list) else [])
+                     if isinstance(s, dict) and s.get("command") is None]
 
 
 def check_jflow(data: dict) -> list[str]:
@@ -1485,11 +1491,12 @@ def check_routes(data: dict) -> list[str]:
               and not (isinstance(data[key], dict) and all(isinstance(v, dict) for v in data[key].values()))]
     if errors:
         return errors
-    for key, texts, lists in (("agents", ("name",), ("helpers",)),
+    for key, texts, lists in (("agents", ("name", "family", "build", "plan_review", "runs_on", "billing"), ("helpers",)),
                               ("task_types", ("label", "maker", "reviewer"), ("rubrics", "evidence"))):
         for name, entry in (data.get(key) or {}).items():
             where = f"{key}.{redact(str(name))}"
-            errors += [f"{where}.{field} must be text" for field in texts if not isinstance(entry.get(field) or "", str)]
+            errors += [f"{where}.{field} must be text" for field in texts
+                       if entry.get(field) is not None and not isinstance(entry[field], str)]
             errors += [f"{where}.{field} must be a list of text" for field in lists if entry.get(field) is not None
                        and not (isinstance(entry[field], list) and all(isinstance(v, str) for v in entry[field]))]
             if key == "agents" and type(entry.get("wip", 1)) is not int:
