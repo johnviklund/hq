@@ -9,16 +9,20 @@ import pytest
 import test_hosts
 import test_strict_reads
 import test_wake
+import test_web_chat
 from conftest import STUB_JFLOW
 from test_conduct import STUB, stub_calls, target_repo
 from test_hosts import org_at, studio
-from test_org import host
+from test_org import git, host
 from test_strict_reads import edit, stops
 from test_vault import hq_cmd
+from test_web import finished
+from test_web_chat import SEAT, snapshots
 
 from hq_engine import session_scope
 
 ws, box, cli = test_strict_reads.ws, test_hosts.box, test_strict_reads.cli
+web, chats = test_web_chat.web, test_web_chat.chats
 pytestmark = test_strict_reads.pytestmark
 
 
@@ -111,6 +115,88 @@ def test_a_resumed_run_checks_them_again(ready, monkeypatch, name):  # row 3
     place, text, word, _rule, beside = LAUNCHES[name]
     stops(conduct({place: text, **beside}), word)
     assert written() == before
+
+
+def test_a_launch_needs_the_file_its_environment_names(ready, monkeypatch, box):  # row 3
+    _a, conduct, written = ready
+    before = written()
+    for name, word in (("JFLOW_CONFIG", "it is missing"), ("CONDUCTOR_CONFIG", "conductor config override file cannot be read")):
+        with monkeypatch.context() as m:
+            m.setenv(name, str(box / "gone.json"))
+            stops(conduct({}), word)
+    assert written() == before
+
+
+def test_a_broken_file_on_the_runs_branch_stops_it_before_anything_is_written(ready, box):  # row 3
+    """The checkout holds a good edit of the file, but the run's worktree gets the committed one."""
+    _a, conduct, written = ready
+    demo = box / "work" / "demo"
+    (demo / ".jflow").mkdir()
+    (demo / ".jflow" / "config.json").write_text(TWICE)
+    git(demo, "add", ".")
+    git(demo, "commit", "-qm", "config")
+    before = written()
+    stops(conduct({"worktree": "{}"}), ".jflow/config.json cannot be used")
+    assert written() == before
+
+
+def test_the_preflight_names_each_side_that_turns_the_vendor_rule_off(ready, box, monkeypatch):  # row 3
+    a, _conduct, _written = ready
+    edit(a / "org.yml", different_vendors=True)
+    (box / "off.json").write_text('{"schema_version": 1, "different_vendors": false}')
+    (box / "on.json").write_text('{"schema_version": 1, "different_vendors": true}')
+    for jflow, conductor, want in (("off", "on", ["inherited JFLOW_CONFIG"]), ("on", "off", ["conductor config file"]),
+                                   ("off", "off", ["conductor config file", "inherited JFLOW_CONFIG"]), ("on", "on", [])):
+        monkeypatch.setenv("JFLOW_CONFIG", str(box / f"{jflow}.json"))
+        ev = hq.policy.evaluate_launch(hq, box / "work" / "inst", repo="org/demo", number=1, checkout=box / "work" / "demo",
+                                       explicit_config=str(box / f"{conductor}.json"),
+                                       explicit_conductor=str(box / "conductor" / "scripts" / "conductor.py"))
+        assert [d["reason"].split(":")[0] for d in ev["denials"] if "but HQ" in d["reason"]] == want
+
+
+WEB_FILES = {"CONDUCTOR_CONFIG": "conductor config file", "JFLOW_CONFIG": "inherited JFLOW_CONFIG",
+             "worktree": ".jflow/config.json"}
+
+
+@pytest.mark.parametrize("name", WEB_FILES)
+def test_hq_web_checks_a_launch_at_start_answer_and_chat_start(chats, tmp_path, monkeypatch, name):  # row 3
+    (chats.root / "roster.yml").unlink()  # with one, hq gives jflow a file of its own and never reads JFLOW_CONFIG
+    (chats.root / ".jflow").mkdir()
+    (chats.root / ".jflow" / "config.json").write_text(json.dumps({"seats": SEAT["seats"]}))
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#12.")
+    if name != "worktree":
+        (tmp_path / "set.json").write_text('{"schema_version": 1}')
+        monkeypatch.setenv(name, str(tmp_path / "set.json"))
+    chats.start()
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    chats.events("org/demo#7", finished(1))
+    cid = chats.call("POST", "/api/chats", {"text": "next?"})[1]["id"]
+    [card] = snapshots(chats.chat_events(cid, finished(1)))
+    trees = tmp_path / "state" / "hq" / "worktrees" / "org" / "demo"
+
+    def left():
+        logs = sorted((chats.checkout / ".git").glob("worktrees/*/jflow/*/*.jsonl"))
+        return [p.read_bytes() for p in logs], sorted(p.name for p in trees.iterdir()), \
+            sum(x.get("method") == "session/prompt" for x in chats.acp())
+
+    files = [chats.checkout / ".jflow" / "config.json", trees / "7" / ".jflow" / "config.json"] if name == "worktree" \
+        else [tmp_path / "set.json"]
+    good = [f.read_text() if f.exists() else None for f in files]
+    before = left()
+    for file in files:
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(TWICE)
+    for path, body in (("/api/threads", {"target": "org/demo#8"}), ("/api/threads/org/demo/7/answer", {"answer": "yes"}),
+                       (f"/api/chats/{cid}/start", {"card": card})):
+        code, got = chats.call("POST", path, body)
+        if name == "JFLOW_CONFIG" and path.endswith("answer"):  # a run keeps the very file it started with
+            assert code == 400 and "pinned jflow_config changed" in got["error"], got
+        else:
+            assert code == 403 and WEB_FILES[name] in got["error"] and "repeats a key" in got["error"], (path, code, got)
+    assert left() == before
+    for file, text in zip(files, good):
+        file.unlink() if text is None else file.write_text(text)
+    assert chats.call("POST", "/api/threads/org/demo/7/answer", {"answer": "yes"})[0] == 202
 
 
 def test_good_and_unused_settings_start_the_run(ready, box):  # row 3

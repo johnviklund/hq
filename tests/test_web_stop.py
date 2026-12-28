@@ -344,9 +344,11 @@ def test_a_factory_flag_or_root_hq_cannot_read_stops_the_start(two_hqs):
 
 def test_the_only_hq_breaking_stops_hq_web_too(web, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    a = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True)
+    a = org_at(tmp_path, "hq-a", ["org/inst", "org/inst2"], "org/hq", jev=True, hosted_agents=True)
+    studio(tmp_path, "inst2", "org/inst2", "inst2", repos=["org/two"], jev=True)
     host(tmp_path, hq=str(a), paths={"org/inst": str(web.root)})
     web.start()
+    assert [f["id"] for f in web.call("GET", "/api/state")[1]["factories"]] == ["inst", "inst2"]
     with text(a / "org.yml", f"{RAW}: ["):
         assert web.call("GET", "/api/state") == (503, {"error": SELECTED, "code": "hq_web_stopped"})
         stops(start_web(web.root), "hq-a/org.yml")

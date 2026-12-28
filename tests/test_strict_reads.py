@@ -292,8 +292,9 @@ def test_vault_set_refuses_when_its_hq_yml_is_gone(org_a):  # row 3
 def test_a_factory_git_cannot_read_is_not_standalone(org_a):  # row 1
     """Its HQ knows it by its origin alone here, so a failed read of that must stop hq."""
     _ws, a, inst = org_a
-    with locked(inst / ".git" / "config"):
-        stops(hq_cmd("context", "org/demo#1", cwd=inst), "git cannot read the repo")
+    for repo in (inst, a):  # nor is the HQ's own repo one without a remote
+        with locked(repo / ".git" / "config"):
+            stops(hq_cmd("context", "org/demo#1", cwd=inst), f"git cannot read the repo at {repo}")
     assert f"hq: {a}\n" in hq_cmd("context", "org/demo#1", cwd=inst).stdout
 
 
@@ -382,6 +383,41 @@ def test_a_lone_alias_of_an_hq_stops_the_factories_it_may_own(org_a, alias):  # 
     assert "hq: (none)\n" in hq_cmd("context", "org/demo#1", cwd=lone).stdout
     assert f"hq: {a}\n" in hq_cmd("context", "org/demo#1", cwd=inst).stdout
     stops(hq_cmd("check", "all", cwd=other), "jev: true, but HQ")
+
+
+def self_link(path):
+    path.symlink_to(path)
+
+
+OTHER_HQ = {
+    "its checkout is a loop": lambda b, other: (b.rename(b.parent.parent / "gone"), self_link(b)),
+    "its org.yml is locked": lambda b, other: (b / "org.yml").chmod(0),
+    "its doc is a loop": lambda b, other: ((b / "BRAND.md").unlink(), self_link(b / "BRAND.md")),
+    "its factory is a loop": lambda b, other: (other.rename(b.parent.parent / "gone"), self_link(other)),
+}
+
+
+@pytest.mark.parametrize("name", OTHER_HQ)
+def test_another_hqs_fault_stops_only_a_factory_it_may_own(org_a, name):  # row 1
+    """A factory that a readable HQ lists goes on, past a locked folder beside it too."""
+    ws, a, inst = org_a
+    b, other = org_at(ws, "hq-b", ["org-b/studio"]), studio(ws, "studio", "org-b/studio")
+    lone = studio(ws, "lone", "org/lone", repos=["org/demo"])
+    register(ws, b)
+    write({**config(), "paths": {"org-b/studio": str(other)}})
+    (ws / "work" / "aaa").mkdir()
+    OTHER_HQ[name](b, other)
+    with locked(ws / "work" / "aaa"):
+        r = hq_cmd("context", "org/demo#1", cwd=inst)
+        assert r.returncode == 0 and f"hq: {a}\n" in r.stdout, r.stderr
+        r = hq_cmd("instance", "--repo", str(ws / "work" / "demo"), cwd=ws, env={"HQ_ROOT": str(inst)})
+        assert r.returncode in (0, 1) and "Traceback" not in r.stderr, r.stderr
+        r = hq_cmd("context", "org/demo#1", cwd=lone)
+    if name == "its factory is a loop":  # its HQ can be read, and does not list this one
+        assert r.returncode == 0 and "hq: (none)\n" in r.stdout, r.stderr
+    else:
+        stops(r, "cannot be read" if "locked" in name else "HQ")
+        assert "hq: (none)" not in r.stdout
 
 
 # ---------------------------------------------------------------- the shared readers
@@ -664,6 +700,9 @@ def test_a_folder_mapped_to_two_repos_stops_and_one_repo_keeps_its_scope(box, cl
         paths(*pairs)
         for args in (RUN_KEY, ("vault", "set", "F_KEY"), ("context", "demo#1")):
             stops(cli(app, *args), word)
+    paths(one, two)
+    [row] = json.loads(cli(box, "org", "list", "--json").stdout)["organizations"][0]["factories"]
+    assert (row["status"], row["reason"]) == ("conflict", "mapped_twice")
     assert vault_calls(box) == [] and (box / "store.json").read_bytes() == store
     for pairs, want in (((one,), 0), ((one, ("ORG/App", box / "alias")), 0), ((("org/other", box / "elsewhere"),), 1)):
         paths(*pairs)  # the last one leaves the folder standalone, whose own scope holds no value
