@@ -309,20 +309,32 @@ whose path is a symlink or a linked worktree counts as an HQ that cannot be read
 leads to is also listed and could be read. A `--hq` or `$HQ_ORG` that names an HQ other than the owner is refused.
 A host with neither `hqs:` nor `retired_scopes:` skips all of this. An empty list of either counts as a registry.
 
-**Absent and unreadable differ.** An optional settings file that is not there, is blank or holds only comments keeps
-its defaults. It is absent only when nothing has its name and the nearest folder above it is a real one that hq can
-search. Three rules cover the rest, the same on every Python:
+**One layer reads settings.** `cli/hq_engine/settings.py` has one decoder for YAML and one for JSON, and one validator
+for each of the eight families: `factories.yml`, `hq.yml`, `org.yml`, `roster.yml`, `.jflow/config.json`, conductor's
+`config.json`, `.hq/repos.yml` and `routing.yml`. A command gets checked values or a refusal that names the file. A report
+gets the errors and the keys that are valid. The bundled `brain.py` uses the layer without the rest of hq.
+`tests/settings_manifest.yml` lists who calls each reader, and every function that parses YAML or JSON for another reason.
+A test fails when `cli/` and the list differ, so a new way to read a settings file cannot slip in.
+
+**Absent and unreadable differ.** An optional settings file that is not there, or holds nothing, keeps its defaults. It is
+absent only when nothing has its name and the nearest folder above it is a real one that hq can search. `hq.yml` and
+`org.yml` hold rules, so a blank one is broken. A comment makes no difference in YAML. JSON has none, so one there is a
+fault, and a blank JSON file is fine unless a flag or a variable names it. Three rules cover the rest, the same on every
+Python:
 
 1. **A broken settings file stops the command that uses it.** The command names the file, and never goes on with an
    empty one. Broken means a file hq may not open, a broken symlink, a folder or pipe in the file's place, text that is
    not UTF-8 or does not parse, a value YAML cannot build such as the date `2026-02-31`, a key given twice in one map,
-   `NaN` or `Infinity` in JSON, something other than a map, or a value that is not valid in a key that decides who may do
-   what. A YAML merge may still override a key.
+   `NaN` or `Infinity` in JSON, something other than a map, or a value of the wrong type or shape in a key that hq uses.
+   A path with an unknown `~user` or a NUL byte is such a value. A YAML merge may still override a key.
 2. **What says who owns a checkout is read as strictly.** That is `factories.yml` and the folders above it, every HQ on
    the host, the `paths:` map and the checkout's git data. Two repos mapped to one folder, or two folders to one repo,
    stop hq. Git data is damaged when `.git` is there but git cannot read its config, its `HEAD` or the commit `HEAD` names.
    hq then stops, and never takes the folder for one with no git, or for a part of the repository around it. A folder
-   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine.
+   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine. hq never starts git on
+   a config that is a pipe, and gives these git checks 30 seconds. What hq does not check yet is which repo an odd
+   checkout belongs to: `config.worktree`, `include.path`, a branch that points nowhere and a `.git` that goes away while
+   hq waits for a value. The issue "Never guess which repo a checkout belongs to" has those.
 3. **hq web stops as a whole** on a fault in anything it serves, lists or depends on, as [UI](#ui) says.
 
 Only a file that counts for the command can stop it:
@@ -333,9 +345,15 @@ Only a file that counts for the command can stop it:
 - `roster.yml` stops what reads seats. When the HQ sets `different_vendors: true`, it also stops the vendor check, since
   it may turn that rule off. `.jflow/config.json` does the same where there is no `roster.yml`. Behind a valid
   `roster.yml`, or for the vendor check of an HQ without that rule, it is not even opened.
-- conductor's and jflow's own settings stop a launch before anything starts, whatever flag the launch gives.
+- conductor's and jflow's own settings stop a launch before anything starts, whatever flag the launch gives. hq web then
+  answers 403 to Start or Answer and serves on. conductor's `different_vendors` is held to the HQ's rule by itself: a
+  `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
+  `$JFLOW_CONFIG` ignores the one in the shell that resumes it, and a run that was started with one refuses a changed file.
+- A repo's `done_policy` comes from its trusted default branch. When that copy cannot be used, `hq review-state` says
+  `unknown` and names it. No default and no other branch takes its place.
 - `hq brain dream --all-factories` names a factory it cannot read, goes on with the rest, and exits 1. A broken
-  `org.yml` stops the whole run.
+  `org.yml` stops the whole run. It finds the broken factories before the first dream, and does not open a brain that
+  lies in, or links into, the checkout of one of them. Whose brain a factory may name at all is #359's question.
 - `hq check all`, `hq check readiness`, `hq org check` and `hq org list` report a broken file as a failed check.
   Retired keys and other lint in `hq.yml` show only there.
 

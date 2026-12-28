@@ -2,6 +2,20 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-28 — One module reads every settings file, and a test holds the rest of hq to it
+- **By:** John, in the replaced spec for #368
+- **What:**
+  - **One layer:** `cli/hq_engine/settings.py` decodes and checks the eight settings families. A command gets checked values or a refusal, and a report gets the errors and the valid keys. `tests/settings_manifest.yml` names every caller and every other YAML or JSON parser in `cli/`, and a test fails when the two differ.
+  - **Blank files:** a blank or comment-only `hq.yml` or `org.yml` is broken, and no longer counts as one without rules. JSON has no comments, so a comment there is a fault too. A blank optional file still keeps its defaults, unless a flag or a variable names it.
+  - **Values:** a wrong type or shape stops the command in every key hq uses, not only in the keys that decide who may do what. A path with an unknown `~user` or a NUL byte is one.
+  - **Launch:** conductor's installed `different_vendors` is held to the HQ's rule even when a `--config` leaves the key out. A config path that cannot be read denies the launch with 403 and leaves hq web up. A resumed run ignores a `$JFLOW_CONFIG` it was not started with.
+  - **Review policy:** a `done_policy` that cannot be used makes the review state `unknown`. No default and no other branch takes its place.
+  - **Two narrow guards:** a nightly dream does not open a brain that lies in or links into the checkout of a factory that failed. hq never starts git on a `.git/config` that is a pipe, and its git checks have a time limit.
+- **Why:** three rounds fixed single callers, and each review found another caller that read the same file its own way. Going on with the dream past a locked factory also let another factory's `brain:` reach the locked one's brain, which stopping the batch had prevented before.
+- **Rejected:** Stopping the whole nightly dream on one broken factory, since the healthy ones would lose their dreams. A ban on every brain outside its factory is #359's to decide.
+- **Limit:** hq web still stops as a whole on any fault it depends on, and is repaired outside its own page. Only the merge of #365 ends that. Which repo an odd checkout belongs to, such as one with `include.path` or a branch that points nowhere, is left to the issue "Never guess which repo a checkout belongs to". `hq vault set` still cannot see a change made between its last check and the store.
+- **See:** Changes [2026-12-27 — A config file hq cannot read stops what depends on it](#2026-12-27--a-config-file-hq-cannot-read-stops-what-depends-on-it-and-is-never-taken-for-an-absent-one), where a comment-only file kept its defaults and only rule values were checked.
+
 ## 2026-12-27 — A config file hq cannot read stops what depends on it, and is never taken for an absent one
 - **By:** John, in the spec for #368
 - **What:**
