@@ -270,8 +270,9 @@ brain. Its `org.yml` holds what code can check:
 
 `hq org init DIR` writes `org.yml` with the strict defaults and runs `git init`. `hq org check`
 validates the schema. It also refuses a `brain/` folder or a `brain:` key, a doc path that leaves
-the repo, a vault entry that is not an `UPPER_SNAKE` name, and any line that looks like a secret. It
-names a bad vault entry by its position, so it never repeats a secret.
+the repo, a doc that is missing or cannot be read, a vault entry that is not an `UPPER_SNAKE` name,
+and any line that looks like a secret. It names a bad vault entry by its position, so it never
+repeats a secret.
 
 Each host points at its HQ checkout with `--hq`, then `$HQ_ORG`, then `hq:` in
 `~/.config/hq/factories.yml`. A configured path without `org.yml` stops every command that reads
@@ -1058,7 +1059,8 @@ waits for the access-control decision in `PRODUCT.md`:
     GitHub nothing until it is back.
   - It comes back by itself once the cause is fixed, by hand and outside hq web: Settings cannot save during a stop.
   - A factory of the default HQ that has no checkout here, or an empty folder, is only skipped with a warning. Once
-    served, it may not disappear. A legacy checkout has no `hq.yml` and is served.
+    served, it may not disappear. A legacy checkout has no `hq.yml` and is served while hq can read its
+    `routing.yml`.
   - It reads everything again when a file it depends on changes, every 30 seconds and before every action. So damage
     deep in a checkout's git objects can take 30 seconds to stop the pages, but stops an action at once.
   - This is a temporary limit: one broken or missing factory takes the whole console down. Until runs record their

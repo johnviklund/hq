@@ -109,6 +109,11 @@ def check_docs(h: ModuleType, hq_dir: Path, docs) -> list[str]:
             errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
         elif not os.path.isfile(target):
             errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
+        else:
+            try:
+                target.open("rb").close()
+            except OSError as e:
+                errors.append(f"{ORG_FILE}: docs entry {entry} cannot be read: {h.cause(e)}")
     return errors
 
 

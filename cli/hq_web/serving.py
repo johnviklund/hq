@@ -144,6 +144,9 @@ def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> N
             valid(h, root)
         elif not h.is_legacy(root) or (legacy is not None and root not in legacy):
             raise h.HqError(f"{root}: no hq.yml")
+    with needs(h, f"{who} its routing.yml cannot be read or is not valid."):
+        if not h.present(root / "hq.yml"):  # a legacy checkout, whose settings these are
+            h.read_map(root / "routing.yml")
     with needs(h, f"{who} hq cannot tell which repo its checkout is."):
         h.org.factory_repo(h, root, host, active=True)
     with needs(h, f"{who} its .hq/repos.yml cannot be read or is not valid."):

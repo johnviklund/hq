@@ -119,6 +119,7 @@ FAULTS = {
                                                        + f"docs: [{RAW}.md]\n"), OTHER_HQ, "hq-b"),
         "their org.yml out of reach": (lambda w: out_of_reach(w.org_b / "org.yml", w.ws / "deep"), OTHER_HQ, "hq-b/org.yml"),
         "their doc is a loop": (lambda w: loop(w.org_b / "docs" / "BRAND.md", w.ws / "away"), OTHER_HQ, "docs/BRAND.md"),
+        "their doc locked": (lambda w: locked(w.org_b / "docs" / "BRAND.md"), OTHER_HQ, "docs/BRAND.md cannot be read"),
         "their doc folder locked": (lambda w: locked(w.org_b / "docs"), OTHER_HQ, "docs/BRAND.md"),
         "their checkout is gone": (lambda w: gone(w.org_b, w.ws / "away"), OTHER_HQ, "hq-b"),
         "their checkout is a loop": (lambda w: loop(w.org_b, w.ws / "away"), OTHER_HQ, "hq-b"),
@@ -367,6 +368,11 @@ def test_a_legacy_checkout_is_served_until_a_broken_hq_yml_appears(web, tmp_path
     assert served() == ["old"]
     with text(old / "hq.yml", f"{RAW}: ["):
         assert web.call("GET", "/api/state") == (503, {"error": CONFIG.format(name="old"), "code": "hq_web_stopped"})
+    assert served() == ["old"]
+    with locked(old / "routing.yml"):
+        assert web.call("GET", "/api/state") == (503, {
+            "error": "Factory old: its routing.yml cannot be read or is not valid.", "code": "hq_web_stopped"})
+        stops(start_web(old), "old/routing.yml", "Permission denied")
     assert served() == ["old"]
     with text(old / "routing.yml", None):  # no longer a legacy checkout, and no factory either
         assert web.call("GET", "/api/state")[0] == 503
