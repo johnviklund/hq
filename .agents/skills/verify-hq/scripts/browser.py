@@ -8,7 +8,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -586,9 +585,68 @@ def views(s: Scenario):
             s.capture(f"{size['width']}-{route.replace('/', '-')}")
 
 
+# A desktop notification the scenario can read back, in a tab that counts as hidden.
+NOTIFY = """() => {
+  if (!location.host) return
+  localStorage.setItem('hq-notifications', 'on')
+  Object.defineProperty(document, 'hidden', {get: () => true})
+  window.notes = []
+  window.Notification = class {
+    static permission = 'granted'
+    constructor(title) { this.note = {title, open: true}; window.notes.push(this.note) }
+    close() { this.note.open = false }
+  }
+}"""
+
+
+def too_wide(page) -> list:
+    """What sticks out of the page to the right, as HTML."""
+    return page.evaluate("[...(document.documentElement.scrollWidth > innerWidth ? ['the page scrolls sideways'] : []), "
+                         "...[...document.querySelectorAll('main, main *')].filter(e => e.getBoundingClientRect().right > "
+                         "innerWidth + 1 && !e.closest('.sr-only')).map(e => e.outerHTML.slice(0, 120))]")
+
+
+def stops_and_returns(s: Scenario, size: dict, route: str, shown: str, private: list[str]):
+    """In an open tab: a factory of another HQ goes missing, hq web stops as a whole, and the repair brings it back (#368)."""
+    page, at, studio, away = s.page, f"at {size['width']} px", s.scratch / "work" / "studio", s.scratch / "studio-away"
+    title = "() => /^\\(\\d+\\) hq web$/.test(document.title)"
+    polls: list[dict] = []
+    page.set_viewport_size(size)
+    s.go(route)
+    s.attempt(f"the healthy page shows its work and a count {at}", lambda: (
+        expect(page.get_by_text(shown).filter(visible=True).first).to_be_visible(), page.wait_for_function(title)) and True)
+    s.capture(f"{size['width']}-before-fault")
+    page.evaluate("() => { window.kept = true }")
+    studio.rename(away)  # hq finds a checkout by its remote, so a new name beside its HQ would not hide it
+    try:
+        s.attempt(f"the open tab says what to fix {at}", lambda: expect(page.get_by_test_id("stopped-reason")).to_have_text(
+            "A factory of HQ globex/hq is missing on this host, or cannot be read."))
+        see = lambda r: r.url.endswith("/api/state") and polls.append(r.headers)  # noqa: E731 - removed again below
+        page.on("request", see)
+        text = page.evaluate("() => document.title + document.body.innerText")
+        s.check(f"no view, count or action is left {at}", page.title() == "hq web" and not [w for w in private if w in text]
+                and page.locator("a, button, input, textarea, nav").count() == 0, text)
+        s.check(f"the stopped page fits {at}", not too_wide(page), too_wide(page))
+        s.check(f"its notification is taken back {at}", not page.evaluate("() => window.notes.some(n => n.open)"))
+        s.check(f"the API answers 503 {at}", s.api("GET", "/api/state") == (
+            503, {"error": "A factory of HQ globex/hq is missing on this host, or cannot be read.", "code": "hq_web_stopped"}))
+        s.wait_until(lambda: page.wait_for_timeout(100) or len(polls) > 1)
+        s.check(f"it polls on without the old ETag {at}", not [h for h in polls if "if-none-match" in h], len(polls))
+        page.remove_listener("request", see)
+        s.capture(f"{size['width']}-fault")
+    finally:
+        away.rename(studio)
+    s.attempt(f"the repair brings everything back without a reload {at}", lambda: (
+        expect(page.get_by_text(shown).filter(visible=True).first).to_be_visible(), page.wait_for_function(title),
+        expect(page.get_by_test_id("stopped")).to_have_count(0),
+        expect(page.locator('[data-slot="skeleton"]')).to_have_count(0)) and page.evaluate("() => window.kept"))
+    s.check(f"old news gives no new notification {at}", len(page.evaluate("() => window.notes")) == 1)
+    s.capture(f"{size['width']}-after-repair")
+
+
 def hosts(s: Scenario):
-    """Settings with four HQs on the host (#357), at 1440 px and 390 px: the default one with two long-named factories, a
-    healthy one whose private names stay out, one with no checkout and one whose remote changed."""
+    """Two HQs on the host (#357), at 1440 px and 390 px: Settings with the default one's two long-named factories and a
+    second one whose private names stay out, then hq web stopping as a whole while a factory of the second is missing."""
     page, work, env = s.page, s.scratch / "work", hv.child_env(s.scratch, None)
 
     def org(*args: str) -> dict:
@@ -607,20 +665,17 @@ def hosts(s: Scenario):
     org("register", str(work / "hq-org"), "--id", ours["id"], "--confirm-scope", ours["vault_scope"])
     hv.factory(work / "studio", "Studio", "org/demo", "ZQ-PRIVATE purpose", env)
     git(work / "studio", "remote", "add", "origin", "https://github.com/globex/studio.git")
-    for name in ("globex", "initech", "hooli"):
-        path = work / f"hq-{name}"
-        path.mkdir()
-        (path / "org.yml").write_text(
-            f"schema_version: 1\nname: {name}\nfactories: [{name}/studio]\njev: true\nhosted_agents: true\n"
-            "different_vendors: true\nzero_human_merge: false\nowners: [zq-private-owner]\ndocs: [ZQ-PRIVATE.md]\n"
-            "vault: [ZQ_PRIVATE_KEY]\n")
-        (path / "ZQ-PRIVATE.md").write_text("ZQ-PRIVATE\n")
-        for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", name],
-                     ["remote", "add", "origin", f"https://github.com/{name}/hq.git"]):
-            git(path, *args)
-        s.check(f"register {name}", org("register", str(path)).get("ok"))
-    shutil.rmtree(work / "hq-initech")
-    git(work / "hq-hooli", "remote", "set-url", "origin", "https://github.com/hooli/renamed.git")
+    path = work / "hq-globex"
+    path.mkdir()
+    (path / "org.yml").write_text(
+        "schema_version: 1\nname: globex\nfactories: [globex/studio]\njev: true\nhosted_agents: true\n"
+        "different_vendors: true\nzero_human_merge: false\nowners: [zq-private-owner]\ndocs: [ZQ-PRIVATE.md]\n"
+        "vault: [ZQ_PRIVATE_KEY]\n")
+    (path / "ZQ-PRIVATE.md").write_text("ZQ-PRIVATE\n")
+    for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "globex"],
+                 ["remote", "add", "origin", "https://github.com/globex/hq.git"]):
+        git(path, *args)
+    s.check("register globex", org("register", str(path)).get("ok"))
 
     for size in (DESKTOP, PHONE):
         at = f"at {size['width']} px"
@@ -628,18 +683,13 @@ def hosts(s: Scenario):
         s.go("settings")
         rows = page.get_by_test_id("host-hq")
         s.attempt(f"every HQ and its factories show {at}", lambda rows=rows: (
-            expect(rows).to_have_count(4), expect(rows.get_by_test_id("host-factory").first).to_be_visible()))
-        for name, words in (("acme", ["Default", "OK", long]), ("globex", ["OK", "Studio", "globex/studio"]),
-                            ("initech", ["Unavailable", "No local checkout."]),
-                            ("hooli", ["Conflict", "Its GitHub remote is not the registered one.", "Its HQ cannot be used."])):
+            expect(rows).to_have_count(2), expect(rows.get_by_test_id("host-factory").first).to_be_visible()))
+        for name, words in (("acme", ["Default", "OK", long]), ("globex", ["OK", "Studio", "globex/studio"])):
             row = rows.filter(has_text=f"{name}/hq")
             s.attempt(f"{name} says {words} {at}", lambda row=row, words=words: [
                 expect(row).to_contain_text(w) for w in words] and True)
         s.check(f"nothing private of another HQ shows {at}", not re.search(r"zq.private", page.content(), re.I))
-        width = page.evaluate("[document.documentElement.scrollWidth, innerWidth, ...[...document.querySelectorAll("
-                              "'main, main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1 && "
-                              "!e.closest('.sr-only')).map(e => e.outerHTML.slice(0, 120))]")
-        s.check(f"nothing is wider than the page {at}", width[0] <= width[1] and len(width) == 2, width[:5])
+        s.check(f"nothing is wider than the page {at}", not too_wide(page), too_wide(page)[:5])
         wanted = page.evaluate("""() => [...document.querySelectorAll('main a[href], main button, main input, main select')]
             .filter(e => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length)
             .map((e, n) => (e.dataset.stop = n, e.textContent.trim() || e.getAttribute('aria-label') || e.id))""")
@@ -659,8 +709,18 @@ def hosts(s: Scenario):
     page.set_viewport_size(DESKTOP)  # globex's Studio connects org/demo too, so only a request that names inst runs it
     s.check("a bare start in the shared repo is refused",
             s.api("POST", "/api/threads", {"target": "org/demo#7"})[0] == 400 and not s.thread("org/demo#7"))
+    page.add_init_script(f"({NOTIFY})()")
+    page.reload()
+    page.wait_for_load_state("networkidle")  # the page has seen that nothing waits yet
     code, _ = s.api("POST", "/api/threads", {"target": "org/demo#7", "factory": "inst"})
     s.check("inst starts it", code == 202 and s.wait_until(lambda: s.thread("org/demo#7").get("status") == "waiting"), code)
+    s.attempt("a hidden tab notifies once", lambda: page.wait_for_function("() => window.notes.length === 1") and True)
+    # The tab stays the same one, so the second stop also shows that the first left nothing behind.
+    private = ["org/demo", "ZQ-", str(s.scratch), "studio", "inst", "factory-two", long]
+    stops_and_returns(s, DESKTOP, "inbox", "org/demo#7", private)
+    stops_and_returns(s, PHONE, "org/demo/7", "Approve: Yes", private)
+    s.errors[:] = [e for e in s.errors if "503" not in e]
+    page.set_viewport_size(DESKTOP)
     s.attempt("the page watches and answers it", lambda: (
         page.get_by_role("button", name="org/demo#7").first.click(), s.status("waiting"),
         page.get_by_role("button", name="Approve: Yes").click(), s.status("finished")))

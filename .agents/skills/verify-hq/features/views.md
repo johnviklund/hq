@@ -46,10 +46,12 @@ Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.
   `f/two/queue` → `Review the release notes`; `f/inst/settings` → `inst CI`.
 - **Phone width.** `control open f/two/overview --width 390`, then `shot` and `snapshot`.
 - All of it, both widths: `control ui views --out DIR`.
-- **Several HQs.** `control ui hosts --out DIR` registers four HQs in its own instance: `acme` with two long-named
-  factories, `globex` whose private names must not show, `initech` with no checkout and `hooli` with a changed remote.
-  It checks `settings` at both widths for the status words, overflow, and that Tab reaches every control. `globex`
-  also connects `org/demo`, so it then starts `demo#7` by naming `inst` and answers it in the page.
+- **Several HQs, and a stop.** `control ui hosts --out DIR` registers `globex` beside `acme`, whose two factories get long
+  names. `globex`'s private names must not show. It checks `settings` at both widths for the status words, overflow, and
+  that Tab reaches every control. `globex` also connects `org/demo`, so `demo#7` starts by naming `inst`. Then, in the open
+  tab and at each width, it moves `globex`'s factory away: the page keeps only `hq web has stopped` and the reason, with no
+  count in the title, no notification and no control, and fills again once the factory is back. It answers `demo#7` last.
+  The `Unavailable` and `Conflict` rows of Settings cannot show while either one stops hq web (until #365).
 
 ## Gotchas
 - At 390 px the sidebar is a sheet behind `Toggle Sidebar`; routes reach every view without it.

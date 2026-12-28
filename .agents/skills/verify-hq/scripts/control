@@ -50,7 +50,7 @@ UI_HELP = """examples:
   control ui cards --out /tmp/ev      A2UI stop cards and their settlement after reload
   control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating and continuing, permission cards
   control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
-  control ui hosts --out /tmp/ev      Settings with four HQs on the host, healthy, missing and in conflict, at both widths
+  control ui hosts --out /tmp/ev      Settings with two HQs, then a missing factory that stops hq web until it is back, at both widths
   control ui t3 --out /tmp/ev         T3-backed chat, Start run in it, Open in T3 Code against a local MCP stub
   control ui t3-auth --out /tmp/ev    Settings signs in to an OAuth T3 stub, chats, then signs out
   control ui all --out /tmp/ev        every scenario in one invocation
