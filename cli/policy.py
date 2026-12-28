@@ -1411,12 +1411,13 @@ def cmd_policy(h: ModuleType, a) -> None:
     worktree: Path | None = None
     if getattr(a, "target", None):
         repo, number = h.resolve_target(root, a.target)
-        with contextlib.suppress(h.HqError):
+        with contextlib.suppress(h.NoCheckout):
             checkout = h.find_checkout(root, repo)
-            worktree = h.compat._existing_worktree(h, checkout, number)
+            with contextlib.suppress(h.HqError):
+                worktree = h.compat._existing_worktree(h, checkout, number)
     elif getattr(a, "repo", None):
         repo = h.pick_repo(h.connected_repos(root), a.repo)
-        with contextlib.suppress(h.HqError):
+        with contextlib.suppress(h.NoCheckout):
             checkout = h.find_checkout(root, repo)
     roster = h.load_valid_roster(root)
     pinned_cfg = pinned_jflow_config_for_worktree(h, worktree, number)

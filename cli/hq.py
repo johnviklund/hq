@@ -1318,12 +1318,10 @@ def repo_entries(root: Path | None, skip: set[Path], require_memory: bool = True
     .hq/projects.yml. Search requires memory/ or a repo brain/; dream includes every connected checkout so its
     sessions and decisions are read."""
     out, names = [], {"hq-brain"}
-    if root:
-        checkout_maps(root)  # a repo without a checkout is passed over below, but not a broken map
     for repo in connected_repos(root) if root else []:
         try:
             path = find_checkout(root, repo).resolve()
-        except HqError:
+        except NoCheckout:
             continue
         if path in skip or (require_memory and not ((path / "memory").is_dir() or (path / "brain").is_dir())):
             continue
@@ -2019,7 +2017,7 @@ def _classify_target(root: Path, target: str, dest: privacy.Scope, cache: dict) 
         if not checkout:
             try:
                 checkout = find_checkout(root, target)
-            except HqError:
+            except NoCheckout:
                 checkout = None
         if checkout is not None:
             _, ok = privacy.verify_checkout_origin(h, checkout, expected_repo=target)
@@ -2067,7 +2065,7 @@ def decision_targets(root: Path, targets: list[str]):
                 if not checkout:
                     try:
                         checkout = find_checkout(root, nwo)
-                    except HqError:  # a repo with no local checkout still has its GitHub decisions read
+                    except NoCheckout:  # a repo with no local checkout still has its GitHub decisions read
                         checkout = None
                 return [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo, owners)]
         else:
@@ -2446,6 +2444,11 @@ def checkout_maps(root: Path) -> tuple[list[Path], list[tuple[Path, Path, dict[s
     return bases, [(b, b / ".hq" / "repos.yml", checkout_map(b / ".hq" / "repos.yml")) for b in bases]
 
 
+class NoCheckout(HqError):
+    """A repo has no checkout here, which many commands go on without. A .hq/repos.yml that cannot be used is no such
+    answer: it raises settings.BadSettings, and stops them."""
+
+
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
     repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. A sibling
@@ -2457,10 +2460,10 @@ def find_checkout(root: Path, repo: str) -> Path:
             if str(key).casefold() == repo.casefold():
                 path = base / settings.expand(value, f"{mapping} {key}")
                 if not os.path.exists(path / ".git"):
-                    raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
+                    raise NoCheckout(f"{mapping} maps {repo} to {path}, which is not a git checkout")
                 origin = git_origin(resolved(path))
                 if origin is not None and origin != repo.casefold():
-                    raise HqError(f"{mapping} maps {repo} to a checkout with a mismatched origin")
+                    raise NoCheckout(f"{mapping} maps {repo} to a checkout with a mismatched origin")
                 return resolved(path)
     unreadable = []
     for base in bases:
@@ -2476,7 +2479,7 @@ def find_checkout(root: Path, repo: str) -> Path:
                 return sibling
     home = bases[-1]
     unread = f" ({', '.join(unreadable)} cannot be read, so hq did not look there)" if unreadable else ""
-    raise HqError(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
+    raise NoCheckout(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
                   f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
                   f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
 
@@ -3561,7 +3564,7 @@ def scores_repos(root: Path) -> list[str]:
             continue
         try:  # .hq/repos.yml first, then a sibling whose origin is this repo, not a same-named fork
             repos += [nwo, str(find_checkout(root, nwo))]
-        except HqError:  # a repo with no local checkout still has its GitHub runs read
+        except NoCheckout:  # a repo with no local checkout still has its GitHub runs read
             repos.append(nwo)
     return repos
 
@@ -4381,7 +4384,7 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
             return None, {}, {}
         try:
             checkout = find_checkout(root, nwo)
-        except HqError:
+        except NoCheckout:
             return None, {}, {}  # an uncloned repo still has its GitHub state
         return checkout, *checkout_runs(checkout)
 
@@ -4792,7 +4795,7 @@ def sweep_targets(root: Path, targets: list[str]):
             if not checkout:
                 try:
                     checkout = find_checkout(root, target)
-                except HqError:  # a repo with no local checkout still has its GitHub runs swept
+                except NoCheckout:  # a repo with no local checkout still has its GitHub runs swept
                     checkout = None
             yield target, lambda target=target, checkout=checkout: [
                 *(sweep_file_runs(checkout) if checkout else []), *sweep_github_runs(target)]
@@ -6032,10 +6035,10 @@ def improve_docs(root: Path, c: dict, skills_repo: str | None) -> dict[str, str]
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
     docs = {}
-    with contextlib.suppress(HqError):
+    with contextlib.suppress(NoCheckout):
         if skills_repo:
             docs[f"{skills_repo} {SKILL_IMPACT}"] = read(find_checkout(root, skills_repo) / SKILL_IMPACT)
-    with contextlib.suppress(HqError):
+    with contextlib.suppress(NoCheckout):
         if c["category"] == "skill":
             docs[f"{c['repo']} PRODUCT.md"] = read(find_checkout(root, c["repo"]) / "PRODUCT.md")
     docs["hq instance PRODUCT.md"] = read(root / "PRODUCT.md")

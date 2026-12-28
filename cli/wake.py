@@ -827,7 +827,7 @@ def has_active_conductor_lock(h: ModuleType, root: Path, nwo: str, number: int) 
     candidates: list[Path] = []
     try:
         checkout = h.find_checkout(root, nwo)
-    except h.HqError:
+    except h.NoCheckout:
         checkout = None
     if checkout is not None:
         common = subprocess.run(

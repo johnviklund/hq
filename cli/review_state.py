@@ -119,9 +119,7 @@ def _local_checkout(h: ModuleType, root: Path | None, repo: str) -> Path | None:
         return None
     try:
         return h.find_checkout(root, repo)
-    except settings.BadSettings:
-        raise
-    except h.HqError:
+    except h.NoCheckout:
         return None
 
 

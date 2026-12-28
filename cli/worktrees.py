@@ -636,7 +636,7 @@ def prune_worktrees(
     for nwo in repos:
         try:
             checkout = h.find_checkout(root, nwo)
-        except h.HqError as exc:
+        except h.NoCheckout as exc:
             warnings.append(h.redact(f"{nwo}: {exc}"))
             continue
         checkouts.append(checkout)
