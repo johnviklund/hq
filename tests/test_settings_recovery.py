@@ -12,6 +12,7 @@ import time
 
 import hq
 import pytest
+import settings_audit
 import test_hosts_web
 import test_review_state
 import test_strict_launch
@@ -252,7 +253,7 @@ def test_a_gate_in_a_broken_inner_factory_never_uses_the_outer_ones_rules(org_a,
 @pytest.mark.parametrize("keys", [{"lanes": "nope"}, {"lanes": {"jflow": 3}}, {"default_lane": []}, {"default_lane": "gone"}])
 def test_a_bad_lane_stops_what_reads_the_lanes(org_a, cli, monkeypatch, keys):  # row 3
     _ws, _a, inst = org_a
-    monkeypatch.setattr(hq.privacy, "classify_flow", lambda *_: "allowed")
+    monkeypatch.setattr(hq.privacy, "classify_flow", lambda *_: "permitted")
     monkeypatch.setattr(hq, "active_trial", lambda root: {"id": "t"})
     monkeypatch.setattr(hq, "route_trial", lambda trial, repo, number, facts: {"lane": facts["lane"], "arm": "x", "reason": ""})
     route = ("trials", "route", "org/demo#1", "--json")
@@ -503,8 +504,18 @@ def test_a_factory_that_only_looks_empty_fails_and_the_next_one_dreams(nightly, 
 
 OPENED = []  # every path this process opens or lists while a test asks for it
 WATCH = [False]
-sys.addaudithook(lambda event, args: OPENED.append(str(args[0])) if WATCH[0] and event in ("open", "os.listdir", "os.scandir")
-                 else None)
+ON_OPEN = []  # called with each path it opens
+
+
+def _audit(event, args):
+    if WATCH[0] and event in ("open", "os.listdir", "os.scandir"):
+        OPENED.append(str(args[0]))
+    if event == "open":
+        for told in ON_OPEN:
+            told(args[0])
+
+
+sys.addaudithook(_audit)
 
 
 @contextlib.contextmanager
@@ -743,3 +754,238 @@ def test_another_hqs_runs_in_a_shared_repo_stay_untouched_through_a_stop(two_hqs
     w.stop()
     w.start()
     isolated(34)
+
+
+# ---------------------------------------------------------------- one layer: every reader is known, and every fault counts
+
+MANIFEST = yaml.safe_load(settings_audit.MANIFEST.read_text())
+SITES = {name: found for group in MANIFEST["parsers"] for name, found in group["sites"].items()}
+
+
+def test_every_reader_of_a_settings_file_or_of_yaml_and_json_is_listed():  # row 3
+    texts = settings_audit.sources()
+    uses, sites = settings_audit.audit(MANIFEST, texts)
+    assert uses == {reader: sorted(users) for family in MANIFEST["settings"].values() for reader, users in family.items()}
+    assert sites == SITES
+    assert len(MANIFEST["settings"]) == 8 and all(group["why"].strip() for group in MANIFEST["parsers"])
+    wrappers = {name for group in MANIFEST["parsers"] for name in group.get("wrappers", ())}
+    assert wrappers <= set(sites)
+    given = {name for name in sites if name.count(".") == 1
+             and settings_audit.parses_what_it_is_given(texts[name.split(".")[0]], name.split(".")[1])}
+    assert given <= wrappers, "these parse whatever they are given, so list them under `wrappers` and then their callers"
+
+
+BYPASSES = {
+    "a direct call": ("vault", "def sneak(root):\n    return h.yaml.safe_load((root / 'hq.yml').read_text())", "vault.sneak"),
+    "an imported alias": ("vault", "from yaml import safe_load as tidy\ndef sneak(p):\n    return tidy(p.read_text())",
+                          "vault.sneak"),
+    "a module under another name": ("wake", "import json as j\ndef sneak(p):\n    return j.load(open(p))", "wake.sneak"),
+    "a callback": ("policy", "def sneak(p, read=json.loads):\n    return read(p.read_text())", "policy.sneak"),
+    "getattr": ("policy", "def sneak(p):\n    return getattr(json, 'loads')(p.read_text())", "policy.sneak"),
+    "a wrapper that is there for something else": ("vault", "def sneak(root):\n    return read_record(root / 'config.json')",
+                                                   "vault.sneak"),
+    "another module's wrapper": ("wake", "def sneak(h, p):\n    return h.split_front_matter(p.read_text())", "wake.sneak"),
+    "a part of the layer without its checks": ("views", "def sneak(h, p):\n    return settings_files._read(p, None)",
+                                               "views.sneak"),
+    "the layer's parser": ("org", "def sneak(h, p):\n    return settings.parse_yaml(p.read_text())", "org.sneak"),
+    "one more call where one is known": ("vault", None, "vault.read_record"),
+}
+
+
+@pytest.mark.parametrize("name", BYPASSES)
+def test_a_new_way_around_the_layer_is_found(name):  # row 3
+    module, code, where = BYPASSES[name]
+    texts = settings_audit.sources()
+    if code is None:
+        line = "json.loads(path.read_text(encoding=\"utf-8\"))"
+        assert texts[module].count(line) == 1
+        texts[module] = texts[module].replace(line, f"({line}, {line})[1]")
+    else:
+        texts[module] += f"\n\n{code}\n"
+    _uses, sites = settings_audit.audit(MANIFEST, texts)
+    assert {k for k in sites if sites[k] != SITES.get(k)} == {where}
+
+
+def test_a_new_caller_of_a_settings_reader_is_found_too():  # row 3
+    texts = settings_audit.sources()
+    texts["wake"] += "\n\ndef sneak(h, root):\n    return h.load_instance(root)\n"
+    uses, sites = settings_audit.audit(MANIFEST, texts)
+    assert "wake.sneak" in uses["load_instance"] and sites == SITES
+
+
+def file_faults(file):
+    """What may be wrong with a file or a folder above it, whatever the format: each makes one, and is undone."""
+    folder, aside = file.parent, file.parent.parent / "aside"
+
+    @contextlib.contextmanager
+    def instead(path, make):
+        with gone(path, aside):
+            make(path)
+            yield
+            path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
+
+    makes = {"dangling": lambda p: p.symlink_to("gone"), "a loop": lambda p: p.symlink_to(p), "a pipe": os.mkfifo}
+    return {"locked": lambda: locked(file), "a locked folder": lambda: locked(folder),
+            "a folder in its place": lambda: instead(file, lambda p: p.mkdir()),
+            "a file as its folder": lambda: instead(folder, lambda p: p.write_text("x")),
+            **{f"{how}, {what}": lambda path=path, make=make: instead(path, make)
+               for what, path in (("the file", file), ("its folder", folder)) for how, make in makes.items()}}
+
+
+# One row for each validation profile: its format, whether it may be blank, a good text, and values of a wrong type, shape
+# or path. test_strict_reads.py BAD_RULES has the rest of hq.yml's.
+PROFILES = {
+    "factories.yml": ("yaml", True, "chat_permissions: ask\n", [
+        {"hq": 3}, {"hq": "~no_such_user_hq"}, {"paths": []}, {"paths": {"org/a": "a\0b"}}, {"paths": {"a": "/x"}}, {"hqs": {}},
+        {"hqs": [{"id": "a", "path": "~no_such_user_hq", "root_commit": "0" * 40, "vault_scope": "s"}]},
+        {"retired_scopes": "x"}, {"chat_permissions": "invalid"}, {"t3": []}, {"t3": {"url": 3}}, {"factories": []}]),
+    "hq.yml": ("yaml", False, "jev: true\n", [{"jev": "yes"}, {"owners": "bob"}, {"repo_rules": []}, {"brain": "~no_such_user_hq"},
+                                              {"gate_label": 3}, {"vault": {}}]),
+    "hq.yml, its lanes": ("yaml", False, "jev: true\n", [{"lanes": "nope"}, {"lanes": {"jflow": []}}, {"default_lane": []}]),
+    "org.yml": ("yaml", False, None, [{"factories": "org/a"}, {"factories": ["a"]}, {"jev": "yes"}, {"docs": ["../x"]},
+                                      {"schema_version": True}, {"vault": {}}, {"surprise": 1}]),
+    "roster.yml": ("yaml", True, "different_vendors: true\n", [
+        {"different_vendors": "false"}, {"seats": []}, {"seats": {"build": "me"}}, {"repos": []}, {"repos": {"org/a": []}}]),
+    ".jflow/config.json": ("json", True, '{"schema_version": 1}', [
+        {"seats": False}, {"seats": {"build": []}}, {"seats": {"build": {"fallback": 1}}}, {"different_vendors": 0},
+        {"done_policy": []}, {"done_policy": {"exact_head": "yes"}}]),
+    ".jflow/config.json, named by a variable": ("json", False, '{"schema_version": 1}', [{"seats": False}]),
+    "config.json": ("json", True, '{"schema_version": 1}', [
+        {"schema_version": True}, {"jev": {"enabled": "false"}}, {"clis": []}, {"routes": []}, {"different_vendors": 1}]),
+    "config.json, named by a flag": ("json", False, '{"schema_version": 1}', [{"different_vendors": True}, {"schema_version": 2}]),
+    ".hq/repos.yml": ("yaml", True, "org/a: /x\n", [{"a": "/x"}, {"org/a": 3}, {"org/a": "~no_such_user_hq/x"}, {"org/a": "a\0b"},
+                                                    {"org/a": "/x", "ORG/A": "/y"}]),
+    "routing.yml": ("yaml", True, "agents: {}\n", [{"agents": []}, {"task_types": {"a": 1}}, {"jev": {"act_above": "high"}}]),
+}
+
+
+@pytest.mark.parametrize("name", PROFILES)
+def test_every_fault_stops_its_reader_with_a_reason(tmp_path, monkeypatch, name):  # row 3
+    """The whole fault table, once for each profile. The commands above and in the other suites each show that they use the
+    reader, with one fault of their own."""
+    from hq_engine import settings as layer
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    kind, may_be_blank, good, values = PROFILES[name]
+    file = hq.factories_file() if name == "factories.yml" else tmp_path / "x" / "y" / name.split(",")[0]
+    file.parent.mkdir(parents=True)
+    root = file.parent.parent if file.parent.name.startswith(".") else file.parent
+    if name == "org.yml":
+        hq.org.init_org(hq, tmp_path / "made", "acme", ["org/a"])
+        good = (tmp_path / "made" / "org.yml").read_text()
+    read = {"factories.yml": lambda: layer.read_host(), "hq.yml": lambda: layer.load_instance(root),
+            "hq.yml, its lanes": lambda: layer.load_lanes(root), "org.yml": lambda: hq.org.load_org(hq, root),
+            "roster.yml": lambda: layer.read_roster(root), ".jflow/config.json": lambda: layer.read_jflow(file),
+            ".jflow/config.json, named by a variable": lambda: layer.read_jflow(file, required=True),
+            "config.json": lambda: layer.read_conductor(file),
+            "config.json, named by a flag": lambda: layer.read_conductor(file, required=True),
+            ".hq/repos.yml": lambda: layer.checkout_map(file), "routing.yml": lambda: layer.read_routing(root)}[name]
+
+    def refused(fault):
+        with pytest.raises((hq.HqError, PermissionError)) as caught:
+            read()
+        told = hq.denied(caught.value) if isinstance(caught.value, OSError) else str(caught.value)
+        assert file.name in told and test_strict_reads.MARK not in told and "\n  " not in told, (fault, told)
+
+    file.write_text(good)
+    assert read()
+    for fault, broken in file_faults(file).items():
+        with broken():
+            refused(fault)
+        assert read(), fault
+    words = {**(test_strict_reads.BROKEN_YAML if kind == "yaml" else test_strict_reads.BROKEN_JSON),
+             **({"a comment": f"{good}\n# note", "only a comment": "# note\n"} if kind == "json" else {}),
+             **{str(value): json.dumps({**yaml.safe_load(good), **value} if name == "org.yml" else value) for value in values}}
+    blank = {"empty": "", "spaces": " \n", **({"only a comment": "# note\n"} if kind == "yaml" else {})}
+    for fault, text_ in {**words, **({} if may_be_blank else blank)}.items():
+        file.write_bytes(text_ if isinstance(text_, bytes) else text_.encode())
+        refused(fault)
+    for text_ in blank.values() if may_be_blank else ():
+        file.write_text(text_)
+        assert read() == {}
+
+
+# A family's reader refuses while the file itself stays as it was, in order: whoever goes on got it some other way.
+SOURCES = {
+    "factories.yml": [("context", "org/demo#1"), ("vault", "set", "HQ_KEY"), ("org", "list"), ("conduct", "org/demo#1")],
+    "hq.yml": [("context", "org/demo#1"), ("vault", "run", "HQ_KEY", "--", "true"), ("gate", "--event", "unlabeled", "--label", "x",
+               "--actor", "a", "--owner", "a"), ("decisions", "sync", "org/demo"), ("brain", "dream"), ("conduct", "org/demo#1")],
+    "org.yml": [("context", "org/demo#1"), ("vault", "set", "HQ_KEY"), ("brain", "dream", "--all-factories"), ("org", "check")],
+    "roster.yml": [("vault", "set", "HQ_KEY"), ("seats", "sync"), ("check", "seats")],
+    ".jflow/config.json": [("vault", "set", "HQ_KEY"), ("check", "routing")],
+    ".hq/repos.yml": [("context", "org/demo#1"), ("conduct", "org/demo#1")],
+    "routing.yml": [("route", "code"), ("docs",), ("check", "routing")],
+    "config.json": [("conduct", "org/demo#1"), ("conduct", "org/demo#1", "--dry-run", "--json")],
+}
+
+
+@pytest.mark.parametrize("name", SOURCES)
+def test_nothing_gets_a_settings_file_past_the_layer(ready, box, cli, monkeypatch, name):  # row 3
+    from hq_engine import settings as layer
+    a, _conduct, written = ready
+    inst = box / "work" / "inst"
+    edit(a / "org.yml", different_vendors=True)
+    (inst / ".jflow").mkdir()
+    (inst / ".hq").mkdir()
+    (inst / "TEAM.md").write_text("\n".join(x for pair in hq.GENERATED.values() for x in pair) + "\n")
+    for file, words in ((".jflow/config.json", '{"different_vendors": true}'), ("routing.yml", yaml.safe_dump(ROUTES)),
+                        (".hq/repos.yml", f"org/demo: {box / 'work' / 'demo'}\n")):
+        (inst / file).write_text(words)
+    if name == "roster.yml":
+        (inst / name).write_text("different_vendors: true\n")
+    set_key(inst, "HQ_KEY", A_KEY)
+    vault_calls(box)
+    read, asked = layer.read_text, []
+
+    def refuse(path):
+        if str(path).endswith(f"/{name}") and (name != "config.json" or "/conductor/" in str(path)):
+            asked.append(path)
+            raise OSError(5, "SENTINEL", str(path))
+        return read(path)
+
+    monkeypatch.setattr(layer, "read_text", refuse)
+    monkeypatch.setattr(hq.privacy, "classify_flow", lambda *_: "permitted")
+    before = written(), (box / "store.json").read_bytes()
+    for args in SOURCES[name]:
+        asked.clear()
+        r = cli(inst, *args, *([str(a)] if args == ("org", "check") else []),
+                *(["--conductor", str(box / "conductor" / "scripts" / "conductor.py")] if args[0] == "conduct" else []))
+        out = r.stdout + r.stderr
+        assert r.returncode not in (0, None) and asked and "SENTINEL" in out and "Traceback" not in out, (args, out)
+    assert (written(), (box / "store.json").read_bytes()) == before and vault_calls(box) == []
+    for args in (("check", "all"), ("check", "readiness", "--json")):  # a report names it, and goes on
+        r = cli(inst, *args)
+        assert r.stdout and "Traceback" not in r.stderr, r.stderr
+        unread = {"all": ("config.json", ".hq/repos.yml"), "readiness": ("config.json", "routing.yml")}[args[1]]
+        assert name in unread or (r.returncode == 1 and "SENTINEL" in r.stdout + r.stderr), (args, r)
+
+
+def test_only_the_layer_and_a_file_check_open_a_settings_file(ready, box, cli):  # row 3
+    """The audit above finds parsers. This one finds a reader of its own making, by who opens each file."""
+    a, _conduct, _written = ready
+    inst = box / "work" / "inst"
+    (inst / ".jflow").mkdir()
+    (inst / ".hq").mkdir()
+    for file, words in ((".jflow/config.json", "{}"), (".hq/repos.yml", f"org/demo: {box / 'work' / 'demo'}\n"),
+                        ("routing.yml", yaml.safe_dump(ROUTES))):
+        (inst / file).write_text(words)
+    files = {str(p): p.name for p in (hq.factories_file(), a / "org.yml", inst / "hq.yml", inst / "routing.yml",
+                                      inst / ".jflow" / "config.json", inst / ".hq" / "repos.yml")}
+    source = os.path.dirname(os.path.realpath(hq.__file__))
+    found = set()
+
+    def seen_open(path):
+        if str(path) in files:
+            frame = sys._getframe()
+            while frame and not (frame.f_code.co_filename.startswith(source)):
+                frame = frame.f_back
+            found.add(f"{os.path.basename(frame.f_code.co_filename)[:-3]}.{frame.f_code.co_name}" if frame else "?")
+
+    ON_OPEN.append(seen_open)
+    try:
+        for args in (("context", "org/demo#1"), ("check", "all"), ("check", "readiness", "--json"), ("org", "list"), ("route", "code"),
+                     ("gate", "--event", "unlabeled", "--label", "x", "--actor", "a", "--owner", "a"), ("org", "check", str(a)),
+                     ("conduct", "org/demo#1", "--dry-run", "--json", "--conductor", str(box / "conductor/scripts/conductor.py"))):
+            assert "Traceback" not in cli(inst, *args).stderr
+    finally:
+        ON_OPEN.remove(seen_open)
+    assert "settings.read_text" in found and found <= set(MANIFEST["openers"]), found

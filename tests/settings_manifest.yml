@@ -1,0 +1,203 @@
+# Who reads settings, and who parses anything else (#368). test_settings_recovery.py compares this with cli/.
+#
+# settings: each settings family, the readers cli/hq_engine/settings.py has for it, and every function that calls one.
+# A settings file is read through these and no other way.
+# parsers: every other function that touches a YAML or JSON reader: what it parses, and how often it names the reader.
+# `wrappers` parse whatever they are given, so whoever calls one is listed as well.
+#
+# When the test names a function that is new here: if it reads one of the eight families, call the family's reader and
+# list it under `settings`. Only something that is no settings file goes under `parsers`.
+settings:
+  factories.yml:
+    read_host: [hq.check_hq, hq.dream_all_factories, org.read_host, session_scope.ScopeRegistry.register_host_org]
+  hq.yml:
+    load_instance: [chat.discover, hosts.factories, hq.brain_candidates, hq.check_codeowners, hq.connected_repos,
+      hq.dream_all_factories, hq.dream_flags, hq.dream_ready, hq.dream_state_stem, hq.find_instance.result, hq.init_brain,
+      hq.instance_gate, hq.instance_owners, hq.jflow_config, hq.own_repo, hq.preference_entries, hq.suggest_route,
+      hq_web.Console._factory_meta, hq_web.Console.save_config, org.resolve, org.violations,
+      policy.compute_effective_rules, policy.enforce_dream, readiness._check_factory_config, readiness._check_hq_policy,
+      readiness._check_roster_seats, review_state.assess_factory, review_state.repo_review_map, serving.check,
+      session_scope._factory_settings, vault.destination, vault.trusted_config, views.dream_config, views.factory_hq,
+      views.gate, views.settings, views.wake_config, views.wake_status, wake.instance_repo, wake.load_wake_config]
+    load_lanes: [hq.issue_facts, hq.lane_effort, views.lanes]
+    committed_instance: [config.committed]
+  org.yml:
+    read_org: [hosts.organizations, hosts.refuse_claims, org.load_org, readiness._check_hq_policy,
+      session_scope.ScopeRegistry.register_host_org]
+    check_org: [hosts.checkout, hosts.organizations, org.cmd_org, org.load_org, readiness._check_hq_policy,
+      serving.check, session_scope.ScopeRegistry.register_host_org]
+  roster.yml:
+    read_roster: [hq.check_seats, hq.improve_errors, org.read_config]
+    committed_roster: [config.committed, hq.improve_errors]
+    load_roster: [chat.spec_seat, config.prepare, hq.check_own_seats, hq.cmd_improve, hq.cmd_seats,
+      hq.complete_trial_config, hq.queue_trial, hq.trial_config, hq.winning_files,
+      hq_web.Console.chat_start_run.check_start, readiness._check_roster_seats, review_state._model_vendor_map,
+      views.agents]
+    load_valid_roster: [hq.cmd_conduct, hq.target_context, hq_web.Console.launch, policy.cmd_policy, wake.cmd_wake]
+    check_roster: [config.prepare, hq.cmd_seats, hq.cmd_trials, hq.run_checks, readiness._check_roster_seats]
+  .jflow/config.json:
+    read_jflow: [chat.spec_seat, hq.check_jflow_config, hq.check_seats, hq.config_matches, org.read_config,
+      policy.read_jflow_file, views.agents]
+    committed_jflow: [review_state._policy_document]
+  conductor config.json:
+    read_conductor: [policy.load_conductor_host_config]
+  .hq/repos.yml:
+    checkout_map: [hq.checkout_maps, readiness._locate_checkout_readonly, session_scope._resolve_connected_checkout]
+  routing.yml:
+    read_routing: [serving.usable]
+    load_routing: [hq.check_routing, hq.cmd_route, hq.cmd_status, hq.routing_table, hq.seats_table, hq.suggest_route]
+# Whoever may open a settings file: the layer, and what looks at its lines and not its settings.
+openers: [settings.read_text, settings.check_secrets, readiness._scan_secrets]
+parsers:
+  - why: "the front matter of a Markdown page: a skill, a rubric, a brain page or a lesson"
+    wrappers: [hq.split_front_matter, brain.split_front_matter]
+    sites:
+      hq.split_front_matter: {yaml.safe_load: 1}
+      hq.load_rubric: {hq.split_front_matter: 1}
+      hq.check_knowledge.load: {hq.split_front_matter: 1}
+      hq.page_sections: {hq.split_front_matter: 1}
+      hq.preference_entries: {hq.split_front_matter: 1}
+      hq.check_skills: {hq.split_front_matter: 1}
+      hq.cmd_skills: {hq.split_front_matter: 1}
+      hq.unused_lessons: {hq.split_front_matter: 1}
+      views.lessons: {hq.split_front_matter: 1}
+      readiness._check_skills_pin: {hq.split_front_matter: 1}
+      brain.split_front_matter: {yaml.safe_load: 1}
+      brain.read_page: {brain.split_front_matter: 1}
+  - why: "an installed skill's front matter, and the marker hq leaves beside it"
+    wrappers: [hq._installed_repo]
+    sites:
+      hq.install_skills: {hq.split_front_matter: 1, hq._installed_repo: 1}
+      hq._installed_repo: {json.loads: 1}
+  - why: "what another program prints: gh, git, brain.py, conductor, jflow or a model"
+    wrappers: [hq.parse_record, compat._parse_probe_json]
+    sites:
+      hq.gh: {json.loads: 1}
+      hq.BrainLayers.search.hits: {json.loads: 1}
+      hq._run_conductor_events: {json.loads: 1}
+      hq.close_trial: {json.loads: 1}
+      hq.parse_record: {json.loads: 1}
+      hq.sweep_github_runs: {hq.parse_record: 1}
+      hq.feed_repo: {hq.parse_record: 1}
+      hq.scores_collect.parse: {hq.parse_record: 1}
+      compat.hq_identity: {json.loads: 1}
+      compat._parse_probe_json: {json.loads: 1}
+      compat.probe_jflow: {compat._parse_probe_json: 2}
+      brain.search_issues.query: {json.loads: 1}
+      brain.gh_json: {json.JSONDecoder: 1}
+      brain.github_records: {json.loads: 1}
+      brain.mock_stage: {json.loads: 3}
+      brain.dream_stage: {json.loads: 1}
+      cards.gh: {json.loads: 1}
+      chat.Acp._read: {json.loads: 1}
+  - why: "an answer or a request over HTTP"
+    sites:
+      hq.jev_ask: {json.load: 1}
+      hq_web.Handler.do_POST: {json.loads: 1}
+      t3.Mcp.send: {json.loads: 1}
+      t3.Mcp.sse: {json.loads: 1}
+      t3.Mcp.call: {json.loads: 1}
+      t3_auth._request: {json.loads: 2}
+  - why: "hq's own records of a run, a launch or a trial, which hq writes and checks field by field"
+    wrappers: [vault.read_record]
+    sites:
+      compat.read_record: {json.loads: 1}
+      compat.mark_exit: {json.loads: 1}
+      hq.pin_trial: {settings.parse_json: 2}
+      hq_web.read_lock: {json.loads: 1}
+      hq_web.Timeline._read_ext_fd: {json.loads: 1}
+      hq_web.Timeline.pump: {json.loads: 1}
+      serving.Serving.run_factory: {json.loads: 1}
+      policy.read_run_ceiling: {json.loads: 1}
+      vault.read_record: {json.loads: 1}
+      vault.start_run: {vault.read_record: 1}
+      vault.current_run: {vault.read_record: 1}
+      session_scope.GitResolver.hq_context_for_path: {json.loads: 1}
+      wake.read_local_state: {json.loads: 1}
+      worktrees._log_entry: {json.loads: 1}
+  - why: "a ledger under scores/, or a private one: one JSON object to a line"
+    wrappers: [hq.line_id, privacy.read_owner_only_jsonl]
+    sites:
+      hq.check_decisions: {json.loads: 1}
+      hq.line_id: {json.loads: 1}
+      hq.logged_ids: {hq.line_id: 1}
+      hq.cmd_decisions: {privacy.read_owner_only_jsonl: 1}
+      hq._dream_private_decision_args: {privacy.read_owner_only_jsonl: 1}
+      hq.judge_rows: {json.loads: 1}
+      hq.read_jsonl: {hq.parse_record: 1}
+      hq.sweep_file_runs: {hq.parse_record: 1}
+      hq.sweep_state: {json.loads: 1}
+      hq.read_trials: {json.loads: 1}
+      hq.check_trials: {json.loads: 1}
+      hq.read_improvements: {json.loads: 1}
+      hq.check_improvements: {json.loads: 1}
+      brain.decision_sources: {json.loads: 1}
+      privacy.read_owner_only_jsonl: {json.loads: 1}
+      privacy.append_owner_only_jsonl: {privacy.read_owner_only_jsonl: 1}
+      privacy.read_private_sweep_state: {privacy.read_owner_only_jsonl: 1}
+      privacy.read_authorized_decisions: {json.loads: 1, privacy.read_owner_only_jsonl: 2}
+      views.decisions: {json.loads: 1, privacy.read_owner_only_jsonl: 1}
+  - why: "benchmark tasks and results"
+    sites:
+      hq.bench_groups: {json.loads: 1}
+      hq.bench_score: {json.loads: 2}
+      hq.bench_found: {json.loads: 1}
+      hq.bench_incumbent: {json.loads: 1}
+      hq.check_benchmarks: {json.loads: 1}
+      hq.bench_compare_cmd: {json.loads: 1}
+      hq.only_arm: {json.loads: 1}
+      views.benchmarks: {json.loads: 2}
+  - why: "a copy of a roster that was read before, by way of json.dumps"
+    sites:
+      hq.promote: {json.loads: 1}
+  - why: "a file of the instance that is none of the eight families: skills/j-skills.yml and prices.yml"
+    sites:
+      hq.load_pin: {settings.parse_yaml: 1}
+      hq.check_prices: {settings.parse_yaml: 1}
+      hq.load_prices: {settings.parse_yaml: 1}
+  - why: "a GitHub Actions workflow"
+    sites:
+      hq_web.Console.workflow_action: {yaml.safe_load: 1}
+      views.workflows: {yaml.safe_load: 1}
+      readiness._check_workflows: {settings.read_yaml: 1}
+  - why: "the JSON in an issue comment or a pull request, and a suite's evidence file (#365)"
+    sites:
+      review_state._parse_record_body: {json.loads: 1}
+      review_state._find_suites_file: {json.loads: 1}
+      review_state._evaluate_suites: {json.loads: 1}
+      wake.parse_marker_comment: {json.loads: 2}
+      wake.parse_record_comment: {json.loads: 1}
+  - why: ".hq/projects.yml, a brain's own project list (#359)"
+    wrappers: [session_scope._read_yaml_dict]
+    sites:
+      hq.BrainLayers.stray_projects: {yaml.safe_load: 1}
+      brain.load_projects: {yaml.safe_load: 1}
+      brain._allowed_gids_for_root: {session_scope._read_yaml_dict: 1}
+      session_scope._read_yaml_dict: {yaml.safe_load: 1}
+      session_scope.ScopeRegistry.register_root_and_projects: {session_scope._read_yaml_dict: 1}
+  - why: "the brain's caches, bookmarks and exported sessions"
+    sites:
+      hq.brain_recall: {json.loads: 2}
+      brain.read_jsonl: {json.loads: 1}
+      brain.claude_sessions: {json.loads: 1}
+      brain.codex_record: {json.loads: 1}
+      brain.load_antigravity: {json.loads: 1}
+      brain.load_t3: {json.loads: 2}
+      brain.t3_item: {json.loads: 1}
+      brain.exported_fingerprint: {json.loads: 1}
+      brain.exported_scoped_fingerprint: {json.loads: 1}
+      brain._scope_matcher.matches: {json.loads: 1}
+      brain.tool_errors: {json.loads: 1}
+      brain.learning_sources: {json.loads: 1}
+      brain.dream: {json.loads: 1}
+      session_scope.load_optional_host_metadata: {json.loads: 1}
+      session_scope._extract_structured_paths: {json.loads: 1}
+  - why: "hq web's T3 Code sign-in, a private state file"
+    sites:
+      t3_auth.load: {json.loads: 1}
+  - why: "web_parity.yml, hq's own allowlist beside its code"
+    wrappers: [web_parity.load_allowlist]
+    sites:
+      web_parity.load_allowlist: {yaml.safe_load: 1}
+      web_parity.parity: {web_parity.load_allowlist: 1}
+      web_parity.drift: {web_parity.load_allowlist: 2}
