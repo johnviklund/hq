@@ -100,6 +100,43 @@ def test_a_factory_known_by_its_origin_alone_stops_on_every_registry_fault(org_a
     assert vault_calls(ws) == [] and (ws / "store.json").read_bytes() == stored
 
 
+def test_git_gets_no_more_than_its_time(org_a, cli, monkeypatch, tmp_path):  # row 1
+    """Whatever makes it wait, and none is left behind."""
+    _ws, _a, inst = org_a
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    (slow / "git").write_text(f"#!/bin/sh\necho $$ >> {slow / 'pids'}\nexec sleep 60\n")
+    (slow / "git").chmod(0o755)
+    monkeypatch.setattr(hq.hosts, "GIT_WAIT", 0.5)
+    with monkeypatch.context() as m:
+        m.setenv("PATH", f"{slow}{os.pathsep}{os.environ['PATH']}")
+        began = time.monotonic()
+        with pytest.raises(hq.HqError, match="git cannot read the repo"):
+            hq.hosts.check_git(hq, inst)
+        assert time.monotonic() - began < 10
+    for pid in (slow / "pids").read_text().split():
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
+    assert cli(inst, "context", "org/demo#1").returncode == 0
+
+
+NEEDS_CHECKOUT = [("feed",), ("sweep", "org/demo"), ("policy", "org/demo#1"), ("review-state", "org/demo#1"),
+                  ("decisions", "sync", "org/demo"), ("worktrees", "prune"), ("scores", "--live")]
+
+
+def test_a_broken_map_of_checkouts_is_not_a_repo_without_one(org_a, cli, monkeypatch):  # row 3
+    """These go on for a repo that is not cloned here, and must not take one they cannot find for that."""
+    ws, _a, inst = org_a
+    monkeypatch.setattr(hq.privacy, "classify_flow", lambda *_: "permitted")
+    monkeypatch.setattr(hq, "gh", lambda *_, parse_json=False, **__: [] if parse_json else "")
+    (ws / "work" / "demo").rename(ws / "elsewhere")
+    word = "repos.yml: must map each owner/repo once"
+    for args in NEEDS_CHECKOUT:
+        assert cli(inst, *args).returncode == 0, args
+        with text(inst / ".hq" / "repos.yml", "demo: /x\n"):
+            stops(cli(inst, *args), word)
+
+
 def test_an_empty_registry_list_selects_as_a_registry_and_an_absent_one_does_not(box, cli):  # row 1
     """The HQ of `hq:` needs a confirmed remote on a host that uses the registry, and only there."""
     a = org_at(box, "hq-a", ["org/inst"], "org/hq")
@@ -418,6 +455,26 @@ def test_a_config_path_with_no_way_in_denies_the_launch(ready, box, monkeypatch,
     assert written() == before
 
 
+def test_what_looks_at_a_run_first_ignores_the_shells_jflow_config_too(ready, box, monkeypatch):  # row 3
+    """A run that was started without one: `hq conduct --dry-run`, `hq policy` and hq wake's look before its lease."""
+    _a, conduct, written = ready
+    monkeypatch.setenv("STUB_EXIT", "2")
+    assert conduct({}).returncode == 2
+    before = written()
+    script = box / "conductor" / "scripts" / "conductor.py"
+    inst, demo = box / "work" / "inst", box / "work" / "demo"
+    (box / "shell.json").write_text("{broken")
+    monkeypatch.setenv("JFLOW_CONFIG", str(box / "shell.json"))
+    for args in (("conduct", "org/demo#1", "--dry-run", "--json"), ("policy", "org/demo#1", "--json")):
+        r = hq_cmd(*args, "--conductor", str(script), cwd=inst)
+        assert r.returncode == 0 and json.loads(r.stdout)["allowed"] is True, (args, r.stdout + r.stderr)
+    look = {"root": inst, "explicit_conductor": str(script)}
+    assert hq.compat.preflight_wake(hq, demo, "org/demo", 1, **look)["allowed"] is True
+    with pytest.raises(hq.policy.PolicyDenied, match="JFLOW_CONFIG"):  # which a new run would use
+        hq.compat.preflight_wake(hq, demo, "org/demo", 2, **look)
+    assert written() == before
+
+
 @pytest.mark.parametrize("how", ["a loop", "a locked folder"])
 def test_wake_refuses_such_a_path_before_it_takes_its_lease(tmp_path, how):  # row 3
     w = test_wake.WakeEnv(tmp_path, ["org/demo"])
@@ -532,6 +589,18 @@ HOW = {"a path": lambda own, theirs: edit(own / "hq.yml", brain="../bad/brain"),
        "a symlink": lambda own, theirs: (own / "brain").symlink_to(theirs / "brain"),
        "a link in it": lambda own, theirs: ((own / "brain" / "raw").mkdir(parents=True),
                                             (own / "brain" / ".hq").symlink_to(theirs / "brain" / ".hq"))}
+
+
+@pytest.mark.parametrize("mode", test_strict_launch.MODES)
+def test_a_factory_that_fails_late_in_the_list_keeps_its_brain_to_itself(nightly, box, mode):  # row 5
+    """Its hq.yml is in order, and what its maps say comes up only when it is looked at before the first dream."""
+    a, (bad, inst), dream = nightly
+    via = studio(box, "via", "org/via", "via", repos=["org/demo"], brain="../bad/brain", hosted_agents=True)
+    edit(a / "org.yml", factories=["org/via", "org/inst", "org/bad"])
+    with text(bad / ".hq" / "repos.yml", "demo: /x\n"):
+        r, dreamt, calls, _marks = dream(*test_strict_launch.MODES[mode])
+    stops(r, "org/bad", "org/via", "repos.yml", "leads into the checkout of org/bad")
+    assert [c["root"] for c in dreamt] == [str(inst / "brain")] and not [c for c in calls if str(via) in c["root"]]
 
 
 @pytest.mark.parametrize("mode", test_strict_launch.MODES)
