@@ -10,7 +10,8 @@ The local factories are the active --root, the factories the host HQ's org.yml l
 thread belongs to the first factory that connects its repo, unless a request names the factory. The factories of any
 other HQ registered on this host are listed in Settings and reached by nothing else here (serving.py, #357).
 
-HTTP endpoints, all JSON but the page and the streams:
+HTTP endpoints, all JSON but the page and the streams. While anything serving.check reads is broken, each of them
+answers 503 with {code: "hq_web_stopped", error: why}:
   GET  /api/state                            in-memory snapshot with ETag/304: factories, repos, active/waiting/open sessions + 20 newest past
   GET  /api/activity?q&factory&status&offset&limit   paged sessions across all factories newest first, with bucket counts
   GET  /api/issues                           `hq feed` items of the active factory's repos, and per-repo errors
@@ -1029,15 +1030,16 @@ class Console:
         return [f for f in self.found if self.serving.serves(f)]
 
     def recheck(self, force: bool = False):
-        """Read factory ownership again, and drop the chats, threads and T3 Code projects that hq web stopped serving. A
-        conductor it started keeps running and stays hidden, and still stops with hq web. While ownership cannot be
-        read, everything is hidden, and chats and threads are kept for when it can."""
+        """The one check (serving.check) that every API route, event stream and background loop passes first. It also
+        drops the chats, threads and T3 Code projects that hq web stopped serving. A conductor it started keeps running
+        and stays hidden, and still stops with hq web. During a fault everything is hidden, and chats and threads are
+        kept for after the repair."""
         if not self.serving.refresh(force):
             return
         gone = self.t3.withdraw(self) if self.t3 else set()
         self.clear_cache()
         self.bump_state()
-        if self.serving.error:
+        if self.serving.fault:
             return
         with self.lock:
             chats = [c for c in self.chats.values()
@@ -1378,7 +1380,8 @@ class Console:
             while not self.stopping.wait(POLL):
                 with contextlib.suppress(Exception):
                     self.recheck()
-                    self.load_threads(wait=False)
+                    if not self.serving.fault:
+                        self.load_threads(wait=False)
         threading.Thread(target=poll, daemon=True, name="hq-web-poll").start()
         if self.t3:
             self.t3.start_poller(self)
@@ -2692,7 +2695,7 @@ class Console:
                 checkout = self.h.find_checkout(root, repo)
             existing_wt = self.h.compat._existing_worktree(self.h, checkout, number) if checkout else None
             pinned_cfg = self.h.policy.pinned_jflow_config_for_worktree(self.h, existing_wt, number)
-            roster = self.h.load_roster(root) if (root / "roster.yml").is_file() else None
+            roster = self.h.load_roster(root) if self.h.present(root / "roster.yml") else None
             ev = self.h.policy.evaluate_launch(
                 self.h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
                 explicit_hq=getattr(self.a, "hq", None),
@@ -2950,14 +2953,30 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return host in ok and (origin is None or urlsplit(origin).netloc.lower() in ok)
 
+    def stopped(self, force: bool = False) -> bool:
+        """Answer 503 while serving.check finds a fault, before a route reads or does anything. The body holds the fault's
+        fixed words only; the terminal has the rest."""
+        c = self.server.console
+        c.recheck(force)
+        fault = c.serving.fault
+        if fault:
+            self.reply(503, {"error": fault.reason, "code": serving.STOPPED})
+        return fault is not None
+
+    def unreadable(self, e: OSError):
+        """A settings file broke after the check passed: the same answer when the check now finds it too."""
+        if not self.stopped(force=True):
+            self.server.console.serving.say(self.server.console.h.denied(e))
+            self.reply(500, {"error": "a settings file cannot be read; the terminal that runs hq web says which"})
+
     def do_GET(self):
         if not self.local():
             return self.reply(403, {"error": "hq web answers only http://127.0.0.1 and http://localhost"})
         path = urlsplit(self.path).path
         c = self.server.console
         try:
-            if path.startswith("/api/"):
-                c.recheck()
+            if path.startswith("/api/") and self.stopped():
+                return
             if path == "/api/state":
                 etag, raw, _ = c.state_snapshot()
                 if etag_matches(self.headers.get("If-None-Match"), etag):
@@ -3026,6 +3045,8 @@ class Handler(BaseHTTPRequestHandler):
             m = CHAT_PATH.match(path)
             if m and m[2] == "events":
                 return self.stream(c.chat(m[1]))
+        except c.h.Unreadable as e:
+            return self.unreadable(e)
         except BadRequest as e:
             return self.reply(400, {"error": c.h.redact(str(e))})
         except (c.h.HqError, NotFound) as e:
@@ -3054,9 +3075,8 @@ class Handler(BaseHTTPRequestHandler):
         chat_m = CHAT_PATH.match(path)
         named = str(body.get("factory") or "") or (parse_qs(urlsplit(self.path).query).get("factory") or [""])[0] or None
         try:
-            c.recheck(force=True)
-            if c.serving.error:
-                raise c.h.HqError(c.serving.error)
+            if self.stopped(force=True):
+                return
             m_config = CONFIG_PATH.match(path)
             if m_config:
                 return self.reply(200, c.save_config(m_config[1], body.get("edits"), str(body.get("mode") or "commit")))
@@ -3105,6 +3125,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, c.open_in_t3(f"{m[1]}#{m[2]}", named))
             if m and m[3] == "cancel":
                 return self.reply(202, c.cancel(f"{m[1]}#{m[2]}", named).summary())
+        except c.h.Unreadable as e:
+            return self.unreadable(e)
         except config.Invalid as e:
             errors = [c.h.redact(x) for x in e.errors]
             return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",
@@ -3157,6 +3179,7 @@ class Handler(BaseHTTPRequestHandler):
                         t.cond.wait(GONE)
                     batch = t.events[sent:]
                 sent += len(batch)
+                self.server.console.recheck()
                 if not self.server.console.shows(t):
                     return
                 if batch or time.monotonic() - last >= KEEP_ALIVE:
@@ -3198,8 +3221,7 @@ def interrupt(signum, frame):
 def serve(h, a):
     """`hq web`: serve the console on 127.0.0.1 until Ctrl-C, SIGTERM or SIGHUP, then SIGTERM any conductor still
     running and stop every chat's ACP server, so nothing goes on unwatched."""
-    root = h.find_root(a.root).resolve()
-    h.connected_repos(root)  # a broken hq.yml fails here, before the page opens
+    root = h.resolved(h.find_root(a.root))
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
     perms = chat.default_permissions(h, getattr(a, "chat_permissions", None))
     found = t3.settings(h, getattr(a, "t3_url", None), chat.read_factories_config(h))  # before serving: no inline token
@@ -3207,6 +3229,8 @@ def serve(h, a):
     skipped: list[dict] = []
     console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped, getattr(a, "hq", None)),
                       perms, bridge)
+    if console.serving.fault:
+        raise h.HqError(f"hq web cannot start: {console.serving.fault}")
     console.load_threads(initial=True, wait=True)
     console.start_poller()
     server = ThreadingHTTPServer((HOST, a.port), Handler)

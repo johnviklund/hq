@@ -356,6 +356,12 @@ def inventory(h: ModuleType, orgs: list[dict], host: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- who owns a factory
 
+def spare(h: ModuleType, o: dict, orgs: list[dict]) -> bool:
+    """Whether an entry is an alias that hides nothing: the checkout it names is listed too and could be read. Alone, an
+    alias may hide a claim."""
+    return o["reason"] in ALIASES and h.main_checkout(o["path"]) in {x["path"] for x in orgs if x["org"] is not None}
+
+
 def owner(h: ModuleType, repo: str | None, declared: str | None, orgs: list[dict], pinned: bool) -> dict | None:
     """The one organization whose rules apply to the factory `repo`, or None for a standalone factory. Raises when two
     organizations claim it, its organization cannot be verified, or --hq or $HQ_ORG (`pinned`) names another one."""
@@ -374,10 +380,7 @@ def owner(h: ModuleType, repo: str | None, declared: str | None, orgs: list[dict
         if pinned and found is not chosen:
             raise h.HqError(f"{who} belongs to HQ {label(found)}, not {label(chosen)}, which {chosen['source']} names")
         return found
-    # An alias hides nothing when the checkout it names is listed too and could be read. Alone, it may hide a claim.
-    read = {o["path"] for o in orgs if o["org"] is not None}
-    unread = [o for o in orgs if o["org"] is None
-              and not (o["reason"] in ALIASES and h.main_checkout(o["path"]) in read)]
+    unread = [o for o in orgs if o["org"] is None and not spare(h, o, orgs)]
     if unread:
         raise h.HqError(f"no HQ on this host lists {who}, but {', '.join(sorted(label(o) for o in unread))} cannot be "
                         f"read, so hq cannot tell whether it does: {refusal(unread[0])}")

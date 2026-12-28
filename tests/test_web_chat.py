@@ -449,7 +449,7 @@ def test_a_turn_that_ends_while_ownership_cannot_be_read_asks_github_later(chats
     file = tmp_path / "config" / "hq" / "factories.yml"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hqs: [{id: unfinished}]")
-    assert chats.call("GET", f"/api/chats/{c['id']}")[0] == 404
+    assert chats.call("GET", f"/api/chats/{c['id']}")[0] == 503
     time.sleep(4)
     assert not (tmp_path / "gh.jsonl").exists()
     file.unlink()
@@ -589,7 +589,9 @@ def test_settings_refuses_bad_permission_writes(chats, tmp_path):
                 b"null\n", b"~\n"):
         file.write_bytes(bad)
         code, body = chats.call("POST", path, {"mode": "ask"})
-        assert code == 400 and "factories.yml" in body["error"] and file.read_bytes() == bad
+        assert code == 503 and "factories.yml" in body["error"] and file.read_bytes() == bad
+        assert chats.call("GET", "/api/state") == (503, body)
+    file.unlink()
     assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
 
 

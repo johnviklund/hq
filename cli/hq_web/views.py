@@ -218,14 +218,14 @@ def names(h, values) -> list[str]:
 
 def agents(h, root: Path) -> dict:
     """roster.yml's seats, per-repo overrides, roles, harnesses, tools and secret names; else .jflow/config.json."""
-    if not (root / "roster.yml").is_file():
-        config = root / ".jflow" / "config.json"
-        if not config.is_file():
-            return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
+    if not h.present(root / "roster.yml"):
         try:
-            seats = json.loads(config.read_text(encoding="utf-8")).get("seats") or {}
-        except (ValueError, AttributeError) as e:
-            return {"source": ".jflow/config.json", "error": f".jflow/config.json: cannot read: {type(e).__name__}"}
+            config = h.read_map(root / ".jflow" / "config.json", h.parse_json)
+        except h.HqError as e:
+            return {"source": ".jflow/config.json", "error": str(e)}
+        if config is None:
+            return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
+        seats = config.get("seats") or {}
         return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS
                                                           if isinstance(seats.get(step), dict)}}
     try:
@@ -703,6 +703,7 @@ SWITCH_KEYS = ("name", "gate_label", "gate_column", "jev", "hosted_agents", "bra
 def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None,
              hq: str | None = None, conductor: str | None = None, config: str | None = None) -> dict:
     """A factory's Settings; `hq` is hq web's --hq, so the HQ shown is the one runs and saves check against."""
+    repos = h.connected_repos(root)  # first: an invalid hq.yml is refused with every error it has
     cfg = h.load_instance(root)
     switches = {k: cfg[k] for k in SWITCH_KEYS if k in cfg and not isinstance(cfg[k], (dict, list))}
     know = knowledge(h, root)
@@ -712,7 +713,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
         h, root, explicit_hq=hq, explicit_conductor=conductor, explicit_config=config,
     )
     return {
-        "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
+        "repos": [checkout(h, root, repo) for repo in repos],
         "switches": switches,
         "repo_rules": data_rules["repo_rules"],
         "repo_review": h.review_state.repo_review_map(h, root),

@@ -396,8 +396,10 @@ PLAIN_SECRET = "hunter2 is the password"
 ], ids=["remove-scoped-repo", "malformed-vault-name", "malformed-repo-vault-name", "secret-vault-value",
         "scalar-vault-value", "unconnected-repo-vault", "malformed-repo-key", "duplicate-vault-level"])
 def test_settings_save_rejects_invalid_vault_config_without_leaking_values(fac, patch, edits, error, hidden):
+    valid = patch == {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}}
+    call = None if valid else serve(fac)  # hq web starts on a valid hq.yml, then the bad one is committed (#368)
     commit_hq_yml(fac, patch)
-    if patch == {"vault": ["FACTORY_KEY"], "repo_vaults": {"org/demo": ["DEMO_KEY"]}}:
+    if valid:
         view = hq_web.views.settings(hq, fac, wake_live={}, workflows_live={})
         assert "vault" not in view["switches"] and "repo_vaults" not in view["switches"]
     else:
@@ -406,11 +408,19 @@ def test_settings_save_rejects_invalid_vault_config_without_leaking_values(fac, 
         assert error in str(exc.value)
         if hidden:
             assert hidden not in str(exc.value)
+        assert any(error in e for e in hq.check_root(fac, "all")[0])
+        with pytest.raises(hq.HqError) as cold:
+            serve(fac)
+        assert error in str(cold.value) and (not hidden or hidden not in str(cold.value))
     before = state(fac)
-    call = serve(fac)
+    call = call or serve(fac)
     try:
         code, body = call("inst", {"edits": edits, "mode": "commit"})
-        assert code == 400 and any(error in e for e in body["errors"]), body
+        if valid:
+            assert code == 400 and any(error in e for e in body["errors"]), body
+        else:
+            assert code == 503 and body["code"] == "hq_web_stopped" and "hq.yml" in body["error"], body
+            assert error not in body["error"]
         if hidden:
             assert hidden not in json.dumps(body)
         assert state(fac) == before

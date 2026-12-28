@@ -279,8 +279,8 @@ def reporting():
         REPORTING.reset(token)
 
 
-def present(path: Path) -> bool:
-    """Whether a settings file is there. It is absent only when nothing has its name and the nearest folder above it that
+def present(path: Path, folder: bool = False) -> bool:
+    """Whether a settings file, or a checkout's `folder`, is there. It is absent only when nothing has its name and the nearest folder above it that
     exists is a real one. Anything else raises Unreadable on every Python, before the file is opened: a denied path, a
     broken link, a folder or a pipe in its place. `Path.is_file` calls those absent, and a rule in the file would be
     skipped. A report counts them as there, and names them when it reads them."""
@@ -297,8 +297,8 @@ def present(path: Path) -> bool:
             continue
         except OSError as e:
             raise Unreadable(e.errno, e.strerror, str(path)) from None
-        if place == path and not stat.S_ISREG(mode):
-            raise Unreadable(errno.EINVAL, "it is not a regular file", str(path))
+        if place == path and not (stat.S_ISDIR if folder else stat.S_ISREG)(mode):
+            raise Unreadable(errno.EINVAL, f"it is not a {'folder' if folder else 'regular file'}", str(path))
         if place != path and not stat.S_ISDIR(mode):
             raise Unreadable(errno.ENOTDIR, "a folder above it is not a folder", str(path))
         return place == path

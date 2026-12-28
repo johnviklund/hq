@@ -809,7 +809,9 @@ class Bridge:
             self.wake.clear()
             if self.console is not None and self.creds.source():
                 with contextlib.suppress(T3Error):
-                    self.poll_projects(self.console)
+                    self.console.recheck()
+                    if not self.console.serving.fault:
+                        self.poll_projects(self.console)
             self.wake.wait(LIST_POLL)
 
     def read_thread(self, thread_id: str, after: int = -1, cancelling=None) -> tuple[list[dict], dict, int]:

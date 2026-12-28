@@ -196,6 +196,13 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
     return None, None
 
 
+def factory_place(h: ModuleType, hq_dir: Path, repo: str, host: dict) -> Path:
+    """Where a factory's checkout belongs, no symlink followed: its folder under factories.yml `paths:`, else one with
+    the repo's name beside the HQ checkout."""
+    raw = next((raw for key, raw in (host.get("paths") or {}).items() if key.casefold() == repo.casefold()), None)
+    return h.factories_file().parent / Path(raw).expanduser() if raw else hq_dir.parent / repo.split("/")[1]
+
+
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
     checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call.

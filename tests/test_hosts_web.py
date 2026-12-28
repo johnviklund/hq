@@ -259,13 +259,12 @@ def test_reads_stop_while_ownership_cannot_be_read(hosted):  # check-1 defect 1
         for path in ("/api/factories/inst/overview", "/api/threads/org/demo/7", "/api/threads/org/demo/7/events",
                      "/api/issues"):
             code, text = raw(web, path)
-            assert code == 404 and OURS not in text, path
+            assert code == 503 and OURS not in text, path
         stream.read()  # the open stream ends too, else this times out
-    state = web.call("GET", "/api/state")[1]
-    assert state["factories"] == state["threads"] == [] and web.call("GET", "/api/activity")[1]["total"] == 0
-    assert "hqs entry" in web.call("GET", "/api/settings")[1]["hq"]["warning"]
-    code, got = web.call("POST", "/api/threads", {"target": "org/demo#8"})
-    assert code == 400 and "hqs entry" in got["error"]
+    why = {"error": "The host registry, factories.yml, cannot be read or is not valid.", "code": "hq_web_stopped"}
+    for path in ("/api/state", "/api/activity", "/api/settings"):
+        assert web.call("GET", path) == (503, why), path
+    assert web.call("POST", "/api/threads", {"target": "org/demo#8"}) == (503, why)
     file.write_text(yaml.safe_dump(good))
     assert OURS in raw(web, "/api/factories/inst/overview")[1] and web.state("org/demo#7")["status"] == "waiting"
 
@@ -283,7 +282,11 @@ def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-
     for number, cwd in ((8, web.root), (12, web.studio)):
         r = hq_cmd("conduct", f"acme/shared#{number}", "--conductor", str(web.ws / "stub.py"), cwd=cwd)
         assert r.returncode == 2, r.stderr
-    (web.studio / "hq.yml").write_text("repos: [")  # a broken edit there does not open the shared repo
+    good = (web.studio / "hq.yml").read_text()
+    (web.studio / "hq.yml").write_text("repos: [")  # a broken edit there does not open the shared repo (until #365)
+    r = hq_cmd("web", "--port", "0", "--no-open", cwd=web.root)
+    assert r.returncode == 1 and "studio/hq.yml" in r.stderr and "Traceback" not in r.stderr and not r.stdout
+    (web.studio / "hq.yml").write_text(good)
     web.start()
     shown = {t["id"]: t["status"] for t in web.call("GET", "/api/state")[1]["threads"]}
     assert shown == {"acme/shared#7": "waiting", "acme/shared#8": "waiting"}
@@ -329,7 +332,7 @@ def test_t3_reads_wait_while_ownership_cannot_be_read(bridge, started_in):  # ch
     file = hq.factories_file()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hqs: [{id: unfinished}]")
-    assert bridge.call("GET", f"/api/chats/{cid}")[0] == 404
+    assert bridge.call("GET", f"/api/chats/{cid}")[0] == 503
     time.sleep(3 * test_web_t3.TEST_POLL)  # a read under way may end
     before = [name for name, _ in stub.calls]
     time.sleep(10 * test_web_t3.TEST_POLL)
