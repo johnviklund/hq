@@ -6423,10 +6423,10 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
                      extra_env=merged_env).returncode
 
 
-def dream_ready(repo: str, path: Path | None, hq_dir: Path, catch_up: bool) -> bool:
+def dream_ready(repo: str, path: Path | None, hq_dir: Path, rest: list[str]) -> bool:
     """Whether the factory at `path` has a brain to dream. Raises for one whose checkout, settings or HQ rules are not in
-    order, so only a valid factory without `brain:` is passed over. A catch-up calls no model, so the HQ's rules on
-    models do not apply to it."""
+    order, before anything opens a brain, so only a valid factory without `brain:` is passed over. A catch-up calls no
+    model, so the HQ's rules on models do not apply to it."""
     if path is None:
         raise HqError(f"no local checkout; map it under `paths:` in {factories_file()} or clone it beside {hq_dir}")
     if not is_instance(path):
@@ -6434,14 +6434,36 @@ def dream_ready(repo: str, path: Path | None, hq_dir: Path, catch_up: bool) -> b
     origin = git_origin(path)
     if origin is not None and origin != repo.casefold():
         raise HqError("checkout origin does not match configured factory")
-    (org.resolve if catch_up else org.enforce)(sys.modules[__name__], path, str(hq_dir))
-    return bool(load_instance(path).get("brain"))
+    h = sys.modules[__name__]
+    (org.resolve if has_cli_flag(rest, "--catch-up") else org.enforce)(h, path, str(hq_dir))
+    checkout_maps(path)
+    if not load_instance(path).get("brain"):
+        return False
+    dream_flags(path, rest)
+    policy.enforce_dream(h, path, rest, explicit_hq=str(hq_dir))
+    return True
+
+
+def guard_brain(path: Path, failed: dict[Path, str]) -> None:
+    """Stop when the brain of the factory at `path`, or a link in it, leads into the checkout of a factory that failed
+    (`failed`: its folder and its repo): going on past that factory must not open its brain by another's `brain:`. The
+    deepest known checkout around a place owns it. Whose brain a factory may name at all is #359's rule."""
+    mine = {resolved(path), main_checkout(path)}
+    for brain in brain_candidates(path):
+        links = [os.path.join(at, name) for at, dirs, files in os.walk(brain) for name in (*dirs, *files)
+                 if os.path.islink(os.path.join(at, name))]
+        for place in map(resolved, map(Path, (brain, *links))):
+            around = [f for f in (*mine, *failed) if place == f or f in place.parents]
+            owner = max(around, key=lambda f: len(f.parts), default=None)
+            if owner in failed and owner not in mine:
+                raise HqError(f"its brain leads into the checkout of {failed[owner]}, which failed, so hq does not open it")
 
 
 def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in the host HQ's org.yml in turn, found through factories.yml `paths:` or beside the HQ
     checkout. Skips factories without a brain; continues past failures and exits non-zero naming every failed or
-    missing factory. A broken org.yml stops the whole run first."""
+    missing factory. A broken org.yml stops the whole run first. Every factory is checked before the first one dreams, so
+    a failed one's brain stays shut wherever it is in the list."""
     if has_cli_flag(rest, "--state", min_prefix=len("--st")):
         raise HqError("hq brain dream --all-factories: cannot combine with --state; "
                       "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
@@ -6449,7 +6471,21 @@ def dream_all_factories(a, rest: list[str]) -> int:
     hq_env = {"HQ_ORG": str(hq_dir)}
     export = not any(has_cli_flag(rest, flag, min_prefix=n) for flag, n in
                      (("--dry-run", None), ("--mock", None), ("--sessions", len("--sess"))))
-    failed = []
+    failed, closed, faults = [], {}, {}
+    host = settings.read_host()
+
+    def ready(repo: str, path: Path | None) -> bool:
+        try:
+            return dream_ready(repo, path, hq_dir, rest)
+        except (HqError, policy.PolicyDenied, OSError) as e:
+            faults[repo] = denied(e) if isinstance(e, OSError) else str(e)
+            place = resolved(path or org.factory_place(sys.modules[__name__], hq_dir, repo, host))
+            closed.update({place: repo, main_checkout(place): repo})
+            raise
+
+    for repo, path in listed:
+        with contextlib.suppress(HqError, policy.PolicyDenied, OSError):
+            ready(repo, path)
     for repo, path in listed:
         label = repo
 
@@ -6462,11 +6498,14 @@ def dream_all_factories(a, rest: list[str]) -> int:
             export = False
 
         try:
-            dreams = dream_ready(repo, path, hq_dir, has_cli_flag(rest, "--catch-up"))
+            if repo in faults:
+                raise HqError(faults[repo])
+            dreams = ready(repo, path)  # again: the factories before it may have taken hours
             label = str(load_instance(path).get("name") or path.name)
             if not dreams:
                 print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
                 continue
+            guard_brain(path, closed)
             code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script, hq=str(hq_dir)),
                                      path, rest, extra_env=hq_env, before=export_once)
             why = f"failed with exit {code}" if code else None
