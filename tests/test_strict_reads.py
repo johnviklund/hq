@@ -236,6 +236,9 @@ def test_an_absent_or_blank_policy_file_keeps_its_default(org_a, text):  # row 3
             (inst / name).write_text(text)
     edit(a / "org.yml", different_vendors=True)
     set_key(inst, "HQ_KEY", A_KEY)
+    if text and text.startswith("#"):  # JSON has no comments, and no roster.yml takes its place now
+        (inst / "roster.yml").unlink()
+        stops(hq_cmd("vault", "set", "HQ_KEY", cwd=inst, stdin=A_KEY + "\n"), ".jflow/config.json", "cannot read")
     edit(a / "org.yml", different_vendors=False)
     (inst / "roster.yml").write_text("different_vendors: [")
     set_key(inst, "HQ_KEY", A_KEY)
@@ -469,7 +472,11 @@ def test_every_settings_reader_stops_on_every_broken_file(tmp_path, monkeypatch,
     if name in ("hq.yml", "factories.yml", "roster.yml", ".jflow/config.json"):
         for text in ("", "\n", "# a comment\n"):
             file.write_text(text)
-            read(file) if reader not in ("roster.yml",) else None
+            if name == "hq.yml" or (name == ".jflow/config.json" and text.startswith("#")):
+                with pytest.raises((hq.HqError, PermissionError, hq.policy.PolicyDenied)):  # required; JSON has no comments
+                    read(file)
+            else:
+                read(file) if reader not in ("roster.yml",) else None
 
 
 def test_a_merge_may_override_a_key_and_a_map_may_not_repeat_one(tmp_path):  # row 3
@@ -594,6 +601,11 @@ def ref(repo):
     return repo / ".git" / "refs" / "heads" / "main"
 
 
+def loose(repo, oid):
+    """The file of one loose object."""
+    return repo / ".git" / "objects" / oid[:2] / oid[2:]
+
+
 GIT_BREAKS = {
     "no HEAD": lambda r: (r / ".git" / "HEAD").unlink(),
     "a locked HEAD": lambda r: (r / ".git" / "HEAD").chmod(0),
@@ -605,7 +617,7 @@ GIT_BREAKS = {
     "a locked folder of refs": lambda r: ref(r).parent.chmod(0),
     "locked packed refs": lambda r: (git(r, "pack-refs", "--all"), (r / ".git" / "packed-refs").chmod(0)),
     "a locked commit": lambda r: lock_head(r),
-    "a missing commit": lambda r: next((r / ".git" / "objects").glob(git(r, "rev-parse", "HEAD")[:2] + "/*")).unlink(),
+    "a missing commit": lambda r: loose(r, git(r, "rev-parse", "HEAD").strip()).unlink(),
     "an empty .git": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").mkdir()),
     "a dangling .git": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").symlink_to("gone")),
     "a junk .git file": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").write_text("junk\n")),

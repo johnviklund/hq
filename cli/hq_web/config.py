@@ -17,6 +17,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from hq_engine import settings
+
 # The keys each file's edits may set; null removes an optional key. Anything else in a file is kept as it is.
 EDITABLE = {
     "hq.yml": ("name", "gate_label", "gate_column", "jev", "hosted_agents", "repo_rules", "repo_review", "brain", "hq",
@@ -51,16 +53,10 @@ def git(h, cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedPro
 
 def committed(h, root: Path, name: str):
     """The file's map at HEAD, or None when HEAD has no such file."""
-    p = git(h, root, "show", f"HEAD:{name}", check=False)
+    p = subprocess.run(["git", "-C", str(root), "show", f"HEAD:{name}"], capture_output=True)
     if p.returncode:
         return None
-    try:
-        data = h.parse_yaml(p.stdout)
-    except h.BAD_CONFIG as e:
-        raise h.HqError(f"{name}: cannot read at HEAD: {h.cause(e)}") from None
-    if not isinstance(data, dict):
-        raise h.HqError(f"{name}: must be a map at HEAD")
-    return data
+    return {"hq.yml": settings.committed_instance, "roster.yml": settings.committed_roster}[name](p.stdout, f"{name} at HEAD")
 
 
 def proposed(h, root: Path, edits: dict) -> dict[str, str]:

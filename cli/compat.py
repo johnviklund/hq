@@ -453,7 +453,7 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
                     explicit_hq=explicit_hq, conductor_path=conductor_path,
                     conductor_supports_policy=cond_caps["supports_policy"],
                     explicit_config=explicit_config, jflow_path=jflow_path,
-                    jflow_config_override=str(pinned_cfg) if pinned_cfg is not None else None,
+                    jflow_config_override=str(pinned_cfg or ""),
                     roster=roster, need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
                 )
                 h.policy.raise_if_denied(ev)
@@ -533,7 +533,7 @@ def prepare_launch(
                 "Safe recovery: restore compatible pinned tools, or archive/remove this run's worktree "
                 "and start a fresh run.",
             )) from None
-        effective_cfg = str(pinned_cfg) if pinned_cfg is not None else None
+        effective_cfg = str(pinned_cfg or "")  # "": the run was started without one, whatever this process inherited
         h.org.enforce_run(h, root, hq, worktree, effective_cfg)
         ev = h.policy.evaluate_launch(
             h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,

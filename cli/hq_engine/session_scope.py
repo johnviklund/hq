@@ -17,6 +17,11 @@ import urllib.parse
 
 import yaml
 
+try:
+    from . import settings
+except ImportError:  # brain.py run as a script put this folder on sys.path
+    import settings
+
 SCOPE_VERSION = 1
 
 # Matches github.com remotes in HTTPS, SSH, git://, or scp form.
@@ -395,18 +400,20 @@ class ScopeResult:
         return out
 
 
-def _factories_file() -> Path:
-    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'hq' / 'factories.yml'
+_real = settings.resolved
 
 
-def _real(path: Path) -> Path:
-    """Path.resolve, which raises on a symlink loop before Python 3.13."""
-    return Path(os.path.realpath(path))
+def _factory_settings(root: Path) -> dict | None:
+    """A factory's hq.yml, None when it is missing or cannot be used: the sessions it would claim stay unattributed. hq
+    names the fault before it starts a brain; here one factory's broken file must not stop another factory's."""
+    try:
+        return settings.load_instance(root) if settings.present(root / 'hq.yml') else None
+    except settings.Unreadable:
+        return None
 
 
 def _read_yaml_dict(path: Path) -> dict | None:
-    """The map in a settings file, None for a missing or broken one: the sessions it would claim stay unattributed. hq
-    names the fault before it starts a brain; here one factory's broken file must not stop another factory's."""
+    """The map in a brain's .hq/projects.yml, None for a missing or broken one."""
     if not os.path.isfile(path):
         return None
     try:
@@ -436,13 +443,14 @@ def _main_checkout(path: Path) -> Path:
 def _resolve_connected_checkout(factory_root: Path, repo_nwo: str, resolver: GitResolver) -> Path | None:
     """Resolve a factory's connected repo checkout via .hq/repos.yml or sibling git origin, verifying origin."""
     bases = list(dict.fromkeys([_real(factory_root), _main_checkout(factory_root)]))
-    for base in bases:
-        data = _read_yaml_dict(base / '.hq' / 'repos.yml')
-        if not data:
-            continue
+    try:
+        maps = [(base, settings.checkout_map(base / '.hq' / 'repos.yml')) for base in bases]
+    except settings.HqError:
+        return None  # it may map the repo, so a sibling with the same origin is no answer
+    for base, data in maps:
         for key, value in data.items():
-            if str(key).casefold() == repo_nwo.casefold() and isinstance(value, str) and value.strip():
-                candidate = _real(base / Path(value).expanduser())
+            if key.casefold() == repo_nwo.casefold():
+                candidate = _real(base / settings.expand(value, key))
                 if not os.path.isdir(candidate):
                     return None
                 gid = resolver.git_identity(candidate)
@@ -539,7 +547,7 @@ class ScopeRegistry:
     def register_factory(self, factory_root: Path, factory_nwo: str | None = None) -> str | None:
         """Register a factory checkout, its brain (subfolder or submodule), and all its connected repos."""
         factory_root = _real(factory_root)
-        cfg = _read_yaml_dict(factory_root / 'hq.yml')
+        cfg = _factory_settings(factory_root)
         if cfg is None:
             return None
         fac_git = self.resolver.git_identity(factory_root)
@@ -560,7 +568,7 @@ class ScopeRegistry:
 
         brain_rel = cfg.get('brain')
         if isinstance(brain_rel, str) and brain_rel.strip():
-            brain_path = _real(factory_root / Path(brain_rel).expanduser())
+            brain_path = _real(factory_root / settings.expand(brain_rel, 'brain'))
             if os.path.isdir(brain_path):
                 brain_git = self.resolver.git_identity(brain_path)
                 if brain_git is not None:
@@ -583,29 +591,24 @@ class ScopeRegistry:
 
     def register_host_org(self) -> None:
         """Load every factory listed in the host HQ's org.yml (via $HQ_ORG or ~/.config/hq/factories.yml)."""
-        host = _read_yaml_dict(_factories_file()) or {}
-        hq_raw = os.environ.get('HQ_ORG') or (host.get('hq') if isinstance(host.get('hq'), str) else None)
-        if not hq_raw:
+        try:
+            host = settings.read_host()
+            pinned = os.environ.get('HQ_ORG')
+            if not (pinned or host.get('hq')):
+                return
+            hq_dir = _real(settings.expand(pinned, '$HQ_ORG')) if pinned else settings.host_path(host['hq'])
+        except settings.HqError:
+            return  # the HQ, or a path it needs, is not known
+        if settings.check_org(hq_dir):
             return
-        if os.environ.get('HQ_ORG'):
-            hq_dir = _real(Path(hq_raw).expanduser())
-        else:
-            hq_dir = _real(_factories_file().parent / Path(hq_raw).expanduser())
-        org_data = _read_yaml_dict(hq_dir / 'org.yml')
-        if not org_data or not isinstance(org_data.get('factories'), list):
-            return
-        paths_map = host.get('paths') if isinstance(host.get('paths'), dict) else {}
-        for fac_nwo in org_data['factories']:
-            if not isinstance(fac_nwo, str) or not REPO_SLUG_RE.fullmatch(fac_nwo):
-                continue
+        paths_map = host.get('paths') or {}
+        for fac_nwo in settings.read_org(hq_dir)[0]['factories']:
             fac_path = None
-            for k, v in paths_map.items():
-                if str(k).casefold() == fac_nwo.casefold() and isinstance(v, str) and v.strip():
-                    candidate = _real(_factories_file().parent / Path(v).expanduser())
-                    if os.path.isdir(candidate):
-                        fac_path = candidate
-                    break
-            if fac_path is None and os.path.isdir(hq_dir.parent):
+            mapped = next((v for k, v in paths_map.items() if k.casefold() == fac_nwo.casefold()), None)
+            if mapped:
+                candidate = settings.host_path(mapped)
+                fac_path = candidate if os.path.isdir(candidate) else None
+            elif os.path.isdir(hq_dir.parent):
                 try:
                     siblings = sorted(hq_dir.parent.iterdir(),
                                       key=lambda p: (not os.path.isdir(p / '.git'), p.name))
@@ -628,6 +631,9 @@ class ScopeRegistry:
         root_factory = None
         if root is not None and explicit_root:
             resolved = root.resolve()
+            factory = next((p for p in (resolved, resolved.parent) if os.path.lexists(p / 'hq.yml')), None)
+            if factory and _factory_settings(factory) is None:
+                return None  # a factory whose hq.yml cannot be used owns nothing, and neither does what it was given
             if (resolved / 'hq.yml').is_file():
                 root_factory = self.register_factory(resolved)
             elif (resolved.parent / 'hq.yml').is_file():

@@ -31,11 +31,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from hq_engine.settings import T3_TOKEN_ENV as TOKEN_ENV
+from hq_engine.settings import check_t3, factories_file, http_url
+
 from . import chat, t3_auth
 
-URL_ENV, TOKEN_ENV = "HQ_T3_URL", "HQ_T3_TOKEN"
-KEYS = ("url", "web_url", "open_mode", "thread_url_template", "environment_id", "token_env")
-OPEN_MODES = ("web", "desktop")
+URL_ENV = "HQ_T3_URL"
 TEMPLATE = "/threads/{environmentId}/{threadId}"
 RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
 RUNTIME_INV = {v: k for k, v in RUNTIME.items()}
@@ -256,48 +257,24 @@ NOT_FOUND_RE = re.compile(r"not found|does not exist|no such|unknown thread|forb
 
 # ---------------------------------------------------------------- configuration
 
-def _http_url(h, raw, where: str) -> str:
-    url = str(raw).strip()
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise h.HqError(f"{where}: {url!r} is not an http or https URL")
-    if parts.username or parts.password or parts.query or parts.fragment:
-        raise h.HqError(f"{where}: put no credentials, query or fragment in the URL; the token goes in "
-                        f"${TOKEN_ENV} or the variable t3.token_env names")
-    return url
-
-
 def settings(h, flag_url: str | None, data: dict) -> dict | None:
     """The T3 bridge's settings, or None when no URL is set and chats stay direct ACP. HqError on an inline token,
     an unknown key, a bad URL or a missing token, before hq web serves."""
-    file = chat.factories_file()
-    block = data.get("t3") if data.get("t3") is not None else {}
-    if not isinstance(block, dict):
-        raise h.HqError(f"{file}: t3 must be a mapping with keys {', '.join(KEYS)}")
-    extra = sorted(set(block) - set(KEYS))
-    if extra:
-        if any(re.search(r"token|secret|key|password|auth", str(k), re.I) for k in extra):
-            raise h.HqError(f"{file}: t3.{extra[0]}: hq web reads no inline token; put it in ${TOKEN_ENV}, or in the "
-                            f"variable t3.token_env names")
-        raise h.HqError(f"{file}: unknown t3 key {extra[0]}; use {', '.join(KEYS)}")
+    file = factories_file()
+    block = data.get("t3") or {}
+    errors = check_t3(data["t3"]) if data.get("t3") is not None else []
+    if errors:
+        raise h.HqError(f"{file}: {errors[0]}")
     raw = flag_url or os.environ.get(URL_ENV) or block.get("url")
     if not raw:
         return None
     where = "--t3-url" if flag_url else f"${URL_ENV}" if os.environ.get(URL_ENV) else f"{file} t3.url"
-    url = _http_url(h, raw, where)
-    token_env = str(block.get("token_env") or TOKEN_ENV)
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
-        raise h.HqError(f"{file}: t3.token_env must name an environment variable, not hold a value")
-    mode = str(block.get("open_mode") or "web")
-    if mode not in OPEN_MODES:
-        raise h.HqError(f"{file}: t3.open_mode {mode!r}: use {' or '.join(OPEN_MODES)}")
+    url = http_url(raw, where)
     origin = urlsplit(url)
-    web = _http_url(h, block["web_url"], f"{file} t3.web_url") if block.get("web_url") else \
-        f"{origin.scheme}://{origin.netloc}"
-    template = str(block.get("thread_url_template") or TEMPLATE)
-    if "{threadId}" not in template:
-        raise h.HqError(f"{file}: t3.thread_url_template must contain {{threadId}}")
-    env = str(block.get("environment_id") or "") or None
+    web = block.get("web_url") or f"{origin.scheme}://{origin.netloc}"
+    env = block.get("environment_id") or None
+    mode, template = block.get("open_mode") or "web", block.get("thread_url_template") or TEMPLATE
+    token_env = block.get("token_env") or TOKEN_ENV
     return {"url": url, "web_url": web, "open_mode": mode, "thread_url_template": template, "environment_id": env,
             "token_env": token_env}
 

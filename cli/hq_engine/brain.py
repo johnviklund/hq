@@ -1858,7 +1858,7 @@ def _allowed_gids_for_root(root, registry, root_factory, explicit_root):
     if not explicit_root or root is None:
         return None
     resolved = root.resolve()
-    if (resolved / 'hq.yml').is_file() or (resolved.parent / 'hq.yml').is_file():
+    if os.path.lexists(resolved / 'hq.yml') or os.path.lexists(resolved.parent / 'hq.yml'):
         return [o.git for o in registry.owners if o.factory == root_factory] if root_factory else []
     allowed = []
     root_git = registry.resolver.git_identity(resolved)

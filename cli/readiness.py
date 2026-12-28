@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -536,7 +538,9 @@ def _check_skills_pin(h: ModuleType, root: Path) -> dict:
 
 def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tuple[dict | None, dict]:
     cfg = h.load_instance(root)
-    decl_errs = h.org.check_declared(h, cfg)
+    # A report's cfg leaves a bad `hq` out, and is empty when hq.yml cannot be used: neither makes a factory standalone.
+    decl_errs = [e for e in h.check_instance(root) if not cfg or e.startswith("hq.yml: hq must")] \
+        if h.present(root / "hq.yml") else []
     if decl_errs:
         return None, _make_check(h, "hq_policy", "factory", "fail", "; ".join(decl_errs), owner="operator",
                                  remedy="Set hq.yml `hq:` to your HQ repo as owner/name, or remove it for a standalone factory.")
@@ -570,7 +574,7 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ on this host lists it)" if registered
                                  else "standalone factory (no HQ configured)")
 
-    org_data, read_errs = h.org.read_org(h, hq_dir)
+    org_data, read_errs = settings.read_org(hq_dir)
     raw_factories = org_data.get("factories") if isinstance(org_data, dict) else None
     listed = (
         bool(factory_id)
@@ -580,7 +584,7 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
     if not declared and not listed and not read_errs and isinstance(raw_factories, list):
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (not linked to or listed by the host HQ)")
 
-    org_errors = h.org.check_org(h, hq_dir)
+    org_errors = settings.check_org(hq_dir)
     if org_errors:
         return None, _make_check(h, "hq_policy", "factory", "fail", f"HQ at {hq_dir} failed org check: " + "; ".join(org_errors),
                                  owner="human", remedy=f"Fix org.yml errors in HQ checkout {hq_dir} (`hq org check`).")
@@ -727,7 +731,7 @@ def _check_workflows(h: ModuleType, base: Path) -> tuple[list[Path], list[str]]:
     wf_files = sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")]) if wf_dir.is_dir() else []
     errors = _scan_secrets(h, base, wf_files) if wf_files else []
     for wf in wf_files:
-        data, werrs = h.read_yaml(base, wf)
+        data, werrs = settings.read_yaml(base, wf)
         if werrs:
             errors.extend(werrs)
         elif not isinstance(data, dict) or not data.get("jobs"):
@@ -807,7 +811,7 @@ def _locate_checkout_readonly(h: ModuleType, root: Path, repo: str) -> tuple[Pat
             return None, str(mapping), str(exc)
         for key, value in data.items():
             if key.casefold() == repo.casefold():
-                path = (base / Path(value).expanduser()).resolve()
+                path = h.resolved(base / settings.expand(value, f"{mapping} {key}"))
                 if not path.is_dir() or not (path / ".git").exists():
                     return None, str(mapping), f"{mapping} maps {repo} to {path}, which is not a git checkout"
                 return path, str(mapping), None

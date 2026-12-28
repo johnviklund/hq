@@ -12,7 +12,6 @@ under an HQ cannot loosen the HQ's rules, and every run reads the HQ checkout wi
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import subprocess
@@ -20,106 +19,23 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hq_engine import settings
+from hq_engine.settings import DATA_RULES, ORG_FILE, PRINCIPLES
+
 if TYPE_CHECKING:
     from types import ModuleType
 
-ORG_FILE = "org.yml"
 CONTEXT_FILE = "hq-context.json"  # in a run's <git-dir>/jflow/<N>/, written by hq conduct and hq web run launch
 STANDALONE_FILE = "hq-standalone.json"  # there instead when the run's factory has no HQ: {"factory": its name}
-DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn it on
-PRINCIPLES = ("different_vendors", "zero_human_merge")
-REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
-OPTIONAL = ("owners", "docs", "vault")
-RETIRED_HOST_KEYS = {
-    "factories": "the factory list moved to your HQ repo: list each factory as owner/name under `factories:` in its "
-                 "org.yml (`hq org init` makes one), then set `hq: /path/to/hq-checkout` in this file and map "
-                 "checkouts under `paths:` when they are not beside it",
-    "brains": "upstream brains are retired, so no factory reads another factory's brain; delete `brains:`. "
-              "Shared rules go in your HQ repo's org.yml and its docs, which `hq: /path/to/hq-checkout` here points at",
-}
 HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, set $HQ_ORG, or pass --hq"
 
 
 # ---------------------------------------------------------------- org.yml
 
-def read_org(h: ModuleType, hq_dir: Path) -> tuple[dict | None, list[str]]:
-    try:
-        data = h.read_map(hq_dir / ORG_FILE)
-    except h.HqError as e:
-        return None, [str(e)]
-    return data, [] if data is not None else [f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one"]
-
-
-def check_org(h: ModuleType, hq_dir: Path) -> list[str]:
-    """Every error in an HQ repo: org.yml's schema, a brain anywhere, a doc path outside the repo, a vault entry that
-    is not a name, and any line that looks like a secret. A secret value is never repeated."""
-    hq_dir = h.resolved(hq_dir)
-    data, errors = read_org(h, hq_dir)
-    if os.path.lexists(hq_dir / "brain"):
-        errors.append("brain/: an HQ has no brain; brains live in factories, so move it into one and delete it here")
-    with contextlib.suppress(OSError):  # an org.yml that cannot be read: read_org said so
-        errors += h.check_secrets(hq_dir, [hq_dir / ORG_FILE])
-    if data is None:
-        return errors
-    if "brain" in data:
-        errors.append(f"{ORG_FILE}: brain: an HQ has no brain; brains live in factories, so remove the key")
-    unknown = sorted(str(k) for k in data if k not in (*REQUIRED, *OPTIONAL, "brain"))
-    if unknown:
-        errors.append(f"{ORG_FILE}: unknown key {', '.join(unknown)} (use {', '.join((*REQUIRED, *OPTIONAL))})")
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-        errors.append(f"{ORG_FILE}: schema_version must be 1")
-    if not isinstance(data.get("name"), str) or not data["name"].strip():
-        errors.append(f"{ORG_FILE}: name must be non-empty text")
-    errors += [f"{ORG_FILE}: {key} must be true or false" for key in (*DATA_RULES, *PRINCIPLES)
-               if type(data.get(key)) is not bool]
-    factories = data.get("factories")
-    if not isinstance(factories, list):
-        errors.append(f"{ORG_FILE}: factories must be a list of owner/name")
-    else:
-        seen = set()
-        for entry in factories:
-            if not isinstance(entry, str) or not h.REPO_RE.fullmatch(entry):
-                errors.append(f"{ORG_FILE}: factories entry {h.redact(repr(entry))} must be owner/name")
-            elif entry.casefold() in seen:
-                errors.append(f"{ORG_FILE}: factories lists {entry} twice")
-            else:
-                seen.add(entry.casefold())
-    if "owners" in data:
-        errors += [e.replace("hq.yml", ORG_FILE) for e in h.check_owners(data["owners"])]
-    if "docs" in data:
-        errors += check_docs(h, hq_dir, data["docs"])
-    if "vault" in data:
-        errors += h.vault.check_names(h, f"{ORG_FILE}: vault", data["vault"])
-    return errors
-
-
-def check_docs(h: ModuleType, hq_dir: Path, docs) -> list[str]:
-    if not isinstance(docs, list):
-        return [f"{ORG_FILE}: docs must be a list of Markdown paths inside the HQ repo"]
-    errors = []
-    for entry in docs:
-        if not isinstance(entry, str) or not entry.strip():
-            errors.append(f"{ORG_FILE}: docs entry {entry!r} must be a relative Markdown path")
-            continue
-        path = Path(entry)
-        target = h.resolved(hq_dir / path)
-        if path.is_absolute() or entry.startswith("~") or not target.is_relative_to(hq_dir):
-            errors.append(f"{ORG_FILE}: docs entry {entry} leaves the HQ repo; list paths inside it")
-        elif path.suffix.lower() != ".md":
-            errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
-        elif not os.path.isfile(target):
-            errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
-        else:
-            try:
-                target.open("rb").close()
-            except OSError as e:
-                errors.append(f"{ORG_FILE}: docs entry {entry} cannot be read: {h.cause(e)}")
-    return errors
-
 
 def load_org(h: ModuleType, hq_dir: Path) -> dict:
-    errors = check_org(h, hq_dir)
-    org, unread = read_org(h, hq_dir)
+    errors = settings.check_org(hq_dir)
+    org, unread = settings.read_org(hq_dir)
     if errors or unread:
         raise h.HqError(f"HQ at {hq_dir} is invalid; run `hq org check {hq_dir}`:\n" + "\n".join(errors or unread))
     return org
@@ -154,35 +70,10 @@ def init_org(h: ModuleType, dest: Path, name: str | None, factories: list[str]) 
 
 # ---------------------------------------------------------------- the host: factories.yml
 
-def read_host(h: ModuleType, retired: tuple[str, ...] = tuple(RETIRED_HOST_KEYS)) -> dict:
-    """~/.config/hq/factories.yml as a map, {} when absent or blank. `hq`, `paths`, `hqs` and `retired_scopes` are
-    checked; a key in `retired` stops with its migration error. A file that may be there but cannot be read stops too:
-    without it hq would take every factory for a standalone one."""
-    file = h.factories_file()
-    data = h.read_map(file) or {}
-    errors = [f"{file}: `{key}:` is retired (#283): {RETIRED_HOST_KEYS[key]}" for key in retired if key in data]
-    if "hq" in data and (not isinstance(data["hq"], str) or not data["hq"].strip()):
-        errors.append(f"{file}: hq must be the path of your HQ checkout")
-    paths = data.get("paths")
-    if "paths" in data and not isinstance(paths, dict):
-        errors.append(f"{file}: paths must map owner/name to a local checkout path")
-    for repo, path in paths.items() if isinstance(paths, dict) else []:
-        if not isinstance(repo, str) or not h.REPO_RE.fullmatch(repo) or not isinstance(path, str) or not path.strip():
-            errors.append(f"{file}: paths entry {h.redact(repr(repo))} must map owner/name to a local checkout path")
-    if "hqs" in data or "retired_scopes" in data:
-        errors += [f"{file}: {e}" for e in h.hosts.check_registry(h, data)]
-    if not errors and paths:
-        seen: dict[str, Path] = {}
-        errors = [f"{file}: paths gives {repo.casefold()} two different folders; keep one" for repo, path in paths.items()
-                  if seen.setdefault(repo.casefold(), host_path(h, path)) != host_path(h, path)]
-    if errors:
-        raise h.HqError("\n".join(errors))
-    return data
 
-
-def host_path(h: ModuleType, raw: str) -> Path:
-    """A path from factories.yml: ~ expands, and a relative path counts from the file's folder."""
-    return h.resolved(h.factories_file().parent / Path(raw).expanduser())
+def read_host(h: ModuleType) -> dict:
+    """factories.yml, checked: settings.read_host."""
+    return settings.read_host()
 
 
 def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None) -> tuple[Path | None, str | None]:
@@ -193,7 +84,7 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
                                 (f"{h.factories_file()} hq", host.get("hq"), None)):
         if not value:
             continue
-        path = host_path(h, value) if base is None else h.resolved(base / Path(value).expanduser())
+        path = settings.host_path(value) if base is None else h.resolved(base / settings.expand(value, source))
         if not os.path.isfile(path / ORG_FILE):
             raise h.HqError(f"{source} points at {path}, which is not an HQ checkout (no {ORG_FILE}); clone your HQ "
                             f"repo there or fix {source}")
@@ -205,7 +96,7 @@ def factory_place(h: ModuleType, hq_dir: Path, repo: str, host: dict) -> Path:
     """Where a factory's checkout belongs, no symlink followed: its folder under factories.yml `paths:`, else one with
     the repo's name beside the HQ checkout."""
     raw = next((raw for key, raw in (host.get("paths") or {}).items() if key.casefold() == repo.casefold()), None)
-    return h.factories_file().parent / Path(raw).expanduser() if raw else hq_dir.parent / repo.split("/")[1]
+    return h.factories_file().parent / settings.expand(raw, repo) if raw else hq_dir.parent / repo.split("/")[1]
 
 
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
@@ -214,7 +105,7 @@ def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside:
     A sibling that cannot be read is passed over."""
     for key, raw in (host.get("paths") or {}).items():
         if key.casefold() == repo.casefold():
-            path = host_path(h, raw)
+            path = settings.host_path(raw)
             return path if os.path.isdir(path) else None
     beside = {} if beside is None else beside
     if not beside:
@@ -249,7 +140,7 @@ def mapped(h: ModuleType, checkout: Path, host: dict) -> list[str]:
     """The repos factories.yml `paths:` gives a main checkout to, when git names no origin for it."""
     if h.git_origin(checkout):
         return []
-    return sorted({key.casefold() for key, raw in (host.get("paths") or {}).items() if host_path(h, raw) == checkout})
+    return sorted({key.casefold() for key, raw in (host.get("paths") or {}).items() if settings.host_path(raw) == checkout})
 
 
 def factory_repo(h: ModuleType, root: Path, host: dict, active: bool = False) -> str | None:
@@ -271,27 +162,13 @@ def factory_name(h: ModuleType, root: Path, host: dict) -> str:
     return (factory_repo(h, root, host) or str(h.main_checkout(root))).casefold()
 
 
-def check_declared(h: ModuleType, cfg: dict) -> list[str]:
-    """hq.yml `hq`: syntax only, so `hq check all` passes without a local HQ checkout."""
-    if "hq" not in cfg:
-        return []
-    value = cfg["hq"]
-    if not isinstance(value, str) or not h.REPO_RE.fullmatch(value):
-        return [f"hq.yml: hq must be your HQ repo as owner/name, not {h.redact(repr(value))}"]
-    return []
-
-
 def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkout: bool = True,
             host: dict | None = None) -> dict | None:
     """The HQ that applies to the factory at `root`, as {repo, path, scope, source, org, factory}, or None when the
     factory is standalone. Without a local HQ checkout a factory that declares `hq:` stops when `need_checkout`, and
     is None otherwise, so `hq check all` checks the syntax alone. On a host with registered HQs the one that lists the
     factory applies, whichever `hq:` names, and a claim hq cannot settle stops (hosts.owner)."""
-    cfg = h.load_instance(root)
-    errors = check_declared(h, cfg)
-    if errors:
-        raise h.HqError("\n".join(errors))
-    declared = cfg.get("hq")
+    declared = h.load_instance(root).get("hq")
     host = read_host(h) if host is None else host
     registered, found = h.hosts.registered(host), None
     hq_dir, source = (None, None) if registered else host_hq(h, explicit, host)
@@ -322,12 +199,9 @@ def read_config(h: ModuleType, path: Path) -> dict | None:
     """A jflow config or roster.yml as a map, None when absent. One that cannot be read, or whose different_vendors is
     not true or false, stops: it may turn off a rule its HQ sets."""
     try:
-        data = h.read_map(path, h.parse_json if path.suffix == ".json" else h.parse_yaml)
-        if data and type(data.get("different_vendors", True)) is not bool:
-            raise h.HqError(f"{path}: different_vendors must be true or false")
-    except h.HqError as e:
+        return settings.read_jflow(path) if path.suffix == ".json" else settings.read_roster(path.parent)
+    except settings.BadSettings as e:
         raise h.HqError(f"{e}, so hq cannot tell whether it keeps the HQ's different_vendors rule") from None
-    return data
 
 
 def vendor_file(h: ModuleType, root: Path) -> Path | None:
@@ -371,7 +245,7 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
     cfg = h.load_instance(root)
     errors += [f"hq.yml: {key}: true, but HQ {name} sets {key}: false; a factory cannot loosen its HQ's data rules"
                for key in DATA_RULES if org[key] is False and cfg.get(key) is True]
-    errors += h.policy.check_repo_rules(h, cfg, org)
+    errors += settings.check_repo_rules(cfg, org)
     off = vendors_off(h, root, run) if org["different_vendors"] else None
     if off:
         errors.append(f"{off}: different_vendors: false, but HQ {name} sets different_vendors: true; a factory "
@@ -471,8 +345,8 @@ def cmd_org(h: ModuleType, a) -> None:
               "`hq: owner/name` in each factory's hq.yml; to add it beside another HQ, commit it and run "
               "`hq org register`", file=sys.stderr)
         return
-    hq_dir = Path(a.dir).resolve() if a.dir else host_hq(h, a.hq)[0] or Path.cwd()
-    errors = check_org(h, hq_dir)
+    hq_dir = settings.resolved(Path(a.dir)) if a.dir else host_hq(h, a.hq)[0] or Path.cwd()
+    errors = settings.check_org(hq_dir)
     if errors:
         print(h.redact("\n".join(errors)))
         raise SystemExit(1)

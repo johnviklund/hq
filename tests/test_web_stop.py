@@ -267,7 +267,7 @@ POSTS = [("/api/threads", {"target": "org/demo#8"}), ("/api/threads/org/demo/7/a
          ("/api/chats", {"factory": "inst", "text": "hello"}),
          *((f"/api/chats/chat_0a/{do}", {"text": "x"})
            for do in ("messages", "cancel", "close", "start", "permissions", "permission")),
-         ("/api/factories/inst2/config", {"edits": [{"file": "hq.yml", "path": ["gate_label"], "value": "x"}], "mode": "pr"}),
+         ("/api/factories/inst2/config", {"edits": {"hq.yml": {"gate_label": "x"}}, "mode": "pr"}),
          ("/api/factories/inst2/proposals", {}), ("/api/factories/inst2/dreaming", {}), ("/api/factories/inst2/workflows", {}),
          ("/api/settings/permissions", {"mode": "ask"}), ("/api/t3/login", {}), ("/api/t3/logout", {})]
 

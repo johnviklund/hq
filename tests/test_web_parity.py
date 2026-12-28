@@ -13,6 +13,7 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 HQ = Path(hq.__file__)
 VIEWS = "web/src/components/views/"
+SETTINGS = "cli/hq_engine/settings.py"
 
 
 def run(root, *args, what="web"):
@@ -51,13 +52,13 @@ def test_repo_passes(tmp_path):
 @pytest.mark.parametrize(("schema", "rel", "old", "new", "key"), [
     ("factories.yml", "cli/hq_web/chat.py", 'raw = data.get("chat_permissions")',
      'raw = data.get("chat_permissions") or data.get("zz_new")', "zz_new"),
-    ("t3", "cli/hq_web/t3.py", 'KEYS = ("url",', 'KEYS = ("zz_new", "url",', "zz_new"),
-    ("hq.yml", "cli/hq.py", 'if "people" in data:', 'if "zz_new" in data or "people" in data:', "zz_new"),
-    ("lanes", "cli/hq.py", 'if "effort" in lane', 'if "zz_new" in lane or "effort" in lane', "zz_new"),
-    ("roster.yml", "cli/hq.py", 'allowed = {"schema_version",', 'allowed = {"zz_new", "schema_version",', "zz_new"),
-    ("seats", "cli/hq.py", 'allowed = {"harness",', 'allowed = {"zz_new", "harness",', "zz_new"),
-    ("agents/*.yml", "cli/hq.py", 'if "skill" in data', 'if "zz_new" in data or "skill" in data', "zz_new"),
-    ("harnesses/*.yml", "cli/hq.py", 'for key in ("name", "command", "pays_from")',
+    ("t3", SETTINGS, 'KEYS = ("url",', 'KEYS = ("zz_new", "url",', "zz_new"),
+    ("hq.yml", SETTINGS, 'if "people" in data:', 'if "zz_new" in data or "people" in data:', "zz_new"),
+    ("lanes", SETTINGS, 'if "effort" in lane', 'if "zz_new" in lane or "effort" in lane', "zz_new"),
+    ("roster.yml", SETTINGS, 'allowed = {"schema_version",', 'allowed = {"zz_new", "schema_version",', "zz_new"),
+    ("seats", SETTINGS, 'allowed = {"harness",', 'allowed = {"zz_new", "harness",', "zz_new"),
+    ("agents/*.yml", SETTINGS, 'if "skill" in data', 'if "zz_new" in data or "skill" in data', "zz_new"),
+    ("harnesses/*.yml", SETTINGS, 'for key in ("name", "command", "pays_from")',
      'for key in ("name", "command", "pays_from", "zz_new")', "zz_new"),
     ("scores_tables", "cli/hq.py", '"footer": f"Median sessions', '"Zz new": ([], []),\n        "footer": f"Median sessions',
      "Zz new"),
@@ -117,9 +118,9 @@ DEFERRED = "  - schema: hq.yml\n    key: zz_new\n    category: deferred\n    rea
 
 
 @pytest.mark.parametrize(("edits", "code", "names"), [
-    ([("cli/hq.py", 'if "people" in data:', 'if "zz_new" in data or "people" in data:'),
+    ([(SETTINGS, 'if "people" in data:', 'if "zz_new" in data or "people" in data:'),
       ("cli/web_parity.yml", "allow:\n", "allow:\n" + DEFERRED)],
-     2, ["`hq.yml` key `zz_new` is deferred", "check_instance (hq.yml)", VIEWS + "config-forms.tsx"]),
+     2, ["`hq.yml` key `zz_new` is deferred", "instance_errors (hq.yml)", VIEWS + "config-forms.tsx"]),
     ([("cli/hq_web/views.py", "def scorecard(h, root: Path) -> dict:", "def scorecard(h, root: Path) -> dict:\n    pass")],
      2, ["`cli/hq_web/views.py` `scorecard` changed", VIEWS + "quality.tsx"]),
     ([("cli/hq_web/views.py", "def scorecard(h, root: Path) -> dict:", "def scorecard(h, root: Path) -> dict:\n    pass"),
@@ -128,8 +129,8 @@ DEFERRED = "  - schema: hq.yml\n    key: zz_new\n    category: deferred\n    rea
      2, ["`cli/hq_web/views.py` `RUN_FIELDS` changed", VIEWS + "quality.tsx"]),
     ([("cli/hq_web/views.py", "\n\n\ndef gate(", '\nRUN_FIELDS += ("retrieval",)\n\n\ndef gate(')],
      2, ["`cli/hq_web/views.py` `RUN_FIELDS` changed", VIEWS + "quality.tsx"]),
-    ([("cli/hq_web/chat.py", '"auto-read", ', "")],  # read through validate_permissions, a helper
-     2, ["`cli/hq_web/chat.py` `PERMISSION_MODES` changed", VIEWS + "global.tsx"]),
+    ([(SETTINGS, '"auto-read", ', "")],  # read by check_host, a schema source
+     2, ["`cli/hq_engine/settings.py` `PERMISSION_MODES` changed", VIEWS + "global.tsx"]),
     ([("tests/x.py", "", "x = 1\n"), ("README.md", "", "more\n")], 0, ["web check passed"]),
 ])
 def test_drift_since_base(engine, edits, code, names):

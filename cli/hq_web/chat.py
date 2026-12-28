@@ -31,11 +31,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from hq_engine import settings
+from hq_engine.settings import PERMISSION_MODES
+
 from . import cards, serving
 
 ACP_TIMEOUT = 120  # seconds for each request before the prompt: initialize, session/new or load, model and effort
 CANCEL_WAIT = 5  # seconds the agent gets to end its turn after session/cancel, before its process group is killed
-PERMISSION_MODES = ("ask", "auto-read", "auto")
 READ_KINDS = ("read", "search", "think", "fetch")
 # The ACP server for a seat, by roster harness first, then by vendor for a .jflow/config.json seat, which names none.
 ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "antigravity": ["agy", "acp", "--stdio"],
@@ -52,11 +54,6 @@ ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?
 
 
 # ---------------------------------------------------------------- factories
-
-def factories_file() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "hq" / "factories.yml"
-
 
 def read_factories_config(h) -> dict:
     """Read ~/.config/hq/factories.yml when present: `hq`, `paths`, `chat_permissions` and `t3`. The retired
@@ -76,9 +73,7 @@ def default_permissions(h, explicit: str | None = None) -> str:
         return validate_permissions(h, explicit, "--chat-permissions")
     data = read_factories_config(h)
     raw = data.get("chat_permissions")
-    if raw is None:
-        return "auto"
-    return validate_permissions(h, str(raw), f"{factories_file()} chat_permissions")
+    return raw or "auto"
 
 
 def save_default_permissions(h, mode: str) -> str:
@@ -148,13 +143,12 @@ def spec_seat(h, root: Path, repo: str | None) -> dict:
     seat = None
     if h.present(root / "roster.yml"):
         roster = h.load_roster(root)
-        seat = ((h.roster_repo(roster, repo).get("seats") or {}).get("spec") if repo else None) or \
-            (roster.get("seats") or {}).get("spec")
+        seat = (h.roster_repo(roster, repo).get("seats", {}).get("spec") if repo else None) or roster.get("seats", {}).get("spec")
         where = "roster.yml seats.spec"
     else:
         where = ".jflow/config.json seats.spec"
-        seat = ((h.read_map(root / ".jflow" / "config.json", h.parse_json) or {}).get("seats") or {}).get("spec")
-    if not isinstance(seat, dict) or not seat.get("model") or not seat.get("vendor"):
+        seat = (settings.read_jflow(root / ".jflow" / "config.json") or {}).get("seats", {}).get("spec")
+    if not seat or not seat.get("model") or not seat.get("vendor"):
         raise h.HqError(f"{root.name}: no spec seat with a model and vendor; set {where}")
     raw_harness = seat.get("harness")
     if raw_harness is not None:

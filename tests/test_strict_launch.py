@@ -104,13 +104,32 @@ def test_a_launch_stops_on_each_settings_file_it_uses(ready, name):  # row 3
     assert written() == before
 
 
-@pytest.mark.parametrize("name", ["worktree, broken", "worktree, a quoted rule", "JFLOW_CONFIG, broken",
+# JFLOW_CONFIG of the shell that resumes a run. It counts for no run that was started without one, and a run that was
+# started with one keeps it unchanged.
+RESUMES = {"JFLOW_CONFIG, broken, not the run's": "{broken", "JFLOW_CONFIG, a repeated key, not the run's": TWICE,
+           "JFLOW_CONFIG, the rule off, not the run's": OFF, "JFLOW_CONFIG, the run's, changed": GOOD}
+
+
+@pytest.mark.parametrize("name", ["worktree, broken", "worktree, a quoted rule", *RESUMES,
                                   "CONDUCTOR_CONFIG, NaN", "conductor's own default"])
-def test_a_resumed_run_checks_them_again(ready, monkeypatch, name):  # row 3
-    _a, conduct, written = ready
+def test_a_resumed_run_checks_them_again(ready, monkeypatch, box, name):  # row 3
+    a, conduct, written = ready
     monkeypatch.setenv("STUB_EXIT", "2")
-    good = {"--config": GOOD} if name.startswith("JFLOW") else {}
-    assert conduct(good).returncode == 2
+    if name in RESUMES:
+        edit(a / "org.yml", different_vendors=True)
+        pinned = not name.endswith("not the run's")
+        assert conduct({"--config": GOOD, **({"JFLOW_CONFIG": '{"schema_version": 1}'} if pinned else {})}).returncode == 2
+        [record] = (box / "work/demo/.git").glob("worktrees/*/jflow/1/release-compatibility.json")
+        assert (json.loads(record.read_text())["jflow_config"]["path"] is not None) == pinned
+        before = written()
+        r = conduct({"--config": GOOD, "JFLOW_CONFIG": RESUMES[name]})
+        if pinned:
+            stops(r, "changed digest")
+            assert written() == before
+        else:  # the stub conductor's own exit
+            assert (r.returncode, len(stub_calls(box))) == (2, 2) and stub_calls(box)[-1]["jflow_config"] is None, r.stderr
+        return
+    assert conduct({}).returncode == 2
     before = written()
     place, text, word, _rule, beside = LAUNCHES[name]
     stops(conduct({place: text, **beside}), word)

@@ -20,6 +20,8 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from pathlib import Path
     from types import ModuleType
@@ -71,14 +73,14 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
             continue
         with needs(h, f"HQ {o['repo'] or o['id']} cannot be read, or is not as it was registered."):
             if o["reason"]:
-                errors = h.org.check_org(h, o["path"]) if o["reason"] == "invalid_org" else []
+                errors = settings.check_org(o["path"]) if o["reason"] == "invalid_org" else []
                 raise h.HqError("\n".join([h.hosts.refusal(o), *errors]))
             h.hosts.check_git(h, o["path"])
     own, absent, others = [], [], []
     watch = [h.factories_file()]
     for o in orgs:
         docs = o["org"].get("docs") or [] if o["org"] else []
-        watch += [o["at"], o["path"].parent, *(o["path"] / p for p in (h.org.ORG_FILE, *docs, *GIT_FILES))]
+        watch += [o["at"], o["path"].parent, *(o["path"] / p for p in (settings.ORG_FILE, *docs, *GIT_FILES))]
         beside: dict = {}
         for repo in h.hosts.listed(o):
             if o["default"]:
@@ -146,25 +148,15 @@ def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> N
             raise h.HqError(f"{root}: no hq.yml")
     with needs(h, f"{who} its routing.yml cannot be read or is not valid."):
         if not h.present(root / "hq.yml"):  # a legacy checkout, whose settings these are
-            h.read_map(root / "routing.yml")
+            settings.read_routing(root)
     with needs(h, f"{who} hq cannot tell which repo its checkout is."):
         h.org.factory_repo(h, root, host, active=True)
     with needs(h, f"{who} its .hq/repos.yml cannot be read or is not valid."):
         h.checkout_maps(root)
     with needs(h, f"{who} its roster.yml or .jflow/config.json cannot be read or is not valid."):
         file = h.org.vendor_file(h, root)
-        data = (h.org.read_config(h, file) if file else None) or {}
-        layers = [data, *maps(h, file, data, "repos")] if file and file.name == "roster.yml" else [data]
-        for layer in layers:
-            maps(h, file, layer, "seats")
-
-
-def maps(h: ModuleType, file: Path, data: dict, key: str) -> list[dict]:
-    """The maps in `data[key]`, itself a map or not set."""
-    found = data.get(key) or {}
-    if not isinstance(found, dict) or not all(isinstance(v, (dict, type(None))) for v in found.values()):
-        raise h.HqError(f"{file}: {key} must be a map of maps")
-    return [v for v in found.values() if v]
+        if file:
+            h.org.read_config(h, file)
 
 
 def signature(path: Path) -> tuple:

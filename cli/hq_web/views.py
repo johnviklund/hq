@@ -14,6 +14,8 @@ import subprocess
 from pathlib import Path
 from statistics import median
 
+from hq_engine import settings as settings_files  # `settings` is a view here
+
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
 LESSON_CHARS = 4000  # a lesson page's text shown in the view; the page itself stays in the brain
 DECISIONS_SHOWN = 500
@@ -220,27 +222,25 @@ def agents(h, root: Path) -> dict:
     """roster.yml's seats, per-repo overrides, roles, harnesses, tools and secret names; else .jflow/config.json."""
     if not h.present(root / "roster.yml"):
         try:
-            config = h.read_map(root / ".jflow" / "config.json", h.parse_json)
+            config = settings_files.read_jflow(root / ".jflow" / "config.json")
         except h.HqError as e:
             return {"source": ".jflow/config.json", "error": str(e)}
         if config is None:
             return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
-        seats = config.get("seats") or {}
-        return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS
-                                                          if isinstance(seats.get(step), dict)}}
+        seats = config.get("seats", {})
+        return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats[step]) for step in h.SEAT_STEPS if step in seats}}
     try:
         roster = h.load_roster(root)
     except h.HqError as e:
         return {"source": "roster.yml", "error": str(e)}
     roles, role_errors = h.load_roles(root)
     harnesses, harness_errors = h.load_harnesses(root)
-    seats = roster.get("seats") if isinstance(roster.get("seats"), dict) else {}
-    repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
+    seats = roster.get("seats", {})
     return {
         "source": "roster.yml",
-        "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS if isinstance(seats.get(step), dict)},
-        "overrides": {str(repo): {step: seat_chain(seat) for step, seat in (entry.get("seats") or {}).items()}
-                      for repo, entry in repos.items() if isinstance(entry, dict)},
+        "seats": {step: seat_chain(seats[step]) for step in h.SEAT_STEPS if step in seats},
+        "overrides": {str(repo): {step: seat_chain(seat) for step, seat in entry.get("seats", {}).items()}
+                      for repo, entry in roster.get("repos", {}).items()},
         "roles": {name: {"job": r.get("job"), "steps": r.get("steps"), "skill": r.get("skill")}
                   for name, r in roles.items()},
         "harnesses": {name: {"name": x.get("name"), "command": x.get("command"), "pays_from": x.get("pays_from"),
@@ -256,8 +256,8 @@ def agents(h, root: Path) -> dict:
 
 
 def lanes(h, root: Path) -> dict:
-    cfg = h.load_instance(root)
-    if isinstance(cfg.get("lanes"), dict):
+    cfg = settings_files.load_lanes(root)
+    if "lanes" in cfg:
         return {"source": "hq.yml", "lanes": cfg["lanes"], "default_lane": cfg.get("default_lane")}
     return {"source": "engine defaults: hq.yml sets no lanes", "lanes": h.DEFAULT_LANES,
             "default_lane": h.DEFAULT_LANE}

@@ -33,14 +33,6 @@ WAKE_DEFAULTS: dict[str, object] = {
     "missed_after_minutes": 60,
     "max_consecutive_failures": 5,
 }
-WAKE_INT_KEYS = (
-    "lease_minutes",
-    "max_active",
-    "max_reclaims",
-    "missed_after_minutes",
-    "max_consecutive_failures",
-)
-WAKE_KEYS = frozenset(("enabled", *WAKE_INT_KEYS))
 HEARTBEAT_TITLE = "hq-wake-heartbeat"
 STATE_REL = Path(".hq") / "wake-state.json"
 WAKE_LOCK_REL = Path(".hq") / "wake.lock"
@@ -87,20 +79,6 @@ PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-—.]+|<[^>]+>|tbd|todo)$", re.I)
 
 
 # ---------------------------------------------------------------- config
-
-def check_wake(value: object) -> list[str]:
-    """Validate an optional hq.yml `wake` block."""
-    if not isinstance(value, dict):
-        return ["hq.yml: wake must be a map"]
-    errors = [f"hq.yml: wake has unknown key {key!r}" for key in value if key not in WAKE_KEYS]
-    if "enabled" in value and type(value["enabled"]) is not bool:
-        errors.append("hq.yml: wake.enabled must be true or false")
-    errors.extend(
-        f"hq.yml: wake.{key} must be a positive integer"
-        for key in WAKE_INT_KEYS
-        if key in value and (type(value[key]) is not int or value[key] < 1)
-    )
-    return errors
 
 
 def load_wake_config(h: ModuleType, root: Path) -> dict[str, object]:

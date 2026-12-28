@@ -2166,7 +2166,7 @@ class Console:
         a = self.a
         return self.h.redact_data({
             "url": self.url, "allowed_hosts": sorted(self.allowed_hosts),
-            "factories_file": str(chat.factories_file()),
+            "factories_file": str(self.h.factories_file()),
             "factories": [{"id": f["id"], "name": f["name"], "root": str(f["root"]), "source": f.get("source"),
                            "active": f["active"], "canonical_id": f.get("canonical_id")} for f in self.factories],
             "skipped": self.skipped, "hqs": views.host_inventory(self.h, getattr(a, "hq", None)), "hq": views.host_hq(self.h, getattr(a, "hq", None)), "default_permissions": self.default_permissions, "chat_backend": self.backend(),
