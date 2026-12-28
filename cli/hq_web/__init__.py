@@ -1380,8 +1380,7 @@ class Console:
             while not self.stopping.wait(POLL):
                 with contextlib.suppress(Exception):
                     self.recheck()
-                    if not self.serving.fault:
-                        self.load_threads(wait=False)
+                    self.load_threads(wait=False)
         threading.Thread(target=poll, daemon=True, name="hq-web-poll").start()
         if self.t3:
             self.t3.start_poller(self)

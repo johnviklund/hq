@@ -153,9 +153,9 @@ def replaced(make):
     return lambda file: (file.unlink(), make(file))
 
 
-def lock_head(repo):
-    """HEAD's own commit object, which `git rev-parse --git-dir` never opens."""
-    sha = git(repo, "rev-parse", "HEAD").strip()
+def lock_head(repo, rev="HEAD"):
+    """A commit object, HEAD's own by default, which `git rev-parse --git-dir` never opens."""
+    sha = git(repo, "rev-parse", rev).strip()
     (repo / ".git" / "objects" / sha[:2] / sha[2:]).chmod(0)
 
 
@@ -190,6 +190,8 @@ BREAKS = {
     "a YAML jflow config": (policy(".jflow/config.json", "different_vendors: true\n"), "config.json: cannot read"),
     "a locked HQ commit": (lambda a, inst: lock_head(a), "git cannot read the repo"),
     "a locked factory commit": (lambda a, inst: lock_head(inst), "git cannot read the repo"),
+    "a locked first commit": (lambda a, inst: (git(inst, "commit", "-q", "--allow-empty", "-m", "two"),
+                                               lock_head(inst, "HEAD~1")), "git cannot read the first commit"),
     "a missing org.yml": (lambda a, inst: (a / "org.yml").unlink(), "org.yml"),
     "a repeated key": (lambda a, inst: (inst / "hq.yml").write_text("jev: false\njev: true\n"), "repeats a key"),
 }
@@ -309,6 +311,14 @@ def test_a_broken_hq_yml_never_hands_over_to_the_factory_above(org_a):  # row 3
     inner.mkdir()
     (inner / "hq.yml").symlink_to(ws / "gone.yml")
     stops(hq_cmd("context", "org/demo#1", cwd=inner), "hq.yml", "symlink to a missing file")
+
+
+@pytest.mark.parametrize("data", [{"org/demo": 5}, {"org/demo": " "}, {"org/demo": "../demo", "Org/Demo": "../other"}])
+def test_a_map_of_checkouts_names_each_repo_once_with_a_path(org_a, data):  # row 3
+    _, _, inst = org_a
+    (inst / ".hq").mkdir(exist_ok=True)
+    (inst / ".hq" / "repos.yml").write_text(yaml.safe_dump(data))
+    stops(hq_cmd("context", "org/demo#1", cwd=inst), "repos.yml: must map each owner/repo once to a local path")
 
 
 def test_hq_instance_passes_over_a_sibling_it_cannot_read(org_a):  # finding F3

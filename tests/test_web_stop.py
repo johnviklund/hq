@@ -1,6 +1,7 @@
 """hq web stops as a whole while it cannot read something it serves, lists or depends on (#368, row 6), until #365. A
 start fails with the cause. A running server answers 503 with a fixed reason, does nothing, and comes back by itself.
 The page's side is `control ui hosts` of the verify-hq skill."""
+import argparse
 import contextlib
 import json
 import os
@@ -23,6 +24,7 @@ from test_strict_reads import edit, locked, start_web, stops
 from test_vault import hq_cmd
 from test_web import finished, wait_until
 
+import hq_web
 from hq_web.t3 import chat_id
 
 web, hosted = test_hosts_web.web, test_hosts_web.hosted
@@ -93,9 +95,9 @@ def stray_loop(w, name="stray"):
     link.unlink()
 
 
-def mapped(w, path):
+def mapped(w, path, repo="org-b/studio"):
     data = yaml.safe_load(hq.factories_file().read_text())
-    return changed(hq.factories_file(), paths={**data["paths"], "org-b/studio": str(path)})
+    return changed(hq.factories_file(), paths={**data["paths"], repo: str(path)})
 
 
 REGISTRY = "The host registry, factories.yml, cannot be read or is not valid."
@@ -144,6 +146,11 @@ FAULTS = {
         "inst2 lost its hq.yml": (lambda w: text(w.two / "hq.yml", None), "Factory inst2: ", "inst2"),
         "inst2 is gone": (lambda w: gone(w.two, w.ws / "away"), "Factory inst2: ", "inst2"),
         "inst2 is a loop": (lambda w: loop(w.two, w.ws / "away"), "Factory inst2: ", "inst2"),
+        "inst2 looks like a legacy checkout": (lambda w: both(
+            text(w.two / "hq.yml", None), text(w.two / "routing.yml", "x: 1"), text(w.two / "learnings" / "a.md", "")),
+            "Factory inst2: ", "inst2"),
+        "inst2 mapped, its git config locked": (lambda w: both(mapped(w, w.two, "org/inst2"), locked(w.two / ".git" / "config")),
+                                                "Factory inst2: ", "inst2"),
         "inst2 git config locked": (lambda w: locked(w.two / ".git" / "config"), "Factory inst2: ", "inst2"),
         ".hq/repos.yml": (lambda w: text(w.root / ".hq" / "repos.yml", f"{RAW}: ["),
                           "Factory inst: its .hq/repos.yml cannot be read or is not valid.", "inst/.hq/repos.yml"),
@@ -151,12 +158,15 @@ FAULTS = {
                        "Factory inst2: its .hq/repos.yml cannot be read or is not valid.", "inst2/.hq/repos.yml"),
         "roster.yml": (lambda w: text(w.root / "roster.yml", f"{RAW}: ["),
                        "Factory inst: its roster.yml or .jflow/config.json cannot be read or is not valid.", "inst/roster.yml"),
+        "a seat that is no map": (lambda w: text(w.root / "roster.yml", "seats: {build: me}"),
+                                  "Factory inst: its roster.yml or .jflow/config.json cannot be read or is not valid.",
+                                  "inst/roster.yml"),
         ".jflow/config.json": (lambda w: text(w.root / ".jflow" / "config.json", f'{{"{RAW}": NaN}}'),
                                "Factory inst: its roster.yml or .jflow/config.json cannot be read or is not valid.",
                                "inst/.jflow/config.json"),
     },
 }
-ONLY_LIVE = {"inst2 lost its hq.yml", "inst2 is gone"}  # at start, a listed factory that is not here is skipped
+ONLY_LIVE = {"inst2 lost its hq.yml", "inst2 is gone", "inst2 looks like a legacy checkout"}  # at start, a listed factory that is not here is skipped
 
 
 
@@ -183,20 +193,21 @@ def two_hqs(hosted, monkeypatch):
     assert r.returncode == 2, r.stderr
     w.gate = w.ws / "gate"
     monkeypatch.setenv("STUB_GATE", str(w.gate))
-    w.gate.touch()
     with live_run(w, "acme/shared#13", stub):
-        w.gate.unlink()
         yield w
-        w.gate.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
 def live_run(w, target, stub):
+    """A run started outside hq web, live until the end however long that takes."""
+    hold = w.ws / "studio-gate"
+    hold.touch()
     proc = subprocess.Popen([sys.executable, str(HQ), "conduct", target, *stub], cwd=w.studio, start_new_session=True,
-                            env={**os.environ, "STUB_SLOW": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            env={**os.environ, "STUB_GATE": str(hold)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        wait_until(lambda: w.signals.read_text().count("PID") == 2)
+        wait_until(lambda: list(w.ws.glob("work/shared/.git/worktrees/*/jflow/13/conductor.jsonl")))
         yield
+        assert proc.poll() is None  # no stop of hq web reached it
     finally:
         proc.terminate()
         proc.wait(10)
@@ -241,6 +252,7 @@ def untouched(w):
     """What no refused action may change: runs and their logs, the vault, settings, branches and signals."""
     trail = effects(w)
     assert not [c for c in trail.pop("gh") if "hqs/" in c or "org-b" in c]
+    trail["logs"] = [x for x in trail["logs"] if "/jflow/10/" not in x[0]]  # `hosted` starts it, and it ends after a minute
     return trail, git(w.two, "for-each-ref")
 
 
@@ -357,6 +369,14 @@ def test_a_legacy_checkout_is_served_until_a_broken_hq_yml_appears(web, tmp_path
         assert web.call("GET", "/api/state")[0] == 503
 
 
+def test_an_open_stream_checks_for_itself(bridge, monkeypatch):
+    monkeypatch.setattr(hq_web, "POLL", 60)  # so no background loop does it
+    bridge.start()
+    with urllib.request.urlopen(f"{bridge.url}/api/threads/org/demo/7/events", timeout=5) as stream, \
+            text(bridge.root / "hq.yml", f"{RAW}: ["):
+        stream.read()  # it ends, else this times out
+
+
 def test_a_stop_ends_chat_streams_and_t3_code_reads(bridge):
     stub = bridge.stub(mode="waiting")
     pid = stub.seed_project(str(bridge.root.resolve()), "inst", "p-inst")
@@ -378,3 +398,45 @@ def test_a_stop_ends_chat_streams_and_t3_code_reads(bridge):
             time.sleep(3 * test_web_t3.TEST_LIST_POLL)
         assert len(stub.calls) == reads
     assert bridge.call("GET", old)[0] == 200
+
+
+def test_a_file_that_breaks_during_a_request_tells_the_browser_nothing_of_it(bridge, monkeypatch, capfd):
+    """hq web found everything in order, and then the request itself reads a broken file."""
+    bridge.start()
+    good, breaks = (bridge.root / "hq.yml").read_text(), True
+
+    def late(console, *_args):
+        if breaks:
+            (bridge.root / "hq.yml").write_text(f"{RAW}: [")
+            return hq.load_instance(bridge.root)
+        raise hq.Unreadable(13, "Permission denied", str(bridge.root / RAW))
+
+    monkeypatch.setattr(hq_web.Console, "settings", late)
+    monkeypatch.setattr(hq_web.Console, "set_default_permissions", late)
+    why = {"error": CONFIG.format(name="inst"), "code": "hq_web_stopped"}
+    asks = (("GET", "/api/settings"), ("POST", "/api/settings/permissions", {"mode": "ask"}))
+    for ask_it in asks:
+        assert bridge.call(*ask_it) == (503, why)
+        (bridge.root / "hq.yml").write_text(good)
+    breaks = False  # and one that serving.check does not read
+    for ask_it in asks:
+        code, got = bridge.call(*ask_it)
+        assert code == 500 and "settings file cannot be read" in got["error"] and RAW not in json.dumps(got)
+    told = capfd.readouterr().err
+    assert str(bridge.root / RAW) in told and "Traceback" not in told
+
+
+def test_a_fault_just_after_discovery_stops_the_start_too(bridge, monkeypatch):
+    find = hq_web.chat.discover
+
+    def then_break(*args):
+        found = find(*args)
+        (bridge.root / "hq.yml").write_text(f"{RAW}: [")
+        return found
+
+    monkeypatch.setattr(hq_web.chat, "discover", then_break)
+    monkeypatch.setattr(hq_web, "ThreadingHTTPServer", lambda *_: pytest.fail("it serves"))
+    a = argparse.Namespace(root=str(bridge.root), port=0, no_open=True, conductor=None, config=None, jflow=None, factory=[],
+                           allow_host=[], chat_permissions=None, t3_url=None)
+    with pytest.raises(hq.HqError, match="cannot start"):
+        hq_web.serve(hq, a)
