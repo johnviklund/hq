@@ -6454,14 +6454,20 @@ def guard_brain(path: Path, failed: dict[Path, str]) -> None:
     (`failed`: its folder and its repo): going on past that factory must not open its brain by another's `brain:`. The
     deepest known checkout around a place owns it. Whose brain a factory may name at all is #359's rule."""
     mine = {resolved(path), main_checkout(path)}
+
+    def check(entry) -> None:
+        place = resolved(Path(entry))
+        around = [f for f in (*mine, *failed) if place == f or f in place.parents]
+        owner = max(around, key=lambda f: len(f.parts), default=None)
+        if owner in failed and owner not in mine:
+            raise HqError(f"its brain leads into the checkout of {failed[owner]}, which failed, so hq does not open it")
+
     for brain in brain_candidates(path):
-        links = [os.path.join(at, name) for at, dirs, files in os.walk(brain) for name in (*dirs, *files)
-                 if os.path.islink(os.path.join(at, name))]
-        for place in map(resolved, map(Path, (brain, *links))):
-            around = [f for f in (*mine, *failed) if place == f or f in place.parents]
-            owner = max(around, key=lambda f: len(f.parts), default=None)
-            if owner in failed and owner not in mine:
-                raise HqError(f"its brain leads into the checkout of {failed[owner]}, which failed, so hq does not open it")
+        check(brain)  # before the walk, which would list what is in it
+        for at, dirs, files in os.walk(brain):
+            for name in (*dirs, *files):
+                if os.path.islink(os.path.join(at, name)):
+                    check(os.path.join(at, name))
 
 
 def dream_all_factories(a, rest: list[str]) -> int:
