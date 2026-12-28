@@ -16,6 +16,8 @@ from test_org import host
 from test_strict_reads import edit, stops
 from test_vault import hq_cmd
 
+from hq_engine import session_scope
+
 ws, box, cli = test_strict_reads.ws, test_hosts.box, test_strict_reads.cli
 pytestmark = test_strict_reads.pytestmark
 
@@ -222,6 +224,28 @@ def test_a_broken_factory_never_stops_the_others_dreams(nightly, name, mode):  #
     stops(r, "org/bad", word)
     assert [c["root"] for c in dreamt] == [str(inst / "brain")] and marks == ["seeded\n", moved]
     assert not [c for c in calls if c["root"].startswith(str(bad))] and "no brain configured" not in r.stderr
+
+
+@pytest.mark.parametrize("fault", ["an impossible date", "locked", "a folder", "folder locked", "mapped to a loop"])
+def test_a_broken_factory_never_stops_the_brains_own_look_at_the_others(nightly, fault):  # row 5
+    """brain.py itself reads each factory's hq.yml, to tell whose a session is. The stub above does not."""
+    a, (bad, inst), _dream = nightly
+    if fault == "mapped to a loop":
+        host(None, hq=str(a), paths={"org/bad": str(bad)})
+        bad.rename(bad.parent.parent / "gone")
+        bad.symlink_to(bad)
+    elif fault == "folder locked":
+        bad.chmod(0)
+    else:
+        DREAMS[fault][0](bad)
+    registry = session_scope.ScopeRegistry()
+    try:
+        registry.register_host_org()
+    finally:
+        if fault == "folder locked":
+            bad.chmod(0o755)
+    assert {o.factory for o in registry.owners if o.checkout == inst} == {"org/inst"}
+    assert not [o for o in registry.owners if o.factory == "org/bad"]
 
 
 def test_only_a_valid_factory_without_a_brain_is_skipped_and_a_broken_org_stops_all(nightly):  # row 5
