@@ -1923,6 +1923,8 @@ def repo_entries(root: Path | None, skip: set[Path], require_memory: bool = True
     .hq/projects.yml. Search requires memory/ or a repo brain/; dream includes every connected checkout so its
     sessions and decisions are read."""
     out, names = [], {"hq-brain"}
+    if root:
+        checkout_maps(root)  # a repo without a checkout is passed over below, but not a broken map
     for repo in connected_repos(root) if root else []:
         try:
             path = find_checkout(root, repo).resolve()
@@ -3052,15 +3054,20 @@ def checkout_map(mapping: Path) -> dict[str, str]:
     return data
 
 
+def checkout_maps(root: Path) -> tuple[list[Path], list[tuple[Path, Path, dict[str, str]]]]:
+    """(the factory's checkout and its main one, each with its .hq/repos.yml and what that maps)."""
+    bases = list(dict.fromkeys([root, main_checkout(root)]))
+    return bases, [(b, b / ".hq" / "repos.yml", checkout_map(b / ".hq" / "repos.yml")) for b in bases]
+
+
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
     repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. A sibling
     that cannot be read is passed over, and named when no other one matches."""
     root = root.resolve()
-    bases = list(dict.fromkeys([root, main_checkout(root)]))
-    for base in bases:
-        mapping = base / ".hq" / "repos.yml"
-        for key, value in checkout_map(mapping).items():
+    bases, maps = checkout_maps(root)
+    for base, mapping, data in maps:
+        for key, value in data.items():
             if str(key).casefold() == repo.casefold():
                 path = base / Path(str(value)).expanduser()
                 if not os.path.exists(path / ".git"):
