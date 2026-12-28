@@ -166,7 +166,8 @@ FAULTS = {
                                "inst/.jflow/config.json"),
     },
 }
-ONLY_LIVE = {"inst2 lost its hq.yml", "inst2 is gone", "inst2 looks like a legacy checkout"}  # at start, a listed factory that is not here is skipped
+# At start, a listed factory that is not here is skipped.
+ONLY_LIVE = {"inst2 lost its hq.yml", "inst2 is gone", "inst2 looks like a legacy checkout"}
 
 
 

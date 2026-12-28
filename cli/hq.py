@@ -280,10 +280,10 @@ def reporting():
 
 
 def present(path: Path, folder: bool = False) -> bool:
-    """Whether a settings file, or a checkout's `folder`, is there. It is absent only when nothing has its name and the nearest folder above it that
-    exists is a real one. Anything else raises Unreadable on every Python, before the file is opened: a denied path, a
-    broken link, a folder or a pipe in its place. `Path.is_file` calls those absent, and a rule in the file would be
-    skipped. A report counts them as there, and names them when it reads them."""
+    """Whether a settings file, or a checkout's `folder`, is there. It is absent only when nothing has its name and the
+    nearest folder above it that exists is a real one. Anything else raises Unreadable on every Python, before the file
+    is opened: a denied path, a broken link, a folder or a pipe in its place. `Path.is_file` calls those absent, and a
+    rule in the file would be skipped. A report counts them as there, and names them when it reads them."""
     path = path.absolute()
     if REPORTING.get() and os.path.lexists(path):
         return True
