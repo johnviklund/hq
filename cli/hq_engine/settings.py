@@ -1480,9 +1480,25 @@ def checkout_map(mapping: Path) -> dict[str, str]:
 # ---------------------------------------------------------------- routing.yml
 
 def check_routes(data: dict) -> list[str]:
-    """`agents` and `task_types` each map a name to a map of what `hq route`, `hq docs` and `hq status` read."""
-    return [f"{key} must be a map of maps" for key in ("agents", "task_types") if key in data
-            and not (isinstance(data[key], dict) and all(isinstance(v, dict) for v in data[key].values()))]
+    """Shape errors in what `hq route`, `hq docs`, `hq status doing` and the legacy hq web read."""
+    errors = [f"{key} must be a map of maps" for key in ("agents", "task_types") if key in data
+              and not (isinstance(data[key], dict) and all(isinstance(v, dict) for v in data[key].values()))]
+    if errors:
+        return errors
+    for key, texts, lists in (("agents", ("name",), ("helpers",)),
+                              ("task_types", ("label", "maker", "reviewer"), ("rubrics", "evidence"))):
+        for name, entry in (data.get(key) or {}).items():
+            where = f"{key}.{redact(str(name))}"
+            errors += [f"{where}.{field} must be text" for field in texts if not isinstance(entry.get(field) or "", str)]
+            errors += [f"{where}.{field} must be a list of text" for field in lists if entry.get(field) is not None
+                       and not (isinstance(entry[field], list) and all(isinstance(v, str) for v in entry[field]))]
+            if key == "agents" and type(entry.get("wip", 1)) is not int:
+                errors.append(f"{where}.wip must be a whole number")
+    jev = data.get("jev")
+    if jev is not None and not (isinstance(jev, dict) and isinstance(jev.get("model", ""), str)
+                                and type(jev.get("act_above", 0)) in (int, float)):
+        errors.append("jev must be a map of a text model and a number act_above")
+    return errors
 
 
 def read_routing(root: Path) -> dict | None:
@@ -1500,4 +1516,8 @@ def load_routing(root: Path) -> dict:
         raise HqError("routing.yml: missing; `hq check routing`, `hq route <type>` and `hq docs` need one")
     if not all(routing.get(k) for k in ("agents", "task_types")):
         raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
+    unnamed = [f"{key}.{redact(str(name))}.{field} is missing" for key, field in (("agents", "name"), ("task_types", "label"))
+               for name, entry in routing[key].items() if not entry.get(field)]
+    if unnamed:
+        raise BadSettings("routing.yml", unnamed)
     return routing

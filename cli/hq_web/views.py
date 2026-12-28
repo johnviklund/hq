@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import subprocess
 from pathlib import Path
 from statistics import median
 
@@ -46,9 +45,7 @@ def factory_github_repo(h, root: Path) -> str | None:
     """The factory checkout's own GitHub origin as owner/repo, or None when it has no GitHub origin."""
     if not (root / ".git").exists():
         return None
-    remote = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip()
-    m = h.ORIGIN_RE.search(remote)
+    m = h.ORIGIN_RE.search(h.hosts.git(root, "remote", "get-url", "origin") or "")
     if not m:
         return None
     found = m.group(1)

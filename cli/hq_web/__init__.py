@@ -1113,8 +1113,7 @@ class Console:
             checkout = self.h.find_checkout(root, repo)
         except self.h.HqError:
             return None
-        out = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                             capture_output=True, text=True).stdout.strip()
+        out = self.h.hosts.git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if not out:
             return None
         common = Path(out)

@@ -987,6 +987,8 @@ def routing_table(root: Path) -> str:
     routing = load_routing(root)
     agents = routing["agents"]
     def name(k):
+        if k not in (None, "panel", *agents):
+            raise HqError(f"routing.yml: unknown maker or reviewer '{redact(k)}'; run `hq check routing`")
         return "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
     rows = ["| Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |", "|---|---|---|---|---|---|"]
     for key, t in routing["task_types"].items():
@@ -1007,7 +1009,7 @@ def seats_table(root: Path) -> str:
                     f"{a.get('runs_on', 'TODO')} | {a.get('billing', 'TODO')} | {a.get('wip', 1)} |")
     jev = routing.get("jev")
     if jev:
-        rows.append(f"| `hq` CLI | — | Jev (`{jev['model']}`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |")
+        rows.append(f"| `hq` CLI | — | Jev (`{jev.get('model', 'jev-latest')}`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |")
     return "\n".join(rows)
 
 
