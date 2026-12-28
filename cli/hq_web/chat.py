@@ -97,8 +97,9 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
     factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
     --factory count. A bad --factory stops hq web, and so does anything serving.check cannot read; an HQ factory that is
     simply not here is skipped with a warning, so one missing clone does not keep the page from opening. Each factory
-    names its source; a skipped entry goes to `skipped` with why. A checkout and its linked worktree are one factory. A factory that another registered HQ
-    owns, or whose owner is not clear, is not served: as the active root it stops hq web (serving.py).
+    names its source; a skipped entry goes to `skipped` with why. A checkout and its linked worktree are one factory. A
+    factory that another registered HQ owns, or whose owner is not clear, is not served: as the active root it stops hq
+    web (serving.py).
 
     A factory's id is its name's slug while no other served factory has it, else its canonical id, which always works."""
     named = []

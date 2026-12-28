@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 STOPPED = "hq_web_stopped"  # the API's error code while a fault stops hq web
 TTL = 30  # seconds before everything is read again when no watched file changed; every action reads it fresh
 GIT_FILES = (".git", *(f".git/{n}" for n in ("config", "HEAD", "logs/HEAD", "packed-refs", "refs/heads", "objects")))
-SETTINGS = ("hq.yml", "roster.yml", ".jflow/config.json", ".hq/repos.yml")
+SETTINGS = ("hq.yml", "roster.yml", ".jflow/config.json", ".hq/repos.yml", "routing.yml", "learnings")
 
 
 class Fault(Exception):
@@ -97,6 +97,8 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
                         if h.org.factory_repo(h, path, host, active=True) != repo:
                             raise h.HqError(f"{path}: {h.hosts.REASONS['origin_mismatch']}")
                 elif o["default"]:
+                    if there and not path:
+                        h.hosts.check_git(h, place)  # its checkout would not be found by a remote that git cannot read
                     absent.append((repo, f"{path} has no hq.yml" if path else "no local checkout: map it under `paths:` in "
                                                                             "factories.yml or clone it beside the HQ checkout"))
                 else:
