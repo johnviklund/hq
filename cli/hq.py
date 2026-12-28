@@ -4907,10 +4907,10 @@ def run_state(records: list[dict]) -> dict:
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
-              writer_fn=None, shared=None, hidden=None) -> tuple[list[dict], list[dict]]:
+              writer_fn=None, shared=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
     item with its open jflow run, and the checkout's open .jflow/ runs. A `shared` repo's checkout is not read: its
-    local runs may be another organization's (#357). `hidden(repo, number)` leaves one issue's local run out."""
+    local runs may be another organization's (#357)."""
     def local_runs():
         if shared and shared(nwo):
             return None, {}, {}
@@ -4918,8 +4918,7 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
             checkout = find_checkout(root, nwo)
         except HqError:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        files, logs = checkout_runs(checkout)
-        return checkout, files, {n: rows for n, rows in logs.items() if not hidden or not hidden(nwo, n)}
+        return checkout, *checkout_runs(checkout)
 
     fetch_open = open_fn or open_items
     if with_runs:
@@ -4995,8 +4994,7 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None,
-         hidden=None) -> tuple[list[str], list[dict], list[dict]]:
+         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
     columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if backlog else [])))
@@ -5005,7 +5003,7 @@ def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_
     def one(nwo: str):
         try:
             return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn,
-                             shared=shared, hidden=hidden), None
+                             shared=shared), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise

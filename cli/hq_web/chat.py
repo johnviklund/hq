@@ -92,6 +92,17 @@ def save_default_permissions(h, mode: str) -> str:
     return mode
 
 
+def factory_error(h, path: Path) -> str | None:
+    """Why path is not a factory, or None: a factory is a folder with a valid hq.yml."""
+    if not (path / "hq.yml").is_file():
+        return f"{path} has no hq.yml"
+    try:
+        h.connected_repos(path)
+    except h.HqError as e:
+        return f"{path}/hq.yml: {str(e).splitlines()[0]}"
+    return None
+
+
 def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None, hq: str | None = None) -> list[dict]:
     """The local factories: the active root first, then each factory the host HQ's org.yml lists, found through
     factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
@@ -102,21 +113,20 @@ def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None,
 
     A factory's id is its name's slug while no other served factory has it, else its canonical id, which always works."""
     found: list[tuple[Path, str]] = [(root, "--root")]
-    with serving.strict(h):
-        listed = h.org.org_factories(h, hq)[1] if h.org.host_hq(h, hq, read_factories_config(h))[0] else []
-    if listed:
+    if h.org.host_hq(h, hq, read_factories_config(h))[0]:
+        _, listed = h.org.org_factories(h, hq)
         for repo, path in listed:
-            why = h.hosts.factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
+            why = factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
                                                      "or clone it beside the HQ checkout"
             if why:
                 print(f"hq web: skipping org.yml factory {repo}: {why}", file=sys.stderr, flush=True)
                 if skipped is not None:
-                    skipped.append({"entry": repo, "warning": why, **({"root": path} if path else {})})
+                    skipped.append({"entry": repo, "warning": why})
             else:
                 found.append((path, "org.yml"))
     for raw in flags:
-        path = Path(os.path.realpath(os.path.expanduser(raw)))
-        why = h.hosts.factory_error(h, path)
+        path = Path(os.path.expanduser(raw)).resolve()
+        why = factory_error(h, path)
         if why:
             raise h.HqError(f"--factory {raw}: not a factory: {why}")
         found.append((path, "--factory"))
@@ -160,7 +170,7 @@ def spec_seat(h, root: Path, repo: str | None) -> dict:
         if config.is_file():
             try:
                 seat = (json.loads(config.read_text(encoding="utf-8")).get("seats") or {}).get("spec")
-            except (OSError, ValueError, AttributeError, RecursionError) as e:
+            except (OSError, ValueError, AttributeError) as e:
                 raise h.HqError(f"{config}: cannot read: {type(e).__name__}") from e
     if not isinstance(seat, dict) or not seat.get("model") or not seat.get("vendor"):
         raise h.HqError(f"{root.name}: no spec seat with a model and vendor; set {where}")

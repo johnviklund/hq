@@ -56,7 +56,7 @@ def committed(h, root: Path, name: str):
         return None
     try:
         data = h.yaml.safe_load(p.stdout)
-    except h.BAD_CONFIG as e:
+    except h.yaml.YAMLError as e:
         raise h.HqError(f"{name}: cannot read at HEAD: {type(e).__name__}") from e
     if not isinstance(data, dict):
         raise h.HqError(f"{name}: must be a map at HEAD")

@@ -536,7 +536,7 @@ class Bridge:
     def withdraw(self, console) -> set[str]:
         """Forget the projects of factories hq web stopped serving, and of repos now shared with one (#357)."""
         with self.lock:
-            gone = {pid for pid, (f, repos, root) in self.matched_projects.items() if console.serving.dropped(f)
+            gone = {pid for pid, (f, repos, root) in self.matched_projects.items() if not console.serving.serves(f)
                     or (root != str(f["root"].resolve()) and any(map(console.serving.is_shared, repos)))}
             self.matched_projects = {k: v for k, v in self.matched_projects.items() if k not in gone}
             self.archived = {k: v for k, v in self.archived.items() if v[0] not in gone}
@@ -562,15 +562,11 @@ class Bridge:
 
     def workspace_map(self, console) -> dict[str, tuple[dict, list[str]]]:
         """Map each factory root and connected repo checkout to (factory, project_repos); first factory wins. A repo
-        that a factory hq web does not serve connects too matches nothing: its threads may be that factory's. A
-        factory that is blocked for now keeps its places, so its threads do not move to the next one that connects them."""
+        that a factory hq web does not serve connects too matches nothing: its threads may be that factory's."""
         workspaces: dict[str, tuple[dict, list[str]]] = {}
-        for f in console.found:
-            if console.serving.dropped(f):
-                continue
+        for f in console.factories:
             try:
-                repos = console.h.connected_repos(f["root"]) if console.serving.serves(f) else \
-                    sorted(console.serving.repos.get(f["root"], ()))
+                repos = console.h.connected_repos(f["root"])
             except console.h.HqError:
                 repos = []
             workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
@@ -582,7 +578,7 @@ class Bridge:
                 except console.h.HqError:
                     continue
                 workspaces.setdefault(str(checkout.resolve()), (f, [repo]))
-        return {k: v for k, v in workspaces.items() if console.serving.serves(v[0])}
+        return workspaces
 
     def _list_projects(self) -> list[dict]:
         """Every T3 project across all cursor pages."""
@@ -871,10 +867,6 @@ class Bridge:
                     existing = console.chats.get(cid)
                 if existing is not None or cid not in self.archived:
                     return existing
-            with self.lock:
-                match = self.matched_projects.get(self.archived[cid][0]) if cid in self.archived else None
-            if match is None or not console.serving.serves(match[0]):
-                return None
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
             except T3NotFound:
