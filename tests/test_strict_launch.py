@@ -17,7 +17,7 @@ from test_org import git, host
 from test_strict_reads import edit, stops
 from test_vault import hq_cmd
 from test_web import finished
-from test_web_chat import SEAT, snapshots
+from test_web_chat import SEAT, seed_roster, snapshots
 
 from hq_engine import session_scope
 
@@ -130,14 +130,14 @@ def test_a_launch_needs_the_file_its_environment_names(ready, monkeypatch, box):
 def test_a_broken_file_on_the_runs_branch_stops_it_before_anything_is_written(ready, box):  # row 3
     """The checkout holds a good edit of the file, but the run's worktree gets the committed one."""
     _a, conduct, written = ready
+    seed_roster(box / "work" / "inst")  # from which hq writes the run a jflow config of its own
     demo = box / "work" / "demo"
     (demo / ".jflow").mkdir()
     (demo / ".jflow" / "config.json").write_text(TWICE)
     git(demo, "add", ".")
     git(demo, "commit", "-qm", "config")
-    before = written()
     stops(conduct({"worktree": "{}"}), ".jflow/config.json cannot be used")
-    assert written() == before
+    assert [p.name for p in (demo / ".git").glob("worktrees/1/jflow/*/*")] == [] and written()[1] == 0
 
 
 def test_the_preflight_names_each_side_that_turns_the_vendor_rule_off(ready, box, monkeypatch):  # row 3

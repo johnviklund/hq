@@ -373,10 +373,17 @@ def test_a_legacy_checkout_is_served_until_a_broken_hq_yml_appears(web, tmp_path
 
 def test_an_open_stream_checks_for_itself(bridge, monkeypatch):
     monkeypatch.setattr(hq_web, "POLL", 60)  # so no background loop does it
-    bridge.start()
-    with urllib.request.urlopen(f"{bridge.url}/api/threads/org/demo/7/events", timeout=5) as stream, \
-            text(bridge.root / "hq.yml", f"{RAW}: ["):
-        stream.read()  # it ends, else this times out
+    monkeypatch.setattr(hq_web.t3, "LIST_POLL", 60)
+    bridge.start("--t3-url", bridge.stub(mode="waiting").url)
+    cid = bridge.call("POST", "/api/chats", {"text": "first"})[1]["id"]
+    test_web_t3.wait_until(lambda: bridge.call("GET", f"/api/chats/{cid}")[1].get("status") == "waiting")
+    with urllib.request.urlopen(f"{bridge.url}/api/chats/{cid}/events", timeout=5) as stream:
+        assert stream.readline().startswith(b"data: ")
+        time.sleep(3 * test_web_t3.TEST_GONE)
+        with text(bridge.root / "hq.yml", f"{RAW}: ["):
+            ends = time.monotonic() + 5
+            while stream.readline():  # keep-alives, until it ends
+                assert time.monotonic() < ends
 
 
 def test_a_stop_ends_chat_streams_and_t3_code_reads(bridge):
