@@ -448,7 +448,7 @@ def test_a_config_path_with_no_way_in_denies_the_launch(ready, box, monkeypatch,
     with no_way_in(box / "deep", how) as file:
         flags = ["--config", str(file)] if place == "--config" else []
         env = {} if flags else {place: str(file)}
-        run = lambda *args: hq_cmd("conduct", "org/demo#1", *script, *flags, *args, cwd=box / "work" / "inst", env=env)  # noqa: E731
+        run = lambda *args: hq_cmd("conduct", "org/demo#1", *script, *flags, *args, cwd=box / "work" / "inst", env=env)  # noqa: E731 - one call, many flags
         stops(run(), "conductor config")
         r = run("--dry-run", "--json")
         assert r.returncode and json.loads(r.stdout)["allowed"] is False and "Traceback" not in r.stderr, r.stdout + r.stderr
@@ -730,7 +730,7 @@ def test_hq_web_denies_only_the_launch_when_its_config_has_no_way_in(chats, tmp_
     cid = chats.call("POST", "/api/chats", {"text": "next?"})[1]["id"]
     [card] = test_web_chat.snapshots(chats.chat_events(cid, finished(1)))
     trees = tmp_path / "state" / "hq" / "worktrees" / "org" / "demo"
-    left = lambda: ([p.read_bytes() for p in sorted((chats.checkout / ".git").glob("worktrees/*/jflow/*/*.jsonl"))],  # noqa: E731
+    left = lambda: ([p.read_bytes() for p in sorted((chats.checkout / ".git").glob("worktrees/*/jflow/*/*.jsonl"))],  # noqa: E731 - read before and after
                     sorted(p.name for p in trees.iterdir()))
     before, asks = left(), (("/api/threads", {"target": "org/demo#8"}), ("/api/threads/org/demo/7/answer", {"answer": "yes"}),
                             (f"/api/chats/{cid}/start", {"card": card}))
