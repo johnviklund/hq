@@ -308,24 +308,35 @@ whose path is a symlink or a linked worktree counts as an HQ that cannot be read
 leads to is also listed and could be read. A `--hq` or `$HQ_ORG` that names an HQ other than the owner is refused.
 A host with neither `hqs:` nor `retired_scopes:` skips all of this. An empty list of either counts as a registry.
 
-**Absent and unreadable differ.** An optional file that is not there, is blank or holds only comments keeps its
-default. A file is absent only when nothing has its name and the nearest folder above it is a real one that hq can
-search. A broken symlink, a folder or pipe in the file's place, or a file in its folder's place is not absent. A file
-that is there, or may be, but that hq cannot read stops what depends on it, with one line that names the file. So
-does one that does not parse, or that holds something other than a map:
+**Absent and unreadable differ.** An optional settings file that is not there, is blank or holds only comments keeps
+its defaults. It is absent only when nothing has its name and the nearest folder above it is a real one that hq can
+search. Three rules cover the rest, the same on every Python:
 
-- `factories.yml`, or a folder above it, stops every command that needs the host's HQs, and hq web.
-- An unreadable `hq.yml` stops each command that reads it. A broken `roster.yml` or `.jflow/config.json`, or a
-  `different_vendors` there that is not `true` or `false`, stops a factory whose HQ sets `different_vendors: true`,
-  since the file may turn that off.
-- A checkout whose git remotes or first commit hq cannot read stops the factory or HQ in use. It is never taken for
-  one with no remote, since that would drop its HQ's rules or change its vault scope.
-- Another HQ's broken checkout, doc or factory does not stop a factory that its own HQ lists. `hq context`
-  passes over a sibling folder it cannot read, and names it when it finds no checkout.
+1. **A broken settings file stops the command that uses it.** The command names the file, and never goes on with an
+   empty one. Broken means a file hq may not open, a broken symlink, a folder or pipe in the file's place, text that is
+   not UTF-8 or does not parse, a value YAML cannot build such as the date `2026-02-31`, a key given twice in one map,
+   `NaN` or `Infinity` in JSON, something other than a map, or a value that is not valid in a key that decides who may do
+   what. A YAML merge may still override a key.
+2. **What says who owns a checkout is read as strictly.** That is `factories.yml` and the folders above it, every HQ on
+   the host, the `paths:` map and the checkout's git data. Two repos mapped to one folder, or two folders to one repo,
+   stop hq. Git data is damaged when `.git` is there but git cannot read its config, its `HEAD` or the commit `HEAD` names.
+   hq then stops, and never takes the folder for one with no git, or for a part of the repository around it. A folder
+   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine.
+3. **hq web stops as a whole** on a fault in anything it serves, lists or depends on, as [UI](#ui) says.
 
-Python before 3.14 raises an error on a folder it may not read, and before 3.13 on a symlink loop. Later versions
-call both missing. The rules above hold on every version. Only hq web's start depends on it, as
-[UI](#ui) says.
+Only a file that counts for the command can stop it:
+
+- `factories.yml` stops every command that needs the host's HQs. Another HQ's broken checkout, doc or factory does not
+  stop a factory that its own HQ lists. `hq context` passes over a sibling folder it cannot read, and names it when it
+  finds no checkout.
+- `roster.yml` stops what reads seats. When the HQ sets `different_vendors: true`, it also stops the vendor check, since
+  it may turn that rule off. `.jflow/config.json` does the same where there is no `roster.yml`. Behind a valid
+  `roster.yml`, or for the vendor check of an HQ without that rule, it is not even opened.
+- conductor's and jflow's own settings stop a launch before anything starts, whatever flag the launch gives.
+- `hq brain dream --all-factories` names a factory it cannot read, goes on with the rest, and exits 1. A broken
+  `org.yml` stops the whole run.
+- `hq check all`, `hq check readiness`, `hq org check` and `hq org list` report a broken file as a failed check.
+  Retired keys and other lint in `hq.yml` show only there.
 
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
 factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
@@ -379,12 +390,12 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   entry stops before the tool starts. A run cannot pass `--root`, `--hq` or `--repo` to reach another scope, and
   cannot set values.
 - **People.** `hq vault set NAME [--repo R]` stores or replaces a value read from stdin, never an argument, under the
-  level that names it. It needs a valid `hq.yml`, `org.yml` and vendor setting. Once the value is read, it checks
-  that the write is still authorized just before the store. The factory and HQ checkouts, their git remotes and root
-  commits, and the entry's one owner must be the same as before the wait, even when a new owner is valid. The config
-  files must still be there and valid, and the HQ's rules must still hold. A rule that changed and still allows the
-  write does not stop it. A registered HQ with a remote nobody confirmed stops it. A change in the moment between that
-  check and the store is not seen. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+  level that names it. Once the value is read, and just before the store, it checks everything again. The factory and HQ
+  checkouts, their git remotes and first commits, and the entry's one owner must be the same as before the wait, even
+  when a new owner is valid. The files that count must still be there and valid, and the HQ's rules must allow the write.
+  The final rules decide which files count: when the HQ drops `different_vendors: true` during the wait, a missing
+  vendor file no longer matters. A registered HQ with a remote nobody confirmed stops the write. hq cannot see a change
+  made in the moment between that check and the store. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
 
 Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
 The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
@@ -1035,25 +1046,23 @@ waits for the access-control decision in `PRODUCT.md`:
   read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. When
   such a factory also connects a repo that a served factory has, a request for that repo must name the
   served factory. The repo matches no T3 Code project, and only runs whose own record names the
-  served factory show. While ownership cannot be read, such as during a broken edit of `factories.yml`, hq
-  web serves no factory and refuses every action, and Settings says why. A chat's turn already under way
-  goes on, but hq web reads no T3 Code thread and asks GitHub nothing for it until ownership can be read again.
-- Each factory is judged by its own `hq.yml`. On discovery, a bad `--root` or `--factory` stops the
-  server, and an HQ factory with no usable checkout is skipped with a warning. When a served factory's `hq.yml`
-  breaks later, hq web blocks that factory alone, says why, and brings its runs and chats back once the file is
-  valid. Its runs are blocked in every factory that connects the same repo: no page shows them, and no other factory
-  can answer, cancel or start over them. A conductor that is already running goes on. A run whose record names no
-  factory is blocked too, since it may be that one's. A factory that was already broken when hq web started comes back
-  at the next start.
-- Settings can still save to a blocked factory, but a save starts from the file committed at `HEAD`. So it repairs an
-  `hq.yml` that hq can read, that has no uncommitted edits, and that is a map with a bad value, such as a wrong owner.
-  A locked file, one with uncommitted edits and one that is not valid YAML need a repair by hand.
-- Until every run records its owner and #365 checks it, hq web looks for the HQs on a host with a registry through the
-  same path checks as before #368, and refuses to serve where one raises an error. So it starts and stops exactly where
-  it used to. An unreadable `org.yml` of another registered HQ stops it on every Python. A denied folder stops it
-  before Python 3.14, and a symlink loop before 3.13, when it is at another HQ's checkout, doc or factory, or is a
-  folder that the search for a checkout passes. Later versions call such a path missing and serve. This holds at start
-  and while hq web runs.
+  served factory show.
+- **hq web stops as a whole** while it cannot read or trust any of: `factories.yml`, a registered HQ, a factory that it
+  serves or lists, or a factory of another HQ, one that was never cloned included. For a served factory that covers
+  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. `serving.check` is the one place that
+  reads all this, and every API route, event stream and background loop goes through it.
+  - At start, hq web exits 1 with the cause. Later, every API request gets HTTP 503 with the code `hq_web_stopped` and a
+    fixed reason that names at most a factory's folder or an HQ. Paths and details go to the terminal. Event streams
+    close, and an open page drops everything it showed, then waits.
+  - Conductors that already run go on, and so does a chat's turn under way. hq web reads no T3 Code thread and asks
+    GitHub nothing until it is back.
+  - It comes back by itself once the cause is fixed, by hand and outside hq web: Settings cannot save during a stop.
+  - A factory of the default HQ that has no checkout here, or an empty folder, is only skipped with a warning. Once
+    served, it may not disappear. A legacy checkout has no `hq.yml` and is served.
+  - It reads everything again when a file it depends on changes, every 30 seconds and before every action. So damage
+    deep in a checkout's git objects can take 30 seconds to stop the pages, but stops an action at once.
+  - This is a temporary limit: one broken or missing factory takes the whole console down. Until runs record their
+    owner, hq web cannot tell whose run it would show. #365 brings back a stop of only the factory or run concerned.
 - A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error. An issue
   runs in one factory, since it has one `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
   has a run, a request for another factory is refused. A start request holds the issue from

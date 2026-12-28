@@ -5,14 +5,15 @@ Newest first. Decisions about one business go in that business's repo. Change a 
 ## 2026-12-27 — A config file hq cannot read stops what depends on it, and is never taken for an absent one
 - **By:** John, in the spec for #368
 - **What:**
-  - **Absent:** a config file is absent only when nothing has its name and its nearest existing folder is a real one. A broken symlink, a folder or pipe in its place, or a file in its folder's place stops hq.
-  - **Registry:** an unreadable `factories.yml` stops every command that needs it. An empty `hqs:` or `retired_scopes:` counts as a registry.
-  - **Aliases:** a registered HQ whose only path is a symlink or a linked worktree stops the factories it may own. Beside a readable entry for the same checkout, an alias changes nothing.
-  - **Vault:** `hq vault set` needs valid config, and checks after it reads the value that the write is still authorized. The checkouts, their git remotes and root commits, and the entry's owner must be the same, even when a new scope is valid. The rules must still hold, but may have changed.
-  - **hq web, one broken factory:** a served factory whose `hq.yml` breaks is blocked alone, with its runs, also in a repo another factory connects. A Settings save repairs only a readable, committed `hq.yml` that is a map with a bad value.
-  - **hq web, another HQ's broken paths:** its search for HQs makes the same path checks as before, and refuses where one raises an error. So it refuses on Python 3.9 wherever it did, an unrelated locked folder included, and starts wherever it did.
-- **Why:** pathlib raises on a denied path in Python 3.9 and calls it missing in 3.14. So the same host crashed on one and ran without its HQ's rules on the other. A value typed after a remote or a grant had changed was stored in the wrong scope.
-- **Limit:** where hq web already served beside another HQ's broken checkout, it can still show that HQ's runs in a shared repo. #365 closes that. Until then, do not register another HQ on a real host. `hq vault set` cannot see a change made between its last check and the store.
+  - **Absent:** a config file is absent only when nothing has its name and its nearest existing folder is a real one. An absent, blank or comment-only optional file keeps its defaults.
+  - **Rule 1, settings:** a file that is locked, broken, not a regular file, not a map, or has a key twice or a rule value that is not valid stops each command that uses it. A file that does not count for the command, such as a vendor file when the HQ has no vendor rule, is not opened. Reports such as `hq check all` list the fault and go on.
+  - **Rule 2, ownership:** `factories.yml`, the HQs on the host, `paths:` and git data are read the same way. An empty `hqs:` or `retired_scopes:` counts as a registry, and null is refused. A registered HQ whose only path is a symlink or a linked worktree stops the factories it may own. Damaged git data never counts as no git.
+  - **Rule 3, hq web:** it stops as a whole on any fault in what it serves, lists or depends on, a missing factory of another HQ included. A start fails, and a running server answers 503 until someone repairs the cause outside hq web.
+  - **Vault:** `hq vault set` checks again after it reads the value. The checkouts, their git remotes and first commits, and the entry's owner must be the same, even when a new scope is valid. The rules may have changed but must allow the write, and the final rules decide which vendor file counts.
+  - **Nightly dream:** a factory hq cannot read is named and fails the run, and the others still dream.
+- **Why:** hq took a broken file for an empty one, so a factory ran without its HQ's rules. pathlib raises on a denied path in Python 3.9 and calls it missing in 3.14, so the same host crashed on one and ran on without the rules on the other. A value typed after a remote or a grant had changed was stored in the wrong scope.
+- **Rejected:** hq web blocking only the broken factory. A run does not record its owner yet, so hq web cannot know which runs in a shared repo to hide. That needs #369 and #365.
+- **Limit:** hq web is less available for now. One missing or broken factory takes the whole console down, and Settings cannot repair it. This ends when #365 lands. Until #369 and #365 merge, do not register another HQ on a real host. `hq vault set` cannot see a change made between its last check and the store.
 - **See:** Extends [2026-12-26 — One host registers several HQs](#2026-12-26--one-host-registers-several-hqs-under-hqs-each-pinned-to-its-own-repo-and-vault-scope).
 
 ## 2026-12-26 — One host registers several HQs under `hqs:`, each pinned to its own repo and vault scope
