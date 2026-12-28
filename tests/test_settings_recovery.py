@@ -137,6 +137,30 @@ def test_a_broken_map_of_checkouts_is_not_a_repo_without_one(org_a, cli, monkeyp
             stops(cli(inst, *args), word)
 
 
+def test_no_step_behind_a_command_reads_a_broken_map_as_no_checkout_either(org_a, cli, monkeypatch):  # row 3
+    """Another check stops most of these commands first. The step itself must stop too, whoever calls it."""
+    ws, _a, inst = org_a
+    monkeypatch.setattr(hq, "gh", lambda *_, parse_json=False, **__: [] if parse_json else "")
+    monkeypatch.setattr(hq.privacy, "read_authorized_decisions", lambda *_, **__: [])
+    (ws / "work" / "demo").rename(ws / "elsewhere")
+    skill, other = ({"category": c, "repo": "org/demo"} for c in ("skill", "other"))
+    steps = {"brain": lambda: hq.repo_entries(inst, set(), False),
+             "decisions": lambda: [collect() for _, collect in hq.decision_targets(inst, ["org/demo"])],
+             "sweep": lambda: [list(runs()) for _, runs in hq.sweep_targets(inst, ["org/demo"])],
+             "improve, its skills": lambda: hq.improve_docs(inst, other, "org/demo"),
+             "improve, its repo": lambda: hq.improve_docs(inst, skill, None),
+             "wake": lambda: hq.wake.has_active_conductor_lock(hq, inst, "org/demo", 1)}
+    for name, step in steps.items():
+        step()
+        with text(inst / ".hq" / "repos.yml", "demo: /x\n"):
+            with pytest.raises(hq.HqError) as e:
+                step()
+            assert "must map each owner/repo once" in str(e.value) and not isinstance(e.value, hq.NoCheckout), name
+    assert cli(inst, "policy", "--repo", "org/demo").returncode == 0
+    with text(inst / ".hq" / "repos.yml", "demo: /x\n"):
+        stops(cli(inst, "policy", "--repo", "org/demo"), "must map each owner/repo once")
+
+
 def test_an_empty_registry_list_selects_as_a_registry_and_an_absent_one_does_not(box, cli):  # row 1
     """The HQ of `hq:` needs a confirmed remote on a host that uses the registry, and only there."""
     a = org_at(box, "hq-a", ["org/inst"], "org/hq")
