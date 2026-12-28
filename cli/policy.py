@@ -398,23 +398,12 @@ def compute_effective_rules(
     strict_config: bool = True,
 ) -> dict:
     """Compute effective data rules by intersecting org.yml, hq.yml, hq.yml repo_rules, and saved run ceiling."""
-    cfg_path = root / "hq.yml"
-    if not cfg_path.is_file():
-        if strict_config:
-            raise h.HqError(f"{cfg_path}: missing hq.yml")
-        cfg = {}
-    else:
-        try:
-            loaded = h.yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, *h.BAD_CONFIG) as exc:
-            raise h.HqError(f"hq.yml: cannot read: {type(exc).__name__}") from None
-        if not isinstance(loaded, dict):
-            raise h.HqError("hq.yml: must be a map")
-        cfg = loaded
-
-    for key in DATA_RULES:
-        if key in cfg and type(cfg[key]) is not bool:
-            raise h.HqError(f"hq.yml: {key} must be true or false")
+    try:
+        if strict_config and not h.present(root / "hq.yml"):
+            raise h.HqError(f"{root / 'hq.yml'}: missing hq.yml")
+        cfg = h.load_instance(root)
+    except h.Unreadable as e:
+        raise h.HqError(h.denied(e)) from None
 
     if hq is None:
         hq = h.org.resolve(h, root, explicit_hq, need_checkout=need_hq_checkout)
@@ -535,7 +524,27 @@ def validate_conductor_routes(routes: object, clis: dict) -> str | None:
     return None
 
 
+def read_launch_file(h: ModuleType, path: Path, what: str, types: dict[str, type], required: bool = False) -> dict | None:
+    """One conductor or jflow settings file that a launch uses, None when it is absent and may be. A broken one denies
+    the launch, named by `what`, never by its path or content: an ignored file may hold a stricter rule."""
+    try:
+        data = h.read_settings(path, h.parse_json)
+    except h.Unreadable as e:
+        raise PolicyDenied("policy", f"{what} cannot be used: {e.strerror}") from None
+    if data is None and required:
+        raise PolicyDenied("policy", f"{what} cannot be read: it is missing")
+    for key, kind in types.items():
+        if data and key in data and type(data[key]) is not kind:
+            raise PolicyDenied("policy", f"{what}: {key} must be {'true or false' if kind is bool else 'a map'}")
+    return data
+
+
+CONDUCTOR_TYPES = {"clis": dict, "routes": dict, "jev": dict, "different_vendors": bool}
+JFLOW_TYPES = {"seats": dict, "different_vendors": bool}
+
+
 def load_conductor_host_config(
+    h: ModuleType,
     conductor_path: Path | None,
     explicit_config: str | None,
     *,
@@ -549,35 +558,25 @@ def load_conductor_host_config(
         "routes": {},
         "jev": {"enabled": False},
     }
+    layers = []
     if conductor_path is not None:
-        default_cfg = conductor_path.parent.parent / "config.json"
-        if default_cfg.is_file():
-            try:
-                base = json.loads(default_cfg.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, ValueError):
-                base = None
-            if isinstance(base, dict):
-                for key in ("clis", "routes", "jev"):
-                    if isinstance(base.get(key), dict):
-                        config[key].update(base[key])
-
+        layers.append(read_launch_file(h, conductor_path.parent.parent / "config.json", "the installed conductor config.json",
+                                       CONDUCTOR_TYPES))
     raw_override = explicit_config or os.environ.get("CONDUCTOR_CONFIG")
     if raw_override:
         resolved = check_config_path_trusted(
             raw_override, repo=repo, git_dir=git_dir, common_git_dir=common_git_dir,
         )
         assert resolved is not None
-        try:
-            override = json.loads(resolved.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            raise PolicyDenied("policy", "conductor config file is not valid JSON") from None
-        if not isinstance(override, dict) or override.get("schema_version") != 1:
+        override = read_launch_file(h, resolved, "conductor config file", CONDUCTOR_TYPES, required=True)
+        if override.get("schema_version") != 1:
             raise PolicyDenied("policy", "conductor config file needs schema_version 1")
+        layers.append(override)
+        if override.get("different_vendors") is False:
+            config["vendors_off"] = "conductor config file"
+    for layer in layers:
         for key in ("clis", "routes", "jev"):
-            if key in override:
-                if not isinstance(override[key], dict):
-                    raise PolicyDenied("policy", f"conductor config {key} must be an object")
-                config[key].update(override[key])
+            config[key].update((layer or {}).get(key) or {})
 
     route_err = validate_conductor_routes(config["routes"], config["clis"])
     if route_err:
@@ -812,25 +811,30 @@ def codex_local_cli_args(endpoint: str) -> list[str]:
 
 # ---------------------------------------------------------------- effective jflow seats & chain inspection
 
-def _read_json_dict(path: Path) -> dict | None:
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+def read_jflow_file(h: ModuleType, path: Path, what: str, required: bool = False) -> tuple[str, dict]:
+    """(its name, one jflow layer, {} when it is absent and may be)."""
+    data = read_launch_file(h, path, what, JFLOW_TYPES, required) or {}
+    if not isinstance(data.get("other_vendor"), (dict, type(None))) or not all(
+            isinstance(seat, dict) for seat in data.get("seats", {}).values()):
+        raise PolicyDenied("policy", f"{what}: each seat and other_vendor must be a map")
+    return what, data
 
 
-def _merge_jflow_configs(layers: list[dict]) -> dict:
+def check_worktree_config(h: ModuleType, worktree: Path) -> None:
+    """A run worktree's own .jflow/config.json, checked before hq writes anything for the run."""
+    read_jflow_file(h, worktree / ".jflow" / "config.json", ".jflow/config.json")
+
+
+def _merge_jflow_configs(layers: list[tuple[str, dict]]) -> dict:
+    """The layers with the later ones winning. `vendors_off` names the layer that leaves different_vendors false."""
     merged: dict = {"seats": {}, "different_vendors": True}
-    for layer in layers:
+    for name, layer in layers:
         if "different_vendors" in layer:
             merged["different_vendors"] = layer["different_vendors"]
+            merged["vendors_off"] = name if layer["different_vendors"] is False else None
         if "other_vendor" in layer:
             merged["other_vendor"] = layer["other_vendor"]
-        if isinstance(layer.get("seats"), dict):
-            merged["seats"].update(layer["seats"])
+        merged["seats"].update(layer.get("seats") or {})
     return merged
 
 
@@ -873,38 +877,25 @@ def effective_jflow_config(
     roster: dict | None = None,
 ) -> dict:
     """Reconstruct the exact effective jflow seat config a run will read."""
-    layers: list[dict] = []
+    layers: list[tuple[str, dict]] = []
     if jflow_path is not None:
-        default_cfg = _read_json_dict(jflow_path.parent.parent / "config.json")
-        if default_cfg:
-            layers.append(default_cfg)
+        layers.append(read_jflow_file(h, jflow_path.parent.parent / "config.json", "the installed jflow config.json"))
     if worktree_or_checkout is not None:
-        repo_cfg = _read_json_dict(worktree_or_checkout / ".jflow" / "config.json")
-        if repo_cfg:
-            layers.append(repo_cfg)
+        layers.append(read_jflow_file(h, worktree_or_checkout / ".jflow" / "config.json", ".jflow/config.json"))
     if jflow_config_override:
-        ov = _read_json_dict(Path(jflow_config_override))
-        if ov is None:
-            raise PolicyDenied("policy", "jflow config override cannot be read")
-        layers.append(ov)
+        top = Path(jflow_config_override)
+        layers.append(read_jflow_file(h, top, f"jflow config override {top.name}", required=True))
     elif roster is not None and repo:
-        layers.append(h.runtime_jflow_config(roster, repo, root))
+        layers.append(("roster.yml", h.runtime_jflow_config(roster, repo, root)))
     elif roster is not None:
         # Factory-wide inspection without a specific repo: synthesize from roster seats.
         seats = roster.get("seats") or {}
         if all(k in seats for k in ("spec", "build", "check")):
-            layers.append(h.runtime_jflow_config(roster, "", root))
-    else:
-        env_cfg = os.environ.get("JFLOW_CONFIG")
-        if env_cfg:
-            ov = _read_json_dict(Path(env_cfg))
-            if ov is None:
-                raise PolicyDenied("policy", "inherited JFLOW_CONFIG cannot be read")
-            layers.append(ov)
-        elif (root / ".jflow" / "config.json").is_file() and worktree_or_checkout != root:
-            fac_cfg = _read_json_dict(root / ".jflow" / "config.json")
-            if fac_cfg:
-                layers.append(fac_cfg)
+            layers.append(("roster.yml", h.runtime_jflow_config(roster, "", root)))
+    elif os.environ.get("JFLOW_CONFIG"):
+        layers.append(read_jflow_file(h, Path(os.environ["JFLOW_CONFIG"]), "inherited JFLOW_CONFIG", required=True))
+    elif worktree_or_checkout != root:
+        layers.append(read_jflow_file(h, root / ".jflow" / "config.json", "the factory's .jflow/config.json"))
     return _merge_jflow_configs(layers)
 
 
@@ -1160,29 +1151,35 @@ def evaluate_launch(
     conductor_cfg: dict | None = None
     try:
         conductor_cfg = load_conductor_host_config(
-            conductor_path, explicit_config,
+            h, conductor_path, explicit_config,
             repo=target_dir, git_dir=git_dir, common_git_dir=common_dir,
         )
     except PolicyDenied as exc:
         denials.append({"capability": exc.capability, "reason": exc.reason, "seat": None})
 
-    if conductor_cfg is not None:
-        try:
-            jflow_cfg = effective_jflow_config(
-                h, root, repo=repo, worktree_or_checkout=target_dir,
-                jflow_path=jflow_path, jflow_config_override=jflow_config_override, roster=roster,
-            )
-        except PolicyDenied as exc:
-            denials.append({"capability": exc.capability, "reason": exc.reason, "seat": None})
-        else:
-            denials.extend(check_run_seats(
-                h,
-                effective_hosted=base["effective"]["hosted_agents"],
-                jflow_cfg=jflow_cfg,
-                conductor_cfg=conductor_cfg,
-                roster=roster,
-                repo=repo,
-            ))
+    # Each side is read whatever the other says, so a good --config never hides a broken jflow file, or the reverse.
+    jflow_cfg: dict | None = None
+    try:
+        jflow_cfg = effective_jflow_config(
+            h, root, repo=repo, worktree_or_checkout=target_dir,
+            jflow_path=jflow_path, jflow_config_override=jflow_config_override, roster=roster,
+        )
+    except PolicyDenied as exc:
+        denials.append({"capability": exc.capability, "reason": exc.reason, "seat": None})
+    if base["hq"] and base["hq"]["org"]["different_vendors"]:
+        denials.extend({"capability": "policy", "seat": None,
+                        "reason": f"{cfg['vendors_off']}: different_vendors: false, but HQ "
+                                  f"{base['hq']['repo'] or base['hq']['org']['name']} sets different_vendors: true"}
+                       for cfg in (conductor_cfg, jflow_cfg) if cfg and cfg.get("vendors_off"))
+    if conductor_cfg is not None and jflow_cfg is not None:
+        denials.extend(check_run_seats(
+            h,
+            effective_hosted=base["effective"]["hosted_agents"],
+            jflow_cfg=jflow_cfg,
+            conductor_cfg=conductor_cfg,
+            roster=roster,
+            repo=repo,
+        ))
 
     # Surface verdicts for read-only inspection (never include secrets/paths/URLs/prompts).
     surfaces: dict[str, dict] = {
@@ -1271,7 +1268,7 @@ def enforce_chat(
     conductor_path = None
     with contextlib.suppress(h.HqError):
         conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
-    conductor_cfg = load_conductor_host_config(conductor_path, explicit_config)
+    conductor_cfg = load_conductor_host_config(h, conductor_path, explicit_config)
     cli = classify_adapter(harness=seat.get("harness"), vendor=seat.get("vendor"), clis=conductor_cfg.get("clis"))
     if base["effective"]["hosted_agents"]:
         return base, {}, None
@@ -1300,7 +1297,7 @@ def enforce_improve(
     conductor_path = None
     with contextlib.suppress(h.HqError):
         conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
-    conductor_cfg = load_conductor_host_config(conductor_path, explicit_config)
+    conductor_cfg = load_conductor_host_config(h, conductor_path, explicit_config)
     vendor = seat.get("vendor")
     if not vendor:
         harnesses, _ = h.load_harnesses(root)
@@ -1374,7 +1371,7 @@ def enforce_dream(
     conductor_path = None
     with contextlib.suppress(h.HqError):
         conductor_path = h.compat.resolve_conductor(h, explicit_conductor)
-    conductor_cfg = load_conductor_host_config(conductor_path, explicit_config)
+    conductor_cfg = load_conductor_host_config(h, conductor_path, explicit_config)
     extra_env: dict[str, str] = {}
     for _role, cli, model in stage_clis:
         # brain.py invokes `codex exec` directly without Conductor's `-c model_provider` overrides,

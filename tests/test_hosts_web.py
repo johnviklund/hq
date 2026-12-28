@@ -95,8 +95,7 @@ def effects(web):
     return {"gh": [c for c in lines(web.ws / "gh.jsonl") if "hqs/" in c or "org-b" in c or "shared" in c], "trees": trees,
             "vault": lines(web.ws / "calls.jsonl"), "signals": lines(web.signals),
             "decisions": [p for f in (web.root, web.studio) for p in lines(f / "scores" / "decisions.jsonl")],
-            "config": [(f / "hq.yml").read_bytes() if os.access(f / "hq.yml", os.R_OK) else None
-                       for f in (web.root, web.studio)],
+            "config": [(f / "hq.yml").read_bytes() for f in (web.root, web.studio)],
             "logs": sorted((str(p), p.stat().st_size) for p in web.ws.glob("work/*/.git/worktrees/*/jflow/*/*.jsonl"))}
 
 

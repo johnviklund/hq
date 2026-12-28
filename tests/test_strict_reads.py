@@ -1,10 +1,13 @@
-"""Config hq cannot read stops what depends on it (#368): the host registry, a lone alias of an HQ, `hq vault set` before
-and after its value is read, and each factory hq web serves. Every case holds on Python 3.9 and 3.14, whose pathlib
-differ: 3.9 raises on a denied folder, 3.14 calls it missing."""
+"""Config hq cannot read stops what depends on it (#368): the host registry, a lone alias of an HQ, a git repo, every
+settings file, and `hq vault set` before and after its value is read. test_web_stop.py has hq web's part, and
+test_strict_launch.py what starts a run or a dream. Every case holds on Python 3.9 and 3.14, whose pathlib differ: 3.9
+raises on a denied folder, 3.14 calls it missing."""
 import contextlib
 import fcntl
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import termios
@@ -13,17 +16,14 @@ import hq
 import pytest
 import test_conduct
 import test_hosts
-import test_hosts_web
-import test_web
 import yaml
 from test_conduct import HQ, target_repo
 from test_hosts import A_KEY, config, org_at, register, seen, set_key, studio, vault_calls, write
-from test_hosts_web import effects
 from test_org import git, host
 from test_vault import hq_cmd, sha
-from test_web import finished, wait_until
+from test_web import wait_until
 
-ws, box, web, hosted = test_conduct.ws, test_hosts.box, test_web.web, test_hosts_web.hosted
+ws, box = test_conduct.ws, test_hosts.box
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
 NEW = "hqv-replacement-marker"  # synthetic
 
@@ -108,10 +108,14 @@ def test_an_unreadable_registry_stops_every_command_until_it_can_be_read(org_a):
 
 
 def test_an_empty_registry_list_counts_as_registered(box):  # row 1
+    hq.factories_file().parent.mkdir(parents=True, exist_ok=True)
     for text, want in (("hqs: []", True), ("retired_scopes: []", True), ("chat_permissions: ask", False)):
-        hq.factories_file().parent.mkdir(parents=True, exist_ok=True)
         hq.factories_file().write_text(text + "\n")
         assert hq.hosts.registered(hq.org.read_host(hq)) is want
+    for text in ("hqs: null", "retired_scopes: null", "hqs:", "hqs: {}", "retired_scopes: x"):
+        hq.factories_file().write_text(text + "\n")
+        with pytest.raises(hq.HqError, match="must be a list"):
+            hq.org.read_host(hq)
 
 
 def paused_set(cwd, change):
@@ -170,11 +174,11 @@ BREAKS = {
     "a locked jflow config": (policy(".jflow/config.json", lambda f: f.chmod(0)), "config.json: cannot read"),
     "a git repo git cannot read": (lambda a, inst: (a / ".git" / "config").chmod(0), "git cannot read the repo"),
     # Present, though `Path.is_file` calls each of them absent.
-    "a dangling roster.yml": (policy("roster.yml", replaced(lambda f: f.symlink_to("gone"))), "roster.yml: cannot read"),
-    "a folder at roster.yml": (policy("roster.yml", replaced(lambda f: f.mkdir())), "roster.yml: cannot read"),
-    "a locked .jflow": (policy(".jflow/config.json", lambda f: f.parent.chmod(0)), "config.json: cannot read"),
+    "a dangling roster.yml": (policy("roster.yml", replaced(lambda f: f.symlink_to("gone"))), "roster.yml: it is a symlink"),
+    "a folder at roster.yml": (policy("roster.yml", replaced(lambda f: f.mkdir())), "roster.yml: it is not a regular file"),
+    "a locked .jflow": (policy(".jflow/config.json", lambda f: f.parent.chmod(0)), "config.json: Permission denied"),
     "a file at .jflow": (lambda a, inst: (edit(a / "org.yml", different_vendors=True), (inst / ".jflow").write_text("")),
-                         "config.json: cannot read"),
+                         "config.json: a folder above it is not a folder"),
     # Read, but not a setting.
     "a date YAML cannot build": (lambda a, inst: (inst / "hq.yml").write_text("name: 2026-02-31\n"), "hq.yml: cannot read"),
     "that date in roster.yml": (policy("roster.yml", "note: 2026-02-31\n"), "roster.yml: cannot read"),
@@ -184,8 +188,10 @@ BREAKS = {
     "a quoted vendor rule": (policy("roster.yml", 'different_vendors: "false"\n'), "must be true or false"),
     "a number as vendor rule": (policy(".jflow/config.json", '{"different_vendors": 0}'), "must be true or false"),
     "a YAML jflow config": (policy(".jflow/config.json", "different_vendors: true\n"), "config.json: cannot read"),
-    "a locked HQ commit": (lambda a, inst: lock_head(a), "git cannot read the first commit"),
-    "a locked factory commit": (lambda a, inst: lock_head(inst), "git cannot read the first commit"),
+    "a locked HQ commit": (lambda a, inst: lock_head(a), "git cannot read the repo"),
+    "a locked factory commit": (lambda a, inst: lock_head(inst), "git cannot read the repo"),
+    "a missing org.yml": (lambda a, inst: (a / "org.yml").unlink(), "org.yml"),
+    "a repeated key": (lambda a, inst: (inst / "hq.yml").write_text("jev: false\njev: true\n"), "repeats a key"),
 }
 # Valid config that names another owner. It is wrong only against what hq saw before it asked.
 MOVES = {
@@ -231,6 +237,44 @@ def test_an_absent_or_blank_policy_file_keeps_its_default(org_a, text):  # row 3
     edit(a / "org.yml", different_vendors=False)
     (inst / "roster.yml").write_text("different_vendors: [")
     set_key(inst, "HQ_KEY", A_KEY)
+
+
+def test_vault_set_rechecks_the_vendor_file_only_while_it_counts(org_a):  # rows 3 and 8
+    """The HQ's rules at the end of the wait decide. The rule may be dropped, or a roster.yml may take over from the
+    jflow config, but the one file the rule still needs may not go."""
+    ws, a, inst = org_a
+    config, roster = inst / ".jflow" / "config.json", inst / "roster.yml"
+    vault_calls(ws)
+
+    def fresh(name):
+        edit(a / "org.yml", different_vendors=True)
+        config.parent.mkdir(exist_ok=True)
+        for file in (config, roster):
+            file.unlink(missing_ok=True)
+        file = inst / name
+        file.write_text(json.dumps({"different_vendors": True}))
+        return file
+
+    relax = {"rule off": lambda f: edit(a / "org.yml", different_vendors=False),
+             "rule off, file gone": lambda f: (f.unlink(), edit(a / "org.yml", different_vendors=False)),
+             "rule off, file locked": lambda f: (f.chmod(0), edit(a / "org.yml", different_vendors=False)),
+             "roster takes over": lambda f: (f.unlink(), roster.write_text("different_vendors: true\n"))}
+    for name, change in relax.items():
+        file = fresh(".jflow/config.json")
+        r = paused_set(inst, lambda file=file, change=change: change(file))
+        assert r.returncode == 0 and [c[0] for c in vault_calls(ws)] == ["store"], (name, r.stderr)
+    set_key(inst, "HQ_KEY", A_KEY)
+    before = (ws / "store.json").read_bytes()
+    vault_calls(ws)
+    for name in ("roster.yml", ".jflow/config.json"):
+        stops(paused_set(inst, fresh(name).unlink), f"{name} is gone")
+    fresh("roster.yml")
+    config.write_text(json.dumps({"different_vendors": True}))
+    stops(paused_set(inst, roster.unlink), "roster.yml is gone")  # though the jflow config now applies
+    assert vault_calls(ws) == [] and (ws / "store.json").read_bytes() == before
+    fresh("roster.yml")
+    with locked(config.parent):  # shadowed, so never opened
+        set_key(inst, "HQ_KEY", A_KEY)
 
 
 def test_vault_set_refuses_when_its_hq_yml_is_gone(org_a):  # row 3
@@ -330,224 +374,292 @@ def test_a_lone_alias_of_an_hq_stops_the_factories_it_may_own(org_a, alias):  # 
     stops(hq_cmd("check", "all", cwd=other), "jev: true, but HQ")
 
 
-def loop(path):
-    """A path that is a symlink to itself, in place of what was there."""
-    if path.is_dir():
-        path.rename(path.with_name(f"{path.name}-was"))
-    elif path.exists():
-        path.unlink()
-    path.symlink_to(path)
+# ---------------------------------------------------------------- the shared readers
 
-
-def deep_doc(w):
-    folder = w.org_b / "docs"
-    folder.mkdir()
-    (folder / "GUIDE.md").write_text("# Guide\n")
-    edit(w.org_b / "org.yml", docs=["docs/GUIDE.md"])
-    return folder
-
-
-def linked_away(w, file):
-    """`file` moved into a folder of its own, with a symlink left in its place."""
-    folder = w.ws / "elsewhere"
-    folder.mkdir()
-    file.rename(folder / file.name)
-    file.symlink_to(folder / file.name)
-    return folder
-
-
-def unmap(w):
-    """inst is found beside its HQ by its origin, not through `paths:`."""
-    write({**config(), "paths": {"org-b/studio": str(w.studio)}})
-
-
-# Each broken path of the other HQ or beside the served factory: how it breaks, and whether hq web may refuse to start.
-# "both": it must refuse on every Python. "raises": it must refuse where pathlib raises. "hidden": where it serves, the
-# other HQ's runs stay hidden. "exposed": it serves everywhere, as it did before, and #365 hides those runs.
-FAULTS = {
-    "org.yml": ("both", lambda w: w.org_b / "org.yml"),
-    "the HQ checkout": ("raises", lambda w: w.org_b),
-    "a loop at the HQ": ("raises", lambda w: loop(w.org_b)),
-    "a loop at its doc": ("raises", lambda w: loop(w.org_b / "GUIDE.md")),
-    "a loop at its factory": ("raises", lambda w: loop(w.studio)),
-    "a doc in a locked folder": ("raises", lambda w: deep_doc(w)),
-    "org.yml linked into a locked folder": ("raises", lambda w: linked_away(w, w.org_b / "org.yml")),
-    "its factory's hq.yml linked there": ("raises", lambda w: linked_away(w, w.studio / "hq.yml")),
-    "a sibling": ("raises, else hidden", lambda w: w.ws / "work" / "aaa"),
-    "a sibling, and no factory checkout": ("raises", lambda w: (w.studio.rename(w.ws / "away"),
-                                                                w.ws / "work" / "aaa")[-1]),
-    "the same, with inst found beside its HQ": ("raises", lambda w: (unmap(w), w.studio.rename(w.ws / "away"),
-                                                                     w.ws / "work" / "aaa")[-1]),
-    "a loop beside a factory never cloned": ("hidden", lambda w: (
-        edit(w.org_b / "org.yml", factories=["org-b/studio", "org-b/new"]), loop(w.ws / "work" / "self"))[-1]),
-    "no factory checkout": ("exposed", lambda w: w.studio.rename(w.ws / "away")),
-    "no HQ checkout": ("exposed", lambda w: w.org_b.rename(w.ws / "away")),
+MARK = "hqv-file-content-marker"  # in every broken file; no message may repeat it
+REPLACED = {"locked": lambda f: (f.write_text(f"name: {MARK}\n"), f.chmod(0)), "dangling": lambda f: f.symlink_to("gone"),
+            "a folder": lambda f: f.mkdir(), "a pipe": lambda f: os.mkfifo(f)}
+BROKEN_YAML = {"malformed": f"{MARK}: [", "not UTF-8": b"name: \xff\xfe", "an impossible date": f"{MARK}: 2026-02-31",
+               "a repeated key": f"{MARK}: 1\n{MARK}: 2", "a repeated nested key": f"x:\n  {MARK}: 1\n  {MARK}: 2",
+               "a repeated key in a list": f"x: [{{{MARK}: 1, {MARK}: 2}}]", "a list": f"- {MARK}", "null": "null",
+               "text": MARK, "a duplicate anchor": f"a: &{MARK} 1\nb: &{MARK} 2\nc: *x{MARK}"}
+BROKEN_JSON = {"malformed": f"{{{MARK}", "not UTF-8": b'{"a": "\xff"}', "YAML": f"{MARK}: 1", "a list": f'["{MARK}"]',
+               "null": "null", "a repeated key": f'{{"{MARK}": 1, "{MARK}": 2}}',
+               "a repeated nested key": f'{{"x": [{{"{MARK}": 1, "{MARK}": 2}}]}}',
+               **{word: f'{{"{MARK}": {word}}}' for word in ("NaN", "Infinity", "-Infinity")}}
+READERS = {
+    "factories.yml": (BROKEN_YAML, lambda f: hq.org.read_host(hq)),
+    "hq.yml": (BROKEN_YAML, lambda f: hq.load_instance(f.parent)),
+    "org.yml": (BROKEN_YAML, lambda f: hq.org.load_org(hq, f.parent)),
+    "roster.yml": (BROKEN_YAML, lambda f: hq.load_valid_roster(f.parent)),
+    "roster.yml, its vendor rule": (BROKEN_YAML, lambda f: hq.org.vendors_off(hq, f.parent)),
+    ".hq/repos.yml": (BROKEN_YAML, lambda f: hq.find_checkout(f.parent.parent, "org/demo")),
+    ".jflow/config.json": (BROKEN_JSON, lambda f: hq.org.vendors_off(hq, f.parent.parent)),
+    ".jflow/config.json, its seats": (BROKEN_JSON, lambda f: hq.check_seats(f.parent.parent)),
+    ".jflow/config.json, a launch": (BROKEN_JSON, lambda f: hq.policy.check_worktree_config(hq, f.parent.parent)),
 }
 
 
-@pytest.fixture
-def faulty(hosted):
-    """hosted, with an unrelated sibling before org/demo, Studio mapped by path, a doc in its HQ, and its two runs in
-    acme/shared: #12 waits and #13 is live."""
-    w = hosted
-    aaa = target_repo(w.ws / "work" / "aaa", "zz/unrelated")
-    (w.org_b / "GUIDE.md").write_text("# Guide\n")
-    edit(w.org_b / "org.yml", docs=["GUIDE.md"])
-    write({**config(), "paths": {**config()["paths"], "org-b/studio": str(w.studio)}})
-    stub = ["--conductor", str(w.ws / "stub.py")]
-    assert hq_cmd("conduct", "acme/shared#12", *stub, cwd=w.studio).returncode == 2
-    w.signals.write_text("")
-    live = subprocess.Popen([sys.executable, str(HQ), "conduct", "acme/shared#13", *stub], cwd=w.studio,
-                            start_new_session=True, env={**os.environ, "STUB_SLOW": "1"}, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-    wait_until(lambda: "PID" in w.signals.read_text())
-    git(w.root, "init", "-q", "-b", "main")
-    git(w.root, "remote", "add", "origin", "https://github.com/org/inst.git")
-    yield w
-    aaa.chmod(0o755)
-    live.terminate()
-    live.wait(10)
-
-
-def serves_a(w):
-    """The served factory starts its own issue by a bare name and reaches its first stop."""
-    code, got = w.call("POST", "/api/threads", {"target": "org/demo#42"})
-    assert code == 202, got
-    w.events("org/demo#42", finished(1))
-
-
-def run_bytes(w):
-    """Every byte of the run logs, decision ledgers and signals."""
-    kept = [w.signals, *w.ws.glob("work/*/.git/worktrees/*/jflow/*/*"), *w.ws.glob("work/*/.git/jflow/*/*"),
-            *w.ws.glob("work/*/scores/*")]
-    return {str(p): p.read_bytes() for p in kept if p.is_file()}
-
-
-def traces(w):
-    """The run files, and everything else an action could leave behind."""
-    return effects(w), run_bytes(w)
-
-
-def hides_b(w):
-    """The other HQ's two runs show nothing and nothing here can reach them."""
-    before = traces(w)
-    shown = {t["id"] for t in w.call("GET", "/api/state")[1]["threads"]}
-    for n, action, body in ((12, "answer", {"answer": "yes"}), (13, "cancel", {})):
-        thread = w.call("GET", f"/api/threads/acme/shared/{n}?factory=inst")[1]
-        assert thread["status"] == "new" and f"acme/shared#{n}" not in shown
-        assert not any(thread.get(k) for k in ("question", "started_at", "updated_at")), thread
-        assert w.call("POST", f"/api/threads/acme/shared/{n}/{action}", {**body, "factory": "inst"})[0] == 409
-    assert traces(w) == before
-
-
-def raises(fault):
-    """Whether this Python's pathlib raises on the path: a denied folder before 3.14, a loop before 3.13."""
-    kind = FAULTS[fault][0]
-    return kind == "both" or ("raises" in kind and sys.version_info < ((3, 13) if "loop" in fault else (3, 14)))
-
-
-@pytest.mark.parametrize("fault", [f for f, (kind, _) in FAULTS.items() if "hidden" in kind or raises(f)])
-def test_a_path_that_breaks_while_hq_web_runs_opens_nothing(faulty, fault):  # row 5
-    w = faulty
-    w.start()
-    hides_b(w)
-    path = FAULTS[fault][1](w)
-    with locked(path) if path and path.exists() else contextlib.nullcontext():
-        if not raises(fault):
-            hides_b(w)
-            return
-        before = traces(w)
-        for n, action, body in ((12, "answer", {"answer": "yes"}), (13, "cancel", {})):
-            code, got = w.call("POST", f"/api/threads/acme/shared/{n}/{action}", {**body, "factory": "inst"})
-            assert code == 400 and "hq web cannot tell which repos" in got["error"], got
-            assert w.call("GET", f"/api/threads/acme/shared/{n}?factory=inst")[0] == 404
-        assert w.call("GET", "/api/state")[1]["threads"] == [] and traces(w) == before
-
-
-@pytest.mark.parametrize("fault", FAULTS)
-def test_a_broken_path_of_another_hq_never_opens_its_runs(faulty, fault):  # row 5
-    w, (kind, broken) = faulty, FAULTS[fault]
-    path = broken(w)
-    with locked(path) if path and path.exists() and kind != "exposed" else contextlib.nullcontext():
-        r = hq_cmd("context", "org/demo#1", cwd=w.root)
-        assert r.returncode == 0 and f"hq: {w.ws / 'work' / 'hq-a'}\n" in r.stdout, r.stderr
-        before = traces(w)
-        if raises(fault):
-            stops(start_web(w.root), "hq web cannot tell which repos HQ")
-            assert traces(w) == before
-            return
-        w.start()
-        serves_a(w)
-        for _ in range(2 if "hidden" in kind else 0):  # cold, and after a restart
-            hides_b(w)
-            w.stop()
-            w.start()
-
-
-def test_a_factory_that_may_be_a_denied_sibling_is_not_taken_for_missing(faulty):  # row 5
-    w = faulty
-    write({**config(), "paths": {"org/inst": str(w.root)}})
-    w.start()
-    hides_b(w)
-    w.stop()
-    with locked(w.studio):
-        if sys.version_info < (3, 14):
-            stops(start_web(w.root), "hq web cannot tell which repos HQ")
+@pytest.mark.parametrize("reader", READERS)
+def test_every_settings_reader_stops_on_every_broken_file(tmp_path, monkeypatch, reader):  # row 3
+    """One reader per format, so the full matrix runs here once; the commands each get one case of their own."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    broken, read = READERS[reader]
+    name = reader.split(",")[0]
+    file = hq.factories_file() if name == "factories.yml" else tmp_path / "x" / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    for fault, change in {**broken, **REPLACED}.items():
+        if callable(change):
+            change(file)
         else:
-            w.start()
-            serves_a(w)
-            w.stop()
+            file.write_bytes(change if isinstance(change, bytes) else change.encode())
+        try:
+            with pytest.raises((hq.HqError, PermissionError, hq.policy.PolicyDenied)) as caught:
+                read(file)
+            told = hq.denied(caught.value) if isinstance(caught.value, OSError) else str(caught.value)
+            assert file.name in told and MARK not in told and "\n  " not in told, (fault, told)
+        finally:
+            file.rmdir() if file.is_dir() else file.unlink()
+    if name in ("hq.yml", "factories.yml", "roster.yml", ".jflow/config.json"):
+        for text in ("", "\n", "# a comment\n"):
+            file.write_text(text)
+            read(file) if reader not in ("roster.yml",) else None
 
 
-@pytest.mark.parametrize("how", ["malformed", "locked"])
-def test_one_broken_factory_leaves_the_others_working(web, tmp_path, monkeypatch, how):  # row 3
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.delenv("GITHUB_REPOSITORY")
-    two = studio(tmp_path, "inst2", "org/inst2", "inst2", repos=["org/two"], jev=True, hosted_agents=True)
-    target_repo(tmp_path / "work" / "two", "org/two")
-    a = org_at(tmp_path, "hq-a", ["org/inst", "org/inst2"], "org/hq", jev=True, hosted_agents=True, zero_human_merge=True)
-    host(tmp_path, hq=str(a), paths={"org/inst": str(web.root)})
-    file, good = two / "hq.yml", (two / "hq.yml").read_text()
-
-    def fault():
-        file.write_text("repos: [") if how == "malformed" else file.chmod(0)
-
-    def only_inst(number):
-        code, got = web.call("GET", "/api/factories/inst2/overview")
-        assert code == 404 and "inst2" in got["error"], got
-        code, got = web.call("POST", "/api/threads", {"target": "org/two#1", "factory": "inst2"})
-        assert code == 400 and "inst2" in got["error"], got
-        assert web.call("GET", "/api/factories/inst/overview")[0] == 200
-        code, got = web.call("POST", "/api/threads", {"target": f"org/demo#{number}", "factory": "inst"})
-        assert code == 202, got
-        web.events(f"org/demo#{number}", finished(1))
-        assert any("inst2" in x["entry"] and "hq.yml" in x["warning"]
-                   for x in web.call("GET", "/api/settings")[1]["skipped"])
-
-    fault()
-    web.start()  # broken before the start: skipped
-    only_inst(1)
-    web.stop()
-    file.chmod(0o644)
-    file.write_text(good)
-    web.start()
-    code, got = web.call("POST", "/api/threads", {"target": "org/two#7", "factory": "inst2"})
-    assert code == 202, got
-    web.events("org/two#7", finished(1))
-    fault()  # broken while served: blocked, then back with its run once fixed
-    only_inst(2)
-    assert not any(t["id"] == "org/two#7" for t in web.call("GET", "/api/state")[1]["threads"])
-    file.chmod(0o644)
-    file.write_text(good)
-    assert web.call("GET", "/api/factories/inst2/overview")[0] == 200
-    assert web.state("org/two#7")["status"] == "waiting"
-    web.stop()
-
-    (web.root / "hq.yml").chmod(0)
-    stops(start_web(web.root), "hq.yml: Permission denied")
+def test_a_merge_may_override_a_key_and_a_map_may_not_repeat_one(tmp_path):  # row 3
+    """The check looks at each map as written. What `<<` brings in is not a repeat, and one anchor may merge twice."""
+    file = tmp_path / "hq.yml"
+    for text, want in (("<<: {jev: false}\njev: true\n", {"jev": True}),
+                       ("jev: true\n<<: {jev: false}\n", {"jev": True}),
+                       ("dream: &d {x: 1}\nwake: {<<: *d, y: 1}\npeople: {<<: *d, x: 2}\n",
+                        {"dream": {"x": 1}, "wake": {"x": 1, "y": 1}, "people": {"x": 2}})):
+        file.write_text(text)
+        assert hq.load_instance(tmp_path) == want
+    for text in ("<<: {jev: false, jev: true}\n", "jev: true\n'jev': false\n", "<<: {a: 1}\n<<: {b: 1}\n"):
+        file.write_text(text)
+        with pytest.raises(hq.Unreadable, match="repeats a key"):
+            hq.load_instance(tmp_path)
 
 
-# ---------------------------------------------------------------- what main already refused must stay refused
+BAD_RULES = {
+    "owners": [None, [], "bob", ["bob", "BOB"], ["not a login"]], "repos": [None, "org/a", ["acme/shared/"], ["org/a", "ORG/A"]],
+    "hq": [None, "org", 3], "jev": [None, "yes", 0], "hosted_agents": [None, "false", 1], "vault": [None, {}, ["bad-name"]],
+    "repo_vaults": [None, [], {"org/other": ["A"]}], "repo_rules": [[], {"org/other": {"jev": False}}, {"org/a": {"jev": "no"}}],
+    "repo_review": [[], {"org/a": {"exact_head": "yes"}}], "brain": [None, "", "  ", 3],
+}
+
+
+@pytest.mark.parametrize("key", BAD_RULES)
+def test_a_rule_that_is_not_valid_stops_every_reader_of_hq_yml(tmp_path, key):  # row 3
+    for value in BAD_RULES[key]:
+        (tmp_path / "hq.yml").write_text(yaml.safe_dump({"repos": ["org/a"], key: value}))
+        with pytest.raises(hq.Unreadable, match=key):
+            hq.load_instance(tmp_path)
+
+
+def test_a_null_repo_rule_and_a_retired_key_keep_working(org_a):  # row 3
+    _ws, _a, inst = org_a
+    with (inst / "hq.yml").open("a") as f:
+        f.write("repo_rules: null\nrepo_review: null\nkind: old\n")
+    r = hq_cmd("gate", "--event", "unlabeled", "--label", "needs-human", "--actor", "bob", "--owner", "alice", cwd=inst)
+    assert r.returncode == 0 and json.loads(r.stdout)["action"] == "restore", r.stdout + r.stderr
+    stops(hq_cmd("check", "all", cwd=inst), "kind is no longer used")
+
+
+def test_a_blank_gate_label_is_an_error_not_an_approval(org_a):  # row 3
+    """No issue carries a blank label, so taking the real one off would look allowed."""
+    _ws, _a, inst = org_a
+    for change in ({"gate_label": "  "}, {"gate_label": 3}, {"gate_column": ""}):
+        edit(inst / "hq.yml", **{"gate_label": "needs-human", "gate_column": "Escalated", **change})
+        r = hq_cmd("gate", "--event", "unlabeled", "--label", "needs-human", "--actor", "bob", "--owner", "alice", cwd=inst)
+        stops(r, f"{next(iter(change))} must be non-empty text")
+        assert r.stdout == ""
+
+
+@pytest.mark.parametrize("fault", ["dangling", "a folder", "a pipe", "malformed"])
+def test_reports_name_a_broken_hq_yml_and_go_on(org_a, fault):  # row 3
+    _ws, a, inst = org_a
+    file = inst / "hq.yml"
+    file.unlink()
+    if fault == "malformed":
+        file.write_text(BROKEN_YAML[fault])
+    else:
+        REPLACED[fault](file)
+    r = hq_cmd("check", "readiness", "--json", cwd=inst)
+    checks = {c["id"]: c for c in json.loads(r.stdout)["checks"]}
+    assert r.returncode == 1 and checks["factory_config"]["status"] == "fail" and "hq.yml" in checks["factory_config"]["message"]
+    r = hq_cmd("check", "all", cwd=inst)
+    stops(r, "hq.yml: cannot read")
+    assert r.stdout and MARK not in r.stdout + r.stderr
+    (a / "org.yml").unlink()
+    if fault == "malformed":
+        (a / "org.yml").write_text(BROKEN_YAML[fault])
+    else:
+        REPLACED[fault](a / "org.yml")
+    r = hq_cmd("org", "check", str(a), cwd=inst)
+    stops(r, "org.yml: cannot read")
+    assert r.stdout
+
+
+# ---------------------------------------------------------------- git and paths
+
+class NoStdin(io.StringIO):
+    """`hq vault set` must refuse before it asks for a value."""
+
+    def isatty(self):
+        raise AssertionError("hq read stdin")
+
+
+@pytest.fixture
+def cli(monkeypatch, capfd):
+    """hq in this process, so a matrix of commands stays quick; an exception hq does not handle fails the test."""
+    def call(cwd, *args, stdin=None):
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr(sys, "stdin", NoStdin() if stdin is None else io.TextIOWrapper(io.BytesIO(stdin.encode())))
+        try:
+            code = hq.main(list(args))
+        except SystemExit as e:
+            code = e.code
+        return subprocess.CompletedProcess(args, code, *capfd.readouterr())
+    return call
+
+
+RUN_KEY = ("vault", "run", "F_KEY", "--", sys.executable, "tool.py")
+
+
+@pytest.fixture(params=["listed", "standalone"])
+def keyed(request, box, cli):
+    """A factory with F_KEY stored under its origin scope and, as another value, under its path scope."""
+    a = org_at(box, "hq-a", ["org/app"], "org/hq")
+    inst = studio(box, "app", "org/app" if request.param == "listed" else "org/alone", vault=["F_KEY"],
+                  repos=["org/demo"])
+    target_repo(box / "work" / "demo", "org/demo")
+    host(box, hq=str(a))
+    (inst / ".git").rename(box / "aside")
+    assert cli(inst, "vault", "set", "F_KEY", stdin="by-path").returncode == 0
+    (box / "aside").rename(inst / ".git")
+    assert cli(inst, "vault", "set", "F_KEY", stdin="by-origin").returncode == 0
+    assert seen(box, inst, "F_KEY") == {"F_KEY": sha("by-origin")}
+    vault_calls(box)
+    return box, inst
+
+
+def ref(repo):
+    return repo / ".git" / "refs" / "heads" / "main"
+
+
+GIT_BREAKS = {
+    "no HEAD": lambda r: (r / ".git" / "HEAD").unlink(),
+    "a locked HEAD": lambda r: (r / ".git" / "HEAD").chmod(0),
+    "a dangling config": lambda r: ((r / ".git" / "config").unlink(), (r / ".git" / "config").symlink_to("gone")),
+    "a locked config": lambda r: (r / ".git" / "config").chmod(0),
+    "no config": lambda r: (r / ".git" / "config").unlink(),
+    "a locked ref": lambda r: ref(r).chmod(0),
+    "a junk ref": lambda r: ref(r).write_text("junk\n"),
+    "a locked folder of refs": lambda r: ref(r).parent.chmod(0),
+    "locked packed refs": lambda r: (git(r, "pack-refs", "--all"), (r / ".git" / "packed-refs").chmod(0)),
+    "a locked commit": lambda r: lock_head(r),
+    "a missing commit": lambda r: next((r / ".git" / "objects").glob(git(r, "rev-parse", "HEAD")[:2] + "/*")).unlink(),
+    "an empty .git": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").mkdir()),
+    "a dangling .git": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").symlink_to("gone")),
+    "a junk .git file": lambda r: (shutil.rmtree(r / ".git"), (r / ".git").write_text("junk\n")),
+    "a broken repo inside another": lambda r: (git(r.parent, "init", "-q"), git(
+        r.parent, "remote", "add", "origin", "https://github.com/org/app.git"), (r / ".git" / "HEAD").unlink()),
+}
+
+
+def refuses_all(box, cli, cwd, store):
+    for args in (("context", "demo#1"), RUN_KEY, ("vault", "set", "F_KEY")):
+        r = cli(cwd, *args)
+        stops(r, "git cannot read the repo")
+        assert "hq: (none)" not in r.stdout
+    assert vault_calls(box) == [] and not (box / "tool.jsonl").exists() and (box / "store.json").read_bytes() == store
+
+
+@pytest.mark.parametrize("name", GIT_BREAKS)
+def test_damaged_git_data_never_reads_as_no_git(keyed, cli, name):  # row 1
+    box, inst = keyed
+    store = (box / "store.json").read_bytes()
+    try:
+        GIT_BREAKS[name](inst)
+        refuses_all(box, cli, inst, store)
+    finally:
+        for path in (inst / ".git" / "refs" / "heads",):
+            path.chmod(0o755) if path.exists() else None
+
+
+@pytest.mark.parametrize("name", ["no HEAD", "a dangling config", "a locked commit"])
+def test_a_linked_checkout_and_a_shallow_clone_are_read_as_strictly(keyed, cli, name):  # row 1
+    box, inst = keyed
+    store = (box / "store.json").read_bytes()
+    git(inst, "worktree", "add", "-q", str(box / "linked"))
+    GIT_BREAKS[name](inst)
+    refuses_all(box, cli, box / "linked", store)
+    if name == "a locked commit":
+        for path in (inst / ".git" / "objects").glob("*/*"):
+            path.chmod(0o644)
+        url = git(inst, "remote", "get-url", "origin").strip()
+        git(box, "clone", "-q", "--depth", "1", f"file://{inst}", str(box / "work" / "shallow"))
+        shallow = box / "work" / "shallow"
+        git(shallow, "remote", "set-url", "origin", url)
+        r = cli(shallow, *RUN_KEY)
+        assert (r.returncode, vault_calls(box) != []) == (0, True), r.stderr
+        (box / "tool.jsonl").unlink()
+        for pack in (shallow / ".git" / "objects" / "pack").glob("*.pack"):
+            pack.chmod(0)
+        refuses_all(box, cli, shallow, store)
+
+
+def test_a_folder_an_unborn_branch_and_a_repo_without_origin_keep_their_scopes(keyed, cli):  # row 1
+    box, inst = keyed
+
+    def got():
+        assert cli(inst, *RUN_KEY).returncode == 0
+        log = box / "tool.jsonl"
+        value = json.loads(log.read_text())["seen"]["F_KEY"]
+        log.unlink()
+        assert cli(inst, "context", "demo#1").returncode == 0
+        return {sha("by-path"): "path", sha("by-origin"): "origin"}[value]
+
+    git(inst, "checkout", "-q", "--orphan", "empty")
+    assert got() == "origin"
+    git(inst, "checkout", "-qf", "main")
+    git(inst, "remote", "remove", "origin")
+    assert got() == "path"
+    shutil.rmtree(inst / ".git")
+    assert got() == "path"
+
+
+def test_a_folder_mapped_to_two_repos_stops_and_one_repo_keeps_its_scope(box, cli):  # row 1
+    """Its first name would otherwise decide its HQ and its vault scope, so the order of the file would."""
+    a = org_at(box, "hq-a", ["org/app"], "org/hq")
+    app = studio(box, "app", "org/app", vault=["F_KEY"], repos=["org/demo"])
+    target_repo(box / "work" / "demo", "org/demo")
+    shutil.rmtree(app / ".git")
+    (box / "alias").symlink_to(app)
+
+    def paths(*pairs):
+        hq.factories_file().parent.mkdir(parents=True, exist_ok=True)
+        hq.factories_file().write_text(f"hq: {a}\npaths:\n" + "".join(f"  {k}: {v}\n" for k, v in pairs))
+
+    paths(("org/app", app))
+    assert cli(app, "vault", "set", "F_KEY", stdin="mapped").returncode == 0
+    store = (box / "store.json").read_bytes()
+    vault_calls(box)
+    one, two, again = ("org/app", app), ("org/other", app), ("org/other", box / "alias")
+    for pairs, word in (((one, two), "to more than one repo"), ((two, one), "to more than one repo"),
+                        ((one, again), "to more than one repo"), ((again, one), "to more than one repo"),
+                        ((one, ("ORG/App", box / "elsewhere")), "two different folders"),
+                        ((("ORG/App", box / "elsewhere"), one), "two different folders")):
+        paths(*pairs)
+        for args in (RUN_KEY, ("vault", "set", "F_KEY"), ("context", "demo#1")):
+            stops(cli(app, *args), word)
+    assert vault_calls(box) == [] and (box / "store.json").read_bytes() == store
+    for pairs, want in (((one,), 0), ((one, ("ORG/App", box / "alias")), 0), ((("org/other", box / "elsewhere"),), 1)):
+        paths(*pairs)  # the last one leaves the folder standalone, whose own scope holds no value
+        r = cli(app, *RUN_KEY)
+        assert r.returncode == want and ("has no value for factory" in r.stderr) is bool(want), r.stderr
+
 
 BRAIN_STUB = "import os, sys\nopen(os.environ['BRAIN_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
 

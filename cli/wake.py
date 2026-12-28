@@ -105,7 +105,7 @@ def check_wake(value: object) -> list[str]:
 
 def load_wake_config(h: ModuleType, root: Path) -> dict[str, object]:
     """Effective wake config from hq.yml merged with engine defaults."""
-    if (root / "hq.yml").is_file():
+    if h.present(root / "hq.yml"):
         errors = h.check_instance(root)
         if errors:
             raise h.HqError("\n".join(errors))

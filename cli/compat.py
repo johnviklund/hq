@@ -534,7 +534,7 @@ def prepare_launch(
                 "and start a fresh run.",
             )) from None
         effective_cfg = str(pinned_cfg) if pinned_cfg is not None else None
-        h.org.enforce_run(h, root, hq, worktree, explicit_config or effective_cfg)
+        h.org.enforce_run(h, root, hq, worktree, effective_cfg)
         ev = h.policy.evaluate_launch(
             h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
             explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
@@ -586,12 +586,13 @@ def prepare_launch(
     h.policy.raise_if_denied(pre_ev)
 
     worktree, created = h.jflow_worktree(checkout, repo, number)
+    h.policy.check_worktree_config(h, worktree)  # its branch may hold another file than the checkout's
     pin, extra, env = h.conduct_launch(root, repo, number, worktree, lane, zero_human_merge, roster=roster)
     extra_f = _extra_flags(extra)
     if any(f not in BASE_CONDUCTOR_FLAGS for f in extra_f):
         cond_caps = probe_conductor(h, conductor_path, (*BASE_CONDUCTOR_FLAGS, *extra_f))
     effective_cfg_raw = env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG")
-    h.org.enforce_run(h, root, hq, worktree, explicit_config or effective_cfg_raw)
+    h.org.enforce_run(h, root, hq, worktree, effective_cfg_raw)
 
     ev = h.policy.evaluate_launch(
         h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,

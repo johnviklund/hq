@@ -198,8 +198,8 @@ def denied(e: OSError) -> str:
 
 
 class Unreadable(PermissionError):
-    """A config file that is there, or may be, and that hq cannot read. Not an HqError: callers that pass over one of
-    those would go on without the file's rules."""
+    """A settings file that is there, or may be, and that hq cannot use: denied, malformed or holding a bad value. Not an
+    HqError: callers that pass over one of those would go on without the file's rules."""
 
 
 class AmbiguousInstance(HqError):
@@ -216,18 +216,83 @@ def today() -> dt.date:
 BAD_CONFIG = (yaml.YAMLError, ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError)
 
 
+class Refused(ValueError):
+    """Why a settings parser stopped, in words that hold nothing from the file."""
+
+
+REPEATED = "a map repeats a key"
+
+
+class SettingsLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated key in any map as it is written, so before a `<<` merge fills in more."""
+
+    def compose_mapping_node(self, anchor):
+        node, seen = super().compose_mapping_node(anchor), set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                name = (key.tag,) if key.tag.endswith((":merge", ":value")) else self.construct_object(key)
+                if name in seen:
+                    raise Refused(REPEATED)
+                seen.add(name)
+        return node
+
+
+def parse_yaml(text: str):
+    return yaml.load(text, Loader=SettingsLoader)
+
+
+def parse_json(text: str):
+    """JSON as the standard has it: no repeated key, and no NaN or Infinity."""
+    def pairs(items):
+        if len(dict(items)) != len(items):
+            raise Refused(REPEATED)
+        return dict(items)
+
+    def constant(name):
+        raise Refused(f"{name} is not JSON")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+
+def cause(e: Exception) -> str:
+    """Why a settings file cannot be used, without a word of what it holds."""
+    if isinstance(e, OSError):
+        return e.strerror or type(e).__name__
+    if isinstance(e, Refused):
+        return str(e)
+    context = getattr(e, "context", None) or ""  # PyYAML's own words, such as "while parsing a flow sequence"
+    if context.startswith("while "):
+        return context
+    return type(e).__name__ + (", a value YAML cannot build, such as the date 2026-02-31" if type(e) is ValueError else "")
+
+
+REPORTING: contextvars.ContextVar[bool] = contextvars.ContextVar("reporting", default=False)
+
+
+@contextlib.contextmanager
+def reporting():
+    """`hq check` names each broken file and goes on to the next check, where every other command stops."""
+    token = REPORTING.set(True)
+    try:
+        yield
+    finally:
+        REPORTING.reset(token)
+
+
 def present(path: Path) -> bool:
-    """Whether a config file is there. It is absent only when nothing has its name and the nearest folder above it that
+    """Whether a settings file is there. It is absent only when nothing has its name and the nearest folder above it that
     exists is a real one. Anything else raises Unreadable on every Python, before the file is opened: a denied path, a
     broken link, a folder or a pipe in its place. `Path.is_file` calls those absent, and a rule in the file would be
-    skipped."""
+    skipped. A report counts them as there, and names them when it reads them."""
     path = path.absolute()
+    if REPORTING.get() and os.path.lexists(path):
+        return True
     for place in (path, *path.parents):
         try:
             mode = place.stat().st_mode
         except (FileNotFoundError, NotADirectoryError):
             if os.path.islink(place):
-                raise Unreadable(errno.ENOENT, f"{'it' if place == path else place} is a symlink to a missing file",
+                raise Unreadable(errno.ENOENT, f"{'it' if place == path else 'a folder above it'} is a symlink to a missing file",
                                  str(path)) from None
             continue
         except OSError as e:
@@ -235,59 +300,54 @@ def present(path: Path) -> bool:
         if place == path and not stat.S_ISREG(mode):
             raise Unreadable(errno.EINVAL, "it is not a regular file", str(path))
         if place != path and not stat.S_ISDIR(mode):
-            raise Unreadable(errno.ENOTDIR, f"{place} is not a folder", str(path))
+            raise Unreadable(errno.ENOTDIR, "a folder above it is not a folder", str(path))
         return place == path
     return False
 
 
-def read_map(path: Path, parse=yaml.safe_load) -> dict | None:
-    """A config file as a map: None when absent, {} when blank or only comments. Raises HqError for one that cannot be
-    read or parsed, and for a value that is not a map, null included."""
+def read_text(path: Path) -> str:
+    """A settings file's text. Never opens a pipe, which would wait for a writer."""
+    if not os.path.isfile(path):
+        with contextlib.suppress(FileNotFoundError):
+            os.stat(path)
+            raise OSError(errno.EINVAL, "it is not a regular file", str(path))
+        raise FileNotFoundError(errno.ENOENT, "it is a symlink to a missing file" if os.path.islink(path)
+                                else os.strerror(errno.ENOENT), str(path))
+    return path.read_text(encoding="utf-8")
+
+
+def read_settings(path: Path, parse=parse_yaml) -> dict | None:
+    """The one reader of settings files: a map, None when absent, {} when blank or only comments. Anything else raises
+    Unreadable, null and a repeated key included."""
     try:
         if not present(path):
             return None
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         if not any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines()):
             return {}
         data = parse(text)
+    except Unreadable:
+        raise
     except OSError as e:
-        raise HqError(f"{path}: cannot read: {e.strerror or type(e).__name__}") from None
+        raise Unreadable(e.errno, cause(e), str(path)) from None
     except BAD_CONFIG as e:
-        raise HqError(f"{path}: cannot read: {type(e).__name__}") from None
+        raise Unreadable(None, f"cannot read: {cause(e)}", str(path)) from None
     if not isinstance(data, dict):
-        raise HqError(f"{path}: must be a map")
+        raise Unreadable(None, "must be a map", str(path))
     return data
 
 
-RAW_PATHS: contextvars.ContextVar[bool] = contextvars.ContextVar("raw_paths", default=False)
-
-
-@contextlib.contextmanager
-def raw_paths(on: bool = True):
-    """Discovery checks each path with pathlib itself, which raises on a denied folder before Python 3.14 and on a
-    symlink loop before 3.13. hq web looks for HQs this way, so it stops wherever it always has (serving.strict).
-    Without it, as in every command, os.path calls such a path missing on every Python."""
-    token = RAW_PATHS.set(on)
+def read_map(path: Path, parse=parse_yaml) -> dict | None:
+    """read_settings for a caller that adds its own words: raises HqError."""
     try:
-        yield
-    finally:
-        RAW_PATHS.reset(token)
-
-
-def exists(path: Path) -> bool:
-    return path.exists() if RAW_PATHS.get() else os.path.exists(path)
-
-
-def is_file(path: Path) -> bool:
-    return path.is_file() if RAW_PATHS.get() else os.path.isfile(path)
-
-
-def is_dir(path: Path) -> bool:
-    return path.is_dir() if RAW_PATHS.get() else os.path.isdir(path)
+        return read_settings(path, parse)
+    except Unreadable as e:
+        raise HqError(f"{path}: {'' if e.errno is None else 'cannot read: '}{e.strerror}") from None
 
 
 def resolved(path: Path) -> Path:
-    return path.resolve() if RAW_PATHS.get() else Path(os.path.realpath(path))
+    """The path with every symlink followed, on every Python: Path.resolve raises on a loop before 3.13."""
+    return Path(os.path.realpath(path))
 
 
 def is_instance(path: Path) -> bool:
@@ -349,57 +409,34 @@ DEFAULT_LANE = "jflow"
 
 
 def load_instance(root: Path | None) -> dict:
-    """hq.yml as a dict, {} when absent or not a YAML map (`hq check all` reports the errors). One that cannot be read
-    raises PermissionError, so no command goes on without its rules."""
-    path = root / "hq.yml" if root else None
-    if not path or not present(path):
+    """hq.yml as a dict, {} when absent or blank. One that cannot be read, or whose rules are not valid, raises
+    Unreadable, so no command goes on without them; a report gets what could be read."""
+    if not root:
         return {}
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except BAD_CONFIG:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def check_instance(root: Path, lanes: bool = False) -> list[str]:
-    """hq.yml errors; lanes only for `hq check all`, so commands that read repos work before lanes exist."""
     path = root / "hq.yml"
-    present(path)  # a folder or a pipe in its place raises here, before it is opened
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError) as e:
-        return [f"hq.yml: cannot read: {str(e).splitlines()[0]}"]
-    except BAD_CONFIG as e:  # its message may repeat the value
-        return [f"hq.yml: cannot read: {type(e).__name__}, a value YAML cannot build, such as the date 2026-02-31"]
-    if not isinstance(data, dict):
-        return ["hq.yml: must be a map"]
-    errors = []
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-        errors.append("hq.yml: schema_version must be 1")
-    if "kind" in data:
-        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents and brain directly")
-    if "env_paths" in data:
-        errors.append("hq.yml: env_paths is retired (#285): hq no longer reads $HQ_BRAIN or ../hq-brain; remove it "
-                      "and set brain: to the brain's folder inside the factory repo, such as brain for a submodule")
-    errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
-                  if not isinstance(data.get(key), str) or not data[key].strip())
-    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
-                  if key in data and type(data[key]) is not bool)
+        data = read_settings(path) or {}
+        errors = check_rules(data)
+        if errors and not REPORTING.get():
+            raise Unreadable(None, "; ".join(e.removeprefix("hq.yml: ") for e in errors), str(path))
+    except Unreadable:
+        if REPORTING.get():  # check_instance names it
+            return {}
+        raise
+    return data
+
+
+def check_rules(data: dict) -> list[str]:
+    """Errors in the hq.yml keys that decide who may do what, and where: every command refuses these. The rest of the
+    file's lint is check_instance's, which `hq check all` runs."""
+    errors = [f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
+              if key in data and type(data[key]) is not bool]
     if "brain" in data and (not isinstance(data["brain"], str) or not data["brain"].strip()):
         errors.append("hq.yml: brain must be non-empty text")
-    if "upstream_brains" in data:
-        errors.append("hq.yml: upstream_brains is retired (#283): no factory reads another factory's brain; remove it "
-                      "and put shared rules in your HQ repo's org.yml and docs, linked with hq: owner/name")
     if "hq" in data:  # the HQ repo this factory belongs to, owner/name; `hq check all` checks it against the HQ
         errors += org.check_declared(sys.modules[__name__], data)
     if "owners" in data:
         errors += check_owners(data["owners"])
-    if "people" in data:
-        errors += check_people(data["people"])
-    if "wake" in data:
-        errors += wake.check_wake(data["wake"])
-    if "dream" in data:
-        errors += check_dream(data["dream"])
     if "repo_rules" in data:
         errors += policy.check_repo_rules(sys.modules[__name__], data)
     if "repo_review" in data:
@@ -412,12 +449,45 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
     seen = set()
     for repo in repos:
         if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
-            errors.append(f"hq.yml: repos entry {repo!r} must be owner/name")
+            errors.append(f"hq.yml: repos entry {redact(repr(repo))} must be owner/name")
         elif repo.casefold() in seen:
             errors.append(f"hq.yml: repos lists {repo!r} twice")
         else:
             seen.add(repo.casefold())
-    return errors + (check_lanes(data) if lanes else [])
+    return errors
+
+
+def check_instance(root: Path, lanes: bool = False) -> list[str]:
+    """hq.yml errors; lanes only for `hq check all`, so commands that read repos work before lanes exist. Raises
+    Unreadable for a file that cannot be opened, except in a report."""
+    try:
+        data = read_settings(root / "hq.yml") or None
+    except Unreadable as e:
+        if e.errno is not None and not REPORTING.get():
+            raise
+        return [f"hq.yml: {'' if e.errno is None else 'cannot read: '}{e.strerror}"]
+    if data is None:
+        return ["hq.yml: must be a map"]
+    errors = []
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+        errors.append("hq.yml: schema_version must be 1")
+    if "kind" in data:
+        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents and brain directly")
+    if "env_paths" in data:
+        errors.append("hq.yml: env_paths is retired (#285): hq no longer reads $HQ_BRAIN or ../hq-brain; remove it "
+                      "and set brain: to the brain's folder inside the factory repo, such as brain for a submodule")
+    errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
+                  if not isinstance(data.get(key), str) or not data[key].strip())
+    if "upstream_brains" in data:
+        errors.append("hq.yml: upstream_brains is retired (#283): no factory reads another factory's brain; remove it "
+                      "and put shared rules in your HQ repo's org.yml and docs, linked with hq: owner/name")
+    if "people" in data:
+        errors += check_people(data["people"])
+    if "wake" in data:
+        errors += wake.check_wake(data["wake"])
+    if "dream" in data:
+        errors += check_dream(data["dream"])
+    return errors + check_rules(data) + (check_lanes(data) if lanes else [])
 
 
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
@@ -441,13 +511,7 @@ def check_owners(value) -> list[str]:
 
 def instance_owners(root: Path | None) -> list[str]:
     """Configured human owners from hq.yml, or [] when unset."""
-    owners = load_instance(root).get("owners")
-    if owners is None:
-        return []
-    errors = check_owners(owners)
-    if errors:
-        raise HqError("\n".join(errors))
-    return list(owners)
+    return list(load_instance(root).get("owners") or [])
 
 
 CODEOWNERS_GUARDED = (
@@ -554,13 +618,24 @@ def check_lanes(data: dict) -> list[str]:
     return errors
 
 
+def instance_gate(root: Path | None) -> tuple[str, str]:
+    """(gate label, gate column) from hq.yml, else the engine's defaults. A blank one is an error, not the default: no
+    issue would ever carry it, so removing the real label would look allowed."""
+    cfg, found = load_instance(root), []
+    for key, default in (("gate_label", DEFAULT_GATE_LABEL), ("gate_column", DEFAULT_GATE_COLUMN)):
+        value = cfg.get(key, default)
+        if not isinstance(value, str) or not value.strip():
+            raise HqError(f"{root / 'hq.yml'}: {key} must be non-empty text")
+        found.append(value)
+    return found[0], found[1]
+
+
 def gate_settings(a) -> tuple[str, str]:
     """(gate label, gate column): flags first, then the instance's hq.yml, then engine defaults."""
     label, column = getattr(a, "gate_label", None), getattr(a, "gate_column", None)
     if not (label and column):
-        cfg = load_instance(optional_root(a.root))
-        label = label or cfg.get("gate_label") or DEFAULT_GATE_LABEL
-        column = column or cfg.get("gate_column") or DEFAULT_GATE_COLUMN
+        found = instance_gate(optional_root(a.root))
+        label, column = label or found[0], column or found[1]
     return label, column
 
 
@@ -1013,12 +1088,12 @@ def bench_incumbent(root: Path, groups: dict[str, list[dict]]) -> dict:
 def check_seats(root: Path) -> list[tuple[str, str | None, str, str]]:
     """Every primary check seat: (where, vendor or None, model, effort). Fallbacks are not gated."""
     seats = []
-    config = root / ".jflow" / "config.json"
-    if config.is_file():
-        seat = json.loads(config.read_text(encoding="utf-8")).get("seats", {}).get("check")
+    config = read_map(root / ".jflow" / "config.json", parse_json)
+    if config:
+        seat = config.get("seats", {}).get("check")
         if isinstance(seat, dict):
             seats.append((".jflow/config.json", seat.get("vendor"), seat.get("model"), seat.get("effort")))
-    roster, _ = read_yaml(root, root / "roster.yml") if (root / "roster.yml").is_file() else (None, [])
+    roster, _ = read_yaml(root, root / "roster.yml") if present(root / "roster.yml") else (None, [])
     if isinstance(roster, dict):  # gated before `hq seats sync` writes it to any repo; `hq check seats` reports a bad file
         found = [("roster.yml seats.check", (roster.get("seats") or {}).get("check"))]
         repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
@@ -1050,7 +1125,7 @@ def check_benchmarks(root: Path) -> list[str]:
             elif None not in reasons:
                 errors.append(f"{where}: check seat {label} fails the benchmark gate: {reasons[-1]}")
         return errors
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HqError) as e:
         return [f"benchmarks: cannot read: {e}"]
 
 
@@ -1059,9 +1134,9 @@ def load_routing(root: Path) -> dict:
     if not path.is_file():
         raise HqError("routing.yml: missing; `hq check routing`, `hq route <type>` and `hq docs` need one")
     try:
-        routing = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError) as e:
-        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}") from e
+        routing = parse_yaml(path.read_text(encoding="utf-8"))
+    except BAD_CONFIG as e:
+        raise HqError(f"routing.yml: cannot read: {cause(e)}") from None
     if not isinstance(routing, dict) or not all(isinstance(routing.get(k), dict) and routing[k]
                                                 for k in ("agents", "task_types")):
         raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
@@ -1083,8 +1158,14 @@ def check_secrets(root: Path, paths: list[Path]) -> list[str]:
     """Names each file and line that looks like it holds a secret, never the secret itself."""
     errors = []
     for path in paths:
-        if path.is_file():
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if os.path.isfile(path):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as e:
+                if not REPORTING.get():
+                    raise
+                errors.append(f"{path.relative_to(root).as_posix()}: cannot read: {cause(e)}")
+                continue
             errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
                           for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
     return errors
@@ -1092,17 +1173,12 @@ def check_secrets(root: Path, paths: list[Path]) -> list[str]:
 
 def check_jflow_config(root: Path) -> tuple[list[str], list[str]]:
     """Locked rules and build/check vendor independence in .jflow/config.json. Returns (errors, warnings)."""
-    path = root / ".jflow" / "config.json"
     try:
-        if not path.is_file():
-            return [], []
-        config = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as e:
-        return [f".jflow/config.json: cannot read: {e.strerror or type(e).__name__}"], []
-    except (ValueError, RecursionError) as e:
-        return [f".jflow/config.json: cannot read: {e}"], []
-    if not isinstance(config, dict):
-        return [".jflow/config.json: must be an object"], []
+        config = read_settings(root / ".jflow" / "config.json", parse_json)
+    except Unreadable as e:
+        return [f".jflow/config.json: {'' if e.errno is None else 'cannot read: '}{e.strerror}"], []
+    if config is None:
+        return [], []
     errors = check_locked_rules(".jflow/config.json", config["rules"]) if "rules" in config else []
     seats = config.get("seats") if isinstance(config.get("seats"), dict) else {}
     build, check = (seats.get(k) if isinstance(seats.get(k), dict) else {} for k in ("build", "check"))
@@ -1164,9 +1240,9 @@ SECRET_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 def read_yaml(root: Path, path: Path) -> tuple[object, list[str]]:
     """(data, errors) for one YAML file; errors name the file, never a line of it."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")), []
+        return parse_yaml(read_text(path)), []
     except (OSError, *BAD_CONFIG) as e:
-        return None, [f"{path.relative_to(root).as_posix()}: cannot read: {type(e).__name__}"]
+        return None, [f"{path.relative_to(root).as_posix()}: cannot read: {cause(e)}"]
 
 
 def seat_files(root: Path) -> list[Path]:
@@ -1268,7 +1344,7 @@ def check_seat(where: str, seat, step: str, roles: dict, harnesses: dict, top: b
 def load_roster(root: Path) -> dict:
     """roster.yml as a map; raises HqError when it is missing or unreadable."""
     path = root / "roster.yml"
-    if not path.is_file():
+    if not present(path):
         raise HqError("roster.yml: missing; it sets the instance's jflow seats")
     data, errors = read_yaml(root, path)
     if errors or not isinstance(data, dict):
@@ -1384,8 +1460,7 @@ def jflow_config(roster: dict, repo: str, root: Path) -> dict:
 
 def load_valid_roster(root: Path) -> dict | None:
     """Validated roster.yml when the instance has one, else None. Raises HqError when roster.yml is invalid."""
-    path = root / "roster.yml"
-    if not path.exists() and not path.is_symlink():
+    if not present(root / "roster.yml"):
         return None
     errors, _ = check_roster(root)
     if errors:
@@ -1445,8 +1520,8 @@ def runtime_jflow_config(roster: dict, repo: str, root: Path) -> dict:
 def config_matches(path: Path, want: dict) -> bool:
     """Whether the file holds `want`, compared as JSON so a hand-formatted file that says the same counts."""
     try:
-        return json.loads(path.read_text(encoding="utf-8")) == want
-    except (OSError, ValueError, UnicodeError):
+        return read_map(path, parse_json) == want
+    except HqError:
         return False
 
 
@@ -2840,7 +2915,7 @@ def load_pin(root: Path) -> dict:
     path = root / "skills" / "j-skills.yml"
     if not path.is_file():
         raise HqError("no skills/j-skills.yml in this instance")
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return parse_yaml(path.read_text(encoding="utf-8")) or {}
 
 
 def overlay_files(root: Path) -> list[Path]:
@@ -2960,13 +3035,21 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
     path = resolved(path)
-    if is_file(path / ".git"):
-        common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                capture_output=True, text=True).stdout.strip()
-        main = Path(common).parent.resolve() if common else None
-        if main and main != path and is_dir(main / ".git"):
+    if os.path.isfile(path / ".git"):
+        common = hosts.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main = resolved(Path(common).parent) if common else None
+        if main and main != path and os.path.isdir(main / ".git"):
             return main
     return path
+
+
+def checkout_map(mapping: Path) -> dict[str, str]:
+    """A factory's .hq/repos.yml, {} when it has none: owner/repo to a local path, each repo once."""
+    data = read_map(mapping) or {}
+    if not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in data.items()) \
+            or len({k.casefold() for k in data}) != len(data):
+        raise HqError(f"{mapping}: must map each owner/repo once to a local path")
+    return data
 
 
 def find_checkout(root: Path, repo: str) -> Path:
@@ -2977,29 +3060,19 @@ def find_checkout(root: Path, repo: str) -> Path:
     bases = list(dict.fromkeys([root, main_checkout(root)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
-        try:
-            if not present(mapping):
-                continue
-            data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (OSError, *BAD_CONFIG) as e:  # HqError: only what needs this checkout stops, not all of hq web
-            why = e.strerror if isinstance(e, OSError) and e.strerror else str(e).splitlines()[0]
-            raise HqError(f"{mapping}: cannot read: {why}") from e
-        if not isinstance(data, dict):
-            raise HqError(f"{mapping}: must map owner/repo to a local path")
-        for key, value in data.items():
+        for key, value in checkout_map(mapping).items():
             if str(key).casefold() == repo.casefold():
                 path = base / Path(str(value)).expanduser()
-                if not exists(path / ".git"):
+                if not os.path.exists(path / ".git"):
                     raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
-                resolved = path.resolve()
-                origin = git_origin(resolved)
+                origin = git_origin(resolved(path))
                 if origin is not None and origin != repo.casefold():
                     raise HqError(f"{mapping} maps {repo} to a checkout with a mismatched origin")
-                return resolved
+                return resolved(path)
     unreadable = []
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
-            if not is_dir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
+            if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
                 if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
                     unreadable.append(sibling.name)
                 continue
@@ -3421,7 +3494,7 @@ def cmd_route(a):
         h = sys.modules[__name__]
         repo = pick_repo(connected_repos(root), a.repo) if getattr(a, "repo", None) else None
         org.enforce(h, root, a.hq)  # an HQ with jev: false stops Jev before it is asked
-        if (root / "hq.yml").is_file():
+        if present(root / "hq.yml"):
             policy.enforce_jev(h, root, repo=repo, explicit_hq=a.hq)
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
@@ -3459,9 +3532,14 @@ def cmd_docs(a):
 
 def check_root(root: Path, what: str, hq: str | None = None) -> tuple[list[str], list[str]]:
     """`hq check <what>` on an instance root, without printing: (errors, warnings). `all` is every check, which
-    hq web also runs on a proposed config before it writes it."""
+    hq web also runs on a proposed config before it writes it, and names each broken file instead of stopping there."""
+    with reporting() if what == "all" else contextlib.nullcontext():
+        return run_checks(root, what, hq)
+
+
+def run_checks(root: Path, what: str, hq: str | None) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
-    if what == "all" and (root / "hq.yml").exists():
+    if what == "all" and present(root / "hq.yml"):
         errors += check_instance(root, lanes=True)
         errors += check_codeowners(root)
     if what == "all":
@@ -3473,7 +3551,7 @@ def check_root(root: Path, what: str, hq: str | None = None) -> tuple[list[str],
         errors += check_trials(root)
         errors += check_improvements(root)
         errors += check_prices(root)
-    if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
+    if what == "seats" or (what == "all" and present(root / "roster.yml")):
         e, w = check_roster(root)
         errors += e or check_own_seats(root)
         warnings += w
@@ -3521,7 +3599,7 @@ def check_hq(root: Path, explicit: str | None = None) -> tuple[list[str], list[s
         host = org.read_host(sys.modules[__name__], retired=("brains",))
         warnings = [f"{factories_file()}: `factories:` is retired (#283): {org.RETIRED_HOST_KEYS['factories']}"
                     ] if "factories" in host else []
-        if (root / "hq.yml").is_file() and not check_instance(root):
+        if present(root / "hq.yml") and not check_instance(root):
             org.enforce(sys.modules[__name__], root, explicit, need_checkout=False, host=host)
     except HqError as e:
         return str(e).splitlines(), []
@@ -3534,15 +3612,15 @@ def cmd_check(a):
     if a.what != "readiness" and any(getattr(a, k, None) for k in ("repo", "profile", "issue", "json")):
         raise HqError("--repo, --profile, --issue and --json go with `hq check readiness` only")
     if a.what == "readiness":
-        root = find_root(a.root)
-        report = readiness.evaluate_readiness(
-            sys.modules[__name__],
-            root,
-            repo=a.repo,
-            profile=a.profile or "supervised",
-            issue=a.issue,
-            explicit_hq=a.hq,
-        )
+        with reporting():
+            report = readiness.evaluate_readiness(
+                sys.modules[__name__],
+                find_root(a.root),
+                repo=a.repo,
+                profile=a.profile or "supervised",
+                issue=a.issue,
+                explicit_hq=a.hq,
+            )
         if a.json:
             print(json.dumps(report, indent=2))
         else:
@@ -3558,7 +3636,8 @@ def cmd_check(a):
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
     else:
-        root = find_root(a.root)
+        with reporting() if a.what == "all" else contextlib.nullcontext():
+            root = find_root(a.root)
         errors, warnings = check_root(root, a.what, a.hq)
         for w in warnings:
             print(redact(f"warning: {w}"))
@@ -3820,10 +3899,9 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not exists(path / ".git"):  # a folder inside another checkout has no origin of its own
+    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
         return None
-    remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip()
+    remote = hosts.git(path, "remote", "get-url", "origin") or ""
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
     return m[1].casefold() if m else None
 
@@ -3945,8 +4023,8 @@ def check_prices(root: Path) -> list[str]:
     if errors:
         return errors
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError, ValueError) as e:  # ValueError: a date such as 2026-13-01
+        data = parse_yaml(path.read_text(encoding="utf-8"))
+    except BAD_CONFIG as e:
         return [f"prices.yml: cannot read: {type(e).__name__}"]
     if not isinstance(data, dict):
         return ["prices.yml: must be a map"]
@@ -3987,7 +4065,7 @@ def load_prices(root: Path | None) -> dict:
     if errors:
         scores_warn(root / "prices.yml", "not used, every cost is unknown: " + "; ".join(errors))
         return {}
-    models = yaml.safe_load((root / "prices.yml").read_text(encoding="utf-8"))["models"]
+    models = parse_yaml((root / "prices.yml").read_text(encoding="utf-8"))["models"]
     return {model_key(m): dict(p, cache_write_input=p.get("cache_write_input", p["input"])) for m, p in models.items()}
 
 
@@ -5784,11 +5862,11 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     pin = folder / TRIAL_PIN
     if pin.is_file():
         try:
-            data = json.loads(pin.read_text(encoding="utf-8"))
+            data = parse_json(pin.read_text(encoding="utf-8"))
             cfg_path = folder / TRIAL_CONFIG
             if isinstance(data, dict) and cfg_path.is_file():
                 if not preserve_runtime_config:
-                    existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    existing = parse_json(cfg_path.read_text(encoding="utf-8"))
                     if isinstance(existing, dict):
                         completed = complete_trial_config(root, repo, existing)
                         if completed != existing:
@@ -6554,7 +6632,7 @@ def improve_errors(c: dict, tree: Path, start: str, roster: dict, layers) -> lis
         if r.returncode:
             errors.append(f"hq brain check failed: {(r.stderr or r.stdout).strip()[-800:]}")
     else:
-        old = yaml.safe_load(run_git_in(tree, "show", f"{start}:roster.yml")) or {}
+        old = parse_yaml(run_git_in(tree, "show", f"{start}:roster.yml")) or {}
         new, _ = read_yaml(tree, tree / "roster.yml")
         keys = [k for k in changed_keys(old, new if isinstance(new, dict) else {}) if k != "seats.build.pool"]
         errors += [f"blocked: roster.yml {k} changed; only seats.build.pool may" for k in keys]
@@ -6842,7 +6920,7 @@ def cmd_gate(a):
     explicit_log = Path(a.log) if a.log else None
     log = explicit_log
     if not log and a.apply:  # inside an instance repo
-        log = root / DECISIONS_LOG if root and (root / "hq.yml").is_file() else None
+        log = root / DECISIONS_LOG if root and present(root / "hq.yml") else None
     record = None
     gate_cache: dict = {}
     route_root = root
@@ -6957,9 +7035,10 @@ def _dream_private_decision_args(root: Path | None, brain: Path, rest: list[str]
     return ["--decisions", str(scoped)]
 
 
-def dream_one_factory(a, root: Path | None, rest: list[str], *,
-                      extra_env: dict[str, str] | None = None) -> int:
-    """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
+def dream_one_factory(a, root: Path | None, rest: list[str], *, extra_env: dict[str, str] | None = None,
+                      before=None) -> int:
+    """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags.
+    `before` runs once all of the factory's settings are read, just before its first brain call."""
     h = sys.modules[__name__]
     policy_env = policy.enforce_dream(h, root, rest, explicit_hq=getattr(a, "hq", None))
     layers = BrainLayers(a, root)
@@ -6976,6 +7055,8 @@ def dream_one_factory(a, root: Path | None, rest: list[str], *,
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
     merged_env = {**(extra_env or {}), **policy_env} or None
+    if before:
+        before(layers)
     return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest,
                      extra_env=merged_env).returncode
 
@@ -7004,66 +7085,61 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
                      extra_env=merged_env).returncode
 
 
+def dream_ready(repo: str, path: Path | None, hq_dir: Path, catch_up: bool) -> bool:
+    """Whether the factory at `path` has a brain to dream. Raises for one whose checkout, settings or HQ rules are not in
+    order, so only a valid factory without `brain:` is passed over. A catch-up calls no model, so the HQ's rules on
+    models do not apply to it."""
+    if path is None:
+        raise HqError(f"no local checkout; map it under `paths:` in {factories_file()} or clone it beside {hq_dir}")
+    if not is_instance(path):
+        raise HqError("no hq.yml found")
+    origin = git_origin(path)
+    if origin is not None and origin != repo.casefold():
+        raise HqError("checkout origin does not match configured factory")
+    (org.resolve if catch_up else org.enforce)(sys.modules[__name__], path, str(hq_dir))
+    return bool(load_instance(path).get("brain"))
+
+
 def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in the host HQ's org.yml in turn, found through factories.yml `paths:` or beside the HQ
     checkout. Skips factories without a brain; continues past failures and exits non-zero naming every failed or
-    missing factory."""
+    missing factory. A broken org.yml stops the whole run first."""
     if has_cli_flag(rest, "--state", min_prefix=len("--st")):
         raise HqError("hq brain dream --all-factories: cannot combine with --state; "
                       "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
     hq_dir, listed = org.org_factories(sys.modules[__name__], a.hq)
     hq_env = {"HQ_ORG": str(hq_dir)}
-    dry_run = has_cli_flag(rest, "--dry-run")
-    mock = has_cli_flag(rest, "--mock")
-    has_sessions = has_cli_flag(rest, "--sessions", min_prefix=len("--sess"))
-    exported = False
+    export = not any(has_cli_flag(rest, flag, min_prefix=n) for flag, n in
+                     (("--dry-run", None), ("--mock", None), ("--sessions", len("--sess"))))
     failed = []
     for repo, path in listed:
         label = repo
-        if path is None:
-            print(f"hq brain dream: {repo}: no local checkout; map it under `paths:` in {factories_file()} or clone it "
-                  f"beside {hq_dir}", file=sys.stderr)
-            failed.append(label)
-            continue
-        if not os.access(path, os.X_OK) or not is_instance(path):
-            print(f"hq brain dream: {label} ({path}): no hq.yml found", file=sys.stderr)
-            failed.append(label)
-            continue
-        origin = git_origin(path)
-        if origin is not None and origin != repo.casefold():
-            print(f"hq brain dream: {repo}: checkout origin does not match configured factory", file=sys.stderr)
-            failed.append(label)
-            continue
-        cfg = load_instance(path)
-        label = str(cfg.get("name") or path.name)
-        try:
-            layers = BrainLayers(argparse.Namespace(brain=None, brain_script=a.brain_script), path)
-        except HqError as e:
-            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
-            failed.append(label)
-            continue
-        if not layers.own:
-            if cfg.get("brain"):
-                print(f"hq brain dream: {label} ({path}): {layers.own_error}", file=sys.stderr)
-                failed.append(label)
-            else:
-                print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
-            continue
-        try:
-            policy.enforce_dream(sys.modules[__name__], path, rest, explicit_hq=str(hq_dir))
-            if not exported and not dry_run and not mock and not has_sessions:
+
+        def export_once(layers: BrainLayers, repo=repo) -> None:
+            nonlocal export
+            if export:
                 exp = run_brain(layers.script(), layers.own, "export", extra_env=hq_env)
                 if exp.returncode:
-                    print(f"hq brain dream: export failed before {label} (exit {exp.returncode})", file=sys.stderr)
-                exported = True
+                    print(f"hq brain dream: export failed before {repo} (exit {exp.returncode})", file=sys.stderr)
+            export = False
+
+        try:
+            dreams = dream_ready(repo, path, hq_dir, has_cli_flag(rest, "--catch-up"))
+            label = str(load_instance(path).get("name") or path.name)
+            if not dreams:
+                print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
+                continue
             code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script, hq=str(hq_dir)),
-                                     path, rest, extra_env=hq_env)
-            if code:
-                print(f"hq brain dream: {label} ({path}) failed with exit {code}", file=sys.stderr)
-                failed.append(label)
+                                     path, rest, extra_env=hq_env, before=export_once)
+            why = f"failed with exit {code}" if code else None
         except (HqError, policy.PolicyDenied) as e:
-            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
-            failed.append(label)
+            why = str(e)
+        except OSError as e:
+            why = denied(e)
+        if why:
+            print(compat.redact_text(sys.modules[__name__], f"hq brain dream: {label} ({repo}, {path or 'no checkout'}): {why}"),
+                  file=sys.stderr)
+            failed.append(label if label == repo else f"{label} ({repo})")
     if failed:
         raise HqError(f"hq brain dream --all-factories failed for: {', '.join(failed)}")
     return 0

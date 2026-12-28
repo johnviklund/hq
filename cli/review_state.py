@@ -316,8 +316,8 @@ def _read_default_branch_jflow_config(
             rc_show, out = _git_out(checkout, "show", f"{ref}:.jflow/config.json")
             if rc_show == 0 and out.strip():
                 try:
-                    data = json.loads(out)
-                except ValueError:
+                    data = h.parse_json(out)
+                except (ValueError, RecursionError):
                     return None, "invalid_local"
                 return (data if isinstance(data, dict) else None), f"git:{ref}"
             # The default branch ref exists locally and has no `.jflow/config.json`.
@@ -329,8 +329,8 @@ def _read_default_branch_jflow_config(
     if isinstance(resp, dict) and isinstance(resp.get("content"), str):
         try:
             decoded = base64.b64decode(resp["content"]).decode("utf-8")
-            data = json.loads(decoded)
-        except (ValueError, UnicodeError):
+            data = h.parse_json(decoded)
+        except (ValueError, RecursionError):
             return None, "invalid_remote"
         return (data if isinstance(data, dict) else None), f"github:{default_branch}"
     return None, "absent"
@@ -363,21 +363,13 @@ def _effective_different_vendors(
     h: ModuleType, root: Path | None, jflow_cfg: dict | None, explicit_hq: str | None = None,
 ) -> bool:
     """Resolve `different_vendors` across HQ org.yml, factory roster.yml, and repo .jflow/config.json (stricter wins)."""
-    if root is not None:
-        try:
-            hq_info = h.org.resolve(h, root, explicit_hq, need_checkout=False)
-            if hq_info and hq_info["org"].get("different_vendors") is True:
-                return True
-        except h.HqError:
-            pass
     values: list[bool] = []
-    if root is not None and (root / "roster.yml").is_file():
-        try:
-            roster = h.load_roster(root)
-            dv = roster.get("different_vendors")
-            values.append(True if dv is None else bool(dv))
-        except h.HqError:
-            values.append(True)
+    if root is not None:
+        hq_info = h.org.resolve(h, root, explicit_hq, need_checkout=False)
+        if hq_info and hq_info["org"].get("different_vendors") is True:
+            return True
+        if h.present(root / "roster.yml"):
+            values.append((h.org.read_config(h, root / "roster.yml") or {}).get("different_vendors", True))
     if isinstance(jflow_cfg, dict) and "different_vendors" in jflow_cfg and type(jflow_cfg["different_vendors"]) is bool:
         values.append(jflow_cfg["different_vendors"])
     if not values:
@@ -535,18 +527,15 @@ def _model_vendor_map(h: ModuleType, root: Path | None, jflow_cfg: dict | None) 
                                 mapping[model.strip().casefold()] = vendor.strip().casefold()
         except h.HqError:
             pass
-        if (root / "roster.yml").is_file():
-            try:
-                roster = h.load_roster(root)
-                for seat in (roster.get("seats") or {}).values():
-                    register_seat(seat)
-                register_seat(roster.get("other_vendor"))
-                for repo_entry in (roster.get("repos") or {}).values():
-                    if isinstance(repo_entry, dict):
-                        for seat in (repo_entry.get("seats") or {}).values():
-                            register_seat(seat)
-            except h.HqError:
-                pass
+        if h.present(root / "roster.yml"):
+            roster = h.load_roster(root)
+            for seat in (roster.get("seats") or {}).values():
+                register_seat(seat)
+            register_seat(roster.get("other_vendor"))
+            for repo_entry in (roster.get("repos") or {}).values():
+                if isinstance(repo_entry, dict):
+                    for seat in (repo_entry.get("seats") or {}).values():
+                        register_seat(seat)
     if isinstance(jflow_cfg, dict):
         for seat in (jflow_cfg.get("seats") or {}).values():
             register_seat(seat)
@@ -1950,12 +1939,7 @@ def _assess_pr_object(
     explicit_issue: int | None = None,
 ) -> dict:
     pr_num = int(pr["number"])
-    gate_label, gate_column = (
-        (h.load_instance(root).get("gate_label") or h.DEFAULT_GATE_LABEL,
-         h.load_instance(root).get("gate_column") or h.DEFAULT_GATE_COLUMN)
-        if root is not None
-        else (h.DEFAULT_GATE_LABEL, h.DEFAULT_GATE_COLUMN)
-    )
+    gate_label, gate_column = h.instance_gate(root)
     checkout = _local_checkout(h, root, repo)
     head_initial = str((pr.get("head") or {}).get("sha") or "") or None
     perm_cache: dict[tuple[str, str], tuple[bool | None, str | None]] = {}
@@ -2220,12 +2204,7 @@ def assess_target(
         return _assess_pr_object(h, root, nwo, linked_pr, board_override=board, explicit_hq=explicit_hq, explicit_issue=number)
 
     # Issue with no pull request yet.
-    gate_label, gate_column = (
-        (h.load_instance(root).get("gate_label") or h.DEFAULT_GATE_LABEL,
-         h.load_instance(root).get("gate_column") or h.DEFAULT_GATE_COLUMN)
-        if root is not None
-        else (h.DEFAULT_GATE_LABEL, h.DEFAULT_GATE_COLUMN)
-    )
+    gate_label, gate_column = h.instance_gate(root)
     checkout = _local_checkout(h, root, nwo)
     policy, _ = resolve_policy(h, root, nwo, "main", checkout, board_override=board, explicit_hq=explicit_hq)
     labels = [lbl["name"] for lbl in (issue_obj.get("labels") or []) if isinstance(lbl, dict) and lbl.get("name")]

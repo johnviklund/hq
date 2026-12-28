@@ -191,20 +191,18 @@ def terminal_scope(h: ModuleType, a) -> dict:
     return scope(h, *terminal(h, a))
 
 
-def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path]]:
-    """(the one level that owns the entry `hq vault set` names, everything that makes it the owner, the config files
-    that said so). Each hq.yml it reads must be valid, since a broken one hides the rules in it."""
+def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path], tuple[bool, Path | None]]:
+    """(the one level that owns the entry `hq vault set` names, everything that makes it the owner, each hq.yml that said
+    so, (whether the HQ has a rule on vendors, the factory's file with that setting))."""
     folder, files = h.find_root(a.root), set()
     for path in dict.fromkeys((h.main_checkout(folder), Path(os.path.realpath(folder)))):
         if not h.present(path / "hq.yml"):
             continue
         files.add(path / "hq.yml")
-        errors = h.check_instance(path)
-        if errors:
-            raise h.HqError(f"{path / 'hq.yml'} is not valid; run `hq check all` there:\n" + "\n".join(errors))
+        h.load_instance(path)
     root, hq, repo = terminal(h, a)
-    if hq and hq["org"]["different_vendors"]:
-        files |= {p for p in (root / "roster.yml", root / ".jflow" / "config.json") if h.present(p)}
+    rule = bool(hq and hq["org"]["different_vendors"])
+    vendors = rule, h.org.vendor_file(h, root) if rule else None
     seen = (h.hosts.anchors(h, h.main_checkout(root)), h.hosts.anchors(h, hq["path"]) if hq else None)
     if hq and hq["id"] and not hq["repo"] and h.hosts.git(hq["path"], "config", "--get-all", "remote.origin.url"):
         raise h.HqError(f"HQ {hq['id']} at {hq['path']} is registered without a GitHub remote, but it has an origin that "
@@ -215,7 +213,7 @@ def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path]]:
         raise h.HqError(f"{a.name} is not named in {where(sc)}; list it in org.yml vault, hq.yml vault or hq.yml "
                         "repo_vaults (with --repo) first")
     owner = owner_of(h, sc, a.name, 1)
-    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen), files
+    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen), files, vendors
 
 
 def selected(h: ModuleType, a) -> dict:
@@ -333,11 +331,14 @@ def cmd_names(h: ModuleType, a) -> None:
 def cmd_set(h: ModuleType, a) -> None:
     if current_run(h) is not None:
         raise h.HqError("a run cannot set vault values; a person sets them with `hq vault set` outside the run")
-    owner, before, files = destination(h, a)
+    owner, before, files, (_, vendors) = destination(h, a)
     tool = backend(h)
     value = read_value(h, a.name)
     # Reading may wait on a person for as long as they like, so everything is resolved again before the store.
-    _, now, left = destination(h, a)
+    # The HQ's rules as they are now decide whether the vendor file still counts. A roster.yml may take over from it.
+    _, now, left, (rule, applies) = destination(h, a)
+    if rule and vendors and applies != vendors and (applies is None or applies.name != "roster.yml"):
+        files.add(vendors)
     if files - left:
         raise h.HqError(f"{min(files - left)} is gone since hq started to read the value of {a.name}, so nothing was "
                         "stored; put it back, or run the command again without it")

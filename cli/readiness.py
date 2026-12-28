@@ -313,7 +313,7 @@ def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> l
     roles, role_errors = h.load_roles(root)
     harnesses, harness_errors = h.load_harnesses(root)
 
-    if not (root / "roster.yml").is_file():
+    if not h.present(root / "roster.yml"):
         rh_errors = [*role_errors, *harness_errors]
         if not roles:
             rh_errors.append("no agents/*.yml role definitions found")
@@ -801,18 +801,12 @@ def _locate_checkout_readonly(h: ModuleType, root: Path, repo: str) -> tuple[Pat
     bases = list(dict.fromkeys([root_res, h.main_checkout(root_res)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
-        if not mapping.is_file():
-            continue
         try:
-            data = h.yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (OSError, UnicodeError, h.yaml.YAMLError) as exc:
-            return None, str(mapping), f"{mapping}: cannot read: {type(exc).__name__}"
-        if not isinstance(data, dict):
-            return None, str(mapping), f"{mapping}: must map owner/repo to a local path"
+            data = h.checkout_map(mapping)
+        except h.HqError as exc:
+            return None, str(mapping), str(exc)
         for key, value in data.items():
-            if str(key).casefold() == repo.casefold():
-                if not isinstance(value, str) or not value.strip():
-                    return None, str(mapping), f"{mapping}: path for {repo} must be non-empty text"
+            if key.casefold() == repo.casefold():
                 path = (base / Path(value).expanduser()).resolve()
                 if not path.is_dir() or not (path / ".git").exists():
                     return None, str(mapping), f"{mapping} maps {repo} to {path}, which is not a git checkout"

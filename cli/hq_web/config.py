@@ -162,7 +162,8 @@ def land(h, root: Path, texts: dict[str, str], mode: str, hq: str | None = None)
     git(h, root, "worktree", "add", "--quiet", *(["-b", branch] if branch else ["--detach"]), str(tree), "HEAD")
     try:
         try:
-            changed = prepare(h, tree, texts)
+            with h.reporting():  # `hq check all` names what is wrong with the proposed files
+                changed = prepare(h, tree, texts)
             errors, warnings = h.check_root(tree, "all", hq)
         except (TypeError, AttributeError, KeyError, ValueError) as e:  # a JSON shape no check expected
             errors = [f"hq check all cannot read the proposed config: {type(e).__name__}: {e}"]

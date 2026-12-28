@@ -260,7 +260,7 @@ def classify_flow(h: ModuleType, source: Scope, dest: Scope, cache: dict) -> str
 
 def is_member_repo(h: ModuleType, root: Path | None, nwo: str | None) -> bool:
     """True when `nwo` belongs to `root`'s current hq.yml repos or `root`'s own origin."""
-    if root is None or not (root / "hq.yml").is_file() or not nwo:
+    if root is None or not h.present(root / "hq.yml") or not nwo:
         return True
     members = {r.casefold() for r in h.connected_repos(root)}
     for own in (h.own_repo(root), h.git_origin(root)):
