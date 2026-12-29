@@ -354,8 +354,9 @@ Only a file that counts for the command can stop it:
   it may turn that rule off. `.jflow/config.json` does the same where there is no `roster.yml`. Behind a valid
   `roster.yml`, or for the vendor check of an HQ without that rule, it is not even opened.
 - conductor's and jflow's own settings stop a launch before conductor starts, whatever flag the launch gives. hq web then
-  answers 403 to Start or Answer and serves on. conductor's `different_vendors` is held to the HQ's rule by itself: a
-  `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
+  answers 403 to Start or Answer and serves on. A `~name` that is nobody's home is refused in `--config`,
+  `$CONDUCTOR_CONFIG` and `$JFLOW_CONFIG`, also beside a folder with that name. conductor's `different_vendors` is held
+  to the HQ's rule by itself: a `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
   `$JFLOW_CONFIG` ignores the one in the shell that resumes it. Its jflow settings also ignore a `roster.yml` added
   since, but the factory's own vendor check still reads that file. A run that was started with a `$JFLOW_CONFIG`
   refuses a changed file.
@@ -371,8 +372,8 @@ Only a file that counts for the command can stop it:
 **Verify what you execute.** `hq conduct`, `hq wake` and hq web's Start run and Answer decide on the run's real worktree and
 the files its record pins, just before conductor starts. A check before the worktree exists refuses only what is wrong
 for certain, and says what it did not check. hq does not predict from git objects what `git worktree add` will make: a
-second reader of the same files disagreed with git three times. A chat's Start run cannot check a new worktree yet. It
-refuses when the vendor rule depends on one, and names the start that can check.
+second reader of the same files disagreed with git three times. A chat's Start run hands the run no settings, so it
+refuses under an HQ that requires different vendors, and names the start that works.
 
 What this means for a new run of an issue:
 
@@ -383,16 +384,25 @@ What this means for a new run of an issue:
   Only one answer waits: whether jflow's `different_vendors` meets the HQ's rule. It waits when the HQ requires different
   vendors and neither `roster.yml` nor `$JFLOW_CONFIG` sets the key. The preview then says so apart, as `deferred`.
 - **The real worktree.** Each launch reads the worktree's own files before conductor starts, for a new run and a resumed
-  one. A `.jflow/config.json` that leads out of its worktree is refused and never opened. A link that stays inside works.
+  one. A `.jflow/config.json` that leads out of its worktree is refused and never opened, also when it is the file that a
+  resumed run's record pins. A link that stays inside works.
+- **The rule goes with the run.** jflow reads the worktree's file again at every step, and an agent can edit it after hq's
+  check. So when the HQ requires different vendors, and nothing above the worktree sets the key, conductor gets a
+  `$JFLOW_CONFIG` of hq's own from the run's folder. It holds what the run's own `$JFLOW_CONFIG` holds, if it has one, plus
+  `different_vendors: true`. Each launch writes it anew, new or resumed. The run's record does not change.
+- **The start point.** Only git's clean "no such ref" makes hq start `jflow/N` from the next place. When git is slow or
+  fails on that branch, here or on `origin`, nothing starts, and the same command works once git answers.
 - **What a late refusal leaves.** The worktree, its `jflow/N` branch and the config hq wrote for jflow can stay. After
   `hq wake`, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
   conductor has not started. The same start refuses again until someone repairs the file in that worktree, or removes the
   worktree and starts from a repaired branch.
-- **A chat's Start run.** Its turn makes no worktree that hq could check first. So when the vendor rule waits, hq web answers
-  403, sends no turn, leaves the card waiting and names the Start run button in Queue. When the run has a worktree, or
-  something above it sets the key, the chat starts as before. A run under way whose record or pinned files cannot be read
-  gets 403, and one whose pinned file changed or is no regular file gets 400, even on a host without the tools. Issue #377
-  has a chat start that is tied to a checked worktree.
+- **A chat's Start run.** It sends only `conductor <issue URL>`, so neither `roster.yml` nor a pin reaches that run. Under an
+  HQ that requires different vendors, hq web therefore always answers 403 until #377, sends no turn, leaves the card
+  waiting, and names the issue, its factory and the Start run button in that factory's Queue. Without that rule the chat
+  starts the run. A run under way whose record or pinned files cannot be read gets 403 first, and one whose pinned file
+  changed or is no regular file gets 400, even on a host without the tools.
+- **What hq cannot hold off.** Software with full access to this computer can change hq itself, its settings and the run's
+  folder. These checks are for the agents hq starts and for mistakes, not for that.
 
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
 factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
@@ -403,7 +413,8 @@ factory's `origin`. A factory with neither is standalone and works as before. Un
   `roster.yml`, where the key defaults to true, else its own `.jflow/config.json`. A run is judged by what jflow will
   read: the installed jflow's `config.json`, then the `jflow/N` worktree's `.jflow/config.json`, then the file hq hands
   jflow through `$JFLOW_CONFIG`. That file is a pinned trial's, else the config hq writes from `roster.yml`, else the
-  `$JFLOW_CONFIG` hq inherited, whatever its name. `policy.effective_jflow_config` works this out for the dry run, for
+  `$JFLOW_CONFIG` hq inherited, whatever its name. Where that does not set the key, hq adds the rule, as "The rule goes with
+  the run" says. `policy.effective_jflow_config` works out which files count for the dry run, for
   `hq wake` before it claims an issue, and for the launch. Before the worktree exists, the checkout's file stands in for
   the worktree's, but does not settle this rule. The factory's own `.jflow/config.json` is no part of an issue's run, not
   even when the target has no checkout here. conductor's `--config` is not either: it sets conductor, whose own
@@ -1117,7 +1128,8 @@ waits for the access-control decision in `PRODUCT.md`:
   - Conductors that already run go on, and so does a chat's turn under way. hq web reads no T3 Code thread and asks
     GitHub nothing until it is back.
   - It comes back by itself once the cause is fixed, by hand and outside hq web: Settings cannot save during a stop.
-    The first answer after the repair has the runs that waited before the stop, so an open tab does not notify twice.
+    After a repair, or when a repo becomes shared, an open tab can notify once more about a waiting run in a repo that
+    two HQs share. That limit goes with #358.
   - A factory of the default HQ that has no checkout here, or an empty folder, is only skipped with a warning. Once
     served, it may not disappear. A legacy checkout has no `hq.yml` and is served while hq can read its
     `routing.yml`.
@@ -1283,8 +1295,8 @@ waits for the access-control decision in `PRODUCT.md`:
   own ACP session or T3 Code thread, so the run stays where the spec was written; no separate run
   thread starts. The server settles the card as Started, with no button, so a reload shows it
   settled and a second start for it gets 409; a click while the chat is answering gets 409 and the
-  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread. Some new runs can only
-  start there: see "A chat's Start run" under [The HQ](#the-hq).
+  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread. Under an HQ that requires
+  different vendors a run can only start there: see "A chat's Start run" under [The HQ](#the-hq).
   The card comes only once GitHub says the issue is open, is not a pull request and carries
   `ready-for-agent`. An issue that is not ready, or that `gh` cannot be asked about, gets no card
   and is asked about again after each later turn, until it gets its one card. The No spec yet

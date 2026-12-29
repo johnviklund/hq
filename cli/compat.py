@@ -15,12 +15,15 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from types import ModuleType
 
 SCHEMA_VERSION = 1
 RECORD_FILE = "release-compatibility.json"
+RULE_CONFIG = "vendor-rule-config.json"  # beside it: the run's top jflow layer, with the vendor rule that hq checked
 BASE_CONDUCTOR_FLAGS = ("--repo", "--events", "--jflow", "--answer", "--config")
 JFLOW_SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills", "~/.copilot/skills")
 SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIALS?)$", re.IGNORECASE)
@@ -67,8 +70,8 @@ def redact_obj(h: ModuleType, value):
     return value
 
 
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _sha256_file(path: Path, inside: Path | None = None) -> str:
+    return hashlib.sha256(path.read_bytes() if inside is None else settings.read_inside(path, inside)).hexdigest()
 
 
 def _utc_now_z() -> str:
@@ -364,9 +367,10 @@ def is_active_pin(h: ModuleType, folder: Path, record: dict | None, *, answer: s
     return last_exit is not None and last_exit != 0
 
 
-def _verify_pinned_file(h: ModuleType, label: str, entry: object, *, allow_none: bool = False) -> Path | None:
+def _verify_pinned_file(h: ModuleType, label: str, entry: object, *, allow_none: bool = False,
+                        worktree: Path | None = None) -> Path | None:
     """The pinned file, once it is there with the digest it had. A missing or changed one raises HqError. One hq cannot
-    open denies the launch, since nobody can tell whether it changed."""
+    open denies the launch, since nobody can tell whether it changed, and so does one of `worktree`'s own that leads out."""
     if not isinstance(entry, dict):
         raise h.HqError(redact_text(
             h,
@@ -390,9 +394,10 @@ def _verify_pinned_file(h: ModuleType, label: str, entry: object, *, allow_none:
             "Safe recovery: archive/remove this run's worktree and start a fresh run on the current tools.",
         ))
     path = Path(raw_path)
+    inside = h.policy.holder(path, worktree, f"pinned {label}")
     try:
         # is_file calls a file in a locked folder absent on Python 3.14
-        actual_sha = _sha256_file(path) if stat.S_ISREG(path.stat().st_mode) else None
+        actual_sha = _sha256_file(path, inside) if stat.S_ISREG(path.stat().st_mode) else None
     except (FileNotFoundError, NotADirectoryError):
         actual_sha = None
     except OSError as exc:
@@ -449,7 +454,7 @@ def active_run(h: ModuleType, worktree: Path | None, number: int, *,
     assert record is not None
     conductor = _verify_pinned_file(h, "conductor", record.get("conductor"))
     jflow = _verify_pinned_file(h, "jflow", record.get("jflow"))
-    config = _verify_pinned_file(h, "jflow_config", record.get("jflow_config"), allow_none=True)
+    config = _verify_pinned_file(h, "jflow_config", record.get("jflow_config"), allow_none=True, worktree=worktree)
     assert conductor is not None and jflow is not None
     return record, conductor, jflow, config
 
@@ -503,6 +508,11 @@ def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
     return None
 
 
+def _rule_env(h: ModuleType, worktree: Path, number: int, config: dict) -> dict[str, str]:
+    """The JFLOW_CONFIG that holds a run to its HQ's vendor rule, written anew for each launch; none when `config` is empty."""
+    return {"JFLOW_CONFIG": str(h.write_runtime_config(h.run_dir(worktree, number) / RULE_CONFIG, config))} if config else {}
+
+
 def prepare_launch(
     h: ModuleType,
     root: Path,
@@ -550,13 +560,14 @@ def prepare_launch(
                 "and start a fresh run.",
             )) from None
         effective_cfg = str(pinned_cfg or "")  # "": the run was started without one, whatever this process inherited
+        rule_config: dict = {}
         ev = h.policy.evaluate_launch(
             h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
             explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
             conductor_supports_policy=cond_caps["supports_policy"],
             explicit_config=explicit_config, jflow_path=jflow_path,
             jflow_config_override=effective_cfg, roster=roster,
-            need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
+            need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True, rule_config=rule_config,
         )
         h.policy.raise_if_denied(ev)
         eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}
@@ -565,10 +576,8 @@ def prepare_launch(
             str(h.policy.write_conductor_policy(h, checkout, repo, number, eff_bools, worktree=worktree))
             if cond_caps["supports_policy"] else None
         )
-        env = dict(env)
-        if pinned_cfg is not None:
-            env["JFLOW_CONFIG"] = str(pinned_cfg)
-        env["CONDUCTOR_JFLOW"] = str(jflow_path)
+        env = {**env, "JFLOW_CONFIG": effective_cfg or None, **_rule_env(h, worktree, number, rule_config),
+               "CONDUCTOR_JFLOW": str(jflow_path)}
         return {
             "worktree": worktree,
             "created": created,
@@ -607,6 +616,7 @@ def prepare_launch(
     if any(f not in BASE_CONDUCTOR_FLAGS for f in extra_f):
         cond_caps = probe_conductor(h, conductor_path, (*BASE_CONDUCTOR_FLAGS, *extra_f))
     effective_cfg_raw = env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG")
+    rule_config = {}
 
     ev = h.policy.evaluate_launch(
         h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
@@ -614,7 +624,7 @@ def prepare_launch(
         conductor_supports_policy=cond_caps["supports_policy"],
         explicit_config=explicit_config, jflow_path=jflow_path,
         jflow_config_override=effective_cfg_raw, roster=roster,
-        need_hq_checkout=True, apply_saved_ceiling=not created, jflow_probed=True,
+        need_hq_checkout=True, apply_saved_ceiling=not created, jflow_probed=True, rule_config=rule_config,
     )
     h.policy.raise_if_denied(ev)
     eff_bools = {k: ev["rules"][k]["allowed"] for k in h.policy.DATA_RULES}
@@ -656,8 +666,7 @@ def prepare_launch(
     folder = h.run_dir(worktree, number)
     _write_json_atomic(record_path(folder), record)
 
-    env = dict(env)
-    env["CONDUCTOR_JFLOW"] = str(jflow_path)
+    env = {**env, **_rule_env(h, worktree, number, rule_config), "CONDUCTOR_JFLOW": str(jflow_path)}
     return {
         "worktree": worktree,
         "created": created,

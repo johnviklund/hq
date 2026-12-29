@@ -2,6 +2,13 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-29 — hq hands a run the vendor rule it checked, and a chat starts no run under that rule
+- **By:** John, in the last correction for #368
+- **What:** when the HQ requires different vendors and nothing above the worktree says so, conductor gets a `$JFLOW_CONFIG` of hq's own that does. A chat's Start run answers 403 under such an HQ, even with a `roster.yml`, a `$JFLOW_CONFIG` or a worktree. hq web no longer reads the runs back before it answers after a repair.
+- **Why:** jflow reads the worktree's settings again at every step, so an agent could turn the rule off after hq's check. A chat hands its run no settings at all. Reading the runs back made every request wait on one stuck folder.
+- **Limit:** #377 brings the chat's start back. Until #358, a repair or a newly shared repo can repeat one notification about a waiting run in a repo that two HQs share.
+- **See:** Changes [2026-12-29 — hq judges a new run by its real worktree](#2026-12-29--hq-judges-a-new-run-by-its-real-worktree-and-does-not-predict-it), where a chat could start with a `roster.yml`, a `$JFLOW_CONFIG` or a worktree. Details are in [DESIGN.md](DESIGN.md#the-hq).
+
 ## 2026-12-29 — hq judges a new run by its real worktree, and does not predict it
 - **By:** John, in the reduced spec for #368
 - **What:**

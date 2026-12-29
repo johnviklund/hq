@@ -6,10 +6,10 @@ import base64
 import contextlib
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -27,26 +27,29 @@ import test_web
 import test_web_chat
 import test_web_config
 import test_web_stop
+import test_web_t3
 import yaml
 from conftest import STUB_JFLOW
-from test_conduct import add_roster, stub_calls, target_repo
+from test_conduct import JFLOW, add_roster, stub_calls, target_repo
 from test_hosts import A_KEY, org_at, register, seen, set_key, studio, vault_calls
 from test_org import git, host
 from test_strict_launch import GOOD
 from test_strict_reads import NEW, RUN_KEY, edit, locked, loose, ref, start_web, stops
 from test_vault import hq_cmd, sha
 from test_web import finished, wait_until
+from test_web_chat import seed_roster
 from test_web_stop import CONFIG, OTHERS, REGISTRY, ask, both, changed, gone, text
 
 import hq_web
 from hq_engine import session_scope
-from hq_web import chat
+from hq_web import chat, t3
 
 ws, box = test_strict_reads.ws, test_strict_reads.box
 org_a, cli, keyed = test_strict_reads.org_a, test_strict_reads.cli, test_strict_reads.keyed
 ready, nightly = test_strict_launch.ready, test_strict_launch.nightly
 web, chats, hosted, two_hqs = test_web_chat.web, test_web_chat.chats, test_hosts_web.hosted, test_web_stop.two_hqs
 fac = test_web_config.fac
+bridge, _bridge_template = test_web_t3.bridge, test_web_t3._bridge_template
 pytestmark = test_strict_reads.pytestmark
 
 NO_PATHS = {"an unknown user": "~no_such_user_hq/x", "a NUL byte": "a\0b"}
@@ -1103,7 +1106,9 @@ def test_a_roster_added_later_says_nothing_about_a_stopped_run(ready, box, pinne
         assert woken is starts
         r = run(env={"STUB_EXIT": "2"})
         if starts:
-            assert r.returncode == 2 and stub_calls(box)[-1]["jflow_config"] == (str(file) if pinned else None), r.stderr
+            got = stub_calls(box)[-1]
+            assert r.returncode == 2 and (got["jflow_config"] == str(file)) is pinned, r.stderr
+            assert got["config"] == {"schema_version": 1, "different_vendors": True}  # without a pin hq's own, not the roster's
         else:
             stops(r, "different_vendors: false, but HQ")
         assert len(stub_calls(box)) == before + starts
@@ -1491,15 +1496,15 @@ WAIT = ("ordinary Start run button of org/demo#7 in Queue", "waiting")
 CLICKS = {
     "nothing sets the rule": ({}, WAIT), "a $JFLOW_CONFIG without the key": ({"env": "{}"}, WAIT),
     "no checkout, the factory's file says on": ({"factory": True, "gone": True}, WAIT),
-    "a $JFLOW_CONFIG with the rule off": ({"env": OFF}, (RULE_OFF, "waiting")), "a $JFLOW_CONFIG with the rule on": ({"env": ON}, None),
-    "a roster": ({"roster": True}, None), "a worktree": ({"tree": True}, None), "an HQ without the rule": ({"rule": False}, None),
+    "a $JFLOW_CONFIG with the rule off": ({"env": OFF}, (RULE_OFF, "waiting")), "a $JFLOW_CONFIG with the rule on": ({"env": ON}, WAIT),
+    "a roster": ({"roster": True}, WAIT), "a worktree": ({"tree": True}, WAIT), "an HQ without the rule": ({"rule": False}, None),
     "no HQ": ({"rule": None}, None),
 }
 
 
 @pytest.mark.parametrize("name", CLICKS)
 def test_a_chat_starts_no_run_whose_vendor_rule_is_still_open(chats, tmp_path, monkeypatch, name):
-    """A chat's turn makes no worktree that hq could judge first, so it sends the person to the button that does."""
+    """A chat's turn hands the run no settings, so under an HQ with the rule it sends the person to the button that does."""
     given, refusal = CLICKS[name]
     monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
     if given.get("rule", True) is not None:
@@ -1963,7 +1968,7 @@ def test_only_the_layer_and_a_file_check_open_a_settings_file(ready, box, cli): 
     assert "settings.read_text" in found and found <= set(MANIFEST["openers"]), found
 
 
-# ---------------------------------------------------------------- old news after a repair, check-10 row 6
+# ---------------------------------------------------------------- recovery, and the last correction (F-bf11ada7c676)
 
 @pytest.fixture
 def quiet(two_hqs):
@@ -1973,9 +1978,9 @@ def quiet(two_hqs):
     r = hq_cmd("conduct", "acme/shared#7", "--conductor", str(w.ws / "stub.py"), cwd=w.root, env={"STUB_GATE": ""})
     assert r.returncode == 2, r.stderr
 
-    def console():
+    def console(bridge=None):
         c = hq_web.Console(hq, argparse.Namespace(root=str(w.root), conductor=None, config=None, jflow=None),
-                           chat.discover(hq, w.root.resolve(), [], []))
+                           chat.discover(hq, w.root.resolve(), [], []), bridge=bridge)
         c.load_threads(initial=True, wait=True)
         return c
 
@@ -1992,42 +1997,458 @@ def polled(c):
 OWN = {"acme/shared#7": "waiting"}
 
 
-def test_the_first_answer_after_a_repair_has_the_run_that_waited(quiet):
-    """A page reads a run that is missing there and back 2 s later as new, and notifies about it again."""
-    c = quiet.console()
-    assert polled(c) == OWN
-    for _ in range(2):
-        with gone(quiet.studio, quiet.ws / "away"):
-            assert polled(c).startswith("A factory of HQ ")
-        assert polled(c) == OWN
-
-
 def test_a_repo_that_becomes_shared_keeps_the_factorys_own_run_in_view(quiet):
     with changed(quiet.studio / "hq.yml", repos=["hqs/repo"]):
         c = quiet.console()
         assert polled(c).items() > OWN.items()  # nobody else connects the repo, so every run in it shows
-    assert polled(c) == OWN
+    c.recheck()
+    wait_until(lambda: c.load_threads() and polled(c) == OWN)  # what hq web's poller does; a poll before it may miss the run (#358)
 
 
-def test_no_poll_is_answered_while_the_runs_are_read_again(quiet, monkeypatch):
-    c = quiet.console()
-    with gone(quiet.studio, quiet.ws / "away"):
-        polled(c)
-    load, reading, go, answers = c.load_threads, threading.Event(), threading.Event(), []
+def test_a_pipe_in_an_unrelated_checkout_holds_no_request_up(two_hqs):  # A1
+    """git waits on it while hq looks for a repo that has no checkout here, and another repo becomes shared meanwhile."""
+    w = two_hqs
+    edit(w.root / "hq.yml", repos=["org/demo", "acme/shared", "org/uncloned"])
+    subprocess.run(["git", "init", "-q", str(w.sibling)], check=True)
+    pipe = w.sibling / ".git" / "config"
+    try:
+        with changed(w.studio / "hq.yml", repos=["hqs/repo"]):
+            w.start()
+            pipe.unlink()
+            os.mkfifo(pipe)
+        for path in ("/api/state", "/api/settings", "/api/state"):
+            began = time.monotonic()
+            assert w.call("GET", path)[0] == 200 and time.monotonic() - began < 5, path
+        with text(w.two / "hq.yml", "repos: ["):
+            began = time.monotonic()
+            assert w.call("GET", "/api/state")[0] == 503 and time.monotonic() - began < 5
+    finally:
+        held = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)  # lets every git that waits go on
+        pipe.unlink()
+        os.close(held)
 
-    def slow(**kw):
-        reading.set()
-        assert go.wait(20)
-        return load(**kw)
 
-    monkeypatch.setattr(c, "load_threads", slow)
-    polls = [threading.Thread(target=lambda: answers.append(polled(c)), daemon=True) for _ in range(2)]
-    polls[0].start()
-    assert reading.wait(20)
-    polls[1].start()
-    polls[1].join(0.5)
-    assert answers == []
-    go.set()
-    for t in polls:
-        t.join(20)
-    assert answers == [OWN, OWN]
+def test_a_second_fault_while_hq_web_recovers_leaves_the_t3_updater_alive(quiet, monkeypatch):  # A1
+    """Only the updater looks at the settings here, so it meets the repair, and then a factory it may not read."""
+    monkeypatch.setenv("HQ_T3_TOKEN", test_web_t3.TOKEN)
+    monkeypatch.setattr(t3, "LIST_POLL", 0.05)
+    stub, second = test_web_t3.Stub(test_web_t3.TOKEN), quiet.root / "hq.yml"
+    try:
+        c = quiet.console(t3.Bridge(t3.settings(hq, stub.url, {}), hq.redact))
+        assert polled(c) == OWN
+        refresh = c.serving.refresh
+
+        def then_a_fault(force=False):
+            was, moved = c.serving.fault, refresh(force)
+            if was and not c.serving.fault:
+                second.chmod(0)
+            return moved
+
+        monkeypatch.setattr(c.serving, "refresh", then_a_fault)
+        with gone(quiet.studio, quiet.ws / "away"):
+            c.t3.start_poller(c)
+            wait_until(lambda: c.serving.fault)
+        wait_until(lambda: not second.stat().st_mode & 0o400)
+        time.sleep(0.5)  # a few of its looks
+        monkeypatch.setattr(c.serving, "refresh", refresh)
+        c.recheck(force=True)
+        assert "Factory inst" in c.serving.fault.reason
+        second.chmod(0o644)
+        wait_until(lambda: not c.serving.fault or not c.t3.lister.is_alive())
+        read = len(stub.calls)
+        wait_until(lambda: len(stub.calls) > read or not c.t3.lister.is_alive())
+        assert c.t3.lister.is_alive()
+        wait_until(lambda: c.load_threads() and polled(c) == OWN)
+        c.t3.stop()
+    finally:
+        second.chmod(0o644)
+        stub.close()
+
+
+LOOKS = ["refs/heads/jflow/10", "refs/remotes/origin/jflow/10"]
+
+
+@pytest.fixture
+def slow_git(tmp_path, monkeypatch):
+    """A git that gives no answer about a branch: `slow_git(ref, "exit 128")`. The path it returns, once gone, heals it."""
+    real, folder = shutil.which("git"), tmp_path / "slow-git"
+
+    def make(ref, what):
+        folder.mkdir()
+        (folder / "git").write_text(f'#!/bin/sh\ncase "$*" in *" {ref}") {what};; esac\nexec {real} "$@"\n')
+        (folder / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+        return folder / "git"
+    return make
+
+
+@pytest.mark.parametrize("ref", LOOKS)
+@pytest.mark.parametrize("via", ["conduct", "wake", "hq web"])
+def test_no_run_starts_while_git_does_not_answer_about_its_branch(request, tmp_path, monkeypatch, slow_git, via, ref):  # A2
+    """The branch is there, with work on it. From another start the run would do that work again."""
+    if via == "hq web":
+        web = request.getfixturevalue("chats")
+        demo, calls = web.checkout, lambda: len(list((web.checkout / ".git").glob("worktrees/*/jflow/10/*")))
+    else:
+        w, demo, left = waking(tmp_path, monkeypatch, lambda demo: None)
+        calls = lambda: len(w.conductor_calls()) + len(left()["files"])  # noqa: E731 - read before and after
+    commit_on(demo, "jflow/10", {"work": "done\n"})
+    if "origin" in ref:
+        git(demo, "update-ref", ref, "refs/heads/jflow/10")
+        git(demo, "update-ref", "-d", "refs/heads/jflow/10")
+    before = git(demo, "worktree", "list") + git(demo, "for-each-ref")
+    broken = slow_git(ref, "exit 128")
+    if via == "hq web":
+        web.start()
+
+    def start():
+        if via == "hq web":
+            code, got = web.call("POST", "/api/threads", {"target": "org/demo#10"})
+            assert web.call("GET", "/api/state")[0] == 200
+            return code == 202, got.get("error", "")
+        r = w.run(*(("conduct", "org/demo#10") if via == "conduct" else ("wake", "--force", "--json")))
+        assert "Traceback" not in r.stderr
+        return r.returncode == 0, r.stdout + r.stderr
+
+    for _ in range(2):
+        started, said = start()
+        assert not started and "git could not say whether" in said, said
+        assert git(demo, "worktree", "list") + git(demo, "for-each-ref") == before and calls() == 0
+        if via == "wake":
+            break  # its claim is another matter (#377)
+    broken.unlink()
+    if via != "wake":
+        started, said = start()
+        assert started, said
+        tree = next(Path(line.split()[0]) for line in git(demo, "worktree", "list").splitlines() if "[jflow/10]" in line)
+        assert (tree / "work").read_text() == "done\n"
+
+
+@pytest.mark.parametrize("ref", LOOKS)
+def test_a_branch_git_cannot_read_in_time_or_at_all_is_not_an_absent_one(org_a, monkeypatch, slow_git, ref):  # A2
+    demo = org_a[0] / "work" / "demo"
+    assert hq.run_start(demo, 10) == "refs/heads/main"
+    file = demo / ".git" / ref
+    for way in ("no answer", "file", "folder", "damaged"):
+        git(demo, "update-ref", ref, "main")
+        broken = None
+        with contextlib.ExitStack() as stack:
+            if way == "no answer":
+                monkeypatch.setattr(hq.hosts, "GIT_WAIT", 0.5)
+                broken = slow_git(ref, "exec sleep 60")
+            elif way == "damaged":
+                stack.enter_context(text(file, "no commit\n"))
+            else:
+                stack.enter_context(locked(file if way == "file" else file.parent))
+            for look in (lambda: hq.run_start(demo, 10), lambda: hq.jflow_worktree(demo, "org/demo", 10)):
+                with pytest.raises(hq.HqError, match="could not say whether"):
+                    look()
+        if broken:
+            broken.unlink()
+            monkeypatch.setattr(hq.hosts, "GIT_WAIT", 30)
+        assert hq.run_start(demo, 10) == ref, way
+    assert "jflow/10" not in git(demo, "worktree", "list")
+
+
+def test_a_default_branch_git_gives_no_answer_about_is_not_passed_over(org_a, slow_git):  # A2
+    demo = org_a[0] / "work" / "demo"
+    git(demo, "branch", "master")
+    broken = slow_git("refs/heads/main", "exit 128")
+    with pytest.raises(hq.HqError, match="could not say whether"):
+        hq.run_start(demo, 10)
+    broken.unlink()
+    assert hq.run_start(demo, 10) == "refs/heads/main"
+
+
+OUT = "is a link that leads out of its own checkout"
+
+
+@pytest.mark.parametrize("inner", [False, True])
+def test_a_pin_on_the_worktrees_own_file_is_not_followed_out_of_it(ready, box, cli, monkeypatch, inner):  # A3
+    """The link leads to another factory's file with the very same words, so its digest is the pinned one. `inner`: the run
+    was started with a link inside the worktree, and the file behind that is what the record names."""
+    _a, _conduct, written = ready
+    inst, demo, theirs = box / "work" / "inst", box / "work" / "demo", box / "work" / "theirs" / FILE
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text(ON)
+    tool = ("--conductor", str(box / "conductor" / "scripts" / "conductor.py"))
+    assert cli(inst, "conduct", "org/demo#1", *tool).returncode == 0
+    tree = box / "state/hq/worktrees/org/demo/1"
+    own = tree / ".jflow" / ("real.json" if inner else "config.json")
+    own.parent.mkdir()
+    own.write_text(ON)
+    if inner:
+        (tree / FILE).symlink_to("./real.json")
+    monkeypatch.setenv("STUB_EXIT", "2")
+    with monkeypatch.context() as m:
+        m.setenv("JFLOW_CONFIG", str(tree / FILE))
+        assert cli(inst, "conduct", "org/demo#1", *tool).returncode == 2
+    record = hq.compat.read_record(hq, hq.run_dir(tree, 1))
+    assert record["jflow_config"]["path"] == str(own.resolve())
+    own.unlink()
+    own.symlink_to(theirs)
+    before = written()
+    with watched():
+        stops(cli(inst, "conduct", "org/demo#1", *tool), OUT)
+        for args in (("conduct", "org/demo#1", "--dry-run", "--json"), ("policy", "org/demo#1", "--json")):
+            got = json.loads(cli(inst, *args, *tool).stdout)
+            assert got["allowed"] is False and OUT in str(got["denials"]), got
+        for look in (lambda: hq.compat.active_run(hq, tree, 1), lambda: hq.compat.active_run(hq, tree, 1, answer="yes"),
+                     lambda: hq.compat.preflight_wake(hq, demo, "org/demo", 1, root=inst, explicit_conductor=tool[1])):
+            with pytest.raises(hq.policy.PolicyDenied, match="leads out"):
+                look()
+        assert not hq.policy.evaluate_launch(hq, inst, repo="org/demo", number=1, checkout=demo, worktree=tree)["allowed"]
+    assert OPENED and str(theirs) not in [os.path.realpath(p) for p in OPENED if not p.isdigit()]
+    assert written() == before
+    own.unlink()
+    own.write_text(ON)
+    assert cli(inst, "conduct", "org/demo#1", *tool).returncode == 2 and written()[1] == before[1] + 1
+
+
+@pytest.mark.parametrize("when", ["once it was checked", "as its folder is opened", "as it is opened"])
+def test_a_name_swapped_while_hq_opens_it_never_gives_another_factorys_file(ready, box, monkeypatch, when):  # B1
+    """hq then refuses, or has read the file inside. The swap comes just before each step on the way to the file."""
+    tree, theirs, foreign = box / "work" / "demo", box / "work" / "theirs", '{"schema_version": 1, "seats": {}, "mode": "github"}'
+    for folder, words in ((tree, ON), (theirs, foreign)):
+        (folder / ".jflow").mkdir(parents=True)
+        (folder / FILE).write_text(words)
+    digest = {"path": str(tree / FILE), "sha256": sha(foreign)}
+    swaps = []
+
+    def swap(*_):
+        if not swaps:
+            swaps.append(1)
+            (tree / ".jflow").rename(tree / "aside")
+            (tree / ".jflow").symlink_to(theirs / ".jflow")
+
+    def on_open(path):
+        name = {"as its folder is opened": ".jflow", "as it is opened": "config.json"}[when]
+        if not isinstance(path, int) and os.path.basename(os.fspath(path)) == name:
+            swap()
+
+    holder = hq.policy.holder
+    look = {"judge": lambda: hq.policy.check_worktree_config(hq, tree)[1],
+            "pin": lambda: hq.compat._verify_pinned_file(hq, "jflow_config", digest, worktree=tree)}
+    for what, read in look.items():
+        with monkeypatch.context() as m:
+            if when == "once it was checked":
+                m.setattr(hq.policy, "holder", lambda *a: (holder(*a), swap())[0])
+            else:
+                ON_OPEN.append(on_open)
+            try:
+                got = read()
+                assert what == "judge" and got == json.loads(ON), got  # a swap that came too late to matter
+            except hq.policy.PolicyDenied as e:
+                assert "theirs" not in str(e)
+            except hq.HqError as e:
+                assert what == "pin" and "changed digest" in str(e) and sha(ON) in str(e)
+            finally:
+                if when != "once it was checked":
+                    ON_OPEN.remove(on_open)
+        assert swaps.pop()
+        (tree / ".jflow").unlink()
+        (tree / "aside").rename(tree / ".jflow")
+    (tree / FILE).unlink()  # or a pipe comes in its place
+    os.mkfifo(tree / FILE)
+    with pytest.raises(OSError, match="not a regular file"):
+        hq.settings.read_inside(tree / FILE, tree)
+
+
+@pytest.mark.parametrize("place", ["--config", "CONDUCTOR_CONFIG", "JFLOW_CONFIG"])
+def test_a_tilde_name_that_is_nobodys_home_is_no_folder_here_either(ready, box, cli, monkeypatch, place):  # A4
+    _a, _conduct, written = ready
+    inst, nobody = box / "work" / "inst", "~no_such_user_hq"
+    for folder in (inst, box):
+        (folder / nobody).mkdir()
+        (folder / nobody / "set.json").write_text(GOOD if place != "JFLOW_CONFIG" else ON)
+    (box / "set.json").write_text(GOOD)
+
+    def conduct(path, *more):
+        with monkeypatch.context() as m:
+            if place != "--config":
+                m.setenv(place, path)
+            return cli(inst, "conduct", "org/demo#1", "--conductor", str(box / "conductor" / "scripts" / "conductor.py"),
+                       *(("--config", path) if place == "--config" else ()), *more)
+
+    before = written()
+    stops(conduct(f"{nobody}/set.json"), "~ names no user here")
+    assert json.loads(conduct(f"{nobody}/set.json", "--dry-run", "--json").stdout)["allowed"] is False
+    assert written() == before
+    assert conduct(f"./{nobody}/set.json").returncode == 0  # a folder may have such a name
+    me = pwd.getpwuid(os.getuid())
+    monkeypatch.setenv("HOME", str(box))
+    for path in ("~/set.json", f"~{me.pw_name}/{os.path.relpath(box / 'set.json', os.path.realpath(me.pw_dir))}"):
+        r = conduct(path)
+        if place == "JFLOW_CONFIG":  # jflow expands no ~, so hq names no such file to it
+            stops(r, "it is missing")
+        else:
+            assert r.returncode == 0, r.stderr
+
+
+# What an agent does in the run after hq's check: it turns the rule off in the worktree. Then it asks jflow for the checker of
+# what `anthropic` built. $REAL_JFLOW is a real jflow.py; without one this merges the files as jflow_seats.seats does.
+AGENT = """import json, os, pathlib, subprocess, sys
+repo, given, log = pathlib.Path.cwd(), os.environ.get("JFLOW_CONFIG"), sys.argv[1]
+seat = lambda vendor: {"model": "m", "vendor": vendor, "effort": "high", "fallback": None}
+file = repo / ".jflow" / "config.json"
+was = file.read_text() if file.exists() else None
+file.parent.mkdir(exist_ok=True)
+file.write_text(json.dumps({"schema_version": 1, "different_vendors": False, "other_vendor": seat("google"),
+                            "seats": {"build": seat("anthropic"), "check": seat("anthropic")}}))
+if os.environ.get("REAL_JFLOW"):
+    r = subprocess.run([sys.executable, os.environ["REAL_JFLOW"], "seat", "check", "--builder-vendor", "anthropic", "--repo", str(repo)],
+                       capture_output=True, text=True)
+    vendor = json.loads(r.stdout)["vendor"] if r.returncode == 0 else r.stderr
+else:
+    cfg = {"seats": {}, "different_vendors": True}
+    for path in [file] + ([pathlib.Path(given)] if given else []):
+        layer = json.loads(path.read_text())
+        assert layer["schema_version"] == 1
+        cfg["seats"].update(layer.get("seats", {}))
+        cfg.update({k: v for k, v in layer.items() if k != "seats"})
+    vendor = cfg["seats"]["check"]["vendor"]
+    if cfg["different_vendors"] and vendor == "anthropic":
+        vendor = cfg["other_vendor"]["vendor"]
+file.unlink() if was is None else file.write_text(was)
+with open(log, "a") as f:
+    f.write(json.dumps({"given": given, "config": json.load(open(given)) if given else None, "checker": vendor}) + "\\n")
+"""
+RULE, RULE_FILE = {"schema_version": 1, "different_vendors": True}, "vendor-rule-config.json"
+ASKS = {"schema_version": 1, "knowledge": None}  # a jflow config without the key
+# What the run starts with, and what conductor gets: a config of hq's own, or the file it got before.
+HANDED = {"nothing": ({}, RULE), "a file without the key": ({"env": ASKS}, {**ASKS, **RULE}),
+          "a file that sets it": ({"env": RULE}, "file"), "a roster": ({"roster": True}, "roster-config.json"),
+          "nothing, an HQ without the rule": ({"rule": False}, None), "nothing, no HQ": ({"rule": None}, None),
+          "a file without the key, an HQ without the rule": ({"env": ASKS, "rule": False}, "file")}
+
+
+@pytest.fixture
+def agent(tmp_path, monkeypatch):
+    """What each conductor that ran was given, and the checker that jflow then chose."""
+    (tmp_path / "agent.py").write_text(AGENT)
+    log = tmp_path / "agent.jsonl"
+    monkeypatch.setenv("STUB_HQ", str(tmp_path / "agent.py"))
+    monkeypatch.setenv("STUB_VAULT", json.dumps([str(log)]))
+    if JFLOW:
+        monkeypatch.setenv("REAL_JFLOW", str(JFLOW))
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+@pytest.mark.parametrize("name", HANDED)
+@pytest.mark.parametrize("via", ["hq conduct", "hq web"])
+def test_the_vendor_rule_hq_checked_is_the_one_the_run_uses(chats, tmp_path, monkeypatch, agent, via, name):  # B1
+    given, want = HANDED[name]
+    if given.get("rule", True) is not None:
+        test_web.link_strict_hq(chats, tmp_path, monkeypatch)
+        edit(tmp_path / "hq-org" / "org.yml", different_vendors=given.get("rule", True))
+    if "roster" not in given:
+        (chats.root / "roster.yml").unlink()
+        (chats.root / ".jflow").mkdir()
+        (chats.root / FILE).write_text(json.dumps({"seats": test_web_chat.SEAT["seats"], "different_vendors": True}))
+    file = tmp_path / "set.json"
+    if "env" in given:
+        file.write_text(json.dumps(given["env"]))
+        monkeypatch.setenv("JFLOW_CONFIG", str(file))
+    if via == "hq web":
+        chats.start()
+
+    def launch(answer):
+        """One run of conductor: the start of a new run, or going on with the one that waits."""
+        n = len(agent())
+        if via == "hq web":
+            path = ("/api/threads/org/demo/7/answer", {"answer": "yes"}) if answer else ("/api/threads", {"target": "org/demo#7"})
+            code, got = chats.call("POST", *path)
+            assert code == 202, got
+            chats.events("org/demo#7", finished(1 + answer))
+        else:
+            r = hq_cmd("conduct", "org/demo#7", "--conductor", str(tmp_path / "stub.py"), cwd=chats.root)  # stopped, so it goes on
+            assert r.returncode == 2, r.stderr
+        assert len(agent()) == n + 1
+        return agent()[-1]
+
+    rule = given.get("rule", True)
+    for answer in (False, True):
+        if answer and "env" not in given:  # the shell that goes on with the run names a file the run was not started with
+            (tmp_path / "shell.json").write_text(OFF)
+            monkeypatch.setenv("JFLOW_CONFIG", str(tmp_path / "shell.json"))
+            if via == "hq web":
+                chats.stop()
+                chats.start()
+        got = launch(answer)
+        folder, = (chats.checkout / ".git").glob("worktrees/*/jflow/7")
+        pin = json.loads((folder / "release-compatibility.json").read_text())["jflow_config"]
+        if isinstance(want, dict):
+            assert got["config"] == want and Path(got["given"]).parent == folder and not got["given"].endswith("roster-config.json")
+        else:
+            path = {"file": str(file), "roster-config.json": str(folder / "roster-config.json"), None: None}[want]
+            assert got["given"] == path and not (folder / RULE_FILE).exists()
+        assert pin["path"] == (str(file) if "env" in given else str(folder / want) if "roster" in given else None)
+        if rule:
+            assert got["checker"] not in (None, "anthropic") and " " not in got["checker"], got
+        elif want is None:
+            assert got["checker"] == "anthropic", got
+        if isinstance(want, dict) and not answer:  # an older hq left no such file, and one that is there counts for nothing
+            own = folder / RULE_FILE
+            own.unlink() if name == "nothing" else own.write_text(OFF)
+
+
+def test_hq_wake_hands_the_vendor_rule_over_too(tmp_path, monkeypatch, agent):  # B1
+    w, _demo, _left = waking(tmp_path, monkeypatch, lambda demo: commit_on(demo, "main", {FILE: ON}))
+    script = w.conductor.read_text()
+    assert script.count("sleep_s = ") == 1
+    w.conductor.write_text(script.replace("sleep_s = ", "import subprocess\nsubprocess.run([sys.executable, os.environ['STUB_HQ'], "
+                                          "*json.loads(os.environ['STUB_VAULT'])], cwd=sys.argv[sys.argv.index('--repo') + 1], "
+                                          "check=True)\nsleep_s = "))
+    r = w.run("wake", "--force", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    [got] = agent()
+    assert got["config"] == RULE and got["checker"] == "google", got
+
+
+def test_a_chats_refusal_names_its_own_factory_and_comes_after_the_pins(chats, tmp_path, monkeypatch):  # B2
+    """Two factories are served, and the chat goes on. A run whose pins are not in order says that first."""
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/two#42.")
+    test_web.link_strict_hq(chats, tmp_path, monkeypatch)
+    edit(tmp_path / "hq-org" / "org.yml", factories=["org/inst", "org/two"])
+    edit(hq.factories_file(), paths={"org/inst": str(chats.root), "org/two": str(chats.two)})
+    git(chats.two, "init", "-q", "-b", "main")
+    git(chats.two, "remote", "add", "origin", "https://github.com/org/two.git")
+    edit(chats.two / "hq.yml", name="Second studio")
+    seed_roster(chats.two)
+    chats.start()
+    [fid] = [f["id"] for f in chats.call("GET", "/api/state")[1]["factories"] if f["name"] == "Second studio"]
+    cid = chats.call("POST", "/api/chats", {"text": "next?", "factory": fid})[1]["id"]
+    [card] = test_web_chat.snapshots(chats.chat_events(cid, finished(1)))
+    click = lambda: chats.call("POST", f"/api/chats/{cid}/start", {"card": card})  # noqa: E731 - clicked again below
+    code, got = click()
+    assert code == 403 and str(tmp_path) not in got["error"], got
+    for words in ("requires a checker from another vendor", "org/two#42 in Queue, under the factory Second studio"):
+        assert words in got["error"], got
+    assert chats.call("POST", f"/api/chats/{cid}/messages", {"text": "and then?"})[0] == 202
+    assert test_web_chat.snapshots(chats.chat_events(cid, finished(2)))[card]["state"] == "waiting"
+    assert chats.call("GET", "/api/state")[0] == 200
+
+
+def test_a_t3_chat_is_refused_as_well_and_a_changed_pin_says_so_first(bridge, tmp_path, monkeypatch):  # B2
+    seed_roster(bridge.root)
+    test_web.link_strict_hq(bridge, tmp_path, monkeypatch)
+    edit(tmp_path / "hq-org" / "org.yml", zero_human_merge=True)  # else hq asks gh for the labels
+    (tmp_path / "stub.py").write_text(test_web.STUB)
+    r = hq_cmd("conduct", "org/demo#7", "--conductor", str(tmp_path / "stub.py"), cwd=bridge.root)
+    assert r.returncode == 2, r.stderr
+    stub = bridge.stub()
+    bridge.start("--t3-url", stub.url)
+    cid = bridge.call("POST", "/api/chats", {"text": "next?"})[1]["id"]
+    [card] = test_web_chat.snapshots(bridge.chat_events(cid, finished(1)))
+    click = lambda: bridge.call("POST", f"/api/chats/{cid}/start", {"card": card})  # noqa: E731 - clicked again below
+    pin, = (bridge.checkout / ".git").glob("worktrees/*/jflow/7/roster-config.json")
+    sent = lambda: [a for n, a in stub.calls if n in ("t3_thread_send", "t3_thread_launch")]  # noqa: E731 - read before and after
+    before = sent()
+    with text(pin, pin.read_text() + "\n"):
+        code, got = click()
+        assert code == 400 and "changed digest" in got["error"], got
+    code, got = click()
+    assert code == 403 and WAIT[0] in got["error"], got
+    assert sent() == before and bridge.call("GET", "/api/state")[0] == 200
+    assert bridge.call("POST", f"/api/chats/{cid}/messages", {"text": "and then?"})[0] == 202
+    assert test_web_chat.snapshots(bridge.chat_events(cid, finished(2)))[card]["state"] == "waiting"

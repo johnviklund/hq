@@ -183,15 +183,35 @@ def _present(path: Path, folder: bool) -> bool:
     return False
 
 
-def read_text(path: Path) -> str:
-    """A settings file's text. Never opens a pipe, which would wait for a writer."""
+def read_text(path: Path, inside: Path | None = None) -> str:
+    """A settings file's text. Never opens a pipe, which would wait for a writer. With `inside`, a file of that folder."""
     if not os.path.isfile(path):
         with contextlib.suppress(FileNotFoundError):
             os.stat(path)
             raise OSError(errno.EINVAL, "it is not a regular file", str(path))
         raise FileNotFoundError(errno.ENOENT, "it is a symlink to a missing file" if os.path.islink(path)
                                 else os.strerror(errno.ENOENT), str(path))
-    return path.read_text(encoding="utf-8")
+    return path.read_text(encoding="utf-8") if inside is None else read_inside(path, inside).decode("utf-8")
+
+
+def read_inside(path: Path, folder: Path) -> bytes:
+    """The bytes of a file that lies in `folder`. It opens one name after the other from there and follows no link, so a name
+    that is swapped meanwhile fails and never leads out."""
+    top = os.path.realpath(folder)
+    names = os.path.relpath(os.path.realpath(path), top).split(os.sep)
+    if names[0] == os.pardir:
+        raise OSError(errno.ELOOP, "it is a link that leads out of its own checkout", str(path))
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    for name in names:
+        above = fd
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=above)
+        finally:
+            os.close(above)
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "it is not a regular file", str(path))
+        return f.read()
 
 
 def resolved(path: Path) -> Path:
@@ -245,10 +265,12 @@ def _why(e: Exception) -> list[str]:
     return e.errors if isinstance(e, Invalid) else [f"cannot read: {cause(e)}"]
 
 
-def _read(path: Path, profile: Profile) -> dict | None:
+def _read(path: Path, profile: Profile, inside: Path | None = None) -> dict | None:
     """A settings file as a checked map, None when nothing is there. Raises BadSettings."""
     try:
-        return _decode(read_text(path), profile) if present(path) else None
+        if not present(path):
+            return None
+        return _decode(read_text(path, inside) if inside else read_text(path), profile)
     except (OSError, *BAD_CONFIG) as e:
         raise BadSettings(path, _why(e)) from None
 
@@ -1123,10 +1145,10 @@ def check_jflow(data: dict) -> list[str]:
 JFLOW = Profile(parse_json, check_jflow)
 
 
-def read_jflow(path: Path, required: bool = False) -> dict | None:
+def read_jflow(path: Path, required: bool = False, inside: Path | None = None) -> dict | None:
     """A jflow config file: .jflow/config.json, or the one a run gets through JFLOW_CONFIG, which is `required` and so
     may be neither absent nor blank."""
-    return _required(path, JFLOW) if required else _read(path, JFLOW)
+    return _required(path, JFLOW, inside) if required else _read(path, JFLOW, inside)
 
 
 def committed_jflow(raw: str | bytes, where: str) -> dict:
@@ -1134,8 +1156,8 @@ def committed_jflow(raw: str | bytes, where: str) -> dict:
     return _from_text(raw, JFLOW, where)
 
 
-def _required(path: Path, profile: Profile) -> dict:
-    data = _read(path, profile._replace(required=True))
+def _required(path: Path, profile: Profile, inside: Path | None = None) -> dict:
+    data = _read(path, profile._replace(required=True), inside)
     if data is None:
         raise BadSettings(path, ["cannot read: it is missing"])
     return data

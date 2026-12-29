@@ -786,7 +786,7 @@ class Bridge:
         while not self.halt.is_set():
             self.wake.clear()
             if self.console is not None and self.creds.source():
-                with contextlib.suppress(T3Error):
+                with contextlib.suppress(T3Error, OSError, self.console.h.HqError):  # a fault that comes meanwhile waits too
                     self.console.recheck()
                     if not self.console.serving.fault:
                         self.poll_projects(self.console)

@@ -127,7 +127,10 @@ def test_a_resumed_run_checks_them_again(ready, monkeypatch, box, name):  # row 
             stops(r, "changed digest")
             assert written() == before
         else:  # the stub conductor's own exit
-            assert (r.returncode, len(stub_calls(box))) == (2, 2) and stub_calls(box)[-1]["jflow_config"] is None, r.stderr
+            assert (r.returncode, len(stub_calls(box))) == (2, 2), r.stderr
+            assert stub_calls(box)[-1]["config"] == {"schema_version": 1, "different_vendors": True}  # hq's own, not the shell's
+            assert str(box) + "/JFLOW_CONFIG.json" != stub_calls(box)[-1]["jflow_config"]
+            assert json.loads(record.read_text())["jflow_config"] == {"path": None, "sha256": None}
         return
     assert conduct({}).returncode == 2
     before = written()

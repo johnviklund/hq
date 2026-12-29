@@ -985,7 +985,6 @@ class Console:
         self.threads: dict[str, Timeline] = {}
         self.chats: dict[str, chat.Chat] = {}
         self.lock = threading.Lock()
-        self.rechecking = threading.Lock()
         self.stopping = threading.Event()
         self._state_lock = threading.Lock()
         self._state_ver = 0
@@ -1034,27 +1033,23 @@ class Console:
         """The one check (serving.check) that every API route, event stream and background loop passes first. It also
         drops the chats, threads and T3 Code projects that hq web stopped serving. A conductor it started keeps running
         and stays hidden, and still stops with hq web. During a fault everything is hidden, and chats and threads are
-        kept for after the repair. Every caller waits until the runs are read again: a page that got an answer without a
-        waiting run would notify about it a second time."""
-        with self.rechecking:
-            if not self.serving.refresh(force):
-                return
-            gone = self.t3.withdraw(self) if self.t3 else set()
-            self.clear_cache()
-            self.bump_state()
-            if self.serving.fault:
-                return
-            with self.lock:
-                chats = [c for c in self.chats.values()
-                         if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
-                for c in chats:
-                    self.chats.pop(c.id, None)
-                dropped = [key for key, t in self.threads.items() if t.proc is None
-                           and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory))]
-                for key in dropped:
-                    self.threads.pop(key)._close_ext_fd()
-            if dropped:
-                self.load_threads(wait=True)  # reads back the runs that are the factory's own
+        kept for after the repair."""
+        if not self.serving.refresh(force):
+            return
+        gone = self.t3.withdraw(self) if self.t3 else set()
+        self.clear_cache()
+        self.bump_state()
+        if self.serving.fault:
+            return
+        with self.lock:
+            chats = [c for c in self.chats.values()
+                     if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
+            for c in chats:
+                self.chats.pop(c.id, None)
+            for key, t in list(self.threads.items()):
+                if t.proc is None and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory)):
+                    self.threads.pop(key)  # load_threads reads back the runs that are the factory's own
+                    t._close_ext_fd()
         for c in chats:
             c.stop()
 
@@ -2676,7 +2671,7 @@ class Console:
         backend = "t3" if isinstance(live, t3.T3Chat) else "acp"
 
         def check_start(root: Path, repo: str, number: int):
-            self.enforce_launch(root, repo, number)
+            hq = self.enforce_launch(root, repo, number)
             try:
                 seat = chat.spec_seat(self.h, live.factory["root"], repo)
                 route_env, local_endpoint = self.enforce_chat_policy(
@@ -2711,9 +2706,11 @@ class Console:
                 need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, require_tools=False,
             )
             self.h.policy.raise_if_denied(ev)
-            if ev["deferred"]:  # a chat's turn makes no worktree that hq could check first (#377)
-                raise self.h.policy.PolicyDenied("policy", f"{ev['deferred']}. Use the ordinary Start run "
-                                                 f"button of {repo}#{number} in Queue, which makes it and checks it first")
+            if hq and hq["org"]["different_vendors"]:  # the turn hands the run no settings, so nothing holds it to the rule (#377)
+                name = self._factory_meta(live.factory)[1]["name"]
+                raise self.h.policy.PolicyDenied("policy", "this HQ requires a checker from another vendor, and a chat cannot "
+                                                 "pass that check yet. Use the ordinary Start run button of "
+                                                 f"{repo}#{number} in Queue, under the factory {name}")
 
         live.start_run(card_id, check_start)
 
@@ -2906,8 +2903,6 @@ class Console:
             h.org.write_context(h, root, clog.parent, h.org.context(h, hq))
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}
-            if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
-                env["JFLOW_CONFIG"] = None
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:

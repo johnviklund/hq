@@ -2577,10 +2577,19 @@ def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
 
 
 def run_start(checkout: Path, number: int) -> str | None:
-    """The ref that a new jflow/N worktree starts at: the local or origin jflow/N branch, else the default branch."""
+    """The ref that a new jflow/N worktree starts at: the local or origin jflow/N branch, else the default branch. Only git's
+    clean "no such ref" moves on to the next one: a slow or failed look says nothing about the branch, so it refuses."""
     refs = (f"refs/heads/jflow/{number}", f"refs/remotes/origin/jflow/{number}", "refs/remotes/origin/HEAD",
             "refs/heads/main", "refs/heads/master", "HEAD")
-    return next((ref for ref in refs if hosts.git(checkout, "rev-parse", "--verify", "--quiet", ref)), None)
+    for ref in refs:
+        code = hosts.run_git(checkout, "rev-parse", "--verify", "--quiet", ref)[0]
+        if code == 0:
+            return ref
+        # rev-parse also exits 1 for a branch it may not read. show-ref then says 2 for none, and 129 when it is too old to.
+        if code != 1 or (ref in refs[:2] and hosts.run_git(checkout, "show-ref", "--exists", ref)[0] not in (2, 129)):
+            raise HqError(f"git could not say whether {checkout} has {ref}, so nothing was started. Run the same command "
+                          "again once git answers")
+    return None
 
 
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
@@ -2816,9 +2825,7 @@ def cmd_conduct(a):
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         env = {**env, **vault.start_run(h, root, hq, repo, worktree)}
-        child_env = {**os.environ, **env}
-        if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
-            child_env.pop("JFLOW_CONFIG", None)
+        child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
         code = 1
         try:
