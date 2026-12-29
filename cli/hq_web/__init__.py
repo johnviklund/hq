@@ -2692,6 +2692,7 @@ class Console:
             with contextlib.suppress(self.h.HqError):
                 checkout = self.h.find_checkout(root, repo)
             existing_wt = self.h.compat._existing_worktree(self.h, checkout, number) if checkout else None
+            self.h.compat.active_run(self.h, existing_wt, number)  # the tools may be missing below, a changed pin may not
             pinned_cfg = self.h.policy.pinned_jflow_config_for_worktree(self.h, existing_wt, number)
             roster = self.h.load_roster(root) if self.h.present(root / "roster.yml") else None
             ev = self.h.policy.evaluate_launch(
@@ -2705,6 +2706,9 @@ class Console:
                 need_hq_checkout=True, apply_saved_ceiling=existing_wt is not None, require_tools=False,
             )
             self.h.policy.raise_if_denied(ev)
+            if ev["deferred"]:  # a chat's turn makes no worktree that hq could check first (#377)
+                raise self.h.policy.PolicyDenied("policy", f"{ev['deferred']}. Use the ordinary Start run "
+                                                 f"button of {repo}#{number} in Queue, which makes it and checks it first")
 
         live.start_run(card_id, check_start)
 

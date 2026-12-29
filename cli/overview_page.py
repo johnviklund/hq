@@ -18,6 +18,8 @@ from pathlib import Path
 
 import markdown
 
+from hq_engine.git_env import drop_repo_vars
+
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = "PRODUCT.md"
 DESIGN = "DESIGN.md"
@@ -157,6 +159,7 @@ def built_from():
 
 
 def main(argv=None):
+    drop_repo_vars()
     parser = argparse.ArgumentParser(description="Build the overview page from the steering docs.")
     parser.add_argument("cmd", choices=("build", "status"))
     a = parser.parse_args(argv)

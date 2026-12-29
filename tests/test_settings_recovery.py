@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 import hq
@@ -18,7 +19,9 @@ import test_hosts_web
 import test_review_state
 import test_strict_launch
 import test_strict_reads
+import test_vault
 import test_wake
+import test_web
 import test_web_chat
 import test_web_config
 import test_web_stop
@@ -964,46 +967,77 @@ def test_a_null_rule_for_each_repo_is_still_none(org_a, cli):  # fault 4
 # The target's .jflow/config.json as it is committed and as it lies in the checkout, and whether a run may start.
 TARGETS = {"off": ("false", "false", False), "on": ("true", "true", True), "off, an edit says on": ("false", "true", False),
            "on, an edit says off": ("true", "false", True)}
+OPEN = {"not_checked": "target worktree not checked", "deferred": hq.policy.DEFERRED}  # what a preview says it left open
 
 
-@pytest.mark.parametrize("name", TARGETS)
-def test_the_dry_run_wake_and_the_launch_agree_on_the_vendor_rule(tmp_path, monkeypatch, name):  # fault 5
-    """The factory's own file says on throughout. jflow never reads it in the target, so it overrides nothing there."""
+def waking(tmp_path, monkeypatch, make):
+    """hq for org/demo#10, which is ready, under an HQ that requires different vendors, and all a launch of it leaves: what
+    it wrote on GitHub, the conductor's calls, grants, and the files of the run. The factory's own file says on throughout:
+    jflow never reads it in the target, so it overrides nothing there. `make` prepares the target's checkout."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
         monkeypatch.setenv(key, "t")
-    committed, edited, starts = TARGETS[name]
     w = test_wake.WakeEnv(tmp_path, ["org/demo"])
     a = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True, different_vendors=True, zero_human_merge=True)
     host(None, hq=str(a))
     git(w.inst, "init", "-q", "-b", "main")
     git(w.inst, "remote", "add", "origin", "https://github.com/org/inst.git")
+    (w.inst / ".jflow").mkdir()
+    (w.inst / FILE).write_text(ON)
     demo = w.checkouts["org/demo"]
-    for root in (w.inst, demo):
-        (root / ".jflow").mkdir()
-    (w.inst / ".jflow" / "config.json").write_text(ON)
-    file = demo / ".jflow" / "config.json"
-    file.write_text(f'{{"different_vendors": {committed}}}')
-    git(demo, "add", ".")
-    git(demo, "commit", "-qm", "rule")
-    file.write_text(f'{{"different_vendors": {edited}}}')
+    make(demo)
     st = w.read_gh_state()
     st["repos"]["org/demo"].update(issues=[test_wake.make_issue(10, "Ready", ["ready-for-agent"])],
                                    comments=test_wake.make_spec_comments(100, "org/demo", 10))
     w.write_gh_state(st)
-    claims = lambda: [x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]]  # noqa: E731 - read before and after
-    word = "different_vendors: false, but HQ"
 
-    r = w.run("conduct", "org/demo#10", "--dry-run", "--json")
-    assert json.loads(r.stdout)["allowed"] is starts and (word in r.stdout) is not starts, r.stdout + r.stderr
-    r = w.run("wake", "--force", "--dry-run", "--json")
-    assert (json.loads(r.stdout)["claimed"] is not None) is starts and (word in r.stdout) is not starts, r.stdout + r.stderr
-    assert claims() == [] == w.conductor_calls()
+    def left():
+        return {"claims": [x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]],
+                "calls": w.conductor_calls(), "trees": git(demo, "worktree", "list"),
+                "files": sorted(p.name for p in (demo / ".git").glob("worktrees/*/jflow/10/*")),
+                "grants": sorted(str(p) for p in (tmp_path / "state" / "hq").rglob("*") if p.is_file() and "/worktrees/" not in str(p))}
+    return w, demo, left
+
+
+@pytest.mark.parametrize("name", TARGETS)
+def test_the_dry_run_wake_and_the_launch_agree_on_the_vendor_rule(tmp_path, monkeypatch, name):  # fault 5
+    """Without a worktree each preview says what it left open, and changes nothing. The launch makes the worktree and judges
+    that. One it refuses stays there, is refused again before anything is claimed, and starts once it is repaired."""
+    committed, edited, starts = TARGETS[name]
+
+    def make(demo):
+        commit_on(demo, "main", {FILE: f'{{"different_vendors": {committed}}}'})
+        (demo / FILE).write_text(f'{{"different_vendors": {edited}}}')
+    w, demo, left = waking(tmp_path, monkeypatch, make)
+    before = left()
+
+    got = json.loads(w.run("conduct", "org/demo#10", "--dry-run", "--json").stdout)
+    woken = json.loads(w.run("wake", "--force", "--dry-run", "--json").stdout)
+    assert got["allowed"] and woken["claimed"], (got, woken)
+    for ev in (got, woken["policy"], json.loads(w.run("policy", "org/demo#10", "--json").stdout)):
+        assert {k: ev[k] for k in OPEN} == OPEN
+    for args in (("conduct", "org/demo#10", "--dry-run"), ("policy", "org/demo#10"), ("wake", "--force", "--dry-run")):
+        said = w.run(*args).stdout
+        assert all(f"not decided: {words}\n" in said for words in OPEN.values()), said
+    assert left() == before
     if not starts:
-        stops(w.run("conduct", "org/demo#10"), word)
+        first = w.run("conduct", "org/demo#10")
+        stops(first, RULE_OFF)
+        after = left()
+        tree = tmp_path / "state/hq/worktrees/org/demo/10"
+        assert str(tree) in after["trees"] and git(tree, "branch", "--show-current") == "jflow/10\n"
+        assert {**after, "trees": before["trees"]} == before  # no claim, record, ceiling, grant or conductor
+        got = json.loads(w.run("conduct", "org/demo#10", "--dry-run", "--json").stdout)
+        assert (got["allowed"], got["not_checked"], got["deferred"]) == (False, None, None)
+        for args in (("conduct", "org/demo#10"), ("wake", "--force", "--json")):
+            stops(w.run(*args), RULE_OFF)
+        assert left() == after
+        (demo / FILE).write_text(ON)  # the checkout is not what counts
+        stops(w.run("conduct", "org/demo#10"), RULE_OFF)
+        (tree / FILE).write_text(ON)
     r = w.run("wake", "--force", "--json")
-    assert (r.returncode == 0) is starts and (word in r.stderr) is not starts, r.stdout + r.stderr
-    assert bool(claims()) is starts and len(w.conductor_calls()) == starts
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert left()["claims"] and len(w.conductor_calls()) == 1
 
 
 def test_the_override_of_a_finished_run_says_nothing_about_the_next(ready, box):  # fault 5
@@ -1071,31 +1105,25 @@ def test_a_roster_added_later_says_nothing_about_a_stopped_run(ready, box, pinne
         assert len(stub_calls(box)) == before + starts
 
 
-# ---------------------------------------------------------------- the commit a new run starts at (F-7324b55af65d)
+# ---------------------------------------------------------------- a new run is judged by its real worktree (F-29780de3526f)
 
 OFF, MARK = '{"different_vendors": false}', "elsewhere-marker"  # MARK stands in files and links that no message may show
-FILE, RULE_OFF, UNUSABLE = ".jflow/config.json", "different_vendors: false, but HQ", "the committed .jflow/config.json cannot be used"
+FILE, RULE_OFF = ".jflow/config.json", "different_vendors: false, but HQ"
+UNUSABLE, OUTSIDE = f"{FILE} cannot be used", f"{FILE} is a link that leads out of its own checkout"
 
 
 def commit_on(repo, branch, files):
     """`files` committed on `branch`, made from here when it is new, with the checkout back on main and clean. A value is
-    the file's text, `-> target` for a link, "folder" or "submodule", or None to remove it."""
+    the file's text, or `-> target` for a link."""
     git(repo, "checkout", "-q", *([] if git(repo, "branch", "--list", branch) else ["-b"]), branch)
     for name, words in files.items():
         file = repo / name
-        if words == "submodule":
-            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{name}")
-            continue
         file.parent.mkdir(parents=True, exist_ok=True)
-        if words is None:
-            file.unlink()
-        elif words.startswith("-> "):
+        if words.startswith("-> "):
             file.symlink_to(words[3:])
         else:
-            file = file / "kept" if words == "folder" else file
-            file.parent.mkdir(exist_ok=True)
             file.write_text(words)
-        git(repo, "add", "--", file.relative_to(repo).as_posix())
+        git(repo, "add", "--", name)
     git(repo, "commit", "-qm", "files")
     git(repo, "checkout", "-q", "main")
     return git(repo, "rev-parse", branch).strip()
@@ -1108,10 +1136,10 @@ def on_origin(demo):
     commit_on(demo, "main", {FILE: ON})
 
 
-def linked(on_branch, on_main):
+def linked(on_branch, on_main, link="-> ../settings.json", to="settings.json"):
     def make(demo):
-        commit_on(demo, "jflow/10", {FILE: "-> ../settings.json", "settings.json": on_branch})
-        commit_on(demo, "main", {FILE: "-> ../settings.json", "settings.json": on_main})
+        commit_on(demo, "jflow/10", {FILE: link, to: on_branch})
+        commit_on(demo, "main", {FILE: link, to: on_main})
     return make
 
 
@@ -1121,183 +1149,409 @@ def with_worktree(demo):
     (demo.parent / "tree" / FILE).write_text(ON)
 
 
-# What is committed and what lies in the checkout, and the refusal, None when the run starts.
+# What is committed and what lies in the checkout, when hq refuses, and why. None when the run starts.
 STARTS = {
-    "an older branch without the file": (lambda demo: (git(demo, "branch", "jflow/10"), commit_on(demo, "main", {FILE: OFF})), None),
-    "a file no commit has": (lambda demo: ((demo / ".jflow").mkdir(), (demo / FILE).write_text(OFF)), None),
-    "a link to a file with the rule off": (linked(OFF, ON), RULE_OFF),
-    "a link to a file with the rule on": (linked(ON, OFF), None),
-    "a dangling link": (lambda demo: (commit_on(demo, "jflow/10", {FILE: f"-> {MARK}"}), commit_on(demo, "main", {FILE: ON})), UNUSABLE),
-    "a branch that only origin has": (on_origin, RULE_OFF),
-    "a broken copy in the checkout": (lambda demo: (commit_on(demo, "main", {FILE: ON}), (demo / FILE).write_text("{broken")),
-                                      f"{FILE} cannot be used"),
-    "a run with a worktree": (with_worktree, None),
+    "an older branch without the file": (lambda demo: (git(demo, "branch", "jflow/10"), commit_on(demo, "main", {FILE: OFF})), None, None),
+    "a file no commit has": (lambda demo: ((demo / ".jflow").mkdir(), (demo / FILE).write_text(OFF)), None, None),
+    "a link to a file with the rule off": (linked(OFF, ON), "late", RULE_OFF),
+    "a link to a file with the rule on": (linked(ON, OFF), None, None),
+    "a link that starts with ./": (linked(ON, OFF, "-> ./real.json", ".jflow/real.json"), None, None),
+    "a dangling link": (lambda demo: (commit_on(demo, "jflow/10", {FILE: f"-> {MARK}"}), commit_on(demo, "main", {FILE: ON})), "late", UNUSABLE),
+    "a branch that only origin has": (on_origin, "late", RULE_OFF),
+    "a broken copy in the checkout": (lambda demo: (commit_on(demo, "main", {FILE: ON}), (demo / FILE).write_text("{broken")), "early", UNUSABLE),
+    "a run with a worktree": (with_worktree, None, None),
 }
 
 
 @pytest.mark.parametrize("name", STARTS)
 def test_a_new_run_is_judged_by_the_commit_it_starts_at(tmp_path, monkeypatch, name):
-    """By the dry run, by wake before it writes anything, and by the launch. Only a run with a worktree is judged by that."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
-        monkeypatch.setenv(key, "t")
-    make, word = STARTS[name]
-    w = test_wake.WakeEnv(tmp_path, ["org/demo"])
-    a = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True, different_vendors=True, zero_human_merge=True)
-    host(None, hq=str(a))
+    """That is, by the worktree git makes from it. What is broken for certain refuses before that, and before a claim. wake
+    has made its claim when its launch refuses late, but there is no record, ceiling or grant, and conductor never ran."""
+    make, when, word = STARTS[name]
+    w, _demo, left = waking(tmp_path, monkeypatch, make)
+    before = left()
+
+    r = w.run("conduct", "org/demo#10", "--dry-run", "--json")
+    got = json.loads(r.stdout)
+    assert (got["allowed"], r.returncode) == ((False, 1) if when == "early" else (True, 0)), r.stdout + r.stderr
+    assert got["not_checked"] == (None if name == "a run with a worktree" else OPEN["not_checked"])
+    planned = w.run("wake", "--force", "--dry-run", "--json")
+    assert (json.loads(planned.stdout)["claimed"] is None) == (when == "early"), planned.stdout + planned.stderr
+    assert left() == before
+    r = w.run("wake", "--force", "--json")
+    after = left()
+    if when is None:
+        assert r.returncode == 0 and after["claims"] and len(after["calls"]) == 1, r.stdout + r.stderr
+        return
+    stops(r, word)
+    assert MARK not in r.stdout + r.stderr
+    if when == "early":
+        stops(w.run("conduct", "org/demo#10"), word)
+        assert left() == before
+    else:
+        assert after["claims"] and "jflow/10" in after["trees"]
+        assert {**after, "claims": [], "trees": before["trees"]} == before
+        stops(w.run("conduct", "org/demo#10"), word)
+        assert left() == after
+
+
+SAYS = {"nothing": "{}", "true": ON, "false": OFF}
+# The jflow layers of a new run, what the HQ asks, and the answer: whether it may start, and whether the rule was deferred.
+LAYERS = {
+    "no layer": ({}, True, (True, True)),
+    "installed false": ({"jflow": "false"}, True, (True, True)),
+    "installed and checkout false": ({"jflow": "false", "checkout": "false"}, True, (True, True)),
+    "checkout false, $JFLOW_CONFIG says nothing": ({"checkout": "false", "env": "nothing"}, True, (True, True)),
+    "checkout false, $JFLOW_CONFIG true": ({"checkout": "false", "env": "true"}, True, (True, False)),
+    "checkout true, $JFLOW_CONFIG false": ({"checkout": "true", "env": "false"}, True, (False, False)),
+    "checkout false, a roster": ({"checkout": "false", "roster": True}, True, (True, False)),
+    "all false, an HQ without the rule": ({"jflow": "false", "checkout": "false", "env": "false"}, False, (True, False)),
+    "all false, no HQ": ({"jflow": "false", "checkout": "false", "env": "false"}, None, (True, False)),
+    "no checkout, the factory says true": ({"factory": "true", "jflow": "false", "checkout": None}, True, (True, True)),
+    "no checkout, the factory's is broken": ({"factory": "{broken", "checkout": None}, False, (True, False)),
+}
+
+
+@pytest.mark.parametrize("name", LAYERS)
+def test_only_the_layer_above_the_worktree_settles_the_vendor_rule_early(ready, box, monkeypatch, name):
+    layers, rule, want = LAYERS[name]
+    a, _conduct, _written = ready
+    inst, demo = box / "work" / "inst", box / "work" / "demo"
+    edit(a / "org.yml", different_vendors=bool(rule))
+    if rule is None:
+        hq.factories_file().unlink()
+    files = {"jflow": box / "jflow" / "config.json", "checkout": demo / FILE, "env": box / "env.json", "factory": inst / FILE}
+    for place, says in layers.items():
+        if place in files and says:
+            files[place].parent.mkdir(exist_ok=True)
+            files[place].write_text(SAYS.get(says, says))
+    if "env" in layers:
+        monkeypatch.setenv("JFLOW_CONFIG", str(files["env"]))
+    if "roster" in layers:
+        add_roster(inst)
+    look = {"repo": "org/demo", "explicit_conductor": str(box / "conductor" / "scripts" / "conductor.py"),
+            "roster": hq.load_roster(inst) if "roster" in layers else None, "checkout": None if layers.get("checkout", 1) is None else demo}
+    ev = hq.policy.evaluate_launch(hq, inst, number=1, **look)
+    assert (ev["allowed"], ev["deferred"] is not None) == want and ev["not_checked"] == OPEN["not_checked"], ev["denials"]
+    # A look at a repo or the factory, with no issue, is as before.
+    ev = hq.policy.evaluate_launch(hq, inst, **look)
+    assert ev["not_checked"] is None is ev["deferred"]
+    off = rule and "true" not in (layers.get("env"), layers.get("factory")) and "roster" not in layers and "false" in layers.values()
+    assert ev["allowed"] is not (off or name.endswith("is broken")), ev["denials"]
+
+
+def test_an_installed_rule_yields_to_the_target_and_counts_without_it(ready, box):
+    """Both starts look the same before there is a worktree."""
+    a, conduct, written = ready
+    edit(a / "org.yml", different_vendors=True)
+    (box / "jflow" / "config.json").write_text(OFF)
+    before = written()
+    stops(conduct({}), "the installed jflow config.json: different_vendors: false, but HQ")
+    assert written() == before
+    demo = box / "work" / "demo"
+    commit_on(demo, "main", {FILE: ON})
+    git(demo, "worktree", "remove", "--force", str(box / "state/hq/worktrees/org/demo/1"))
+    git(demo, "branch", "-qD", "jflow/1")
+    r = conduct({})
+    assert r.returncode == 0 and written()[1] == 1, r.stderr
+
+
+LINKS = {"the file, an absolute link": lambda tree, theirs: (tree / FILE).symlink_to(theirs),
+         "the file, a relative link": lambda tree, theirs: (tree / FILE).symlink_to(os.path.relpath(theirs, os.path.realpath(tree / ".jflow"))),
+         "the folder": lambda tree, theirs: ((tree / ".jflow").rmdir(), (tree / ".jflow").symlink_to(theirs.parent)),
+         "a chain": lambda tree, theirs: ((tree / "far").symlink_to(theirs), (tree / FILE).symlink_to("../far"))}
+
+
+@pytest.mark.parametrize("name", LINKS)
+@pytest.mark.parametrize("state", ["fresh", "fresh, not in the checkout", "a worktree", "resumed"])
+def test_no_run_opens_a_config_that_leads_out_of_its_worktree(ready, box, cli, monkeypatch, name, state):
+    """Another factory's file, which is in order and would let the run start. The checks before the launch do not open it
+    either. A link that stays inside works, and so does the run once the link is gone."""
+    _a, _conduct, written = ready
+    inst, demo, theirs = box / "work" / "inst", box / "work" / "demo", box / "work" / "theirs" / FILE
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text(ON)
+    tool = ("--conductor", str(box / "conductor" / "scripts" / "conductor.py"))
+    tree = box / "state/hq/worktrees/org/demo/1"
+    if state.startswith("fresh"):
+        git(demo, "checkout", "-q", "-b", "jflow/1")
+        (demo / ".jflow").mkdir()
+        LINKS["the file, an absolute link" if "relative" in name else name](demo, theirs)
+        git(demo, "add", ".")
+        git(demo, "commit", "-qm", "link")
+        git(demo, "checkout", "-q", "main")
+        if state == "fresh":
+            git(demo, "merge", "-q", "jflow/1")
+    else:
+        monkeypatch.setenv("STUB_EXIT", "2" if state == "resumed" else "0")
+        assert cli(inst, "conduct", "org/demo#1", *tool).returncode == (2 if state == "resumed" else 0)
+        (tree / ".jflow").mkdir()
+        LINKS[name](tree, theirs)
+        monkeypatch.setenv("STUB_EXIT", "0")
+    before = written()
+    with watched():
+        dry = cli(inst, "conduct", "org/demo#1", *tool, "--dry-run", "--json")
+        late = state == "fresh, not in the checkout"
+        assert json.loads(dry.stdout)["allowed"] is late and (OUTSIDE in dry.stdout) is not late, dry.stdout
+        if not late:
+            with pytest.raises(hq.policy.PolicyDenied, match="leads out"):
+                hq.compat.preflight_wake(hq, demo, "org/demo", 1, root=inst, explicit_conductor=tool[1])
+        stops(cli(inst, "conduct", "org/demo#1", *tool), OUTSIDE)
+        stops(cli(inst, "conduct", "org/demo#1", *tool), OUTSIDE)  # and again, now that a worktree may be there
+    opened = [os.path.realpath(p) for p in OPENED if not p.isdigit()]
+    assert opened and str(theirs) not in opened
+    assert written() == before and tree.exists() is (state != "fresh")
+    for place in (demo, tree):
+        if (place / ".jflow").is_symlink():
+            (place / ".jflow").unlink()
+            (place / ".jflow").mkdir()
+        if (place / ".jflow").exists():
+            (place / FILE).unlink(missing_ok=True)
+            (place / ".jflow" / "real.json").write_text(ON)
+            (place / FILE).symlink_to("./real.json")
+    if state == "fresh":
+        git(demo, "branch", "-qD", "jflow/1")
+        git(demo, "add", ".jflow")
+        git(demo, "commit", "-qm", "inside")
+    r = cli(inst, "conduct", "org/demo#1", *tool)
+    assert r.returncode == 0 and written()[1] == before[1] + 1, r.stderr
+
+
+# A conductor that notes what it finds in its worktree, and what one `hq vault run` in there gives its tool.
+PROBE = """import json, os, subprocess, sys
+if "--help" in sys.argv:
+    print("usage: [--repo R] [--config C] [--jflow J] [--answer A] [--events {plain,json}]")
+    sys.exit(0)
+repo = sys.argv[sys.argv.index("--repo") + 1]
+def git(*args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout.strip()
+found = {"marker": git("show", "HEAD:marker"), "file": open(os.path.join(repo, "marker")).read(),
+         "common": git("rev-parse", "--path-format=absolute", "--git-common-dir"), "branch": git("branch", "--show-current"),
+         "run": os.path.isfile(os.path.join(git("rev-parse", "--absolute-git-dir"), "jflow", "10", "release-compatibility.json")),
+         "vars": sorted(k for k in os.environ if k in json.loads(os.environ["PROBE_VARS"])),
+         "kept": [git("config", "--get", "probe.count"), git("config", "--get", "probe.parameters"), os.environ.get("GIT_NO_REPLACE_OBJECTS")],
+         "vault": subprocess.run([sys.executable, os.environ["PROBE_HQ"], "vault", "run", "F_KEY", "--", sys.executable,
+                                  os.environ["PROBE_TOOL"]], cwd=repo, capture_output=True, text=True).returncode}
+with open(os.environ["STUB_CONDUCTOR_LOG"], "a") as f:
+    f.write(json.dumps(found) + "\\n")
+"""
+DROPPED = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE",
+           "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE", "GIT_CONFIG")
+KEPT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "probe.count", "GIT_CONFIG_VALUE_0": "kept",
+        "GIT_CONFIG_PARAMETERS": "'probe.parameters'='kept'", "GIT_NO_REPLACE_OBJECTS": "1"}
+AIMS = {"nothing": lambda git_dir: {}, "GIT_DIR": lambda git_dir: {"GIT_DIR": str(git_dir)},
+        "index and objects": lambda git_dir: {"GIT_INDEX_FILE": str(git_dir / "index"), "GIT_OBJECT_DIRECTORY": str(git_dir / "objects")},
+        "all twelve": lambda git_dir: {**dict.fromkeys(DROPPED, str(git_dir)), "GIT_WORK_TREE": str(git_dir.parent), "GIT_PREFIX": "x/",
+                                       "GIT_INDEX_FILE": str(git_dir / "index"), "GIT_OBJECT_DIRECTORY": str(git_dir / "objects"),
+                                       "GIT_CONFIG": str(git_dir / "config"), "GIT_REPLACE_REF_BASE": "refs/other/"}}
+# (what the inherited variables name of B, B's origin, whether B has a jflow/10 worktree)
+INHERITED = [("nothing", "org/other", False), ("index and objects", "org/demo", False), ("all twelve", "org/other", True),
+             *(("GIT_DIR", origin, tree) for origin in ("org/demo", "org/other") for tree in (False, True))]
+
+
+@pytest.fixture
+def two_repos(box, monkeypatch):
+    """inst runs org/demo in A, which its .hq/repos.yml maps. B is another factory, elsewhere, that the inherited git
+    variables name. Each holds a marker of its own, and inst and B each have an F_KEY."""
+    (box / "w").mkdir()
+    w = test_wake.WakeEnv(box / "w", ["org/demo"])
     git(w.inst, "init", "-q", "-b", "main")
     git(w.inst, "remote", "add", "origin", "https://github.com/org/inst.git")
-    demo = w.checkouts["org/demo"]
-    make(demo)
+    edit(w.inst / "hq.yml", vault=["F_KEY"])
+    a = w.checkouts["org/demo"].rename(box / "a")
+    (w.inst / ".hq").mkdir()
+    (w.inst / ".hq" / "repos.yml").write_text(yaml.safe_dump({"org/demo": str(a)}))
+    commit_on(a, "main", {"marker": "A"})
+    w.conductor.write_text(PROBE)
+    tool = box / "w" / "tool.py"
+    tool.write_text(test_vault.TOOL)
+    for key, value in {"PROBE_HQ": hq.__file__, "PROBE_TOOL": str(tool), "PROBE_VARS": json.dumps(DROPPED)}.items():
+        monkeypatch.setenv(key, value)
+
+    def begin(origin, tree):
+        b = studio(box / "far", "b", origin, vault=["F_KEY"])
+        commit_on(b, "main", {"marker": "B"})
+        if tree:
+            git(b, "worktree", "add", "-q", "-b", "jflow/10", str(box / "far" / "tree"))
+        set_key(w.inst, "F_KEY", "of-inst")
+        set_key(b, "F_KEY", "of-b")
+        mine, other = (json.dumps(c[-4:]) for c in vault_calls(box))
+        assert mine != other
+        return b, mine
+    return w, a, begin
+
+
+def files_in(*folders):
+    return {str(p): (p.read_bytes() if p.is_file() else None) for folder in folders for p in folder.rglob("*")}
+
+
+@pytest.mark.parametrize("via", ["conduct", "wake", "hq web"])
+@pytest.mark.parametrize("aim,origin,tree", INHERITED)
+def test_another_repo_in_git_dir_does_not_answer_for_the_target(two_repos, box, monkeypatch, via, aim, origin, tree):
+    """hq starts as a git hook of B may start it. Everything happens in A, and B stays as it was, whichever repo it is."""
+    w, a, begin = two_repos
+    b, scope = begin(origin, tree)
     st = w.read_gh_state()
     st["repos"]["org/demo"].update(issues=[test_wake.make_issue(10, "Ready", ["ready-for-agent"])],
                                    comments=test_wake.make_spec_comments(100, "org/demo", 10))
     w.write_gh_state(st)
-    left = lambda: ([x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]], w.conductor_calls(),  # noqa: E731 - read before and after
-                    sorted((demo / ".git").glob("worktrees/*/jflow/10/*")), git(demo, "worktree", "list"))
-    before = left()
-
-    r = w.run("conduct", "org/demo#10", "--dry-run", "--json")
-    assert (json.loads(r.stdout)["allowed"], r.returncode) == ((True, 0) if word is None else (False, 1)), r.stdout + r.stderr
-    planned = w.run("wake", "--force", "--dry-run", "--json")
-    assert (json.loads(planned.stdout)["claimed"] is None) == bool(word), planned.stdout + planned.stderr
-    assert left() == before
-    if word:
-        for refused in (r, w.run("conduct", "org/demo#10"), w.run("wake", "--force", "--json")):
-            stops(refused, word)
-            assert MARK not in refused.stdout + refused.stderr
-        assert left() == before
-    else:
-        r = w.run("wake", "--force", "--json")
+    env = {**KEPT, **AIMS[aim](b / ".git")}
+    theirs, ours = files_in(box / "far"), files_in(a)
+    if via != "hq web":
+        argv = {"conduct": ("conduct", "org/demo#10"), "wake": ("wake", "--force")}[via]
+        r = w.run(*argv, "--dry-run", "--json", extra_env=env)
+        assert r.returncode == 0 and files_in(a) == ours, r.stdout + r.stderr
+        r = w.run(*argv, extra_env=env)
         assert r.returncode == 0, r.stdout + r.stderr
-        comments_and_labels, calls, *_ = left()
-        assert comments_and_labels and len(calls) == 1
-
-
-def lose(spec):
-    """The object `spec` names is gone from the repo."""
-    return lambda demo: loose(demo, git(demo, "rev-parse", spec).strip()).unlink()
-
-
-def broken_ref(name, words):
-    def make(demo):
-        file = demo / ".git" / name
-        file.unlink(missing_ok=True)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(words)
-    return make
-
-
-NO_FILE, UNREAD = {}, "git cannot read"
-DEEP = {".jflow": "-> conf", "conf/config.json": "-> ../rules/a", "rules/a": "-> b", "rules/b": "-> ../settings.json"}
-# What jflow/1 holds beside main's files, what then happens to the repo, and hq's answer: the settings, or why it refuses.
-ANSWERS = {
-    "no folder": ({"other": "x"}, None, NO_FILE),
-    "a folder without the file": ({".jflow/notes.md": "x"}, None, NO_FILE),
-    "a linked folder without the file": ({".jflow": "-> conf", "conf/notes.md": "x"}, None, NO_FILE),
-    "a file, on": ({FILE: ON}, None, json.loads(ON)),
-    "a file, off": ({FILE: OFF}, None, json.loads(OFF)),
-    "a file, broken": ({FILE: f'{{"{MARK}'}, None, "the committed .jflow/config.json"),
-    "a link": ({FILE: "-> ../settings.json", "settings.json": OFF}, None, json.loads(OFF)),
-    "a link to a broken file": ({FILE: "-> ../settings.json", "settings.json": f'{{"seats": "{MARK}"}}'}, None, "seats must be a map"),
-    "a linked folder": ({".jflow": "-> conf", "conf/config.json": OFF}, None, json.loads(OFF)),
-    "a linked folder and a chain": ({**DEEP, "settings.json": OFF}, None, json.loads(OFF)),
-    "a chain to nothing": (DEEP, None, "a link to something the commit does not hold"),
-    "a linked folder to nothing": ({".jflow": f"-> {MARK}"}, None, "a link to something the commit does not hold"),
-    "a link out": ({FILE: f"-> ../../{MARK}"}, None, "a link that leads out of the commit"),
-    "a linked folder out": ({".jflow": f"-> ../{MARK}"}, None, "a link that leads out of the commit"),
-    "an absolute link": ({FILE: f"-> /{MARK}"}, None, "a link that leads out of the commit"),
-    "a loop": ({FILE: "-> config.json"}, None, "a link that leads back to itself"),
-    "a link through a file": ({FILE: "-> ../other/x", "other": "x"}, None, "it leads through something that is no folder"),
-    "a link to a folder": ({FILE: "-> ../rules", "rules/x": "x"}, None, "not a regular file"),
-    "a link to a submodule": ({FILE: "-> ../sub", "sub": "submodule"}, None, "a link to something the commit does not hold"),
-    "a folder in its place": ({FILE: "folder"}, None, "not a regular file"),
-    "a submodule in its place": ({FILE: "submodule"}, None, UNREAD),
-    "a file as the folder": ({".jflow": "x"}, None, "its folder is no folder"),
-    "a submodule as the folder": ({".jflow": "submodule"}, None, UNREAD),
-    "a lost file": ({FILE: OFF}, lose(f"jflow/1:{FILE}"), UNREAD),
-    "a lost file behind a link": ({FILE: "-> ../settings.json", "settings.json": OFF}, lose("jflow/1:settings.json"), UNREAD),
-    "a lost folder": ({FILE: OFF}, lose("jflow/1:.jflow"), UNREAD),
-    "a lost root folder": ({FILE: OFF}, lose("jflow/1^{tree}"), "git cannot read the commit"),
-    "a lost commit": ({FILE: OFF}, lose("jflow/1"), "git cannot read the commit"),
-    "a broken branch": ({FILE: OFF}, broken_ref("refs/heads/jflow/1", "nonsense\n"), "which commit jflow/1 starts at"),
-    "a default branch that is not here": ({}, lambda demo: (git(demo, "branch", "-qD", "jflow/1"), git(
-        demo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")), json.loads(ON)),
-    "a broken default branch": ({}, lambda demo: (git(demo, "branch", "-qD", "jflow/1"), git(
-        demo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"),
-        broken_ref("refs/remotes/origin/main", "nonsense\n")(demo)), "which commit jflow/1 starts at"),
-    "no commit at all": ({}, lambda demo: (shutil.rmtree(demo / ".git"), git(demo, "init", "-q", "-b", "main")), "git names no commit"),
-    "no repo": ({}, lambda demo: shutil.rmtree(demo / ".git"), "which commit jflow/1 starts at"),
-}
-
-
-@pytest.fixture
-def judged(tmp_path, monkeypatch):
-    """org/demo with the rule on in its commit on main and off in the checkout, and hq's answer for a new run of issue 1:
-    the settings of its start commit, or the refusal."""
-    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
-        monkeypatch.setenv(key, "t")
-    demo = target_repo(tmp_path / "demo", "org/demo")
-
-    def judge():
+    else:
+        server = subprocess.Popen([sys.executable, hq.__file__, "--root", str(w.inst), "web", "--port", "0", "--no-open"],
+                                  env=w.env(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            return hq.policy._committed_jflow(hq, demo, 1)
-        except hq.policy.PolicyDenied as e:
-            assert ".jflow/config.json" in e.reason and MARK not in e.reason and str(tmp_path) not in e.reason, e.reason
-            return e.reason
-    return demo, judge
+            url = server.stdout.readline().split("serving ")[1].split()[0].rstrip("/")
+            asked = urllib.request.Request(f"{url}/api/threads", method="POST", data=b'{"target": "org/demo#10"}',
+                                           headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(asked, timeout=20) as r:
+                assert r.status == 202
+            wait_until(w.conductor_calls, 20)
+        finally:
+            server.terminate()
+            server.communicate(timeout=20)
+    [found] = w.conductor_calls()
+    assert found == {"marker": "A", "file": "A", "common": str(a / ".git"), "branch": "jflow/10", "run": True, "vars": [],
+                     "kept": ["kept", "kept", "1"], "vault": 0}
+    assert [json.dumps(c[-4:]) for c in vault_calls(box) if c[0] == "lookup"] == [scope]
+    assert json.loads((box / "tool.jsonl").read_text())["seen"] == {"F_KEY": sha("of-inst")}
+    assert files_in(box / "far") == theirs
 
 
-@pytest.mark.parametrize("name", ANSWERS)
-def test_each_answer_of_git_about_the_start_commit_has_its_own_meaning(judged, name):
-    demo, judge = judged
-    files, damage, want = ANSWERS[name]
-    git(demo, "branch", "jflow/1")
-    if files:
-        commit_on(demo, "jflow/1", files)
-    commit_on(demo, "main", {FILE: ON})
-    (demo / FILE).write_text(ON if isinstance(want, str) else OFF)
-    if damage:
-        damage(demo)
-    got = judge()
-    assert want in got if isinstance(want, str) else got == want, got
+def test_a_command_alone_also_keeps_to_its_own_repo(two_repos, box, tmp_path):
+    w, _a, begin = two_repos
+    b, scope = begin("org/other", False)
+    env = {**w.env(), **AIMS["GIT_DIR"](b / ".git")}
+    r = subprocess.run([sys.executable, hq.__file__, "vault", "run", "F_KEY", "--", sys.executable, os.environ["PROBE_TOOL"]],
+                       cwd=w.inst, env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and [json.dumps(c[-4:]) for c in vault_calls(box)] == [scope], r.stderr
+    assert json.loads((box / "tool.jsonl").read_text())["seen"] == {"F_KEY": sha("of-inst")}
 
+    (tmp_path / "said").mkdir()
+    (tmp_path / "said" / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path / 'asked'}\necho '[]'\n")
+    (tmp_path / "said" / "gh").chmod(0o755)
+    cli_folder = Path(hq.__file__).parent
+    (tmp_path / "brain").mkdir()
+    subprocess.run([sys.executable, str(cli_folder / "hq_engine" / "brain.py"), "--root", str(tmp_path / "brain"), "issues", "word",
+                    "--repo", str(w.inst)], env={**env, "PATH": f"{tmp_path / 'said'}{os.pathsep}{env['PATH']}"}, capture_output=True)
+    asked = (tmp_path / "asked").read_text()
+    assert "org/inst" in asked and "org/other" not in asked
 
-# git's other answers, which it gives only in some versions or on a fault: its exit code and what it prints.
-ODD = {"a submodule, as newer versions say it": (0, b"1" * 40 + b" submodule\n"), "two objects": (0, b"x:.jflow ambiguous\n"),
-       "nothing": (0, b""), "an answer cut short": (1, b"1" * 40 + b" tree 9\n"), "no time left": (128, b"")}
-
-
-@pytest.mark.parametrize("name", ODD)
-def test_no_other_answer_of_git_is_taken_for_a_missing_file(judged, monkeypatch, name):
-    demo, judge = judged
-    commit_on(demo, "main", {FILE: ON})
-    assert judge() == json.loads(ON)
-    real = hq.hosts.git_bytes
-    monkeypatch.setattr(hq.hosts, "git_bytes", lambda path, *args, **more: ODD[name] if args[0] == "cat-file" else real(path, *args, **more))
-    assert "git cannot read it" in judge()
-
-
-def test_another_repo_in_git_dir_does_not_answer_for_the_target(judged, tmp_path, monkeypatch):
-    demo, judge = judged
-    commit_on(demo, "main", {FILE: OFF})
-    (demo / FILE).write_text(ON)
-    commit_on(target_repo(tmp_path / "other", "org/other"), "main", {FILE: ON})
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
-    assert judge() == json.loads(OFF)
+    pytest.importorskip("markdown")
+    page = Path(__file__).resolve().parents[1] / "cli" / "overview_page.py"
+    said = [subprocess.run([sys.executable, str(page), "status"], env=e, capture_output=True, text=True).stdout for e in (os.environ, env)]
+    commit = git(page.parent, "log", "-1", "--format=%h", "--", "../PRODUCT.md", "../DESIGN.md").strip()
+    assert said[0] == said[1] and f" at {commit}" in said[0]
 
 
 def test_hq_web_denies_a_start_from_a_commit_it_cannot_judge(chats, tmp_path):
-    """Nothing is made for the run, and hq web serves on. The start works once the commit is in order."""
+    """hq web serves on, no conductor runs, and the worktree stays, so the start works once that is in order."""
     commit_on(chats.checkout, "jflow/7", {FILE: f"-> {MARK}"})
     chats.start()
-    code, got = chats.call("POST", "/api/threads", {"target": "org/demo#7"})
-    assert code == 403 and UNUSABLE in got["error"] and MARK not in got["error"], got
-    assert chats.call("GET", "/api/state")[0] == 200
-    assert not list((tmp_path / "state").rglob("worktrees/org/demo/7")) and "jflow/7" not in git(chats.checkout, "worktree", "list")
-    git(chats.checkout, "branch", "-qD", "jflow/7")
+    tree = tmp_path / "state/hq/worktrees/org/demo/7"
+    for _ in range(2):
+        code, got = chats.call("POST", "/api/threads", {"target": "org/demo#7"})
+        assert code == 403 and UNUSABLE in got["error"] and MARK not in got["error"], got
+        assert chats.call("GET", "/api/state")[0] == 200
+        assert tree.is_dir() and not list((chats.checkout / ".git").glob("worktrees/*/jflow/7/*"))
+    (tree / FILE).unlink()
     assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
     chats.events("org/demo#7", finished(1))
+
+
+# ---------------------------------------------------------------- a chat's Start run (F-29780de3526f)
+
+def start_card(chats, monkeypatch, number=7):
+    """(the chat's Start run card for the issue: a click on it, and what stands after: its state and the turns sent)"""
+    cid = chats.call("POST", "/api/chats", {"text": "next?"})[1]["id"]
+    [card] = test_web_chat.snapshots(chats.chat_events(cid, finished(1)))
+    turns = lambda: sum(x.get("method") == "session/prompt" for x in chats.acp())  # noqa: E731 - read before and after
+
+    def click():
+        before = turns()
+        code, got = chats.call("POST", f"/api/chats/{cid}/start", {"card": card})
+        events = chats.chat_events(cid, finished(2 if code == 202 else 1))
+        assert chats.call("GET", "/api/state")[0] == 200
+        return code, got.get("error", ""), test_web_chat.snapshots(events)[card]["state"], turns() - before
+    return click
+
+
+# What is there when a person clicks a chat's Start run: whether a turn goes out, and else why not.
+WAIT = ("ordinary Start run button of org/demo#7 in Queue", "waiting")
+CLICKS = {
+    "nothing sets the rule": ({}, WAIT), "a $JFLOW_CONFIG without the key": ({"env": "{}"}, WAIT),
+    "no checkout, the factory's file says on": ({"factory": True, "gone": True}, WAIT),
+    "a $JFLOW_CONFIG with the rule off": ({"env": OFF}, (RULE_OFF, "waiting")), "a $JFLOW_CONFIG with the rule on": ({"env": ON}, None),
+    "a roster": ({"roster": True}, None), "a worktree": ({"tree": True}, None), "an HQ without the rule": ({"rule": False}, None),
+    "no HQ": ({"rule": None}, None),
+}
+
+
+@pytest.mark.parametrize("name", CLICKS)
+def test_a_chat_starts_no_run_whose_vendor_rule_is_still_open(chats, tmp_path, monkeypatch, name):
+    """A chat's turn makes no worktree that hq could judge first, so it sends the person to the button that does."""
+    given, refusal = CLICKS[name]
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
+    if given.get("rule", True) is not None:
+        test_web.link_strict_hq(chats, tmp_path, monkeypatch)
+        edit(tmp_path / "hq-org" / "org.yml", different_vendors=given.get("rule", True))
+    if "roster" not in given:
+        (chats.root / "roster.yml").unlink()
+        (chats.root / ".jflow").mkdir()
+        (chats.root / FILE).write_text(json.dumps({"seats": test_web_chat.SEAT["seats"], **({"different_vendors": True} if "factory" in given else {})}))
+    if "env" in given:
+        (tmp_path / "set.json").write_text(given["env"])
+        monkeypatch.setenv("JFLOW_CONFIG", str(tmp_path / "set.json"))
+    if "tree" in given:
+        git(chats.checkout, "worktree", "add", "-q", "-b", "jflow/7", str(tmp_path / "tree"))
+    if "gone" in given:
+        chats.checkout.rename(tmp_path / "gone")
+    chats.start()
+    trees = git(tmp_path / "gone" if "gone" in given else chats.checkout, "worktree", "list")
+    code, error, state, turns = start_card(chats, monkeypatch)()
+    if refusal:
+        assert (code, state, turns) == (403, refusal[1], 0) and refusal[0] in error, error
+    else:
+        assert (code, state, turns) == (202, "started", 1), error
+    assert git(tmp_path / "gone" if "gone" in given else chats.checkout, "worktree", "list") == trees
+
+
+def test_a_chat_starts_no_run_whose_pins_are_not_in_order(chats, tmp_path, monkeypatch):
+    """As Answer refuses it, although a chat may start a run on a host that lacks the tools."""
+    monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
+    chats.start()
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    chats.events("org/demo#7", finished(1))
+    folder, = (chats.checkout / ".git").glob("worktrees/*/jflow/7")
+    click, pin = start_card(chats, monkeypatch), folder / "roster-config.json"
+
+    @contextlib.contextmanager
+    def piped():
+        pin.rename(folder / "aside")
+        os.mkfifo(pin)
+        yield
+        pin.unlink()
+        (folder / "aside").rename(pin)
+
+    @contextlib.contextmanager
+    def missing():
+        pin.rename(folder / "aside")
+        yield
+        (folder / "aside").rename(pin)
+
+    for fault, want, word in ((locked(pin), 403, "cannot be read"), (locked(folder), 403, "cannot be read"),
+                              (text(pin, pin.read_text() + "\n"), 400, "changed digest"), (piped(), 400, "is missing"),
+                              (missing(), 400, "is missing")):
+        with fault:
+            code, error, state, turns = click()
+            assert (code, state, turns) == (want, "waiting", 0) and word in error, (want, word, error)
+    assert click()[::2] == (202, "started")
 
 
 @pytest.mark.parametrize("what", ["jflow", "its config", "conductor"])

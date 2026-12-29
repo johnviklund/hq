@@ -37,7 +37,7 @@ settings:
   .jflow/config.json:
     read_jflow: [chat.spec_seat, hq.check_jflow_config, hq.check_seats, hq.config_matches, org.read_vendor_file,
       policy.read_jflow_file, views.agents]
-    committed_jflow: [policy._committed_jflow, review_state._policy_document]
+    committed_jflow: [review_state._policy_document]
   conductor config.json:
     read_conductor: [policy.load_conductor_host_config]
   .hq/repos.yml:

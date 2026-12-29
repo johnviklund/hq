@@ -95,28 +95,21 @@ def registered(host: dict) -> bool:
 
 # ---------------------------------------------------------------- git anchors
 
-def git_bytes(path: Path, *args: str, ask: bytes | None = None) -> tuple[int, bytes]:
-    """git's exit code and output in `path`, with `ask` as its input. A caller's GIT_DIR and replace refs cannot change the
-    answer, nor can a repo in a folder above. git opens a config that is a pipe and waits for its writer, so this check
-    never starts it on one, and no other wait here lasts longer than GIT_WAIT; subprocess.run kills the git that ran out
-    of it."""
+def run_git(path: Path, *args: str) -> tuple[int, str]:
+    """git's exit code and output in `path`. A caller's GIT_DIR and replace refs cannot change the answer, nor can a repo
+    in a folder above. git opens a config that is a pipe and waits for its writer, so this check never starts it on one, and no
+    other wait here lasts longer than GIT_WAIT; subprocess.run kills the git that ran out of it."""
     config = path / ".git" / "config"
     if os.path.lexists(config) and not os.path.isfile(config):
-        return 128, b""
+        return 128, ""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
     env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(path))
     try:
         out = subprocess.run(["git", "--no-replace-objects", "-C", str(path), *args], capture_output=True, env=env,
-                             input=ask, timeout=GIT_WAIT)
+                             timeout=GIT_WAIT)
     except subprocess.TimeoutExpired:
-        return 128, b""
-    return out.returncode, out.stdout
-
-
-def run_git(path: Path, *args: str) -> tuple[int, str]:
-    """git_bytes with the output as text."""
-    code, out = git_bytes(path, *args)
-    return code, out.decode("utf-8", "replace").strip()
+        return 128, ""
+    return out.returncode, out.stdout.decode("utf-8", "replace").strip()
 
 
 def git(path: Path, *args: str) -> str | None:

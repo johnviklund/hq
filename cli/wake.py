@@ -2310,6 +2310,7 @@ def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
             f"  unsupported: {item['capability']}: {item['reason']}"
             for item in out["policy"].get("unsupported_restrictions") or []
         )
+        lines.extend(h.policy.left_open(out["policy"]))
     for item in out.get("skipped") or []:
         ref = f"{item['repo']}#{item['number']} " if item.get("repo") else ""
         lines.append(f"  skipped {ref}({item['reason']})")

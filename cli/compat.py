@@ -436,44 +436,55 @@ def _existing_worktree(h: ModuleType, checkout: Path, number: int) -> Path | Non
     return None
 
 
+def active_run(h: ModuleType, worktree: Path | None, number: int, *,
+               answer: str | None = None) -> tuple[dict, Path, Path, Path | None] | None:
+    """The record of the run under way in `worktree`, with its pinned conductor, jflow and jflow config, each checked. None
+    without such a run. A record or pin that hq may not read raises PolicyDenied, and a changed or missing one HqError."""
+    if worktree is None:
+        return None
+    folder = h.run_dir(worktree, number)
+    record = read_record(h, folder)
+    if not is_active_pin(h, folder, record, answer=answer):
+        return None
+    assert record is not None
+    conductor = _verify_pinned_file(h, "conductor", record.get("conductor"))
+    jflow = _verify_pinned_file(h, "jflow", record.get("jflow"))
+    config = _verify_pinned_file(h, "jflow_config", record.get("jflow_config"), allow_none=True)
+    assert conductor is not None and jflow is not None
+    return record, conductor, jflow, config
+
+
 def preflight_wake(h: ModuleType, checkout: Path, repo: str, number: int, *,
                    explicit_conductor: str | None = None, explicit_jflow: str | None = None,
                    root: Path | None = None, explicit_config: str | None = None,
                    explicit_hq: str | None = None, roster: dict | None = None) -> dict | None:
     """Read-only pre-dispatch compatibility and policy check for `hq wake` before claiming a lease."""
     existing_wt = _existing_worktree(h, checkout, number)
-    pinned_cfg: Path | None = None
-    if existing_wt is not None:
-        folder = h.run_dir(existing_wt, number)
-        existing_rec = read_record(h, folder)
-        if is_active_pin(h, folder, existing_rec, answer=None):
-            assert existing_rec is not None
-            conductor_path = _verify_pinned_file(h, "conductor", existing_rec.get("conductor"))
-            jflow_path = _verify_pinned_file(h, "jflow", existing_rec.get("jflow"))
-            pinned_cfg = _verify_pinned_file(h, "jflow_config", existing_rec.get("jflow_config"), allow_none=True)
-            assert conductor_path is not None and jflow_path is not None
-            try:
-                cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
-                probe_jflow(h, jflow_path)
-            except h.HqError as exc:
-                raise h.HqError(redact_text(
-                    h,
-                    f"cannot resume run: pinned tool failed compatibility check: {exc}. "
-                    "Safe recovery: restore compatible pinned tools, or archive/remove this run's worktree "
-                    "and start a fresh run.",
-                )) from None
-            if root is not None:
-                ev = h.policy.evaluate_launch(
-                    h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
-                    explicit_hq=explicit_hq, conductor_path=conductor_path,
-                    conductor_supports_policy=cond_caps["supports_policy"],
-                    explicit_config=explicit_config, jflow_path=jflow_path,
-                    jflow_config_override=str(pinned_cfg or ""),
-                    roster=roster, need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
-                )
-                h.policy.raise_if_denied(ev)
-                return ev
-            return None
+    run = active_run(h, existing_wt, number)
+    if run is not None:
+        _record, conductor_path, jflow_path, pinned_cfg = run
+        try:
+            cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
+            probe_jflow(h, jflow_path)
+        except h.HqError as exc:
+            raise h.HqError(redact_text(
+                h,
+                f"cannot resume run: pinned tool failed compatibility check: {exc}. "
+                "Safe recovery: restore compatible pinned tools, or archive/remove this run's worktree "
+                "and start a fresh run.",
+            )) from None
+        if root is not None:
+            ev = h.policy.evaluate_launch(
+                h, root, repo=repo, number=number, checkout=checkout, worktree=existing_wt,
+                explicit_hq=explicit_hq, conductor_path=conductor_path,
+                conductor_supports_policy=cond_caps["supports_policy"],
+                explicit_config=explicit_config, jflow_path=jflow_path,
+                jflow_config_override=str(pinned_cfg or ""),
+                roster=roster, need_hq_checkout=True, apply_saved_ceiling=True, jflow_probed=True,
+            )
+            h.policy.raise_if_denied(ev)
+            return ev
+        return None
     conductor_path = resolve_conductor(h, explicit_conductor)
     jflow_path = resolve_jflow(h, explicit_jflow, conductor_path)
     cond_caps = probe_conductor(h, conductor_path, BASE_CONDUCTOR_FLAGS)
@@ -519,19 +530,9 @@ def prepare_launch(
       host-only Conductor `--policy` file outside the repo and `.git`.
     """
     existing_wt = _existing_worktree(h, checkout, number)
-    existing_rec = None
-    resuming = False
-    if existing_wt is not None:
-        folder = h.run_dir(existing_wt, number)
-        existing_rec = read_record(h, folder)
-        resuming = is_active_pin(h, folder, existing_rec, answer=answer)
-
-    if resuming:
-        assert existing_rec is not None
-        conductor_path = _verify_pinned_file(h, "conductor", existing_rec.get("conductor"))
-        jflow_path = _verify_pinned_file(h, "jflow", existing_rec.get("jflow"))
-        pinned_cfg = _verify_pinned_file(h, "jflow_config", existing_rec.get("jflow_config"), allow_none=True)
-        assert conductor_path is not None and jflow_path is not None
+    run = active_run(h, existing_wt, number, answer=answer)
+    if run is not None:
+        existing_rec, conductor_path, jflow_path, pinned_cfg = run
         worktree, created = existing_wt, False
         pin, extra, env = h.conduct_launch(
             root, repo, number, worktree, lane, zero_human_merge,

@@ -30,11 +30,13 @@ import yaml
 
 try:
     from . import session_scope
+    from .git_env import drop_repo_vars
 except ImportError:
     _ENGINE_DIR = str(Path(__file__).resolve().parent)
     if _ENGINE_DIR not in sys.path:
         sys.path.insert(0, _ENGINE_DIR)
     import session_scope
+    from git_env import drop_repo_vars
 
 SUSPICIOUS_RE = re.compile("|".join([
     r"ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)",
@@ -3579,6 +3581,7 @@ def dream(root, args):
 
 
 def main():
+    drop_repo_vars()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=None)
     commands = parser.add_subparsers(dest='command', required=True)
