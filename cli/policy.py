@@ -798,12 +798,15 @@ def effective_jflow_config(
     JFLOW_CONFIG, so the one this process inherited does not count, and evaluate_launch hands over no roster. `numbered`
     is an issue's run. The factory's own .jflow/config.json is no layer of it, even without a checkout: jflow never reads
     it there. `vendors_set` says whether the last layer, which no worktree can overrule, sets different_vendors, and `top`
-    is what that layer holds."""
+    is what that layer holds. `top_editable`: it is a file of `worktree` itself, by whatever name, so an agent can edit it."""
     layers: list[tuple[str, dict]] = []
+    editable = False
 
     def named(raw: str, what: str):
+        nonlocal editable
         override_path(raw, what)  # jflow does not expand a ~, so the path itself stays as it is
         layers.append(read_jflow_file(Path(raw), what, required=True, folder=worktree))
+        editable = holder(Path(os.path.realpath(raw)), worktree, what) is not None
 
     if jflow_path is not None:
         layers.append(read_jflow_file(jflow_path.parent.parent / "config.json", "the installed jflow config.json"))
@@ -825,7 +828,8 @@ def effective_jflow_config(
     elif worktree_or_checkout is None and not numbered:
         layers.append(read_jflow_file(root / ".jflow" / "config.json", "the factory's .jflow/config.json"))
     top = layers[-1][1] if layers[below:] else {}
-    return {**_merge_jflow_configs(layers), "vendors_set": "different_vendors" in top, "top": top}
+    return {**_merge_jflow_configs(layers), "vendors_set": "different_vendors" in top, "top": top,
+            "top_editable": editable}
 
 
 def _iter_seat_chain(seat: object):
@@ -951,7 +955,7 @@ def evaluate_launch(
     rule_config: dict | None = None,
 ) -> dict:
     """Single source of truth for launch, resume, dry-run, and `hq policy` evaluation (read-only). When the HQ requires
-    different vendors and nothing above the worktree says so, `rule_config` gets the jflow config that does: the top layer
+    different vendors and no file outside the worktree says so, `rule_config` gets the jflow config that does: the top layer
     as it was judged, with the rule. A launch hands it over, since jflow reads the worktree's file again at every step."""
     saved_ceiling = None
     if apply_saved_ceiling and checkout is not None and repo and number is not None:
@@ -1112,7 +1116,7 @@ def evaluate_launch(
     if base["hq"] and base["hq"]["org"]["different_vendors"]:
         unset = jflow_cfg is not None and not jflow_cfg["vendors_set"]
         deferred = fresh and unset
-        if unset and rule_config is not None:
+        if rule_config is not None and jflow_cfg is not None and (unset or jflow_cfg["top_editable"]):
             rule_config.update({"schema_version": 1, **jflow_cfg["top"], "different_vendors": True})
         denials.extend({"capability": "policy", "seat": None,
                         "reason": f"{cfg['vendors_off']}: different_vendors: false, but HQ "

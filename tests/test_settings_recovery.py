@@ -2317,6 +2317,8 @@ RULE, RULE_FILE = {"schema_version": 1, "different_vendors": True}, "vendor-rule
 ASKS = {"schema_version": 1, "knowledge": None}  # a jflow config without the key
 # What the run starts with, and what conductor gets: a config of hq's own, or the file it got before.
 HANDED = {"nothing": ({}, RULE), "a file without the key": ({"env": ASKS}, {**ASKS, **RULE}),
+          "the worktree's own file that sets it": ({"env": {**ASKS, **RULE}, "own": True}, {**ASKS, **RULE}),
+          "a link to the worktree's own file": ({"env": {**ASKS, **RULE}, "own": True, "link": True}, {**ASKS, **RULE}),
           "a file that sets it": ({"env": RULE}, "file"), "a roster": ({"roster": True}, "roster-config.json"),
           "nothing, an HQ without the rule": ({"rule": False}, None), "nothing, no HQ": ({"rule": None}, None),
           "a file without the key, an HQ without the rule": ({"env": ASKS, "rule": False}, "file")}
@@ -2346,9 +2348,15 @@ def test_the_vendor_rule_hq_checked_is_the_one_the_run_uses(chats, tmp_path, mon
         (chats.root / ".jflow").mkdir()
         (chats.root / FILE).write_text(json.dumps({"seats": test_web_chat.SEAT["seats"], "different_vendors": True}))
     file = tmp_path / "set.json"
+    if "own" in given:  # the run has its worktree already
+        git(chats.checkout, "worktree", "add", "-q", "-b", "jflow/7", str(tmp_path / "tree"))
+        file = tmp_path / "tree" / FILE
+        file.parent.mkdir()
     if "env" in given:
         file.write_text(json.dumps(given["env"]))
-        monkeypatch.setenv("JFLOW_CONFIG", str(file))
+        if "link" in given:
+            (tmp_path / "link.json").symlink_to(file)
+        monkeypatch.setenv("JFLOW_CONFIG", str(tmp_path / "link.json" if "link" in given else file))
     if via == "hq web":
         chats.start()
 
@@ -2383,6 +2391,7 @@ def test_the_vendor_rule_hq_checked_is_the_one_the_run_uses(chats, tmp_path, mon
             path = {"file": str(file), "roster-config.json": str(folder / "roster-config.json"), None: None}[want]
             assert got["given"] == path and not (folder / RULE_FILE).exists()
         assert pin["path"] == (str(file) if "env" in given else str(folder / want) if "roster" in given else None)
+        assert "env" not in given or pin["sha256"] == sha(json.dumps(given["env"]))
         if rule:
             assert got["checker"] not in (None, "anthropic") and " " not in got["checker"], got
         elif want is None:

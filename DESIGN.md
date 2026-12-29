@@ -387,9 +387,10 @@ What this means for a new run of an issue:
   one. A `.jflow/config.json` that leads out of its worktree is refused and never opened, also when it is the file that a
   resumed run's record pins. A link that stays inside works.
 - **The rule goes with the run.** jflow reads the worktree's file again at every step, and an agent can edit it after hq's
-  check. So when the HQ requires different vendors, and nothing above the worktree sets the key, conductor gets a
-  `$JFLOW_CONFIG` of hq's own from the run's folder. It holds what the run's own `$JFLOW_CONFIG` holds, if it has one, plus
-  `different_vendors: true`. Each launch writes it anew, new or resumed. The run's record does not change.
+  check. So when the HQ requires different vendors, and nothing above the worktree sets the key, or only a `$JFLOW_CONFIG`
+  that is a file in the worktree itself does, conductor gets a `$JFLOW_CONFIG` of hq's own from the run's folder. It
+  holds what the run's own `$JFLOW_CONFIG` holds, if it has one, plus `different_vendors: true`. Each launch writes it
+  anew, new or resumed. The run's record does not change.
 - **The start point.** Only git's clean "no such ref" makes hq start `jflow/N` from the next place. When git is slow or
   fails on that branch, here or on `origin`, nothing starts, and the same command works once git answers.
 - **What a late refusal leaves.** The worktree, its `jflow/N` branch and the config hq wrote for jflow can stay. After
