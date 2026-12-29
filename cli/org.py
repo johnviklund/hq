@@ -34,10 +34,9 @@ HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, se
 
 
 def load_org(h: ModuleType, hq_dir: Path) -> dict:
-    errors = settings.check_org(hq_dir)
-    org, unread = settings.read_org(hq_dir)
-    if errors or unread:
-        raise h.HqError(f"HQ at {hq_dir} is invalid; run `hq org check {hq_dir}`:\n" + "\n".join(errors or unread))
+    org, errors = settings.read_org(hq_dir)
+    if errors:
+        raise h.HqError(f"HQ at {hq_dir} is invalid; run `hq org check {hq_dir}`:\n" + "\n".join(errors))
     return org
 
 
@@ -122,14 +121,15 @@ def org_factories(h: ModuleType, explicit: str | None = None) -> tuple[Path, lis
     `hq:` selects. HQs only registered under `hqs:` never count here."""
     host = read_host(h)
     hq_dir, _ = host_hq(h, explicit, host)
+    org = None
     if not hq_dir:
         raise h.HqError(f"no HQ is configured, so hq does not know your factories; {HOW_TO_POINT}")
     if h.hosts.registered(host):
         chosen = h.hosts.organizations(h, explicit, host)[0]
         if chosen["reason"]:
             raise h.HqError(h.hosts.refusal(chosen))
-        hq_dir = chosen["path"]
-    org = load_org(h, hq_dir)
+        hq_dir, org = chosen["path"], chosen["org"]
+    org = org or load_org(h, hq_dir)
     beside: dict = {}
     return hq_dir, [(repo, factory_checkout(h, hq_dir, repo, host, beside)) for repo in org["factories"]]
 
@@ -184,7 +184,7 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
             raise h.HqError(f"hq.yml says this factory belongs to HQ {declared}, but this host has no HQ checkout; "
                             f"{HOW_TO_POINT}")
         return None
-    org = load_org(h, hq_dir)
+    org = found["org"] if found else load_org(h, hq_dir)  # the copy that made it the owner
     listed = bool(repo) and repo in (f.casefold() for f in org["factories"])
     if not declared and not listed:
         return None
@@ -195,40 +195,30 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
             "factory": repo, "declared": declared, "listed": listed}
 
 
-def read_config(h: ModuleType, path: Path) -> dict | None:
-    """A jflow config or roster.yml as a map, None when absent. One that cannot be read, or whose different_vendors is
-    not true or false, stops: it may turn off a rule its HQ sets."""
-    try:
-        return settings.read_jflow(path) if path.suffix == ".json" else settings.read_roster(path.parent)
-    except settings.BadSettings as e:
-        raise h.HqError(f"{e}, so hq cannot tell whether it keeps the HQ's different_vendors rule") from None
-
-
 def vendor_file(h: ModuleType, root: Path) -> Path | None:
     """The one file that holds a factory's different_vendors: its roster.yml, else its own .jflow/config.json, which a
     roster.yml makes irrelevant, so hq then never opens it. None when it has neither."""
     return next((p for p in (root / "roster.yml", root / ".jflow" / "config.json") if h.present(p)), None)
 
 
-def vendors_off(h: ModuleType, root: Path, run: tuple[Path, str | None] | None = None) -> Path | None:
-    """The file that leaves different_vendors false, or None.
-
-    For a run about to start, `run` is (its worktree, the file jflow gets through JFLOW_CONFIG): jflow reads the
-    worktree's .jflow/config.json, then that file, whose keys win. hq writes that file from roster.yml, or keeps a
-    pinned trial's, and both always set different_vendors.
-    With no run (`hq check all`, `hq context`, `hq route --suggest`) it is the factory's own setting (vendor_file),
-    where the key defaults to true."""
-    worktree, top = run or (root, None)
-    off = None
-    for path in (vendor_file(h, root),) if run is None else (worktree / ".jflow" / "config.json", top and Path(top)):
-        data = read_config(h, path) if path else None
-        if data and "different_vendors" in data:
-            off = path if data["different_vendors"] is False else None
-    return off
+def read_vendor_file(h: ModuleType, root: Path) -> tuple[Path | None, dict]:
+    """(vendor_file, what it holds). One that cannot be read, or whose different_vendors is not true or false, stops: it
+    may turn off a rule its HQ sets."""
+    path = vendor_file(h, root)
+    try:
+        return path, (path and (settings.read_roster(root) if path.name == "roster.yml" else settings.read_jflow(path))) or {}
+    except settings.BadSettings as e:
+        raise h.HqError(f"{e}, so hq cannot tell whether it keeps the HQ's different_vendors rule") from None
 
 
-def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = False,
-               run: tuple[Path, str | None] | None = None) -> list[str]:
+def vendors_off(h: ModuleType, root: Path) -> Path | None:
+    """The factory's own file when it leaves different_vendors false, else None: the key defaults to true. What a run
+    gets is policy.effective_jflow_config's to say."""
+    path, data = read_vendor_file(h, root)
+    return path if data.get("different_vendors") is False else None
+
+
+def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = False) -> list[str]:
     """Each way the factory at `root` breaks its HQ: a mismatched or missing link, a data rule or principle it
     loosens, or owners its HQ does not have."""
     org, name = hq["org"], hq["repo"] or str(hq["path"])
@@ -246,7 +236,7 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
     errors += [f"hq.yml: {key}: true, but HQ {name} sets {key}: false; a factory cannot loosen its HQ's data rules"
                for key in DATA_RULES if org[key] is False and cfg.get(key) is True]
     errors += settings.check_repo_rules(cfg, org)
-    off = vendors_off(h, root, run) if org["different_vendors"] else None
+    off = vendors_off(h, root) if org["different_vendors"] else None
     if off:
         errors.append(f"{off}: different_vendors: false, but HQ {name} sets different_vendors: true; a factory "
                       "cannot loosen its HQ's principles")
@@ -263,8 +253,7 @@ def violations(h: ModuleType, root: Path, hq: dict, zero_human_merge: bool = Fal
 def enforce(h: ModuleType, root: Path, explicit: str | None = None, zero_human_merge: bool = False,
             need_checkout: bool = True, host: dict | None = None) -> dict | None:
     """The factory's HQ after checking it keeps every HQ rule, or None for a standalone factory. Raises HqError
-    naming each broken rule, before the caller starts anything. A run calls `enforce_run` too, once its config
-    exists."""
+    naming each broken rule, before the caller starts anything. policy.evaluate_launch judges what a run will read."""
     hq = resolve(h, root, explicit, need_checkout, host)
     if hq is None:
         return None
@@ -297,15 +286,6 @@ def enforce_labels(h: ModuleType, hq: dict | None, repo: str, number: int) -> No
     if any(x["name"].strip().casefold() == h.ZERO_HUMAN_MERGE for x in labels):
         raise h.HqError(f"HQ rule: {issue} has the {h.ZERO_HUMAN_MERGE} label, but HQ {name} sets "
                         f"zero_human_merge: false, so every merge waits for a human; remove the label to run it")
-
-
-def enforce_run(h: ModuleType, root: Path, hq: dict | None, worktree: Path, top: str | None) -> None:
-    """Check the jflow config a run will read, just before conductor starts: its jflow/N worktree's
-    .jflow/config.json under `top`, the file jflow gets through JFLOW_CONFIG. policy.evaluate_launch checks conductor's
-    own --config, which never stands in for that file."""
-    errors = violations(h, root, hq, run=(worktree, top)) if hq else []
-    if errors:
-        raise h.HqError("\n".join(f"HQ rule: {e}" for e in errors))
 
 
 def context(h: ModuleType, hq: dict | None) -> dict | None:

@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import ssl
+import subprocess
 import tempfile
 import urllib.parse
 from pathlib import Path
@@ -720,6 +721,20 @@ def check_worktree_config(h: ModuleType, worktree: Path) -> None:
     read_jflow_file(worktree / ".jflow" / "config.json", ".jflow/config.json")
 
 
+def _committed_jflow(h: ModuleType, checkout: Path, number: int) -> dict | None:
+    """The .jflow/config.json that a run's new worktree will hold, from the commit it starts at. None when that commit
+    has no plain file there, or git cannot say; the checkout's own copy then stands in for it."""
+    start = h.run_start(checkout, number)
+    entry = h.hosts.git(checkout, "ls-tree", "--full-tree", start, "--", ".jflow/config.json") if start else None
+    if not entry or not entry.startswith("100"):  # else a symlink or a folder
+        return None
+    blob = subprocess.run(["git", "-C", str(checkout), "cat-file", "blob", entry.split()[2]], capture_output=True)
+    if blob.returncode:
+        return None
+    what = "the committed .jflow/config.json"
+    return read_launch_file(lambda path, required: settings.committed_jflow(blob.stdout, what), checkout, what)
+
+
 def _merge_jflow_configs(layers: list[tuple[str, dict]]) -> dict:
     """The layers with the later ones winning. `vendors_off` names the layer that leaves different_vendors false."""
     merged: dict = {"seats": {}, "different_vendors": True}
@@ -770,14 +785,19 @@ def effective_jflow_config(
     jflow_path: Path | None = None,
     jflow_config_override: str | None = None,
     roster: dict | None = None,
+    new_run: int | None = None,
 ) -> dict:
-    """Reconstruct the exact effective jflow seat config a run will read. An override of "" is a run whose record says
-    it got none: jflow then gets no JFLOW_CONFIG, so the one this process inherited does not count."""
+    """The jflow config a run will read, and the only place that works out its vendor rule: for the dry run, for hq wake
+    before its lease and for the launch. An override of "" is a run whose record says it got none: jflow then gets no
+    JFLOW_CONFIG, so the one this process inherited does not count. `new_run` is the number of a run without a worktree
+    yet. The factory's own .jflow/config.json is no layer of a run in a target: jflow never reads it there."""
     layers: list[tuple[str, dict]] = []
     if jflow_path is not None:
         layers.append(read_jflow_file(jflow_path.parent.parent / "config.json", "the installed jflow config.json"))
     if worktree_or_checkout is not None:
-        layers.append(read_jflow_file(worktree_or_checkout / ".jflow" / "config.json", ".jflow/config.json"))
+        layer = read_jflow_file(worktree_or_checkout / ".jflow" / "config.json", ".jflow/config.json")
+        committed = _committed_jflow(h, worktree_or_checkout, new_run) if new_run is not None else None
+        layers.append(layer if committed is None else (layer[0], committed))
     if jflow_config_override:
         top = Path(jflow_config_override)
         layers.append(read_jflow_file(top, f"jflow config override {top.name}", required=True))
@@ -790,7 +810,7 @@ def effective_jflow_config(
             layers.append(("roster.yml", h.runtime_jflow_config(roster, "", root)))
     elif jflow_config_override is None and os.environ.get("JFLOW_CONFIG"):
         layers.append(read_jflow_file(Path(os.environ["JFLOW_CONFIG"]), "inherited JFLOW_CONFIG", required=True))
-    elif worktree_or_checkout != root:
+    elif worktree_or_checkout is None:
         layers.append(read_jflow_file(root / ".jflow" / "config.json", "the factory's .jflow/config.json"))
     return _merge_jflow_configs(layers)
 
@@ -934,7 +954,7 @@ def evaluate_launch(
         if folder is not None:
             try:
                 rec = h.compat.read_record(h, folder)
-            except h.HqError:
+            except (h.HqError, PolicyDenied):
                 resuming_pin = True
                 if require_tools:
                     denials.append({
@@ -950,18 +970,18 @@ def evaluate_launch(
                     if conductor_path is None:
                         try:
                             conductor_path = h.compat._verify_pinned_file(h, "conductor", rec.get("conductor"))
-                        except h.HqError:
+                        except (h.HqError, PolicyDenied):
                             pinned_conductor_err = "pinned conductor is missing or altered"
                     if jflow_path is None:
                         try:
                             jflow_path = h.compat._verify_pinned_file(h, "jflow", rec.get("jflow"))
-                        except h.HqError:
+                        except (h.HqError, PolicyDenied):
                             jflow_err = "pinned jflow is missing or altered"
                     try:
                         verified_cfg = h.compat._verify_pinned_file(
                             h, "jflow_config", rec.get("jflow_config"), allow_none=True,
                         )
-                    except h.HqError:
+                    except (h.HqError, PolicyDenied):
                         if require_tools:
                             denials.append({
                                 "capability": "policy",
@@ -1059,6 +1079,7 @@ def evaluate_launch(
         jflow_cfg = effective_jflow_config(
             h, root, repo=repo, worktree_or_checkout=target_dir,
             jflow_path=jflow_path, jflow_config_override=jflow_config_override, roster=roster,
+            new_run=number if worktree is None else None,
         )
     except PolicyDenied as exc:
         denials.append({"capability": exc.capability, "reason": exc.reason, "seat": None})
@@ -1382,23 +1403,21 @@ def format_evaluation_text(ev: dict) -> str:
 
 
 def pinned_jflow_config_for_worktree(h: ModuleType, worktree: Path | None, number: int | None) -> str | None:
-    """Read-only lookup of a run worktree's pinned `JFLOW_CONFIG` (trial or release-compatibility record)."""
+    """Read-only lookup of the `JFLOW_CONFIG` a run worktree keeps: its trial's, or the one a run still under way was
+    recorded with. A completed run's counts no longer, since the next launch there starts a new run."""
     if worktree is None or number is None:
         return None
-    try:
+    # what cannot be read is not guessed here: evaluate_launch reads the record itself, and denies
+    with contextlib.suppress(h.HqError, PolicyDenied, OSError):
         folder = h.run_dir(worktree, number)
-    except h.HqError:
-        return None
-    trial_cfg = folder / h.TRIAL_CONFIG
-    if (folder / h.TRIAL_PIN).is_file() and trial_cfg.is_file():
-        return str(trial_cfg)
-    rec = None
-    with contextlib.suppress(h.HqError):
+        trial_cfg = folder / h.TRIAL_CONFIG
+        if (folder / h.TRIAL_PIN).is_file() and trial_cfg.is_file():
+            return str(trial_cfg)
         rec = h.compat.read_record(h, folder)
-    if isinstance(rec, dict):
-        jc = rec.get("jflow_config")
-        if isinstance(jc, dict) and isinstance(jc.get("path"), str) and jc["path"].strip():
-            return jc["path"]
+        if isinstance(rec, dict) and h.compat.is_active_pin(h, folder, rec):
+            jc = rec.get("jflow_config")
+            if isinstance(jc, dict) and isinstance(jc.get("path"), str) and jc["path"].strip():
+                return jc["path"]
     return None
 
 

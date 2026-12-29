@@ -36,7 +36,7 @@ SCHEMAS = {
     "factories.yml": ([("cli/hq_web/chat.py", "default_permissions", ("data",)),
                        ("cli/hq_web/t3.py", "settings", ("data",)),
                        (SETTINGS, "check_host", ("data",)), (SETTINGS, "check_registry", ("host",))], (GLOBAL,)),
-    "org.yml": ([(SETTINGS, "check_org", ("data",))], (GLOBAL, VIEWS_DIR + "factory.tsx")),
+    "org.yml": ([(SETTINGS, "read_org", ("data",))], (GLOBAL, VIEWS_DIR + "factory.tsx")),
     "t3": ([(SETTINGS, None, ("T3_KEYS",)), (SETTINGS, "check_t3", ("block",))], (GLOBAL, "web/src/lib/api.ts")),
     "hq.yml": ([(SETTINGS, name, ("data",)) for name in ("instance_errors", "rule_errors", "check_declared",
                                                          "check_repo_vaults", "check_lanes")], FORMS),

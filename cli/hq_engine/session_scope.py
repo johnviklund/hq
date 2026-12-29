@@ -599,10 +599,11 @@ class ScopeRegistry:
             hq_dir = _real(settings.expand(pinned, '$HQ_ORG')) if pinned else settings.host_path(host['hq'])
         except settings.HqError:
             return  # the HQ, or a path it needs, is not known
-        if settings.check_org(hq_dir):
+        org, errors = settings.read_org(hq_dir)
+        if errors:
             return
         paths_map = host.get('paths') or {}
-        for fac_nwo in settings.read_org(hq_dir)[0]['factories']:
+        for fac_nwo in org['factories']:
             fac_path = None
             mapped = next((v for k, v in paths_map.items() if k.casefold() == fac_nwo.casefold()), None)
             if mapped:

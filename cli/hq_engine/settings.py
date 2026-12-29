@@ -3,8 +3,9 @@
 The files are factories.yml, hq.yml, org.yml, roster.yml, .jflow/config.json (and the file $JFLOW_CONFIG names),
 conductor's config.json, .hq/repos.yml and routing.yml. Each has a named reader here that gives a caller checked data
 or a fault: BadSettings, or Unreadable for hq.yml, which no caller may pass over. A file that is absent is None or the
-defaults, never a fault. Nothing outside this module parses one of these files; tests/settings_manifest.yml lists who
-reads which, and every other parser call in cli/, and a test holds the code to it.
+defaults, never a fault. Nothing outside this module should parse one of these files. tests/settings_manifest.yml lists
+who reads which, and the other parser calls in cli/, and a test compares it with the code. The test sees the usual ways to
+call a parser, not every one: #376.
 
 hq.py and brain.py both use it, and brain.py runs without hq.py, so this module needs PyYAML and nothing of hq's.
 """
@@ -14,6 +15,7 @@ import contextlib
 import contextvars
 import errno
 import json
+import math
 import os
 import re
 import stat
@@ -377,7 +379,8 @@ def check_t3(block) -> list[str]:
             return [f"t3.{extra[0]}: hq web reads no inline token; put it in ${T3_TOKEN_ENV}, or in the variable "
                     "t3.token_env names"]
         return [f"unknown t3 key {redact(extra[0])}; use {', '.join(T3_KEYS)}"]
-    errors = [f"t3.{key} must be text" for key in T3_KEYS if block.get(key) is not None and not isinstance(block[key], str)]
+    errors = [f"t3.{key} must be text{' or a whole number' if key == 'environment_id' else ''}" for key in T3_KEYS if block.get(key) is not None and not isinstance(block[key], str)
+              and not (key == "environment_id" and type(block[key]) is int)]  # which T3 Code may number
     if errors:
         return errors
     for key in ("url", "web_url"):
@@ -921,26 +924,32 @@ OPTIONAL = ("owners", "docs", "vault")
 ORG = Profile(parse_yaml, required=True)
 
 
-def read_org(hq_dir: Path) -> tuple[dict | None, list[str]]:
-    """(org.yml as a map, None when there is none hq can use; why)."""
-    try:
-        data = _read(hq_dir / ORG_FILE, ORG)
-    except BadSettings as e:
-        return None, [str(e)]
-    return data, [] if data is not None else [f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one"]
-
-
 def check_org(hq_dir: Path) -> list[str]:
-    """Every error in an HQ repo: org.yml's schema, a brain anywhere, a doc path outside the repo, a vault entry that
-    is not a name, and any line that looks like a secret. A secret value is never repeated."""
+    """Every error in an HQ repo, for a caller that uses none of its values."""
+    return read_org(hq_dir)[1]
+
+
+def read_org(hq_dir: Path) -> tuple[dict | None, list[str]]:
+    """(org.yml as a map, None when it holds none; every error in the HQ repo): its schema, a brain anywhere, a doc path
+    outside the repo, a vault entry that is not a name, and any line that looks like a secret, whose value is never
+    repeated. The file is read once, so the map is the very copy that was checked: use it only when there is no error."""
     hq_dir = resolved(hq_dir)
-    data, errors = read_org(hq_dir)
+    path, text, data, errors = hq_dir / ORG_FILE, "", None, []
+    try:
+        if present(path):
+            text = read_text(path)
+            data = _decode(text, ORG)
+        else:
+            errors.append(f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one")
+    except (OSError, *BAD_CONFIG) as e:
+        errors.append(str(BadSettings(path, _why(e))))
+        if isinstance(e, UnicodeDecodeError):
+            text = e.object.decode("utf-8", "replace")
     if os.path.lexists(hq_dir / "brain"):
         errors.append("brain/: an HQ has no brain; brains live in factories, so move it into one and delete it here")
-    with contextlib.suppress(OSError):  # an org.yml that cannot be read: read_org said so
-        errors += check_secrets(hq_dir, [hq_dir / ORG_FILE])
+    errors += secret_lines(ORG_FILE, text)
     if data is None:
-        return errors
+        return None, errors
     if "brain" in data:
         errors.append(f"{ORG_FILE}: brain: an HQ has no brain; brains live in factories, so remove the key")
     unknown = sorted(str(k) for k in data if k not in (*REQUIRED, *OPTIONAL, "brain"))
@@ -970,7 +979,7 @@ def check_org(hq_dir: Path) -> list[str]:
         errors += check_docs(hq_dir, data["docs"])
     if "vault" in data:
         errors += check_names(f"{ORG_FILE}: vault", data["vault"])
-    return errors
+    return data, errors
 
 
 def check_docs(hq_dir: Path, docs) -> list[str]:
@@ -1050,6 +1059,35 @@ def roster_shapes(data: dict) -> list[str]:
     return errors
 
 
+SETUP_KEYS = ("seats", "repos", "different_vendors", "other_vendor", "tools", "secrets")  # what hq web's Setup shows
+
+
+def _not_json(where: str, value) -> list[str]:
+    """What JSON cannot hold in a YAML value, such as a date, a set or a key that is no text. Named by its place alone."""
+    if isinstance(value, dict):
+        return [e for k, v in value.items()
+                for e in (_not_json(f"{where}.{k}", v) if isinstance(k, str) else [f"{where} has a key that is not text"])]
+    if isinstance(value, list):
+        return [e for i, v in enumerate(value) for e in _not_json(f"{where}[{i}]", v)]
+    plain = value is None or type(value) in (str, bool, int) or (type(value) is float and math.isfinite(value))
+    return [] if plain else [f"{where} must be text, a number, true or false"]
+
+
+def setup_errors(roster: dict) -> list[str]:
+    """Errors in what hq web's Setup shows of a roster.yml and sends to the browser, beyond roster_shapes'."""
+    errors = [e for key in SETUP_KEYS if key in roster for e in _not_json(key, roster[key])]
+    errors += [e for key in ("tools", "secrets") if roster.get(key) is not None for e in names_list(key, roster[key])]
+    seats = {"other_vendor": roster.get("other_vendor")}
+    for where, entry in (("", roster), *((f"repos.{repo}.", entry) for repo, entry in (roster.get("repos") or {}).items())):
+        seats.update({f"{where}seats.{step}": seat for step, seat in entry.get("seats", {}).items()})
+    for where, seat in seats.items():
+        while seat:
+            errors += [f"{where}.{key} must be text" for key in ("role", "reason")
+                       if seat.get(key) is not None and not isinstance(seat[key], str)]
+            where, seat = f"{where}.fallback", seat.get("fallback")
+    return list(dict.fromkeys(errors))
+
+
 ROSTER = Profile(parse_yaml, roster_shapes)
 
 
@@ -1078,8 +1116,8 @@ def check_done_policy(value) -> list[str]:
 
 
 def check_jflow(data: dict) -> list[str]:
-    policy = data.get("done_policy")
-    return _version(data) + seat_shapes(data) + (check_done_policy(policy) if policy is not None else [])
+    # jflow takes a null done_policy for none, which is looser than most: only a missing key may mean the defaults.
+    return _version(data) + seat_shapes(data) + (check_done_policy(data["done_policy"]) if "done_policy" in data else [])
 
 
 JFLOW = Profile(parse_json, check_jflow)
@@ -1111,20 +1149,24 @@ def check_locked_rules(where: str, rules) -> list[str]:
             for k, v in rules.items() if k not in LOCKED_RULES or v is not True]
 
 
+def secret_lines(where: str, text: str) -> list[str]:
+    return [f"{where}:{n}: looks like it contains a secret; remove it"
+            for n, line in enumerate(text.splitlines(), 1) if SECRET_RE.search(line)]
+
+
 def check_secrets(root: Path, paths: list[Path]) -> list[str]:
     """Names each file and line that looks like it holds a secret, never the secret itself."""
     errors = []
     for path in paths:
         if os.path.isfile(path):
             try:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                text = path.read_text(encoding="utf-8", errors="replace")
             except OSError as e:
                 if not REPORTING.get():
                     raise
                 errors.append(f"{path.relative_to(root).as_posix()}: cannot read: {cause(e)}")
                 continue
-            errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
-                          for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
+            errors += secret_lines(path.relative_to(root).as_posix(), text)
     return errors
 
 

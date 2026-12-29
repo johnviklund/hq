@@ -265,7 +265,7 @@ def _effective_different_vendors(
         if hq_info and hq_info["org"].get("different_vendors") is True:
             return True
         if h.present(root / "roster.yml"):
-            values.append((h.org.read_config(h, root / "roster.yml") or {}).get("different_vendors", True))
+            values.append(h.org.read_vendor_file(h, root)[1].get("different_vendors", True))
     if isinstance(jflow_cfg, dict) and "different_vendors" in jflow_cfg and type(jflow_cfg["different_vendors"]) is bool:
         values.append(jflow_cfg["different_vendors"])
     if not values:

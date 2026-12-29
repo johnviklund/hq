@@ -574,17 +574,16 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ on this host lists it)" if registered
                                  else "standalone factory (no HQ configured)")
 
-    org_data, read_errs = settings.read_org(hq_dir)
+    org_data, org_errors = settings.read_org(hq_dir)
     raw_factories = org_data.get("factories") if isinstance(org_data, dict) else None
     listed = (
         bool(factory_id)
         and isinstance(raw_factories, list)
         and any(isinstance(f, str) and f.casefold() == factory_id for f in raw_factories)
     )
-    if not declared and not listed and not read_errs and isinstance(raw_factories, list):
+    if not declared and not listed and isinstance(raw_factories, list):
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (not linked to or listed by the host HQ)")
 
-    org_errors = settings.check_org(hq_dir)
     if org_errors:
         return None, _make_check(h, "hq_policy", "factory", "fail", f"HQ at {hq_dir} failed org check: " + "; ".join(org_errors),
                                  owner="human", remedy=f"Fix org.yml errors in HQ checkout {hq_dir} (`hq org check`).")

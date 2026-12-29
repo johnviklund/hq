@@ -22,12 +22,11 @@ settings:
     load_lanes: [hq.issue_facts, hq.lane_effort, views.lanes]
     committed_instance: [config.committed]
   org.yml:
-    read_org: [hosts.organizations, hosts.refuse_claims, org.load_org, readiness._check_hq_policy,
+    read_org: [hosts.checkout, hosts.organizations, org.load_org, readiness._check_hq_policy,
       session_scope.ScopeRegistry.register_host_org]
-    check_org: [hosts.checkout, hosts.organizations, org.cmd_org, org.load_org, readiness._check_hq_policy,
-      serving.check, session_scope.ScopeRegistry.register_host_org]
+    check_org: [org.cmd_org, serving.check]
   roster.yml:
-    read_roster: [hq.check_seats, hq.improve_errors, org.read_config]
+    read_roster: [hq.check_seats, hq.improve_errors, org.read_vendor_file]
     committed_roster: [config.committed, hq.improve_errors]
     load_roster: [chat.spec_seat, config.prepare, hq.check_own_seats, hq.cmd_improve, hq.cmd_seats,
       hq.complete_trial_config, hq.queue_trial, hq.trial_config, hq.winning_files,
@@ -36,9 +35,9 @@ settings:
     load_valid_roster: [hq.cmd_conduct, hq.target_context, hq_web.Console.launch, policy.cmd_policy, wake.cmd_wake]
     check_roster: [config.prepare, hq.cmd_seats, hq.cmd_trials, hq.run_checks, readiness._check_roster_seats]
   .jflow/config.json:
-    read_jflow: [chat.spec_seat, hq.check_jflow_config, hq.check_seats, hq.config_matches, org.read_config,
+    read_jflow: [chat.spec_seat, hq.check_jflow_config, hq.check_seats, hq.config_matches, org.read_vendor_file,
       policy.read_jflow_file, views.agents]
-    committed_jflow: [review_state._policy_document]
+    committed_jflow: [policy._committed_jflow, review_state._policy_document]
   conductor config.json:
     read_conductor: [policy.load_conductor_host_config]
   .hq/repos.yml:

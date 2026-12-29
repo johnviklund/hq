@@ -22,6 +22,7 @@ import test_web_chat
 import test_web_config
 import test_web_stop
 import yaml
+from conftest import STUB_JFLOW
 from test_conduct import stub_calls, target_repo
 from test_hosts import A_KEY, org_at, register, seen, set_key, studio, vault_calls
 from test_org import git, host
@@ -421,6 +422,7 @@ BAD_LAUNCH = {"schema_version true": ("--config", '{"schema_version": true}', "s
               "a blank one": ("--config", " \n", "conductor config file"),
               "a comment in jflow's": ("worktree", "# none\n", ".jflow/config.json"),
               "a blank JFLOW_CONFIG": ("JFLOW_CONFIG", "\n", "JFLOW_CONFIG"),
+              "null as review policy": ("worktree", '{"done_policy": null}', "done_policy must be a map"),
               **{name: ("worktree", json.dumps({"seats": seats}), "seats.build") for name, seats in SEATS.items()}}
 
 
@@ -520,7 +522,7 @@ OWNER = '{"schema_version": 1, "done_policy": {"exact_head": true}}'
 BAD_REVIEW = {"a repeated key": '{"done_policy": {"exact_head": true, "exact_head": false}}', "a comment": f"# {OWNER}",
               "a list as policy": '{"done_policy": []}', "text as exact_head": '{"done_policy": {"exact_head": "true"}}',
               "a suite without its command": '{"done_policy": {"required_suites": [{"name": "unit"}]}}',
-              "text as protected_paths": '{"done_policy": {"protected_paths": "docs/"}}',
+              "text as protected_paths": '{"done_policy": {"protected_paths": "docs/"}}', "null as policy": '{"done_policy": null}',
               "a list": "[]", "not JSON": "{", "NaN": '{"done_policy": {"exact_head": NaN}}'}
 
 
@@ -852,6 +854,350 @@ def test_another_hqs_runs_in_a_shared_repo_stay_untouched_through_a_stop(two_hqs
     isolated(34)
 
 
+# ---------------------------------------------------------------- the closing round, F-963fb9f6a77d
+
+ON = GOOD_JFLOW = '{"schema_version": 1, "different_vendors": true}'
+
+
+@pytest.mark.parametrize("name", ["override", "override.cfg", "override.JSON"])
+def test_the_file_jflow_config_names_is_json_whatever_it_is_called(ready, box, name):  # fault 1
+    """Nor does a roster.yml beside it, which is no factory's, say anything."""
+    a, _conduct, written = ready
+    edit(a / "org.yml", different_vendors=True)
+    demo, inst, file = box / "work" / "demo", box / "work" / "inst", box / "own" / name
+    (demo / ".jflow").mkdir()
+    (demo / ".jflow" / "config.json").write_text('{"different_vendors": false}')
+    git(demo, "add", ".")
+    git(demo, "commit", "-qm", "off")
+    file.parent.mkdir()
+    run = lambda: hq_cmd("conduct", "org/demo#1", "--conductor", str(box / "conductor" / "scripts" / "conductor.py"),  # noqa: E731 - run again after each change
+                         cwd=inst, env={"JFLOW_CONFIG": str(file)})
+    before = written()
+    for words, why in (('{"different_vendors": false}', "different_vendors: false, but HQ"), ("{broken", "cannot be used")):
+        file.write_text(words)
+        stops(run(), why)
+    assert written() == before
+    file.write_text(ON)
+    for n, beside in enumerate((None, "different_vendors: [", "different_vendors: false\n"), 1):
+        with text(file.parent / "roster.yml", beside):
+            r = run()
+        assert (r.returncode, len(stub_calls(box))) == (0, n) and stub_calls(box)[-1]["jflow_config"] == str(file), r.stderr
+    with text(inst / "roster.yml", "different_vendors: false\n"):  # the factory's own is one
+        stops(run(), "roster.yml: different_vendors: false, but HQ")
+
+
+def by_settings(via, theirs, out):
+    (via / "brain" / ".hq").symlink_to(out)
+    (out / "projects.yml").symlink_to(theirs / "brain" / ".hq" / "projects.yml")
+
+
+def by_child(via, theirs, out):
+    (out / "deeper").mkdir()
+    (via / "brain" / "notes").symlink_to(out)
+    (out / "deeper" / "more").symlink_to(theirs / "brain")
+
+
+def by_unlisted(via, theirs, out):
+    by_settings(via, theirs, out)
+    out.chmod(0o311)  # opens what it is asked for by name, and lists nothing
+
+
+LINKED = {"its settings folder": by_settings, "a child folder": by_child, "a folder nobody may list": by_unlisted}
+
+
+@pytest.mark.parametrize("order", ["the failed one first", "the failed one last"])
+@pytest.mark.parametrize("how", LINKED)
+def test_no_linked_folder_leads_into_the_brain_of_a_failed_factory(nightly, box, how, order):  # fault 2
+    """A brain outside its factory, which links back into itself, is fine as long as nothing in it leads there."""
+    a, (bad, inst), dream = nightly
+    via = studio(box, "via", "org/via", "via", repos=["org/demo"], brain="brain", hosted_agents=True)
+    (bad / "brain" / ".hq").mkdir()
+    (bad / "brain" / ".hq" / "projects.yml").write_text("projects: {}\n")
+    own, out = box / "own-brain", box / "outside"
+    (own / "raw").mkdir(parents=True)
+    out.mkdir()
+    (via / "brain").symlink_to(own)
+    (own / "raw" / "round").symlink_to(own)
+    (own / "loop").symlink_to(own / "loop")
+    names = ["org/bad", "org/via", "org/inst"]
+    edit(a / "org.yml", factories=names if order.endswith("first") else names[::-1])
+    with locked(bad / "hq.yml"):
+        for mode in test_strict_launch.MODES.values():
+            r, dreamt, _calls, _marks = dream(*mode)
+            stops(r, "org/bad")
+            assert sorted(c["root"] for c in dreamt) == [str(own), str(inst / "brain")], r.stderr
+        LINKED[how](via, bad, out)
+        try:
+            for mode in test_strict_launch.MODES.values():
+                with watched():
+                    r, dreamt, calls, _marks = dream(*mode)
+                stops(r, "org/bad", "org/via", "leads into the checkout of org/bad")
+                assert [c["root"] for c in dreamt] == [str(inst / "brain")] and not [c for c in calls if c["root"] == str(own)]
+                real = [os.path.realpath(p) for p in OPENED if not p.isdigit()]
+                assert real and not [p for p in real if p.startswith(str(bad / "brain"))]
+        finally:
+            out.chmod(0o755)
+
+
+def test_t3_code_may_number_its_environment(org_a, cli):  # fault 3
+    _ws, a, inst = org_a
+    from hq_web import t3
+    for given, want in ((7, "7"), (0, "0"), ("E", "E"), ("", None), (None, None)):
+        host(None, hq=str(a), t3={"url": "http://127.0.0.1:9/mcp", "environment_id": given})
+        assert t3.settings(hq, None, hq.org.read_host(hq))["environment_id"] == want
+        assert f"hq: {a}\n" in cli(inst, "context", "org/demo#1").stdout
+    for given in (True, False, 1.5, [7]):
+        host(None, hq=str(a), t3={"environment_id": given})
+        stops(cli(inst, "context", "org/demo#1"), "t3.environment_id must be text or a whole number")
+
+
+def test_a_null_rule_for_each_repo_is_still_none(org_a, cli):  # fault 4
+    """Unlike a null done_policy, which the tables above refuse."""
+    _ws, _a, inst = org_a
+    file = inst / "hq.yml"
+    file.write_text(file.read_text() + "repo_rules: null\nrepo_review: null\n")
+    assert cli(inst, "context", "org/demo#1").returncode == 0 and cli(inst, "check", "all").returncode in (0, 1)
+    assert "repo_r" not in cli(inst, "check", "all").stdout
+
+
+# The target's .jflow/config.json as it is committed and as it lies in the checkout, and whether a run may start.
+TARGETS = {"off": ("false", "false", False), "on": ("true", "true", True), "off, an edit says on": ("false", "true", False),
+           "on, an edit says off": ("true", "false", True)}
+
+
+@pytest.mark.parametrize("name", TARGETS)
+def test_the_dry_run_wake_and_the_launch_agree_on_the_vendor_rule(tmp_path, monkeypatch, name):  # fault 5
+    """The factory's own file says on throughout. jflow never reads it in the target, so it overrides nothing there."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t")
+    committed, edited, starts = TARGETS[name]
+    w = test_wake.WakeEnv(tmp_path, ["org/demo"])
+    a = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True, different_vendors=True, zero_human_merge=True)
+    host(None, hq=str(a))
+    git(w.inst, "init", "-q", "-b", "main")
+    git(w.inst, "remote", "add", "origin", "https://github.com/org/inst.git")
+    demo = w.checkouts["org/demo"]
+    for root in (w.inst, demo):
+        (root / ".jflow").mkdir()
+    (w.inst / ".jflow" / "config.json").write_text(ON)
+    file = demo / ".jflow" / "config.json"
+    file.write_text(f'{{"different_vendors": {committed}}}')
+    git(demo, "add", ".")
+    git(demo, "commit", "-qm", "rule")
+    file.write_text(f'{{"different_vendors": {edited}}}')
+    st = w.read_gh_state()
+    st["repos"]["org/demo"].update(issues=[test_wake.make_issue(10, "Ready", ["ready-for-agent"])],
+                                   comments=test_wake.make_spec_comments(100, "org/demo", 10))
+    w.write_gh_state(st)
+    claims = lambda: [x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]]  # noqa: E731 - read before and after
+    word = "different_vendors: false, but HQ"
+
+    r = w.run("conduct", "org/demo#10", "--dry-run", "--json")
+    assert json.loads(r.stdout)["allowed"] is starts and (word in r.stdout) is not starts, r.stdout + r.stderr
+    r = w.run("wake", "--force", "--dry-run", "--json")
+    assert (json.loads(r.stdout)["claimed"] is not None) is starts and (word in r.stdout) is not starts, r.stdout + r.stderr
+    assert claims() == [] == w.conductor_calls()
+    if not starts:
+        stops(w.run("conduct", "org/demo#10"), word)
+    r = w.run("wake", "--force", "--json")
+    assert (r.returncode == 0) is starts and (word in r.stderr) is not starts, r.stdout + r.stderr
+    assert bool(claims()) is starts and len(w.conductor_calls()) == starts
+
+
+def test_the_override_of_a_finished_run_says_nothing_about_the_next(ready, box):  # fault 5
+    """hq keeps the path in the run's record. A run still under way goes on with it, a new one does not."""
+    a, _conduct, _written = ready
+    edit(a / "org.yml", different_vendors=True)
+    demo, inst, file = box / "work" / "demo", box / "work" / "inst", box / "on.json"
+    (demo / ".jflow").mkdir()
+    (demo / ".jflow" / "config.json").write_text('{"different_vendors": false}')
+    git(demo, "add", ".")
+    git(demo, "commit", "-qm", "off")
+    file.write_text(ON)
+    word = "different_vendors: false, but HQ"
+
+    def run(*more, env):
+        return hq_cmd("conduct", "org/demo#1", "--conductor", str(box / "conductor" / "scripts" / "conductor.py"), *more,
+                      cwd=inst, env=env)
+
+    agree = lambda env: (json.loads(run("--dry-run", "--json", env=env).stdout)["allowed"], run(env=env))  # noqa: E731 - asked for each state
+    allowed, r = agree({"JFLOW_CONFIG": str(file), "STUB_EXIT": "2"})
+    assert (allowed, r.returncode) == (True, 2), r.stderr
+    allowed, r = agree({"STUB_EXIT": "0"})  # stopped, so it goes on
+    assert (allowed, r.returncode) == (True, 0) and stub_calls(box)[-1]["jflow_config"] == str(file), r.stderr
+    allowed, r = agree({})
+    assert allowed is False
+    stops(r, word)
+    assert len(stub_calls(box)) == 2
+
+
+@pytest.mark.parametrize("what", ["jflow", "its config", "conductor"])
+def test_a_pinned_file_hq_may_not_open_denies_the_answer(chats, tmp_path, monkeypatch, what):  # fault 6
+    (chats.root / "roster.yml").unlink()  # with one, hq gives jflow a file of its own
+    (chats.root / ".jflow").mkdir()
+    (chats.root / ".jflow" / "config.json").write_text(json.dumps({"seats": test_web_chat.SEAT["seats"]}))
+    (tmp_path / "own" / "scripts").mkdir(parents=True)
+    script = tmp_path / "own" / "scripts" / "jflow.py"
+    script.write_text(STUB_JFLOW)
+    config, conductor = tmp_path / "own" / "set.json", tmp_path / "tool" / "stub.py"
+    config.write_text(GOOD_JFLOW)
+    conductor.parent.mkdir()
+    conductor.write_text((tmp_path / "stub.py").read_text())
+    monkeypatch.setenv("CONDUCTOR_JFLOW", str(script))
+    monkeypatch.setenv("JFLOW_CONFIG", str(config))
+    chats.start("--conductor", str(conductor))
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    chats.events("org/demo#7", finished(1))
+    file = {"jflow": script, "its config": config, "conductor": conductor}[what]
+    answer = lambda: chats.call("POST", "/api/threads/org/demo/7/answer", {"answer": "yes"})  # noqa: E731 - asked again after each change
+    logs = lambda: [p.read_bytes() for p in (chats.checkout / ".git").glob("worktrees/*/jflow/7/*.jsonl")]  # noqa: E731 - read before and after
+    dry = lambda: hq_cmd("conduct", "org/demo#7", "--dry-run", "--json", "--conductor", str(conductor), cwd=chats.root)  # noqa: E731 - run again after each change
+    before = logs()
+    assert json.loads(dry().stdout)["allowed"] is True
+    for place in (file, file.parent):
+        with locked(place):
+            code, got = answer()
+            assert code == 403 and "cannot be read" in got["error"] and str(tmp_path) not in got["error"], got
+            assert chats.call("GET", "/api/state")[0] == 200
+            r = dry()
+            assert r.returncode and json.loads(r.stdout)["allowed"] is False and "Traceback" not in r.stderr, r.stdout + r.stderr
+    with text(file, file.read_text() + "\n"):
+        code, got = answer()
+        assert code == 400 and "changed digest" in got["error"], got
+        assert json.loads(dry().stdout)["allowed"] is False
+    assert logs() == before
+    assert answer()[0] == 202
+
+
+def test_a_locked_run_folder_denies_the_answer(chats):  # fault 6
+    """There hq keeps the config it wrote for jflow, beside the record that pins it."""
+    chats.start()
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    chats.events("org/demo#7", finished(1))
+    folder, = (chats.checkout / ".git").glob("worktrees/*/jflow/7")
+    answer = lambda: chats.call("POST", "/api/threads/org/demo/7/answer", {"answer": "yes"})  # noqa: E731 - asked again after each change
+    config = folder / "roster-config.json"
+    for place in (config, folder):
+        with locked(place):
+            code, got = answer()
+            assert code == 403 and "cannot be read" in got["error"] and str(folder) not in got["error"], got
+            assert chats.call("GET", "/api/state")[0] == 200
+            r = hq_cmd("conduct", "org/demo#7", "--dry-run", "--json", "--conductor", str(chats.root.parent.parent / "stub.py"),
+                       cwd=chats.root)
+            assert r.returncode and json.loads(r.stdout)["allowed"] is False and "Traceback" not in r.stderr, r.stdout + r.stderr
+    with text(config, config.read_text() + "\n"):
+        assert answer()[0] == 400
+    assert answer()[0] == 202
+
+
+SHOWN = {"a number as tools": {"tools": 5}, "text as secrets": {"secrets": "GH_TOKEN"}, "a date as a secret": {"secrets": ["2026-02-01"]},
+         "a date as role": {"seats": {"build": {"role": "2026-02-01"}}}, "a number as reason": {"repos": {"org/demo": {"seats": {"build": {"reason": 3}}}}},
+         "a date nobody knows": {"seats": {"build": {"since": "2026-02-01"}}}, "a date as key": {"repos": {"2026-02-01": {}}},
+         "a set": {"seats": {"build": {"since": "SET"}}}, "no number": {"seats": {"build": {"rate": ".nan"}}},
+         "a role far down": {"seats": {"check": {"fallback": {"fallback": {"role": ["x"]}}}}}}
+
+
+def test_hq_web_stops_on_a_roster_that_setup_cannot_show(web, tmp_path, monkeypatch):  # fault 7
+    """The vendor rule alone needs none of these, so whoever reads the file for that goes on."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    test_web_chat.seed_roster(web.root)
+    file = web.root / "roster.yml"
+    good = {**yaml.safe_load(file.read_text()), "tools": ["gh"], "secrets": ["GH_TOKEN"], "different_vendors": True,
+            "repos": {"org/demo": {"seats": {"build": {**test_web_chat.SEAT["seats"]["build"], "reason": "why"}}}}}
+    file.write_text(yaml.safe_dump(good))
+    web.start()
+    fid = web.call("GET", "/api/state")[1]["factories"][0]["id"]
+    setup = f"/api/factories/{fid}/setup"
+    shown = web.call("GET", setup)
+    assert shown[0] == 200 and shown[1]["agents"]["tools"] == ["gh"], shown
+
+    def words(keys):
+        """As YAML has them: a bare date, a set, and what is no number."""
+        plain = yaml.safe_dump({"schema_version": 1, **keys}).replace("'2026-02-01'", "2026-02-01").replace("SET", "!!set {a}")
+        return plain.replace("'.nan'", ".nan")
+
+    for name, keys in SHOWN.items():
+        with text(file, words(keys)):
+            for path in ("/api/state", setup):
+                assert web.call("GET", path) == (503, {"error": SEAT_FILES, "code": "hq_web_stopped"}), (name, path)
+            assert hq.org.vendors_off(hq, web.root) is None, name
+        assert web.call("GET", setup) == shown, name
+    web.stop()
+    with text(file, words(SHOWN["a date as role"])):
+        r = start_web(web.root, "--conductor", str(tmp_path / "stub.py"))
+        assert r
+        stops(r, "roster.yml: seats.build.role")
+
+
+@pytest.fixture
+def two_copies(monkeypatch):
+    """org.yml, in order the first time it is read and not the next: whoever reads it again uses what nobody checked."""
+    from hq_engine import settings as layer
+    read, state = layer.read_text, {}
+
+    def swap(path):
+        if str(path) == str(state.get("file")):
+            state["reads"] += 1
+            if state["reads"] > 1:
+                return state["then"]
+        return read(path)
+
+    monkeypatch.setattr(layer, "read_text", swap)
+
+    def begin(folder, **then):
+        data = {**yaml.safe_load((folder / "org.yml").read_text()), **then}
+        state.update(file=folder / "org.yml", then=yaml.safe_dump(data), reads=0)
+    return begin
+
+
+@pytest.mark.parametrize("registry", [False, True])
+def test_the_copy_of_org_yml_that_was_checked_is_the_one_in_use(org_a, cli, monkeypatch, two_copies, registry):  # fault 8
+    """0 is no valid rule, and would count as an HQ that has none."""
+    ws, a, inst = org_a
+    edit(a / "org.yml", different_vendors=True)
+    if registry:
+        register(ws, a, "--id", hq.hosts.organizations(hq)[0]["id"], "--confirm-scope", "org/hq")
+    roster, before = inst / "roster.yml", (ws / "store.json").read_bytes()
+    word = "different_vendors: false, but HQ"
+    roster.write_text("different_vendors: false\n")
+    two_copies(a, different_vendors=0)
+    assert hq.org.load_org(hq, a)["different_vendors"] is True
+    two_copies(a, different_vendors=0)
+    assert hq.hosts.organizations(hq)[0]["org"]["different_vendors"] is True
+    two_copies(a, different_vendors=0)
+    stops(cli(inst, "vault", "set", "HQ_KEY", stdin=NEW), word)
+    roster.unlink()
+    ask_value = hq.vault.read_value
+
+    def then_change(h, name):
+        value = ask_value(h, name)
+        roster.write_text("different_vendors: false\n")
+        two_copies(a, different_vendors=0)
+        return value
+
+    vault_calls(ws)
+    monkeypatch.setattr(hq.vault, "read_value", then_change)
+    two_copies(a)
+    stops(cli(inst, "vault", "set", "HQ_KEY", stdin=NEW), word)
+    assert vault_calls(ws) == [] and (ws / "store.json").read_bytes() == before
+
+
+def test_an_hq_is_registered_and_its_sessions_known_by_the_checked_copy(box, two_copies):  # fault 8
+    a = org_at(box, "hq-a", ["org/inst"], "org/hq")
+    b = org_at(box, "hq-b", ["org/inst"], "org/other")
+    inst = studio(box, "inst", "org/inst", repos=["org/demo"])
+    host(box, hq=str(a))
+    two_copies(b, factories=[])
+    args = type("A", (), {"dir": str(b), "hq": None, "id": None, "fresh_scope": True, "confirm_scope": None})
+    with pytest.raises(hq.hosts.OrgError, match="also lists org/inst"):
+        hq.hosts.register(hq, args)
+    two_copies(a, factories=[])
+    registry = session_scope.ScopeRegistry()
+    registry.register_host_org()
+    assert {o.factory for o in registry.owners if o.checkout == inst} == {"org/inst"}
+
+
 # ---------------------------------------------------------------- one layer: every reader is known, and every fault counts
 
 MANIFEST = yaml.safe_load(settings_audit.MANIFEST.read_text())
@@ -944,7 +1290,7 @@ PROFILES = {
         {"different_vendors": "false"}, {"seats": []}, {"seats": {"build": "me"}}, {"repos": []}, {"repos": {"org/a": []}}]),
     ".jflow/config.json": ("json", True, '{"schema_version": 1}', [
         {"seats": False}, {"seats": {"build": []}}, {"seats": {"build": {"fallback": 1}}}, {"different_vendors": 0},
-        {"done_policy": []}, {"done_policy": {"exact_head": "yes"}}]),
+        {"done_policy": []}, {"done_policy": None}, {"done_policy": {"exact_head": "yes"}}]),
     ".jflow/config.json, named by a variable": ("json", False, '{"schema_version": 1}', [{"seats": False}]),
     "config.json": ("json", True, '{"schema_version": 1}', [
         {"schema_version": True}, {"jev": {"enabled": "false"}}, {"clis": []}, {"routes": []}, {"different_vendors": 1}]),

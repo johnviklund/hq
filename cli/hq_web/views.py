@@ -601,6 +601,7 @@ def host_hq(h, explicit: str | None = None) -> dict:
     warning, never an error, so Settings still loads; hq web never edits org.yml."""
     out = {"file": str(h.factories_file()), "path": None, "source": None, "repo": None, "name": None,
            "factories": [], "policy": {}, "owners": [], "docs": {}, "vault": [], "warning": None}
+    org = None
     try:
         host = h.org.read_host(h)
         hq_dir, source = h.org.host_hq(h, explicit, host)
@@ -608,12 +609,12 @@ def host_hq(h, explicit: str | None = None) -> dict:
             return out
         if h.hosts.registered(host):
             chosen = h.hosts.organizations(h, explicit, host)[0]
-            hq_dir = chosen["path"]
+            hq_dir, org = chosen["path"], chosen["org"]
             out.update(path=str(hq_dir), source=source)
             if chosen["reason"]:
                 raise h.HqError(h.hosts.refusal(chosen))
         out.update(path=str(hq_dir), source=source, repo=h.git_origin(hq_dir))
-        org = h.org.load_org(h, hq_dir)
+        org = org or h.org.load_org(h, hq_dir)
     except h.HqError as e:
         out["warning"] = str(e)
         return out

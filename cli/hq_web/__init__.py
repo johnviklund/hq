@@ -1271,7 +1271,7 @@ class Console:
         log_mtime_ns = 0
         for d in paths:
             log_path = d / "conductor.jsonl"
-            if log_path.is_file():
+            if os.path.isfile(log_path):  # Path.is_file raises on a locked folder on Python 3.9
                 more, mtime_ns, fkey = self._read_conductor_log(log_path)
                 if fkey is not None:
                     first_ts = _parse_ts(more[0].get("at")) if more else -1.0

@@ -2575,6 +2575,13 @@ def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
+def run_start(checkout: Path, number: int) -> str | None:
+    """The ref that a new jflow/N worktree starts at: the local or origin jflow/N branch, else the default branch."""
+    refs = (f"refs/heads/jflow/{number}", f"refs/remotes/origin/jflow/{number}", "refs/remotes/origin/HEAD",
+            "refs/heads/main", "refs/heads/master", "HEAD")
+    return next((ref for ref in refs if hosts.git(checkout, "rev-parse", "--verify", "--quiet", ref)), None)
+
+
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
     """(path, created) of the linked worktree on branch jflow/N. Reuses the one git already has; else
     adds one from the local or origin jflow/N branch, or a new branch from the default branch.
@@ -2598,14 +2605,13 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
         return dest, False
     if dest.exists():
         raise HqError(f"{dest} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
-    def has(ref):
-        return subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "--quiet", ref],
-                              capture_output=True).returncode == 0
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if has(f"refs/heads/{branch}") or has(f"refs/remotes/origin/{branch}"):
+    start = run_start(checkout, number)
+    if start is None:
+        raise HqError(f"{checkout} has no commit to start {branch} from")
+    if start.endswith(f"/{branch}"):
         git("-C", str(checkout), "worktree", "add", "--quiet", str(dest), branch)
     else:
-        start = next(r for r in ("refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "HEAD") if has(r))
         git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start)
     _link_web_node_modules(checkout, dest)
     return dest, True
@@ -6450,9 +6456,12 @@ def dream_ready(repo: str, path: Path | None, hq_dir: Path, rest: list[str]) -> 
 
 
 def guard_brain(path: Path, failed: dict[Path, str]) -> None:
-    """Stop when the brain of the factory at `path`, or a link in it, leads into the checkout of a factory that failed
-    (`failed`: its folder and its repo): going on past that factory must not open its brain by another's `brain:`. The
-    deepest known checkout around a place owns it. Whose brain a factory may name at all is #359's rule."""
+    """Stop when the brain of the factory at `path`, or a link in it or in a folder it links to, leads into the checkout
+    of a factory that failed (`failed`: its folder and its repo): going on past that factory must not open its brain by
+    another's `brain:`. The deepest known checkout around a place owns it. Whose brain a factory may name at all is
+    #359's rule."""
+    if not failed:
+        return
     mine = {resolved(path), main_checkout(path)}
 
     def check(entry) -> None:
@@ -6462,12 +6471,22 @@ def guard_brain(path: Path, failed: dict[Path, str]) -> None:
         if owner in failed and owner not in mine:
             raise HqError(f"its brain leads into the checkout of {failed[owner]}, which failed, so hq does not open it")
 
-    for brain in brain_candidates(path):
-        check(brain)  # before the walk, which would list what is in it
-        for at, dirs, files in os.walk(brain):
-            for name in (*dirs, *files):
-                if os.path.islink(os.path.join(at, name)):
-                    check(os.path.join(at, name))
+    todo, walked = brain_candidates(path), set()
+    for brain in todo:  # what hq itself reads there before brain.py runs, also where the walk below may not look
+        for name in ("", "raw", ".hq", ".hq/projects.yml"):
+            check(os.path.join(brain, name))
+    while todo:
+        folder = resolved(Path(todo.pop()))  # checked before it came on the list
+        if folder in walked:  # a link back up
+            continue
+        walked.add(folder)
+        with contextlib.suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    check(entry.path)
+                with contextlib.suppress(OSError):  # a link to itself, which must not end the walk of its neighbours
+                    if entry.is_dir():
+                        todo.append(entry.path)
 
 
 def dream_all_factories(a, rest: list[str]) -> int:

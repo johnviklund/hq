@@ -272,7 +272,8 @@ def settings(h, flag_url: str | None, data: dict) -> dict | None:
     url = http_url(raw, where)
     origin = urlsplit(url)
     web = block.get("web_url") or f"{origin.scheme}://{origin.netloc}"
-    env = block.get("environment_id") or None
+    env = block.get("environment_id")
+    env = None if env in (None, "") else str(env)
     mode, template = block.get("open_mode") or "web", block.get("thread_url_template") or TEMPLATE
     token_env = block.get("token_env") or TOKEN_ENV
     return {"url": url, "web_url": web, "open_mode": mode, "thread_url_template": template, "environment_id": env,

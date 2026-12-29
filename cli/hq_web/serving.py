@@ -154,9 +154,10 @@ def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> N
     with needs(h, f"{who} its .hq/repos.yml cannot be read or is not valid."):
         h.checkout_maps(root)
     with needs(h, f"{who} its roster.yml or .jflow/config.json cannot be read or is not valid."):
-        file = h.org.vendor_file(h, root)
-        if file:
-            h.org.read_config(h, file)
+        file, data = h.org.read_vendor_file(h, root)
+        errors = settings.setup_errors(data) if file and file.name == "roster.yml" else []  # Setup shows the rest of it
+        if errors:
+            raise h.HqError("\n".join(f"{file}: {e}" for e in errors))
 
 
 def signature(path: Path) -> tuple:

@@ -8,6 +8,7 @@ import importlib.metadata
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -315,10 +316,15 @@ def _write_json_atomic(path: Path, data: dict) -> None:
 
 def read_record(h: ModuleType, folder: Path) -> dict | None:
     path = record_path(folder)
-    if not path.is_file():
-        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except PermissionError as exc:  # is_file calls a file in a locked folder absent on Python 3.14
+        raise h.policy.PolicyDenied("policy", redact_text(
+            h, f"cannot resume run: its compatibility record cannot be read: {exc.strerror}. "
+               "Safe recovery: make the run's folder readable again.",
+        )) from None
     except (OSError, ValueError) as exc:
         raise h.HqError(redact_text(
             h,
@@ -359,6 +365,8 @@ def is_active_pin(h: ModuleType, folder: Path, record: dict | None, *, answer: s
 
 
 def _verify_pinned_file(h: ModuleType, label: str, entry: object, *, allow_none: bool = False) -> Path | None:
+    """The pinned file, once it is there with the digest it had. A missing or changed one raises HqError. One hq cannot
+    open denies the launch, since nobody can tell whether it changed."""
     if not isinstance(entry, dict):
         raise h.HqError(redact_text(
             h,
@@ -382,14 +390,21 @@ def _verify_pinned_file(h: ModuleType, label: str, entry: object, *, allow_none:
             "Safe recovery: archive/remove this run's worktree and start a fresh run on the current tools.",
         ))
     path = Path(raw_path)
-    if not path.is_file():
+    try:
+        # is_file calls a file in a locked folder absent on Python 3.14
+        actual_sha = _sha256_file(path) if stat.S_ISREG(path.stat().st_mode) else None
+    except (FileNotFoundError, NotADirectoryError):
+        actual_sha = None
+    except OSError as exc:
+        raise h.policy.PolicyDenied(
+            "policy", f"cannot resume run: pinned {label} cannot be read: {exc.strerror or type(exc).__name__}") from None
+    if actual_sha is None:
         raise h.HqError(redact_text(
             h,
             f"cannot resume run: pinned {label} is missing at {path} (expected sha256 {expected_sha}). "
             f"Safe recovery: restore the original {label} at {path}, or archive/remove this run's worktree "
             "and start a fresh run on the upgraded tools.",
         ))
-    actual_sha = _sha256_file(path)
     if actual_sha != expected_sha:
         raise h.HqError(redact_text(
             h,
@@ -534,7 +549,6 @@ def prepare_launch(
                 "and start a fresh run.",
             )) from None
         effective_cfg = str(pinned_cfg or "")  # "": the run was started without one, whatever this process inherited
-        h.org.enforce_run(h, root, hq, worktree, effective_cfg)
         ev = h.policy.evaluate_launch(
             h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
             explicit_hq=explicit_hq, hq=hq, conductor_path=conductor_path,
@@ -592,7 +606,6 @@ def prepare_launch(
     if any(f not in BASE_CONDUCTOR_FLAGS for f in extra_f):
         cond_caps = probe_conductor(h, conductor_path, (*BASE_CONDUCTOR_FLAGS, *extra_f))
     effective_cfg_raw = env.get("JFLOW_CONFIG") or os.environ.get("JFLOW_CONFIG")
-    h.org.enforce_run(h, root, hq, worktree, effective_cfg_raw)
 
     ev = h.policy.evaluate_launch(
         h, root, repo=repo, number=number, checkout=checkout, worktree=worktree,
