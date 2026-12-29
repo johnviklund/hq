@@ -2,6 +2,18 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-29 — hq judges a new run by its real worktree, and does not predict it
+- **By:** John, in the reduced spec for #368
+- **What:**
+  - **No prediction:** hq no longer reads a new run's `.jflow/config.json` from git objects. The launch makes the worktree and judges the files in it. An earlier check refuses only what is wrong for certain, and says `target worktree not checked`.
+  - **One answer waits:** jflow's `different_vendors`, when the HQ requires different vendors and nothing above the worktree sets the key. A chat's Start run refuses then, and names the Start run button in Queue.
+  - **Links:** a `.jflow/config.json` that leads out of its worktree is refused before it is opened, on new and resumed runs.
+  - **Git variables:** `hq`, `brain.py` and `overview_page.py` each drop the 12 variables that point git at another repo, once, when they start.
+- **Why:** the second reader disagreed with what `git worktree add` makes three times, and each fix added more of git to hq. An inherited `GIT_DIR` passed the check of one git call and misled the next, because each helper had a filter of its own.
+- **Rejected:** a better predictor. It has to repeat git's rules for refs, links and checkout filters to be right.
+- **Limit:** a late refusal can leave a worktree, a branch and, after `hq wake`, a claim. #377 moves that check before the claim and gives the chat a checked worktree.
+- **See:** Extends [2026-12-28 — One module reads every settings file](#2026-12-28--one-module-reads-every-settings-file-and-a-test-compares-the-rest-of-hq-with-a-list). The rule is "Verify what you execute" in [DESIGN.md](DESIGN.md#the-hq).
+
 ## 2026-12-28 — One module reads every settings file, and a test compares the rest of hq with a list
 - **By:** John, in the replaced spec for #368
 - **What:**
