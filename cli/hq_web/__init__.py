@@ -985,6 +985,7 @@ class Console:
         self.threads: dict[str, Timeline] = {}
         self.chats: dict[str, chat.Chat] = {}
         self.lock = threading.Lock()
+        self.rechecking = threading.Lock()
         self.stopping = threading.Event()
         self._state_lock = threading.Lock()
         self._state_ver = 0
@@ -1033,23 +1034,27 @@ class Console:
         """The one check (serving.check) that every API route, event stream and background loop passes first. It also
         drops the chats, threads and T3 Code projects that hq web stopped serving. A conductor it started keeps running
         and stays hidden, and still stops with hq web. During a fault everything is hidden, and chats and threads are
-        kept for after the repair."""
-        if not self.serving.refresh(force):
-            return
-        gone = self.t3.withdraw(self) if self.t3 else set()
-        self.clear_cache()
-        self.bump_state()
-        if self.serving.fault:
-            return
-        with self.lock:
-            chats = [c for c in self.chats.values()
-                     if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
-            for c in chats:
-                self.chats.pop(c.id, None)
-            for key, t in list(self.threads.items()):
-                if t.proc is None and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory)):
-                    self.threads.pop(key)  # load_threads reads back the runs that are the factory's own
-                    t._close_ext_fd()
+        kept for after the repair. Every caller waits until the runs are read again: a page that got an answer without a
+        waiting run would notify about it a second time."""
+        with self.rechecking:
+            if not self.serving.refresh(force):
+                return
+            gone = self.t3.withdraw(self) if self.t3 else set()
+            self.clear_cache()
+            self.bump_state()
+            if self.serving.fault:
+                return
+            with self.lock:
+                chats = [c for c in self.chats.values()
+                         if not self.serving.serves(c.factory) or getattr(c, "project_id", None) in gone]
+                for c in chats:
+                    self.chats.pop(c.id, None)
+                dropped = [key for key, t in self.threads.items() if t.proc is None
+                           and (self.serving.is_shared(t.repo) or not self.serving.serves(t.factory))]
+                for key in dropped:
+                    self.threads.pop(key)._close_ext_fd()
+            if dropped:
+                self.load_threads(wait=True)  # reads back the runs that are the factory's own
         for c in chats:
             c.stop()
 

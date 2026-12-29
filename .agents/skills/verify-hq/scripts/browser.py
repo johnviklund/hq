@@ -640,7 +640,8 @@ def stops_and_returns(s: Scenario, size: dict, route: str, shown: str, private: 
         expect(page.get_by_text(shown).filter(visible=True).first).to_be_visible(), page.wait_for_function(title),
         expect(page.get_by_test_id("stopped")).to_have_count(0),
         expect(page.locator('[data-slot="skeleton"]')).to_have_count(0)) and page.evaluate("() => window.kept"))
-    s.check(f"old news gives no new notification {at}", len(page.evaluate("() => window.notes")) == 1)
+    notes = page.evaluate("() => window.notes")
+    s.check(f"old news gives no new notification {at}", len(notes) == 1, notes)
     s.capture(f"{size['width']}-after-repair")
 
 

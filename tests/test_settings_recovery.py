@@ -1,6 +1,7 @@
 """One settings layer, and what each reader does with a fault and after its repair (#368). The six suites this one adds to
 stay as they were: test_strict_reads.py, test_strict_launch.py, test_web_stop.py, test_hosts_web.py, test_web_chat.py and
 test_web_config.py. Every case holds on Python 3.9 and 3.14."""
+import argparse
 import base64
 import contextlib
 import json
@@ -8,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -36,7 +38,9 @@ from test_vault import hq_cmd, sha
 from test_web import finished, wait_until
 from test_web_stop import CONFIG, OTHERS, REGISTRY, ask, both, changed, gone, text
 
+import hq_web
 from hq_engine import session_scope
+from hq_web import chat
 
 ws, box = test_strict_reads.ws, test_strict_reads.box
 org_a, cli, keyed = test_strict_reads.org_a, test_strict_reads.cli, test_strict_reads.keyed
@@ -1957,3 +1961,73 @@ def test_only_the_layer_and_a_file_check_open_a_settings_file(ready, box, cli): 
     finally:
         ON_OPEN.remove(seen_open)
     assert "settings.read_text" in found and found <= set(MANIFEST["openers"]), found
+
+
+# ---------------------------------------------------------------- old news after a repair, check-10 row 6
+
+@pytest.fixture
+def quiet(two_hqs):
+    """hq web's console without its poller, so only a request reads the runs again. inst's own acme/shared#7 waits in the
+    repo it shares with Studio, whose #12 waits there too."""
+    w = two_hqs
+    r = hq_cmd("conduct", "acme/shared#7", "--conductor", str(w.ws / "stub.py"), cwd=w.root, env={"STUB_GATE": ""})
+    assert r.returncode == 2, r.stderr
+
+    def console():
+        c = hq_web.Console(hq, argparse.Namespace(root=str(w.root), conductor=None, config=None, jflow=None),
+                           chat.discover(hq, w.root.resolve(), [], []))
+        c.load_threads(initial=True, wait=True)
+        return c
+
+    w.console = console
+    return w
+
+
+def polled(c):
+    """The runs in the answer to one poll of the page, or why there is none."""
+    c.recheck()
+    return c.serving.fault.reason if c.serving.fault else {t["id"]: t["status"] for t in c.state()["threads"]}
+
+
+OWN = {"acme/shared#7": "waiting"}
+
+
+def test_the_first_answer_after_a_repair_has_the_run_that_waited(quiet):
+    """A page reads a run that is missing there and back 2 s later as new, and notifies about it again."""
+    c = quiet.console()
+    assert polled(c) == OWN
+    for _ in range(2):
+        with gone(quiet.studio, quiet.ws / "away"):
+            assert polled(c).startswith("A factory of HQ ")
+        assert polled(c) == OWN
+
+
+def test_a_repo_that_becomes_shared_keeps_the_factorys_own_run_in_view(quiet):
+    with changed(quiet.studio / "hq.yml", repos=["hqs/repo"]):
+        c = quiet.console()
+        assert polled(c).items() > OWN.items()  # nobody else connects the repo, so every run in it shows
+    assert polled(c) == OWN
+
+
+def test_no_poll_is_answered_while_the_runs_are_read_again(quiet, monkeypatch):
+    c = quiet.console()
+    with gone(quiet.studio, quiet.ws / "away"):
+        polled(c)
+    load, reading, go, answers = c.load_threads, threading.Event(), threading.Event(), []
+
+    def slow(**kw):
+        reading.set()
+        assert go.wait(20)
+        return load(**kw)
+
+    monkeypatch.setattr(c, "load_threads", slow)
+    polls = [threading.Thread(target=lambda: answers.append(polled(c)), daemon=True) for _ in range(2)]
+    polls[0].start()
+    assert reading.wait(20)
+    polls[1].start()
+    polls[1].join(0.5)
+    assert answers == []
+    go.set()
+    for t in polls:
+        t.join(20)
+    assert answers == [OWN, OWN]

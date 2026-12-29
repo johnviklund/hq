@@ -1117,6 +1117,7 @@ waits for the access-control decision in `PRODUCT.md`:
   - Conductors that already run go on, and so does a chat's turn under way. hq web reads no T3 Code thread and asks
     GitHub nothing until it is back.
   - It comes back by itself once the cause is fixed, by hand and outside hq web: Settings cannot save during a stop.
+    The first answer after the repair has the runs that waited before the stop, so an open tab does not notify twice.
   - A factory of the default HQ that has no checkout here, or an empty folder, is only skipped with a warning. Once
     served, it may not disappear. A legacy checkout has no `hq.yml` and is served while hq can read its
     `routing.yml`.
