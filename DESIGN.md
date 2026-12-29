@@ -351,8 +351,9 @@ Only a file that counts for the command can stop it:
 - conductor's and jflow's own settings stop a launch before anything starts, whatever flag the launch gives. hq web then
   answers 403 to Start or Answer and serves on. conductor's `different_vendors` is held to the HQ's rule by itself: a
   `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
-  `$JFLOW_CONFIG` ignores the one in the shell that resumes it, and a `roster.yml` added since. A run that was started
-  with a `$JFLOW_CONFIG` refuses a changed file.
+  `$JFLOW_CONFIG` ignores the one in the shell that resumes it. Its jflow settings also ignore a `roster.yml` added
+  since, but the factory's own vendor check still reads that file. A run that was started with a `$JFLOW_CONFIG`
+  refuses a changed file.
 - A repo's `done_policy` comes from its trusted default branch. When that copy cannot be used, `hq review-state` says
   `unknown` and names it. No default and no other branch takes its place. Only a missing key means the defaults: a null
   `done_policy` is refused.
@@ -373,8 +374,10 @@ factory's `origin`. A factory with neither is standalone and works as before. Un
   jflow through `$JFLOW_CONFIG`. That file is a pinned trial's, else the config hq writes from `roster.yml`, else the
   `$JFLOW_CONFIG` hq inherited, whatever its name. `policy.effective_jflow_config` works this out for the dry run, for
   `hq wake` before it claims an issue, and for the launch. Before the worktree exists, it reads the target's file from
-  the commit the run will start at. The factory's own `.jflow/config.json` is not part of it. conductor's `--config` is
-  not either: it sets conductor, whose own `different_vendors` is judged by itself.
+  the commit the run will start at, and follows a link inside that commit. A commit without the file adds no settings. hq
+  refuses when git cannot read the commit, or when a link leads out of it or to no file. A broken copy in the checkout
+  still refuses a new run, though its values do not count. The factory's own `.jflow/config.json` is not part of it.
+  conductor's `--config` is not either: it sets conductor, whose own `different_vendors` is judged by itself.
 - Every factory `owners` login must be an HQ owner, when the HQ lists owners.
 - Under `zero_human_merge: false`, hq refuses both `--zero-human-merge` and issues labelled
   `zero-human-merge`. The CLI and web check current labels on every start and answer, including a
