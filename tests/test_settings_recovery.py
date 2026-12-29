@@ -1071,6 +1071,235 @@ def test_a_roster_added_later_says_nothing_about_a_stopped_run(ready, box, pinne
         assert len(stub_calls(box)) == before + starts
 
 
+# ---------------------------------------------------------------- the commit a new run starts at (F-7324b55af65d)
+
+OFF, MARK = '{"different_vendors": false}', "elsewhere-marker"  # MARK stands in files and links that no message may show
+FILE, RULE_OFF, UNUSABLE = ".jflow/config.json", "different_vendors: false, but HQ", "the committed .jflow/config.json cannot be used"
+
+
+def commit_on(repo, branch, files):
+    """`files` committed on `branch`, made from here when it is new, with the checkout back on main and clean. A value is
+    the file's text, `-> target` for a link, "folder" or "submodule", or None to remove it."""
+    git(repo, "checkout", "-q", *([] if git(repo, "branch", "--list", branch) else ["-b"]), branch)
+    for name, words in files.items():
+        file = repo / name
+        if words == "submodule":
+            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{name}")
+            continue
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if words is None:
+            file.unlink()
+        elif words.startswith("-> "):
+            file.symlink_to(words[3:])
+        else:
+            file = file / "kept" if words == "folder" else file
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(words)
+        git(repo, "add", "--", file.relative_to(repo).as_posix())
+    git(repo, "commit", "-qm", "files")
+    git(repo, "checkout", "-q", "main")
+    return git(repo, "rev-parse", branch).strip()
+
+
+def on_origin(demo):
+    commit = commit_on(demo, "jflow/10", {FILE: OFF})
+    git(demo, "update-ref", "refs/remotes/origin/jflow/10", commit)
+    git(demo, "branch", "-qD", "jflow/10")
+    commit_on(demo, "main", {FILE: ON})
+
+
+def linked(on_branch, on_main):
+    def make(demo):
+        commit_on(demo, "jflow/10", {FILE: "-> ../settings.json", "settings.json": on_branch})
+        commit_on(demo, "main", {FILE: "-> ../settings.json", "settings.json": on_main})
+    return make
+
+
+def with_worktree(demo):
+    commit_on(demo, "jflow/10", {FILE: OFF})
+    git(demo, "worktree", "add", "-q", str(demo.parent / "tree"), "jflow/10")
+    (demo.parent / "tree" / FILE).write_text(ON)
+
+
+# What is committed and what lies in the checkout, and the refusal, None when the run starts.
+STARTS = {
+    "an older branch without the file": (lambda demo: (git(demo, "branch", "jflow/10"), commit_on(demo, "main", {FILE: OFF})), None),
+    "a file no commit has": (lambda demo: ((demo / ".jflow").mkdir(), (demo / FILE).write_text(OFF)), None),
+    "a link to a file with the rule off": (linked(OFF, ON), RULE_OFF),
+    "a link to a file with the rule on": (linked(ON, OFF), None),
+    "a dangling link": (lambda demo: (commit_on(demo, "jflow/10", {FILE: f"-> {MARK}"}), commit_on(demo, "main", {FILE: ON})), UNUSABLE),
+    "a branch that only origin has": (on_origin, RULE_OFF),
+    "a broken copy in the checkout": (lambda demo: (commit_on(demo, "main", {FILE: ON}), (demo / FILE).write_text("{broken")),
+                                      f"{FILE} cannot be used"),
+    "a run with a worktree": (with_worktree, None),
+}
+
+
+@pytest.mark.parametrize("name", STARTS)
+def test_a_new_run_is_judged_by_the_commit_it_starts_at(tmp_path, monkeypatch, name):
+    """By the dry run, by wake before it writes anything, and by the launch. Only a run with a worktree is judged by that."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t")
+    make, word = STARTS[name]
+    w = test_wake.WakeEnv(tmp_path, ["org/demo"])
+    a = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True, different_vendors=True, zero_human_merge=True)
+    host(None, hq=str(a))
+    git(w.inst, "init", "-q", "-b", "main")
+    git(w.inst, "remote", "add", "origin", "https://github.com/org/inst.git")
+    demo = w.checkouts["org/demo"]
+    make(demo)
+    st = w.read_gh_state()
+    st["repos"]["org/demo"].update(issues=[test_wake.make_issue(10, "Ready", ["ready-for-agent"])],
+                                   comments=test_wake.make_spec_comments(100, "org/demo", 10))
+    w.write_gh_state(st)
+    left = lambda: ([x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]], w.conductor_calls(),  # noqa: E731 - read before and after
+                    sorted((demo / ".git").glob("worktrees/*/jflow/10/*")), git(demo, "worktree", "list"))
+    before = left()
+
+    r = w.run("conduct", "org/demo#10", "--dry-run", "--json")
+    assert (json.loads(r.stdout)["allowed"], r.returncode) == ((True, 0) if word is None else (False, 1)), r.stdout + r.stderr
+    planned = w.run("wake", "--force", "--dry-run", "--json")
+    assert (json.loads(planned.stdout)["claimed"] is None) == bool(word), planned.stdout + planned.stderr
+    assert left() == before
+    if word:
+        for refused in (r, w.run("conduct", "org/demo#10"), w.run("wake", "--force", "--json")):
+            stops(refused, word)
+            assert MARK not in refused.stdout + refused.stderr
+        assert left() == before
+    else:
+        r = w.run("wake", "--force", "--json")
+        assert r.returncode == 0, r.stdout + r.stderr
+        comments_and_labels, calls, *_ = left()
+        assert comments_and_labels and len(calls) == 1
+
+
+def lose(spec):
+    """The object `spec` names is gone from the repo."""
+    return lambda demo: loose(demo, git(demo, "rev-parse", spec).strip()).unlink()
+
+
+def broken_ref(name, words):
+    def make(demo):
+        file = demo / ".git" / name
+        file.unlink(missing_ok=True)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(words)
+    return make
+
+
+NO_FILE, UNREAD = {}, "git cannot read"
+DEEP = {".jflow": "-> conf", "conf/config.json": "-> ../rules/a", "rules/a": "-> b", "rules/b": "-> ../settings.json"}
+# What jflow/1 holds beside main's files, what then happens to the repo, and hq's answer: the settings, or why it refuses.
+ANSWERS = {
+    "no folder": ({"other": "x"}, None, NO_FILE),
+    "a folder without the file": ({".jflow/notes.md": "x"}, None, NO_FILE),
+    "a linked folder without the file": ({".jflow": "-> conf", "conf/notes.md": "x"}, None, NO_FILE),
+    "a file, on": ({FILE: ON}, None, json.loads(ON)),
+    "a file, off": ({FILE: OFF}, None, json.loads(OFF)),
+    "a file, broken": ({FILE: f'{{"{MARK}'}, None, "the committed .jflow/config.json"),
+    "a link": ({FILE: "-> ../settings.json", "settings.json": OFF}, None, json.loads(OFF)),
+    "a link to a broken file": ({FILE: "-> ../settings.json", "settings.json": f'{{"seats": "{MARK}"}}'}, None, "seats must be a map"),
+    "a linked folder": ({".jflow": "-> conf", "conf/config.json": OFF}, None, json.loads(OFF)),
+    "a linked folder and a chain": ({**DEEP, "settings.json": OFF}, None, json.loads(OFF)),
+    "a chain to nothing": (DEEP, None, "a link to something the commit does not hold"),
+    "a linked folder to nothing": ({".jflow": f"-> {MARK}"}, None, "a link to something the commit does not hold"),
+    "a link out": ({FILE: f"-> ../../{MARK}"}, None, "a link that leads out of the commit"),
+    "a linked folder out": ({".jflow": f"-> ../{MARK}"}, None, "a link that leads out of the commit"),
+    "an absolute link": ({FILE: f"-> /{MARK}"}, None, "a link that leads out of the commit"),
+    "a loop": ({FILE: "-> config.json"}, None, "a link that leads back to itself"),
+    "a link through a file": ({FILE: "-> ../other/x", "other": "x"}, None, "it leads through something that is no folder"),
+    "a link to a folder": ({FILE: "-> ../rules", "rules/x": "x"}, None, "not a regular file"),
+    "a link to a submodule": ({FILE: "-> ../sub", "sub": "submodule"}, None, "a link to something the commit does not hold"),
+    "a folder in its place": ({FILE: "folder"}, None, "not a regular file"),
+    "a submodule in its place": ({FILE: "submodule"}, None, UNREAD),
+    "a file as the folder": ({".jflow": "x"}, None, "its folder is no folder"),
+    "a submodule as the folder": ({".jflow": "submodule"}, None, UNREAD),
+    "a lost file": ({FILE: OFF}, lose(f"jflow/1:{FILE}"), UNREAD),
+    "a lost file behind a link": ({FILE: "-> ../settings.json", "settings.json": OFF}, lose("jflow/1:settings.json"), UNREAD),
+    "a lost folder": ({FILE: OFF}, lose("jflow/1:.jflow"), UNREAD),
+    "a lost root folder": ({FILE: OFF}, lose("jflow/1^{tree}"), "git cannot read the commit"),
+    "a lost commit": ({FILE: OFF}, lose("jflow/1"), "git cannot read the commit"),
+    "a broken branch": ({FILE: OFF}, broken_ref("refs/heads/jflow/1", "nonsense\n"), "which commit jflow/1 starts at"),
+    "a default branch that is not here": ({}, lambda demo: (git(demo, "branch", "-qD", "jflow/1"), git(
+        demo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")), json.loads(ON)),
+    "a broken default branch": ({}, lambda demo: (git(demo, "branch", "-qD", "jflow/1"), git(
+        demo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"),
+        broken_ref("refs/remotes/origin/main", "nonsense\n")(demo)), "which commit jflow/1 starts at"),
+    "no commit at all": ({}, lambda demo: (shutil.rmtree(demo / ".git"), git(demo, "init", "-q", "-b", "main")), "git names no commit"),
+    "no repo": ({}, lambda demo: shutil.rmtree(demo / ".git"), "which commit jflow/1 starts at"),
+}
+
+
+@pytest.fixture
+def judged(tmp_path, monkeypatch):
+    """org/demo with the rule on in its commit on main and off in the checkout, and hq's answer for a new run of issue 1:
+    the settings of its start commit, or the refusal."""
+    for key in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(key, "t")
+    demo = target_repo(tmp_path / "demo", "org/demo")
+
+    def judge():
+        try:
+            return hq.policy._committed_jflow(hq, demo, 1)
+        except hq.policy.PolicyDenied as e:
+            assert ".jflow/config.json" in e.reason and MARK not in e.reason and str(tmp_path) not in e.reason, e.reason
+            return e.reason
+    return demo, judge
+
+
+@pytest.mark.parametrize("name", ANSWERS)
+def test_each_answer_of_git_about_the_start_commit_has_its_own_meaning(judged, name):
+    demo, judge = judged
+    files, damage, want = ANSWERS[name]
+    git(demo, "branch", "jflow/1")
+    if files:
+        commit_on(demo, "jflow/1", files)
+    commit_on(demo, "main", {FILE: ON})
+    (demo / FILE).write_text(ON if isinstance(want, str) else OFF)
+    if damage:
+        damage(demo)
+    got = judge()
+    assert want in got if isinstance(want, str) else got == want, got
+
+
+# git's other answers, which it gives only in some versions or on a fault: its exit code and what it prints.
+ODD = {"a submodule, as newer versions say it": (0, b"1" * 40 + b" submodule\n"), "two objects": (0, b"x:.jflow ambiguous\n"),
+       "nothing": (0, b""), "an answer cut short": (1, b"1" * 40 + b" tree 9\n"), "no time left": (128, b"")}
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_no_other_answer_of_git_is_taken_for_a_missing_file(judged, monkeypatch, name):
+    demo, judge = judged
+    commit_on(demo, "main", {FILE: ON})
+    assert judge() == json.loads(ON)
+    real = hq.hosts.git_bytes
+    monkeypatch.setattr(hq.hosts, "git_bytes", lambda path, *args, **more: ODD[name] if args[0] == "cat-file" else real(path, *args, **more))
+    assert "git cannot read it" in judge()
+
+
+def test_another_repo_in_git_dir_does_not_answer_for_the_target(judged, tmp_path, monkeypatch):
+    demo, judge = judged
+    commit_on(demo, "main", {FILE: OFF})
+    (demo / FILE).write_text(ON)
+    commit_on(target_repo(tmp_path / "other", "org/other"), "main", {FILE: ON})
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
+    assert judge() == json.loads(OFF)
+
+
+def test_hq_web_denies_a_start_from_a_commit_it_cannot_judge(chats, tmp_path):
+    """Nothing is made for the run, and hq web serves on. The start works once the commit is in order."""
+    commit_on(chats.checkout, "jflow/7", {FILE: f"-> {MARK}"})
+    chats.start()
+    code, got = chats.call("POST", "/api/threads", {"target": "org/demo#7"})
+    assert code == 403 and UNUSABLE in got["error"] and MARK not in got["error"], got
+    assert chats.call("GET", "/api/state")[0] == 200
+    assert not list((tmp_path / "state").rglob("worktrees/org/demo/7")) and "jflow/7" not in git(chats.checkout, "worktree", "list")
+    git(chats.checkout, "branch", "-qD", "jflow/7")
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    chats.events("org/demo#7", finished(1))
+
+
 @pytest.mark.parametrize("what", ["jflow", "its config", "conductor"])
 def test_a_pinned_file_hq_may_not_open_denies_the_answer(chats, tmp_path, monkeypatch, what):  # fault 6
     (chats.root / "roster.yml").unlink()  # with one, hq gives jflow a file of its own

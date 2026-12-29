@@ -14,7 +14,6 @@ import os
 import re
 import socket
 import ssl
-import subprocess
 import tempfile
 import urllib.parse
 from pathlib import Path
@@ -721,18 +720,45 @@ def check_worktree_config(h: ModuleType, worktree: Path) -> None:
     read_jflow_file(worktree / ".jflow" / "config.json", ".jflow/config.json")
 
 
-def _committed_jflow(h: ModuleType, checkout: Path, number: int) -> dict | None:
-    """The .jflow/config.json that a run's new worktree will hold, from the commit it starts at. None when that commit
-    has no plain file there, or git cannot say; the checkout's own copy then stands in for it."""
-    start = h.run_start(checkout, number)
-    entry = h.hosts.git(checkout, "ls-tree", "--full-tree", start, "--", ".jflow/config.json") if start else None
-    if not entry or not entry.startswith("100"):  # else a symlink or a folder
-        return None
-    blob = subprocess.run(["git", "-C", str(checkout), "cat-file", "blob", entry.split()[2]], capture_output=True)
-    if blob.returncode:
-        return None
+# What git answers for a link that it cannot follow to a file in the same commit.
+BAD_LINKS = {b"symlink": "it is a link that leads out of the commit",
+             b"dangling": "it is a link to something the commit does not hold",
+             b"loop": "it is a link that leads back to itself", b"notdir": "it leads through something that is no folder"}
+
+
+def _committed_jflow(h: ModuleType, checkout: Path, number: int) -> dict:
+    """The .jflow/config.json that a run's new worktree will hold, read from the commit it starts at and never from the
+    checkout. {} only when that commit has no such file. A link is followed inside the commit. Whatever else git says, or
+    does not say, denies the launch."""
     what = "the committed .jflow/config.json"
-    return read_launch_file(lambda path, required: settings.committed_jflow(blob.stdout, what), checkout, what)
+
+    def denied(why: str) -> PolicyDenied:
+        return PolicyDenied("policy", f"{what} cannot be used: {why}")
+
+    try:
+        start = h.run_start(checkout, number)
+    except h.HqError as e:
+        raise denied(str(e)) from None
+    if start is None:
+        raise denied(f"git names no commit that jflow/{number} could start at")
+    commit = folder = start[1]
+    data = b""
+    for path, kind in ((".jflow", b"tree"), (".jflow/config.json", b"blob")):
+        # cat-file says "missing" for a name that is not there and for an object that is lost, so ls-tree looks first.
+        code, entry = h.hosts.run_git(checkout, "ls-tree", "--full-tree", folder, "--", path.rpartition("/")[2])
+        if code:
+            raise denied("git cannot read the commit")
+        if not entry:
+            return {}
+        code, out = h.hosts.git_bytes(checkout, "cat-file", "--batch", "--follow-symlinks", ask=f"{commit}:{path}\n".encode())
+        head, _, data = out.partition(b"\n")
+        found = re.fullmatch(rb"([0-9a-f]+) (\w+) \d+", head)  # else "<one of BAD_LINKS> <size>" or "<name> missing"
+        if code or not found:
+            raise denied("git cannot read it" if code else BAD_LINKS.get(head.split(b" ")[0], "git cannot read it"))
+        if found[2] != kind:
+            raise denied("it is not a regular file" if kind == b"blob" else "its folder is no folder")
+        folder = found[1].decode()
+    return read_launch_file(lambda path, required: settings.committed_jflow(data, what), checkout, what)
 
 
 def _merge_jflow_configs(layers: list[tuple[str, dict]]) -> dict:
@@ -796,9 +822,8 @@ def effective_jflow_config(
     if jflow_path is not None:
         layers.append(read_jflow_file(jflow_path.parent.parent / "config.json", "the installed jflow config.json"))
     if worktree_or_checkout is not None:
-        layer = read_jflow_file(worktree_or_checkout / ".jflow" / "config.json", ".jflow/config.json")
-        committed = _committed_jflow(h, worktree_or_checkout, new_run) if new_run is not None else None
-        layers.append(layer if committed is None else (layer[0], committed))
+        name, layer = read_jflow_file(worktree_or_checkout / ".jflow" / "config.json", ".jflow/config.json")
+        layers.append((name, layer if new_run is None else _committed_jflow(h, worktree_or_checkout, new_run)))
     if jflow_config_override:
         top = Path(jflow_config_override)
         layers.append(read_jflow_file(top, f"jflow config override {top.name}", required=True))

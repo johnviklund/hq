@@ -2575,11 +2575,21 @@ def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
-def run_start(checkout: Path, number: int) -> str | None:
-    """The ref that a new jflow/N worktree starts at: the local or origin jflow/N branch, else the default branch."""
+def run_start(checkout: Path, number: int) -> tuple[str, str] | None:
+    """(the ref that a new jflow/N worktree starts at, its commit): the local or origin jflow/N branch, else the default
+    branch. None without a commit. A ref that git cannot read stops, and is never passed over for the next one."""
     refs = (f"refs/heads/jflow/{number}", f"refs/remotes/origin/jflow/{number}", "refs/remotes/origin/HEAD",
             "refs/heads/main", "refs/heads/master", "HEAD")
-    return next((ref for ref in refs if hosts.git(checkout, "rev-parse", "--verify", "--quiet", ref)), None)
+    for ref in refs:
+        commit = hosts.git(checkout, "rev-parse", "--verify", "--quiet", ref)
+        if commit:
+            return ref, commit
+        code, to = hosts.run_git(checkout, "symbolic-ref", "--quiet", ref)  # 1: no such ref, 128: git cannot read it
+        if code == 0:  # it names another ref, so that one is missing or cannot be read
+            code = hosts.run_git(checkout, "symbolic-ref", "--quiet", to)[0]
+        if code != 1:
+            raise HqError(f"git cannot read {ref}, so hq cannot tell which commit jflow/{number} starts at")
+    return None
 
 
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
@@ -2609,10 +2619,10 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
     start = run_start(checkout, number)
     if start is None:
         raise HqError(f"{checkout} has no commit to start {branch} from")
-    if start.endswith(f"/{branch}"):
+    if start[0].endswith(f"/{branch}"):
         git("-C", str(checkout), "worktree", "add", "--quiet", str(dest), branch)
     else:
-        git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start)
+        git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start[0])
     _link_web_node_modules(checkout, dest)
     return dest, True
 
