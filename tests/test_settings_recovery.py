@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import hq
 import pytest
@@ -23,7 +24,7 @@ import test_web_config
 import test_web_stop
 import yaml
 from conftest import STUB_JFLOW
-from test_conduct import stub_calls, target_repo
+from test_conduct import add_roster, stub_calls, target_repo
 from test_hosts import A_KEY, org_at, register, seen, set_key, studio, vault_calls
 from test_org import git, host
 from test_strict_launch import GOOD
@@ -1030,6 +1031,44 @@ def test_the_override_of_a_finished_run_says_nothing_about_the_next(ready, box):
     assert allowed is False
     stops(r, word)
     assert len(stub_calls(box)) == 2
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_roster_added_later_says_nothing_about_a_stopped_run(ready, box, pinned):  # check-7
+    """The run goes on with the file its record names, or with none, so a new roster.yml cannot vouch for it."""
+    a, _conduct, _written = ready
+    edit(a / "org.yml", different_vendors=True)
+    demo, inst, file = box / "work" / "demo", box / "work" / "inst", box / "on.json"
+    if pinned:
+        file.write_text(ON)
+
+    def run(*more, env=None):
+        return hq_cmd("conduct", "org/demo#1", "--conductor", str(box / "conductor" / "scripts" / "conductor.py"), *more,
+                      cwd=inst, env=env)
+
+    assert run(env={"STUB_EXIT": "2", **({"JFLOW_CONFIG": str(file)} if pinned else {})}).returncode == 2
+    add_roster(inst)
+    argv = stub_calls(box)[0]["argv"]
+    tree = Path(argv[argv.index("--repo") + 1])
+    (tree / ".jflow").mkdir()
+    for rule, starts in (("false", pinned), ("true", True)):
+        (tree / ".jflow" / "config.json").write_text(f'{{"different_vendors": {rule}}}')
+        assert json.loads(run("--dry-run", "--json").stdout)["allowed"] is starts, rule
+        before = len(stub_calls(box))
+        try:
+            hq.compat.preflight_wake(hq, demo, "org/demo", 1, root=inst, roster=hq.load_roster(inst),
+                                     explicit_conductor=str(box / "conductor" / "scripts" / "conductor.py"))
+            woken = True
+        except hq.policy.PolicyDenied as e:
+            woken = False
+            assert "different_vendors: false, but HQ" in str(e)
+        assert woken is starts
+        r = run(env={"STUB_EXIT": "2"})
+        if starts:
+            assert r.returncode == 2 and stub_calls(box)[-1]["jflow_config"] == (str(file) if pinned else None), r.stderr
+        else:
+            stops(r, "different_vendors: false, but HQ")
+        assert len(stub_calls(box)) == before + starts
 
 
 @pytest.mark.parametrize("what", ["jflow", "its config", "conductor"])

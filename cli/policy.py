@@ -789,8 +789,9 @@ def effective_jflow_config(
 ) -> dict:
     """The jflow config a run will read, and the only place that works out its vendor rule: for the dry run, for hq wake
     before its lease and for the launch. An override of "" is a run whose record says it got none: jflow then gets no
-    JFLOW_CONFIG, so the one this process inherited does not count. `new_run` is the number of a run without a worktree
-    yet. The factory's own .jflow/config.json is no layer of a run in a target: jflow never reads it there."""
+    JFLOW_CONFIG, so the one this process inherited does not count, and evaluate_launch hands over no roster. `new_run` is
+    the number of a run without a worktree yet. The factory's own .jflow/config.json is no layer of a run in a target:
+    jflow never reads it there."""
     layers: list[tuple[str, dict]] = []
     if jflow_path is not None:
         layers.append(read_jflow_file(jflow_path.parent.parent / "config.json", "the installed jflow config.json"))
@@ -1062,6 +1063,8 @@ def evaluate_launch(
                     "seat": None,
                 })
 
+    if jflow_config_override == "":
+        roster = None  # the run got no JFLOW_CONFIG, so a roster.yml added since never reaches it
     target_dir = worktree or checkout
     git_dir, common_dir = _git_dirs_for(target_dir)
     conductor_cfg: dict | None = None

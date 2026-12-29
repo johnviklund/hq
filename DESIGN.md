@@ -351,7 +351,8 @@ Only a file that counts for the command can stop it:
 - conductor's and jflow's own settings stop a launch before anything starts, whatever flag the launch gives. hq web then
   answers 403 to Start or Answer and serves on. conductor's `different_vendors` is held to the HQ's rule by itself: a
   `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
-  `$JFLOW_CONFIG` ignores the one in the shell that resumes it, and a run that was started with one refuses a changed file.
+  `$JFLOW_CONFIG` ignores the one in the shell that resumes it, and a `roster.yml` added since. A run that was started
+  with a `$JFLOW_CONFIG` refuses a changed file.
 - A repo's `done_policy` comes from its trusted default branch. When that copy cannot be used, `hq review-state` says
   `unknown` and names it. No default and no other branch takes its place. Only a missing key means the defaults: a null
   `done_policy` is refused.
