@@ -371,8 +371,8 @@ Only a file that counts for the command can stop it:
 **Verify what you execute.** `hq conduct`, `hq wake` and hq web's Start run and Answer decide on the run's real worktree and
 the files its record pins, just before conductor starts. A check before the worktree exists refuses only what is wrong
 for certain, and says what it did not check. hq does not predict from git objects what `git worktree add` will make: a
-second reader of the same files disagreed with git three times. A route that cannot check the real thing refuses when
-the answer depends on it, and names the route that can.
+second reader of the same files disagreed with git three times. A chat's Start run cannot check a new worktree yet. It
+refuses when the vendor rule depends on one, and names the start that can check.
 
 What this means for a new run of an issue:
 
