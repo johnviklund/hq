@@ -43,10 +43,7 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 """
 
 
-@pytest.fixture
-def ws(tmp_path, monkeypatch):
-    """A workspace folder holding an instance repo `inst` and whatever target repos a test adds."""
-    bins = tmp_path / "gh-bin"
+def offline_gh(bins):
     bins.mkdir()
     (bins / "gh").write_text(
         f"#!{sys.executable}\n"
@@ -58,6 +55,13 @@ def ws(tmp_path, monkeypatch):
         "sys.exit('gh: offline stub')\n"
     )
     (bins / "gh").chmod(0o755)
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    """A workspace folder holding an instance repo `inst` and whatever target repos a test adds."""
+    bins = tmp_path / "gh-bin"
+    offline_gh(bins)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "STUB_LOG": str(tmp_path / "stub.jsonl"), "GITHUB_REPOSITORY": "org/inst",
@@ -92,7 +96,9 @@ def target_repo(path, repo):
         subprocess.run(["git", "-C", str(path), *args], check=True)
     (path / "AGENTS.md").write_text("# target\n")
     subprocess.run(["git", "-C", str(path), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(path), "commit", "-qm", "init"], check=True)
+    # Callers immediately copy .git or seed synthetic worktrees. Leave no detached maintenance racing either.
+    subprocess.run(["git", "-C", str(path), "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                    "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], check=True)
     return path
 
 

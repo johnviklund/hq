@@ -45,6 +45,13 @@ When supervising two or more issues across connected repos, keep single-issue is
 
 ## Verifying your work
 
+Test each distinct outcome at the cheapest layer that can catch the failure. Cover input
+combinations once at the shared rule. At each CLI or web boundary, exercise the wiring and
+any distinct side effects. Keep a working control for refusals. Extend shared fixtures first.
+For changes to tests, report the net change in test lines and collected cases (including
+parameter variants), the time for the affected tests, and what each new group catches.
+Use focused tests while iterating and run the required checks before handoff.
+
 ```sh
 uv run -q --isolated --no-project --with markdown==3.7 --with pytest --with pytest-xdist --with pyyaml python -m pytest -n auto -q
 uv run -q --no-project --with ruff==0.17.6 ruff check --no-cache .
