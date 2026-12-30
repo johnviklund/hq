@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from statistics import median
 
+from hq_engine import identity
 from hq_engine import settings as settings_files  # `settings` is a view here
 
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
@@ -598,11 +599,11 @@ def checkout(h, root: Path, repo: str) -> dict:
 
 def host_hq(h, explicit: str | None = None) -> dict:
     """Global Settings' HQ, read fresh and read-only: the host's HQ checkout from --hq, $HQ_ORG or factories.yml `hq`,
-    its org.yml policy, docs and vault names, and each listed factory with its local checkout. A broken HQ is a
+    its org.yml policy, docs and the vault names its factories get, and each listed factory with its local checkout. A broken HQ is a
     warning, never an error, so Settings still loads; hq web never edits org.yml."""
     out = {"file": str(h.factories_file()), "path": None, "source": None, "repo": None, "name": None,
            "factories": [], "policy": {}, "owners": [], "docs": {}, "vault": [], "warning": None}
-    org = None
+    org, registered = None, False
     try:
         host = h.org.read_host(h)
         hq_dir, source = h.org.host_hq(h, explicit, host)
@@ -610,12 +611,13 @@ def host_hq(h, explicit: str | None = None) -> dict:
             return out
         if h.hosts.registered(host):
             chosen = h.hosts.organizations(h, explicit, host)[0]
-            hq_dir, org = chosen["path"], chosen["org"]
+            hq_dir, org, registered = chosen["path"], chosen["org"], chosen["registered"]
             out.update(path=str(hq_dir), source=source)
             if chosen["reason"]:
                 raise h.HqError(h.hosts.refusal(chosen))
-        out.update(path=str(hq_dir), source=source, repo=h.git_origin(hq_dir))
-        org = org or h.org.load_org(h, hq_dir)
+        there = identity.inspect(hq_dir)
+        out.update(path=str(hq_dir), source=source, repo=there.repo)
+        org = h.org.scoped(h, org or h.org.load_org(h, hq_dir), there, registered)
     except h.HqError as e:
         out["warning"] = str(e)
         return out

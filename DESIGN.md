@@ -1255,7 +1255,7 @@ waits for the access-control decision in `PRODUCT.md`:
   focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
   Factories (each one, where it came from, and a link to its Settings, plus skipped `org.yml`
   factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
-  factory with its local checkout, and its `org.yml` policy, owners, docs and vault names, read
+  factory with its local checkout, its `org.yml` policy, owners and docs, and the vault names its factories get, read
   fresh on each load and read-only, with a warning instead of an error when the HQ is broken, or a
   note on how to point at one), HQs on this host (every HQ and its factories, each with a status in
   words and the reason, read-only), Server (the bind URL, `--allow-host` entries and the factories file),

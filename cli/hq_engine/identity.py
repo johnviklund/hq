@@ -24,6 +24,7 @@ GIT_WAIT = 30  # seconds for one git call
 SMALL = 1 << 20  # bytes hq reads of a file; git looks for the includes of a larger config
 ORIGIN, NO_GIT, NO_ORIGIN, OTHER_ORIGIN = "origin", "no_git", "no_origin", "other_origin"
 UNBORN = b"ref: refs/heads/.invalid"  # what HEAD's file holds in a repo that keeps its branches in tables
+INCLUDE_RE = re.compile(r"include(if\..*)?\.path\n")  # an entry of `git config --null` that names a file
 # Only a URL whose host is github.com, or GitHub's own for SSH through a firewall. A folder of that name in another host's
 # path is another repo.
 GITHUB_RE = re.compile(r"^(?:(?:https?|git|(?:git\+)?ssh|ssh\+git)://(?:[^/]*@)?(?:www\.)?github\.com(?::\d*)?/+"
@@ -182,11 +183,15 @@ def check_files(path: Path) -> tuple[Path | None, set] | None:
         # from outside the repo, since git reads the config of the one it stands in, and that one's includes
         code, out = run_git(path, "config", "--file", str(file), "--no-includes", "--type=path", "--null",
                             "--get-regexp", r"^include(if\..*)?\.path$", checked=True, cwd="/")
-        if code not in (0, 1) and counts:
-            raise Broken(path, f"{_label(file)} is not a valid config file")
-        for entry in filter(None, out.split("\0")):
+        if code not in (0, 1):
+            if counts:
+                raise Broken(path, f"{_label(file)} is not a valid config file")
+            # when its condition applies git opens each include above the mistake first, and --list names those
+            out = run_git(path, "config", "--file", str(file), "--no-includes", "--null", "--list", checked=True, cwd="/")[1]
+        for entry in filter(INCLUDE_RE.match, out.split("\0")):
             key, _, value = entry.partition("\n")
-            target, always = file.parent / value, key.startswith("include.")  # `..` after a link leads where git goes
+            target = file.parent / os.path.expanduser(value)  # `..` after a link leads where git goes
+            always = key.startswith("include.")
             if always and counts:
                 scan(target, True)
             elif not _there(path, target):

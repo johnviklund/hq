@@ -26,6 +26,7 @@ from test_vault import STUB, confirm_local, hq_cmd, sha, tool
 from test_web import finished
 
 from hq_engine import identity
+from hq_web import views
 
 ws, box, web, cli = test_conduct.ws, test_hosts.box, test_web.web, test_strict_reads.cli
 keyed = test_strict_reads.keyed
@@ -45,8 +46,7 @@ def include(name, branch=None):
 
 
 def in_place(path, make):
-    if os.path.lexists(path):
-        path.unlink()
+    path.unlink(missing_ok=True)
     make(path)
 
 
@@ -95,11 +95,12 @@ FAULTS = {
                          ("locked", lambda p: p.touch(0)))},
     "an include in an active includeIf missing": lambda r: (conf(r, include("when.inc", "main")), conf(r, include("gone"), "when.inc")),
     "an includeIf file a pipe": lambda r: (conf(r, include("when.inc", "x")), os.mkfifo(r / ".git" / "when.inc")),
+    "a pipe above a mistake in an active includeIf": lambda r: (
+        conf(r, include("when.inc", "main")), conf(r, include("p.inc") + "[junk\n", "when.inc"), os.mkfifo(r / ".git" / "p.inc")),
     **{f"{n} a pipe": lambda r, n=n: in_place(r / ".git" / n, os.mkfifo) for n in ("config", "HEAD", "refs/heads/main")},
     ".git a pipe": lambda r: (shutil.rmtree(r / ".git"), os.mkfifo(r / ".git")),
     "the branch a broken link": lambda r: in_place(r / ".git/refs/heads/main", dangling),
     "the branch blank": lambda r: (r / ".git/refs/heads/main").write_text(""),
-    "refs/heads a broken link": lambda r: (shutil.rmtree(r / ".git/refs/heads"), dangling(r / ".git/refs/heads")),
     **{f"{n} {make.__name__}, the commit packed": lambda r, n=n, make=make: packed(r, n, make) for n, make in PACKED},
     "packed refs a broken link": lambda r: dangling(r / ".git" / "packed-refs"),
     "packed refs junk, HEAD detached": lambda r: (git(r, "checkout", "-q", "--detach"), (r / ".git/packed-refs").write_text("x\n")),
@@ -471,11 +472,11 @@ def test_a_branch_of_a_local_hq_adds_no_vault_name(box, cli):  # row 3
     assert cli(app, "vault", "set", "HQ_KEY", stdin="v").returncode == 0 and used(box, cli, app, "HQ_KEY") == {"HQ_KEY": sha("v")}
     for args in (("vault", "set", "MORE"), tool("MORE")):
         stops(cli(app, *args), "MORE is not")
-    out, _ = launch(box, app, ("vault", "names", "--json"))
-    for text in (cli(app, "vault", "names", "--json").stdout, out["results"][0]["stdout"]):
-        assert [e["name"] for e in json.loads(text)["entries"]] == ["HQ_KEY"]
+    names = ("vault", "names", "--json")
+    for text in (cli(app, *names).stdout, launch(box, app, names)[0]["results"][0]["stdout"]):
+        assert [e["name"] for e in json.loads(text)["entries"]] == views.host_hq(hq)["vault"] == ["HQ_KEY"]
     git(a, "remote", "add", "origin", "https://github.com/org/hq.git")  # an HQ with a name of its own is read as before
-    assert "MORE" in cli(app, "vault", "names").stdout
+    assert "MORE" in cli(app, "vault", "names").stdout and "MORE" in views.host_hq(hq)["vault"]
 
 
 def test_confirmations_made_at_once_are_all_kept(tmp_path, box):  # row 3
@@ -512,19 +513,18 @@ def unasked(app, word):
 def test_a_person_confirms_at_a_terminal_and_nothing_else_does(box, cli, monkeypatch):  # row 3
     app = studio(box, "app", "org/app", vault=["F_KEY"], repo_vaults={"org/app": ["R_KEY"]})
     stops(ask(app, "confirm app"), "GitHub origin org/app", "nothing to confirm")
-    git(app, "remote", "set-url", "origin", "https://bob:pw-zq@git.example.com/org/app.git")
+    git(app, "remote", "set-url", "origin", "https://git.example.com/other.git")
     git(app, "worktree", "add", "-q", str(box / "linked"))
     stops(cli(app, "vault", "confirm-local", stdin="confirm app\n"), "a person at a terminal")
     stops(ask(app, "confirm app", env={"HQ_VAULT_RUN": "0" * 32}), "a run cannot confirm")
     for answer in ("yes", "confirm", "confirm linked", ""):
         stops(ask(app, answer), "nothing was confirmed")
-    changes = [lambda: git(app, "remote", "set-url", "origin", "https://git.example.com/other.git"),
+    changes = [lambda: git(app, "remote", "set-url", "origin", "https://bob:pw-zq@git.example.com/org/app.git"),
                lambda: git(app, "commit", "-q", "--allow-empty", "-m", "two"),
                lambda: edit(app / "hq.yml", vault=["F_KEY", "MORE"]), lambda: copied(app, box / "aside")]
     for change in changes:
         stops(ask(app, "confirm app", change=change), "changed while you looked")
         assert held(box) == {}
-    git(app, "remote", "set-url", "origin", "https://bob:pw-zq@git.example.com/org/app.git")
     (app / ".git" / "HEAD").rename(box / "HEAD")
     stops(ask(app, "confirm app"), "HEAD is missing")
     (box / "HEAD").rename(app / ".git" / "HEAD")

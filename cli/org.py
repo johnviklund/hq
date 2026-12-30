@@ -168,6 +168,15 @@ def factory_name(h: ModuleType, root: Path, repo: str | None) -> str:
     return (repo or str(h.main_checkout(root))).casefold()
 
 
+def scoped(h: ModuleType, org: dict, there: identity.Identity, registered: bool) -> dict:
+    """The org.yml that applies from the HQ checkout `there`. The scope of an HQ without a GitHub origin or an entry under
+    `hqs:` is its main checkout's folder, so its vault names are that one's too: a branch cannot add a name."""
+    if registered or there.repo or not there.linked:
+        return org
+    main = load_org(h, there.main) if h.present(there.main / ORG_FILE) else {}
+    return {**org, "vault": main.get("vault") or []}
+
+
 def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkout: bool = True,
             host: dict | None = None) -> dict | None:
     """The HQ that applies to the factory at `root`, as {repo, path, scope, source, org, factory}, or None when the
@@ -195,10 +204,7 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
     if not declared and not listed:
         return None
     there, hq_id = identity.inspect(hq_dir), found["id"] if found and found["registered"] else None
-    if there.linked and not there.repo and not hq_id:
-        # Its scope is its main checkout's folder, so its vault names are that one's too: a branch cannot add a name.
-        main = load_org(h, there.main) if h.present(there.main / ORG_FILE) else {}
-        org = {**org, "vault": main.get("vault") or []}
+    org = scoped(h, org, there, bool(hq_id))
     return {"id": hq_id, "repo": there.repo, "path": hq_dir,
             "scope": found["vault_scope"] if found else there.repo or str(there.main), "source": source, "org": org,
             "factory": repo, "declared": declared, "listed": listed}
