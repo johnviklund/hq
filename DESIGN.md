@@ -392,7 +392,8 @@ What this means for a new run of an issue:
   holds what the run's own `$JFLOW_CONFIG` holds, if it has one, plus `different_vendors: true`. Each launch writes it
   anew, new or resumed. The run's record does not change.
 - **The start point.** Only git's clean "no such ref" makes hq start `jflow/N` from the next place. When git is slow or
-  fails on that branch, here or on `origin`, nothing starts, and the same command works once git answers.
+  fails on that branch, here or on `origin`, or the branch is there but damaged, nothing starts, and the same command
+  works once git can read it. hq asks every git version the same way.
 - **What a late refusal leaves.** The worktree, its `jflow/N` branch and the config hq wrote for jflow can stay. After
   `hq wake`, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
   conductor has not started. The same start refuses again until someone repairs the file in that worktree, or removes the

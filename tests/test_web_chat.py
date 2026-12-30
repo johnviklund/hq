@@ -491,6 +491,7 @@ def in_runs(evs):
 
 def test_chat_start_rechecks_hq_labels_before_sending_conductor(chats, tmp_path, monkeypatch):
     link_strict_hq(chats, tmp_path, monkeypatch)
+    (org := tmp_path / "hq-org" / "org.yml").write_text(org.read_text().replace("different_vendors: true", "different_vendors: false"))
     monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
     chats.start()
     cid = chats.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]

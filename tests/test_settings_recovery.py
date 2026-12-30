@@ -2150,6 +2150,76 @@ def test_a_branch_git_cannot_read_in_time_or_at_all_is_not_an_absent_one(org_a, 
     assert "jflow/10" not in git(demo, "worktree", "list")
 
 
+@pytest.fixture(params=["an old git", "this git"])
+def any_git(request, tmp_path, monkeypatch):
+    """This computer's git, and one from before `show-ref --exists`, which it answers with its usage and exit 129."""
+    if request.param == "an old git":
+        real, folder = shutil.which("git"), tmp_path / "old-git"
+        folder.mkdir()
+        (folder / "git").write_text(f'#!/bin/sh\ncase "$*" in *"show-ref --exists"*) exit 129;; esac\nexec {real} "$@"\n')
+        (folder / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("ref", LOOKS)
+def test_a_damaged_branch_starts_nothing_with_any_git(tmp_path, monkeypatch, any_git, ref):  # A2
+    w, demo, _ = waking(tmp_path, monkeypatch, lambda demo: None)
+    file = demo / ".git" / ref
+    file.parent.mkdir(parents=True, exist_ok=True)
+    refs = git(demo, "for-each-ref")
+    with text(file, "no commit\n"):
+        r = w.run("conduct", "org/demo#10")
+        assert r.returncode and "git could not say whether" in r.stderr and "Traceback" not in r.stderr, r.stderr
+        assert not w.conductor_calls() and not list((demo / ".git").glob("worktrees/*")) and file.read_text() == "no commit\n"
+    assert git(demo, "for-each-ref") == refs
+    r = w.run("conduct", "org/demo#10")
+    assert r.returncode == 0 and len(w.conductor_calls()) == 1, r.stderr
+
+
+@pytest.mark.parametrize("ref", LOOKS)
+def test_a_branch_is_there_absent_or_refused_with_any_git(org_a, any_git, ref):  # A2
+    demo = org_a[0] / "work" / "demo"
+    file, packed = demo / ".git" / ref, demo / ".git" / "packed-refs"
+    file.parent.mkdir(parents=True, exist_ok=True)
+
+    def refused(way):
+        with pytest.raises(hq.HqError, match="could not say whether"):
+            hq.run_start(demo, 10)
+            pytest.fail(way)
+
+    assert hq.run_start(demo, 10) == "refs/heads/main"
+    file.mkdir()  # git leaves such a folder behind, and jflow/10/part would be another branch
+    assert hq.run_start(demo, 10) == "refs/heads/main"
+    file.rmdir()
+    for way, target in (("a dangling link", "/nowhere"), ("a link to a ref that is not there", "refs/heads/none"),
+                        ("a link to itself", file.name)):
+        file.symlink_to(target)
+        refused(way)
+        file.unlink()
+    file.parent.rmdir()
+    file.parent.symlink_to("/nowhere")
+    refused("a folder that is a dangling link")
+    file.parent.unlink()
+    git(demo, "update-ref", ref, "main")
+    assert hq.run_start(demo, 10) == ref
+    with locked(file):
+        refused("a file it may not read")
+    git(demo, "pack-refs", "--all")
+    git(demo, "update-ref", "refs/heads/main", git(demo, "commit-tree", "-m", "next", "main^{tree}").strip())  # a loose main
+    assert not file.exists() and hq.run_start(demo, 10) == ref
+    with locked(packed):
+        refused("packed refs it may not read")
+    kept = packed.rename(packed.with_name("kept"))
+    packed.symlink_to("/nowhere")
+    refused("packed refs that are a dangling link")
+    packed.unlink()
+    packed.mkdir()
+    refused("a folder in place of the packed refs")
+    packed.rmdir()
+    kept.rename(packed)
+    assert hq.run_start(demo, 10) == ref
+
+
 def test_a_default_branch_git_gives_no_answer_about_is_not_passed_over(org_a, slow_git):  # A2
     demo = org_a[0] / "work" / "demo"
     git(demo, "branch", "master")

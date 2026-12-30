@@ -2585,8 +2585,15 @@ def run_start(checkout: Path, number: int) -> str | None:
         code = hosts.run_git(checkout, "rev-parse", "--verify", "--quiet", ref)[0]
         if code == 0:
             return ref
-        # rev-parse also exits 1 for a branch it may not read. show-ref then says 2 for none, and 129 when it is too old to.
-        if code != 1 or (ref in refs[:2] and hosts.run_git(checkout, "show-ref", "--exists", ref)[0] not in (2, 129)):
+        if code == 1 and ref in refs[:2]:  # rev-parse exits 1 for a damaged branch too, and symbolic-ref only for one not there
+            code = hosts.run_git(checkout, "symbolic-ref", "--quiet", ref)[0]
+            common = hosts.git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            packed, file = Path(common or "") / "packed-refs", Path(common or "") / ref
+            # Both pass over a dangling link, and over a folder in place of the packed refs.
+            if not common or os.path.isdir(packed) or any(os.path.islink(p) and not os.path.exists(p)
+                                                          for p in (packed, file, *file.parents)):
+                code = None
+        if code != 1:
             raise HqError(f"git could not say whether {checkout} has {ref}, so nothing was started. Run the same command "
                           "again once git answers")
     return None
