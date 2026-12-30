@@ -43,12 +43,12 @@ def parse_github_url(url: str) -> tuple[str, str, int] | None:
 
 def factory_github_repo(h, root: Path) -> str | None:
     """The factory checkout's own GitHub origin as owner/repo, or None when it has no GitHub origin."""
-    if not (root / ".git").exists():
+    try:
+        found = h.identity.inspect(root).name
+    except h.identity.Broken:
+        found = None
+    if not found:
         return None
-    m = h.ORIGIN_RE.search(h.hosts.git(root, "remote", "get-url", "origin") or "")
-    if not m:
-        return None
-    found = m.group(1)
     for repo in h.connected_repos(root):
         if repo.casefold() == found.casefold():
             return repo
@@ -560,12 +560,13 @@ def wake_status(h, root: Path) -> dict:
             "issue_state": fu["issue_state"],
         } for fu in scanned["followups"])
 
-    hb_repo = h.wake.instance_repo(h, root, repos)
+    hb_repo = None
     try:
+        hb_repo = h.wake.instance_repo(h, root, repos)
         hb = h.wake.read_heartbeat(h, hb_repo, open_by_repo.get(hb_repo) if hb_repo else None,
                                    trust, local_state, cfg, now, gate_label)
     except (h.HqError, ValueError) as exc:
-        msg = redact_gh_error(h, f"{hb_repo}: {exc}")
+        msg = redact_gh_error(h, f"{hb_repo or root.name}: {exc}")
         errors.append(msg)
         hb = {
             "repo": hb_repo,

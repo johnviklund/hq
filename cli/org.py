@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hq_engine import settings
+from hq_engine import identity, settings
 from hq_engine.settings import DATA_RULES, ORG_FILE, PRINCIPLES
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside:
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
         for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
             if os.path.exists(sibling / ".git"):
-                beside.setdefault(h.git_origin(sibling), sibling)
+                beside.setdefault(h.sibling_origin(sibling), sibling)
     found = beside.get(repo.casefold())
     return h.resolved(found) if found else None
 
@@ -189,9 +189,9 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
     if not declared and not listed:
         return None
     h.hosts.check_git(h, hq_dir)
-    hq_repo = h.git_origin(hq_dir)
+    hq_repo = h.git_origin(hq_dir)  # without one its scope is its main checkout's folder, whichever worktree is named
     return {"id": found["id"] if found and found["registered"] else None, "repo": hq_repo, "path": hq_dir,
-            "scope": found["vault_scope"] if found else hq_repo or str(hq_dir), "source": source, "org": org,
+            "scope": found["vault_scope"] if found else hq_repo or str(identity.main_of(hq_dir)), "source": source, "org": org,
             "factory": repo, "declared": declared, "listed": listed}
 
 

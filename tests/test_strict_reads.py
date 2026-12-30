@@ -20,7 +20,7 @@ import yaml
 from test_conduct import HQ, target_repo
 from test_hosts import A_KEY, config, org_at, register, seen, set_key, studio, vault_calls, write
 from test_org import git, host
-from test_vault import hq_cmd, sha
+from test_vault import confirm_local, hq_cmd, sha
 from test_web import wait_until
 
 ws, box = test_conduct.ws, test_hosts.box
@@ -305,6 +305,7 @@ def test_a_remote_hq_does_not_know_keeps_its_scope(box):  # row 7
     """Only a registered HQ needs a confirmed remote: a standalone factory on another host works as before."""
     inst = studio(box, "inst", "org/inst", vault=["F_KEY"])
     git(inst, "remote", "set-url", "origin", "https://git.example.com/org/inst.git")
+    confirm_local(inst)
     set_key(inst, "F_KEY", A_KEY)
     assert seen(box, inst, "F_KEY") == {"F_KEY": sha(A_KEY)}
 
@@ -354,7 +355,7 @@ def test_vault_set_refuses_a_registered_hqs_unconfirmed_remote(box, url):  # row
     set_key(app, "HQ_KEY", A_KEY)
     before = (box / "store.json").read_bytes()
     vault_calls(box)
-    word = "GitHub remote is not the registered one" if url.endswith(".git") and "github.com" in url else "nobody confirmed"
+    word = "GitHub remote is not the registered one" if "github.com" in url else "nobody confirmed"
     stops(paused_set(app, lambda: git(a, "remote", "add", "origin", url)), word, "hq org update")
     stops(hq_cmd("vault", "set", "HQ_KEY", cwd=app, stdin=NEW), word, "hq org update")
     assert vault_calls(box) == [] and (box / "store.json").read_bytes() == before
@@ -589,6 +590,7 @@ def keyed(request, box, cli):
     target_repo(box / "work" / "demo", "org/demo")
     host(box, hq=str(a))
     (inst / ".git").rename(box / "aside")
+    confirm_local(inst)
     assert cli(inst, "vault", "set", "F_KEY", stdin="by-path").returncode == 0
     (box / "aside").rename(inst / ".git")
     assert cli(inst, "vault", "set", "F_KEY", stdin="by-origin").returncode == 0
@@ -683,9 +685,11 @@ def test_a_folder_an_unborn_branch_and_a_repo_without_origin_keep_their_scopes(k
     assert got() == "origin"
     git(inst, "checkout", "-qf", "main")
     git(inst, "remote", "remove", "origin")
-    assert got() == "path"
-    shutil.rmtree(inst / ".git")
-    assert got() == "path"
+    for change in (lambda: None, lambda: shutil.rmtree(inst / ".git")):  # each a local checkout of its own kind (#375)
+        change()
+        stops(cli(inst, *RUN_KEY), "hq vault confirm-local")
+        confirm_local(inst)
+        assert got() == "path"
 
 
 def test_a_folder_mapped_to_two_repos_stops_and_one_repo_keeps_its_scope(box, cli):  # row 1
@@ -701,6 +705,7 @@ def test_a_folder_mapped_to_two_repos_stops_and_one_repo_keeps_its_scope(box, cl
         hq.factories_file().write_text(f"hq: {a}\npaths:\n" + "".join(f"  {k}: {v}\n" for k, v in pairs))
 
     paths(("org/app", app))
+    confirm_local(app)
     assert cli(app, "vault", "set", "F_KEY", stdin="mapped").returncode == 0
     store = (box / "store.json").read_bytes()
     vault_calls(box)
@@ -716,10 +721,13 @@ def test_a_folder_mapped_to_two_repos_stops_and_one_repo_keeps_its_scope(box, cl
     [row] = json.loads(cli(box, "org", "list", "--json").stdout)["organizations"][0]["factories"]
     assert (row["status"], row["reason"]) == ("conflict", "mapped_twice")
     assert vault_calls(box) == [] and (box / "store.json").read_bytes() == store
-    for pairs, want in (((one,), 0), ((one, ("ORG/App", box / "alias")), 0), ((("org/other", box / "elsewhere"),), 1)):
-        paths(*pairs)  # the last one leaves the folder standalone, whose own scope holds no value
-        r = cli(app, *RUN_KEY)
-        assert r.returncode == want and ("has no value for factory" in r.stderr) is bool(want), r.stderr
+    for pairs in ((one,), (one, ("ORG/App", box / "alias"))):
+        paths(*pairs)
+        assert cli(app, *RUN_KEY).returncode == 0
+    paths(("org/other", box / "elsewhere"))  # the folder is standalone now, which nobody confirmed, and its scope is empty
+    stops(cli(app, *RUN_KEY), "`paths:` names it otherwise", "hq vault confirm-local")
+    confirm_local(app)
+    stops(cli(app, *RUN_KEY), "has no value for factory")
 
 
 BRAIN_STUB = "import os, sys\nopen(os.environ['BRAIN_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"

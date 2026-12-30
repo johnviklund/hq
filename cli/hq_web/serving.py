@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 STOPPED = "hq_web_stopped"  # the API's error code while a fault stops hq web
 TTL = 30  # seconds before everything is read again when no watched file changed; every action reads it fresh
-GIT_FILES = (".git", *(f".git/{n}" for n in ("config", "HEAD", "logs/HEAD", "packed-refs", "refs/heads", "objects")))
+GIT_FILES = (".git", *(f".git/{n}" for n in ("config", "config.worktree", "HEAD", "logs/HEAD", "packed-refs", "refs/heads", "objects")))
 SETTINGS = ("hq.yml", "roster.yml", ".jflow/config.json", ".hq/repos.yml", "routing.yml", "learnings")
 
 

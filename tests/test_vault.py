@@ -111,6 +111,13 @@ def hq_cmd(*args, cwd, stdin=None, env=None):
                           env={**os.environ, **(env or {})})
 
 
+def confirm_local(path, explicit=None):
+    """What a person's yes to `hq vault confirm-local` leaves, without the terminal that test_checkouts.py drives."""
+    sub = hq.checkouts.subject(hq, Path(path), hq.org.read_host(hq), explicit)
+    with hq.checkouts.lock(hq):
+        return hq.checkouts.remember(hq, sub)
+
+
 def tool(*names, flags=(), before=()):
     """`hq vault run` of the tool with these entries, as the stub or a test passes it to hq."""
     return [*before, "vault", "run", *flags, *names, "--", sys.executable, "tool.py"]
@@ -399,6 +406,7 @@ def test_a_web_launch_gives_the_selected_value_to_the_tool_alone(web, monkeypatc
     git(web.checkout, "commit", "-qm", "tool")
     cfg = yaml.safe_load((web.root / "hq.yml").read_text())
     (web.root / "hq.yml").write_text(yaml.safe_dump({**cfg, "vault": ["DEPLOY_KEY", "OTHER_KEY"]}))
+    confirm_local(web.root)  # a folder without a Git repo
     deploy, other = VALUES["f1", "F_KEY"], VALUES["f2", "F_KEY"]
     for name, value in (("DEPLOY_KEY", deploy), ("OTHER_KEY", other)):
         assert hq_cmd("vault", "set", name, cwd=web.root, stdin=value).returncode == 0

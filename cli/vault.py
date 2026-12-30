@@ -10,7 +10,8 @@ only the record's id in $HQ_VAULT_RUN. Inside the run, `hq vault run NAME -- TOO
 record, looks the value up with `secret-tool`, and starts the tool with the values in its environment alone. hq passes
 the tool's output on with each value replaced by `[vault:NAME]`, so a tool that prints a value never shows it to the
 model. A launch replaces the worktree's earlier record and the record goes when conductor exits, so no run keeps
-another's access.
+another's access. A checkout without a GitHub origin has no name of its own, so a person confirms it once before any of
+this gives it a value: see checkouts.py.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING
 from hq_engine.settings import VAULT_NAME_RE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import ModuleType
 
 SERVICE = "hq-vault"  # the Secret Service attribute every hq entry carries, beside `scope` and `name`
@@ -83,11 +85,39 @@ def runs_dir(h: ModuleType) -> Path:
     return h.state_home() / "vault" / "runs"
 
 
-def start_run(h: ModuleType, root: Path, hq: dict | None, repo: str, worktree: Path) -> dict[str, str]:
+def plan(h: ModuleType, root: Path, hq: dict | None, repo: str, explicit: str | None = None,
+         worktree: Path | None = None) -> dict:
+    """What a run would be given, with nothing written: its scope, how hq knows each checkout that decides it, and what
+    those checkouts are. A run that may select a name needs each local checkout confirmed; without names nobody asks."""
+    sc = scope(h, root, hq, repo)
+    refs = h.checkouts.verified(h, root, hq, sc, explicit) if sc["entries"] else []
+    if worktree is not None:
+        found = h.identity.inspect(worktree)
+        if found.repo and found.repo != repo.casefold():
+            raise h.HqError(f"the run's worktree {worktree} belongs to {found.repo}, not {repo}, so nothing was started")
+    return {"hq": hq, "scope": sc, "checkouts": refs,
+            "seen": (hq and (hq["id"], str(hq["path"]), hq["scope"]), sc["factory"], refs,
+                     h.hosts.anchors(h, h.main_checkout(root)), h.hosts.anchors(h, hq["path"]) if hq else None)}
+
+
+def grant(h: ModuleType, root: Path, repo: str, worktree: Path, before: dict, explicit: str | None = None,
+          zero_human_merge: bool = False) -> dict:
+    """The plan again, just before the run's context and record are written: getting a run ready takes a while, and both must
+    come from the checkouts that `before` was checked against. The names are today's."""
+    now = plan(h, root, h.org.enforce(h, root, explicit, zero_human_merge), repo, explicit, worktree)
+    if now["seen"] != before["seen"]:
+        raise h.HqError("the factory or its HQ changed while hq got the run ready, so nothing was started; run the command "
+                        "again")
+    return now
+
+
+def start_run(h: ModuleType, root: Path, hq: dict | None, repo: str, worktree: Path,
+              granted: dict | None = None) -> dict[str, str]:
     """Record the names a run about to start may select, and return the environment conductor gets: the record's id
     alone. Any earlier record for the same worktree goes first, so a resumed or reused run starts from today's
-    config."""
-    record = scope(h, root, hq, repo)
+    config. `granted` is grant()'s answer."""
+    granted = granted or plan(h, root, hq, repo, worktree=worktree)
+    record = {**granted["scope"], "checkouts": granted["checkouts"]}
     folder = runs_dir(h)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     tree = str(Path(worktree).resolve())
@@ -138,10 +168,6 @@ def terminal(h: ModuleType, a) -> tuple[Path, dict | None, str | None]:
     return root, hq, h.pick_repo(trusted_config(h, root).get("repos") or [], a.repo) if a.repo else None
 
 
-def terminal_scope(h: ModuleType, a) -> dict:
-    return scope(h, *terminal(h, a))
-
-
 def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path], tuple[bool, Path | None]]:
     """(the one level that owns the entry `hq vault set` names, everything that makes it the owner, each hq.yml that said
     so, (whether the HQ has a rule on vendors, the factory's file with that setting))."""
@@ -164,19 +190,22 @@ def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path], tuple[bool, P
         raise h.HqError(f"{a.name} is not named in {where(sc)}; list it in org.yml vault, hq.yml vault or hq.yml "
                         "repo_vaults (with --repo) first")
     owner = owner_of(h, sc, a.name, 1)
-    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen), files, vendors
+    refs = h.checkouts.verified(h, root, hq, sc, getattr(a, "hq", None))
+    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen, refs), files, vendors
 
 
-def selected(h: ModuleType, a) -> dict:
-    """The run's scope inside a run, else the terminal's. A run selects only the names hq gave it: no flag moves it
-    to another scope."""
+def selected(h: ModuleType, a) -> tuple[dict, Callable[[], object]]:
+    """(the run's scope inside a run, else the terminal's; the check of its checkouts, for before a value is read). A run
+    selects only the names hq gave it: no flag or folder moves it to another scope."""
     run = current_run(h)
     if run is None:
-        return terminal_scope(h, a)
+        root, hq, repo = terminal(h, a)
+        sc = scope(h, root, hq, repo)
+        return sc, lambda: h.checkouts.verified(h, root, hq, sc, getattr(a, "hq", None))
     flags = [f for f, given in (("--root", a.root), ("--hq", getattr(a, "hq", None)), ("--repo", a.repo)) if given]
     if flags:
         raise h.HqError(f"{', '.join(flags)}: a run cannot switch vault scopes; it selects only the names hq gave it")
-    return run
+    return run, lambda: h.checkouts.still(h, run.get("checkouts"))
 
 
 def where(sc: dict) -> str:
@@ -268,7 +297,7 @@ def read_value(h: ModuleType, name: str) -> str:
 
 
 def cmd_names(h: ModuleType, a) -> None:
-    sc = selected(h, a)
+    sc, _ = selected(h, a)
     rows = [{"name": name, "level": o["level"], "owner": o["owner"]}
             for name in sorted(sc["entries"]) for o in sc["entries"][name]]
     if a.json:
@@ -351,8 +380,9 @@ def cmd_run(h: ModuleType, a) -> None:
     replaced by [vault:NAME]. Every name is checked and every value looked up before it starts, so a denied, unknown or
     unavailable entry never starts it. hq exits with the tool's code."""
     names, command = split_run(h, a.argv)
-    sc = selected(h, a)
+    sc, check = selected(h, a)
     owners = [(name, owner_of(h, sc, name, n)) for n, name in enumerate(names, 1)]
+    check()
     tool = backend(h)
     values = {name: lookup(h, tool, name, owner) for name, owner in owners}
     env = {k: v for k, v in os.environ.items() if k != RUN_ENV}
@@ -381,4 +411,4 @@ def cmd_run(h: ModuleType, a) -> None:
 
 
 def cmd_vault(h: ModuleType, a) -> None:
-    {"names": cmd_names, "set": cmd_set, "run": cmd_run}[a.vault_cmd](h, a)
+    {"names": cmd_names, "set": cmd_set, "run": cmd_run, "confirm-local": h.checkouts.confirm_local}[a.vault_cmd](h, a)

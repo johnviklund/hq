@@ -16,19 +16,17 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hq_engine import settings
+from hq_engine import identity, settings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
 
 OK, UNAVAILABLE, CONFLICT = "ok", "unavailable", "conflict"
-GIT_WAIT = 30  # seconds for one git call
 ALIASES = ("symlink_alias", "worktree_alias")  # a second name for one checkout: it claims nothing of its own
 
 # Why an organization or factory is not ok, in words that hold no org.yml or hq.yml content.
@@ -36,6 +34,7 @@ REASONS = {
     "missing_checkout": "no local checkout",
     "invalid_org": "its org.yml is missing or invalid; run `hq org check` on the checkout",
     "path_reused": "its path now holds another repo",
+    "broken_git": "git cannot read its checkout",
     "remote_changed": "its GitHub remote is not the registered one",
     "root_changed": "its history has another root commit than the registered one",
     "second_clone": "another entry points at a second clone of the same HQ",
@@ -96,20 +95,9 @@ def registered(host: dict) -> bool:
 # ---------------------------------------------------------------- git anchors
 
 def run_git(path: Path, *args: str) -> tuple[int, str]:
-    """git's exit code and output in `path`. A caller's GIT_DIR and replace refs cannot change the answer, nor can a repo
-    in a folder above. git opens a config that is a pipe and waits for its writer, so this check never starts it on one, and no
-    other wait here lasts longer than GIT_WAIT; subprocess.run kills the git that ran out of it."""
-    config = path / ".git" / "config"
-    if os.path.lexists(config) and not os.path.isfile(config):
-        return 128, ""
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
-    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(path))
-    try:
-        out = subprocess.run(["git", "--no-replace-objects", "-C", str(path), *args], capture_output=True, env=env,
-                             timeout=GIT_WAIT)
-    except subprocess.TimeoutExpired:
-        return 128, ""
-    return out.returncode, out.stdout.decode("utf-8", "replace").strip()
+    """identity.run_git, whose limits hold for every git call here, with its output as text that can be shown."""
+    code, out = identity.run_git(path, *args)
+    return code, out.encode("utf-8", "surrogateescape").decode("utf-8", "replace").strip()
 
 
 def git(path: Path, *args: str) -> str | None:
@@ -119,38 +107,25 @@ def git(path: Path, *args: str) -> str | None:
 
 
 def check_git(h: ModuleType, path: Path) -> bool:
-    """Whether the folder is a git repo, which only a folder without `.git` is not. One git cannot read stops: a failed
-    read looks like a repo with no remote, and hq would then drop its HQ's rules or use another vault scope. git itself
-    passes over a config that is a broken link, and calls a branch it cannot read one without commits."""
-    try:
-        os.lstat(path / ".git")
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        common = None
-    else:
-        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common and os.path.isfile(os.path.join(common, "config")):
-        if git(path, "cat-file", "commit", "HEAD") is not None:
-            return True
-        if run_git(path, "rev-parse", "--verify", "--quiet", "HEAD")[0] == 1 and git(path, "symbolic-ref", "-q", "HEAD"):
-            return True  # a branch without commits
-    raise h.HqError(f"git cannot read the repo at {path}, so hq cannot tell whose it is; run `git -C {path} status` "
-                    "to see why")
+    """Whether the folder is a git repo, which only a folder without `.git` is not. One hq cannot identify stops: it looks
+    like a repo with no remote, and hq would then drop its HQ's rules or use another vault scope."""
+    return identity.inspect(path).kind != identity.NO_GIT
 
 
 def anchors(h: ModuleType, path: Path) -> tuple:
-    """Everything git says a checkout is: its folder, GitHub repo, raw remote settings and root commit. A failed read
-    stops, and is never taken for no remote or no commit. The remotes may hold a credential, so never print them."""
-    if not check_git(h, path):
-        return str(path), None, None, None
-    head, root = git(path, "rev-parse", "--verify", "--quiet", "HEAD"), root_commit(path)
+    """Everything git says a checkout is: its folder, kind, GitHub repo, whether it has a commit, raw remote settings and
+    root commit. A failed read stops, and is never taken for no remote or no commit. A branch that loses its only commit
+    between two looks is told apart in a shallow clone too, whose root commit hq does not know. The remotes may hold a
+    credential, so never print them."""
+    found = identity.inspect(path)
+    if found.kind == identity.NO_GIT:
+        return str(path), found.kind, None, False, None, None
+    root = root_commit(path)
     remotes = git(path, "config", "--null", "--get-regexp", r"^(remote|url)\.")  # None: there are none
-    unborn = head is None and git(path, "symbolic-ref", "--quiet", "HEAD") is not None
-    if not unborn and root is None and git(path, "rev-parse", "--is-shallow-repository") != "true":
+    if found.born and root is None and git(path, "rev-parse", "--is-shallow-repository") != "true":
         raise h.HqError(f"git cannot read the first commit of the repo at {path}, so hq cannot tell whose it is; run "
                         f"`git -C {path} fsck` to see why")
-    return str(path), h.git_origin(path), remotes, root
+    return str(path), found.kind, found.repo, found.born, remotes, root
 
 
 def root_commit(path: Path) -> str | None:
@@ -196,7 +171,10 @@ def anchor(h: ModuleType, entry: dict, path: Path) -> str | None:
     """Why the checkout at a registered path is not the one its owner registered, or None."""
     if not os.path.exists(path / ".git"):
         return "path_reused" if os.path.exists(path / h.org.ORG_FILE) else "missing_checkout"
-    repo, pinned = h.git_origin(path), (entry.get("repo") or "").casefold() or None
+    try:
+        repo, pinned = h.git_origin(path), (entry.get("repo") or "").casefold() or None
+    except identity.Broken:
+        return "broken_git"
     if root_commit(path) != entry["root_commit"]:
         rewritten = (pinned and repo == pinned) or git(path, "cat-file", "-e", entry["root_commit"]) is not None
         return "root_changed" if rewritten else "path_reused"
@@ -236,22 +214,27 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     if same:
         same[0].update(default=True, source=source)
     elif chosen:
-        there = os.path.isfile(chosen / h.org.ORG_FILE)
-        repo, root = (h.git_origin(chosen), root_commit(chosen) if os.path.exists(chosen / ".git") else None)
+        why = None if os.path.isfile(chosen / h.org.ORG_FILE) else "missing_checkout"
+        repo = root = None
+        if not why:
+            try:
+                repo, root = h.git_origin(chosen), root_commit(chosen) if os.path.exists(chosen / ".git") else None
+            except identity.Broken:
+                why = "broken_git"
         orgs.append({"id": org_id(repo, root, chosen), "repo": repo, "path": chosen, "at": chosen, "root_commit": root,
-                     "vault_scope": repo or str(chosen), "registered": False, "default": True, "source": source,
-                     "reason": None if there else "missing_checkout"})
+                     "vault_scope": repo or str(chosen_main), "registered": False, "default": True, "source": source,
+                     "reason": why})
     claims(orgs, host.get("retired_scopes") or [])
     for o in orgs:
         o["org"] = None
-        if o["reason"] not in ("missing_checkout", "path_reused", *ALIASES):
+        if o["reason"] not in ("missing_checkout", "path_reused", "broken_git", *ALIASES):
             org, errors = settings.read_org(o["path"])
             if errors:
                 o["reason"] = o["reason"] or "invalid_org"
             else:
                 o["org"] = org
-        o["status"] = OK if not o["reason"] else UNAVAILABLE if o["reason"] in ("missing_checkout", "invalid_org") \
-            else CONFLICT
+        o["status"] = OK if not o["reason"] else UNAVAILABLE if o["reason"] in (
+            "missing_checkout", "invalid_org", "broken_git") else CONFLICT
         o["name"] = o["org"]["name"] if o["org"] else (o["repo"] or o["path"].name)
     return sorted(orgs, key=lambda o: (not o["default"], o["id"], str(o["path"])))
 
@@ -301,6 +284,13 @@ def factory_error(h: ModuleType, path: Path) -> str | None:
     return f"{path}/hq.yml: {errors[0]}" if errors else None
 
 
+def readable(path: Path) -> bool:
+    try:
+        return bool(identity.inspect(path))
+    except identity.Broken:
+        return False
+
+
 def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict]:
     """Each factory an organization's org.yml lists, with its canonical id, checkout, status and reason."""
     out, beside = [], {}
@@ -310,6 +300,8 @@ def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict
         broken = factory_error(h, path) if path else None
         if path is None:
             status, reason = UNAVAILABLE, "missing_checkout"
+        elif not readable(path):
+            status, reason = UNAVAILABLE, "broken_git"
         elif len(h.org.mapped(h, path, host)) > 1:
             status, reason = CONFLICT, "mapped_twice"
         elif h.org.factory_repo(h, path, host) != repo:

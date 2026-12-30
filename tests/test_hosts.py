@@ -12,7 +12,7 @@ import pytest
 import test_conduct
 import yaml
 from test_org import git, host, make_hq
-from test_vault import TOOL, fake_bin, hq_cmd, sha
+from test_vault import TOOL, confirm_local, fake_bin, hq_cmd, sha
 
 ws = test_conduct.ws  # the workspace fixture: git identity and XDG_STATE_HOME in a temp folder
 SAFE = {"id", "name", "repo", "path", "default", "status", "reason", "factories"}
@@ -167,6 +167,7 @@ def test_registering_needs_a_commit_and_keeps_the_credentials_the_owner_confirms
     a = org_at(box, "hq-a", ["org-a/app"])
     app = studio(box, "app", "org-a/app", vault=["F_KEY"], repo_vaults={"org-a/app": ["R_KEY"]})
     host(box, hq=str(a))
+    confirm_local(a)
     values = {"HQ_KEY": A_KEY, "F_KEY": "hqv-f-marker", "R_KEY": "hqv-r-marker"}
     for name, value in values.items():
         set_key(app, name, value, *(["--repo", "org-a/app"] if name == "R_KEY" else []))
@@ -392,6 +393,8 @@ def test_a_host_without_a_registry_keeps_its_scopes_and_its_file(box, kind):  # 
         flags = ["--hq", str(org)] if kind == "local" else []
         if kind == "remote":
             file = host(box, hq=str(org), chat_permissions="ask")
+        else:
+            confirm_local(org)
     before = file.read_bytes()
     for args in (["context", "acme/demo#1"], ["check", "all"]):
         r = hq_cmd(*flags, *args, cwd=app)

@@ -11,7 +11,7 @@ settings:
   factories.yml:
     read_host: [hq.check_hq, hq.dream_all_factories, org.read_host, session_scope.ScopeRegistry.register_host_org]
   hq.yml:
-    load_instance: [chat.discover, hosts.factories, hq.brain_candidates, hq.check_codeowners, hq.connected_repos,
+    load_instance: [chat.discover, checkouts._look, hosts.factories, hq.brain_candidates, hq.check_codeowners, hq.connected_repos,
       hq.dream_all_factories, hq.dream_flags, hq.dream_ready, hq.dream_state_stem, hq.find_instance.result, hq.init_brain,
       hq.instance_gate, hq.instance_owners, hq.jflow_config, hq.own_repo, hq.preference_entries, hq.suggest_route,
       hq_web.Console._factory_meta, hq_web.Console.save_config, org.resolve, org.violations,
@@ -109,6 +109,7 @@ parsers:
       serving.Serving.run_factory: {json.loads: 1}
       policy.read_run_ceiling: {json.loads: 1}
       vault.read_record: {json.loads: 1}
+      checkouts.rows: {json.loads: 1}
       vault.start_run: {vault.read_record: 1}
       vault.current_run: {vault.read_record: 1}
       session_scope.GitResolver.hq_context_for_path: {json.loads: 1}

@@ -2672,6 +2672,7 @@ class Console:
 
         def check_start(root: Path, repo: str, number: int):
             hq = self.enforce_launch(root, repo, number)
+            self.h.vault.plan(self.h, root, hq, repo, getattr(self.a, "hq", None))
             try:
                 seat = chat.spec_seat(self.h, live.factory["root"], repo)
                 route_env, local_endpoint = self.enforce_chat_policy(
@@ -2863,7 +2864,8 @@ class Console:
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
         checkout = h.find_checkout(root, repo)
-        hq = self.enforce_launch(root, repo, number)
+        hq, explicit = self.enforce_launch(root, repo, number), getattr(self.a, "hq", None)
+        planned = h.vault.plan(h, root, hq, repo, explicit)
         roster = h.load_valid_roster(root)
         lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
         env: dict = {}
@@ -2900,9 +2902,10 @@ class Console:
                 finally:
                     h.vault.end_run(h, env)
                     h.worktrees.release_conduct_lock(lock_fd)
-            h.org.write_context(h, root, clog.parent, h.org.context(h, hq))
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
-            env = {**env, **h.vault.start_run(h, root, hq, repo, worktree)}
+            granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
+            h.org.write_context(h, root, clog.parent, h.org.context(h, granted["hq"]))
+            env = {**env, **h.vault.start_run(h, root, granted["hq"], repo, worktree, granted)}
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:

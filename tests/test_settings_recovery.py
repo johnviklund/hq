@@ -119,7 +119,7 @@ def test_git_gets_no_more_than_its_time(org_a, cli, monkeypatch, tmp_path):  # r
     slow.mkdir()
     (slow / "git").write_text(f"#!/bin/sh\necho $$ >> {slow / 'pids'}\nexec sleep 60\n")
     (slow / "git").chmod(0o755)
-    monkeypatch.setattr(hq.hosts, "GIT_WAIT", 0.5)
+    monkeypatch.setattr(hq.identity, "GIT_WAIT", 0.5)
     with monkeypatch.context() as m:
         m.setenv("PATH", f"{slow}{os.pathsep}{os.environ['PATH']}")
         began = time.monotonic()
@@ -2134,7 +2134,7 @@ def test_a_branch_git_cannot_read_in_time_or_at_all_is_not_an_absent_one(org_a, 
         broken = None
         with contextlib.ExitStack() as stack:
             if way == "no answer":
-                monkeypatch.setattr(hq.hosts, "GIT_WAIT", 0.5)
+                monkeypatch.setattr(hq.identity, "GIT_WAIT", 0.5)
                 broken = slow_git(ref, "exec sleep 60")
             elif way == "damaged":
                 stack.enter_context(text(file, "no commit\n"))
@@ -2145,7 +2145,7 @@ def test_a_branch_git_cannot_read_in_time_or_at_all_is_not_an_absent_one(org_a, 
                     look()
         if broken:
             broken.unlink()
-            monkeypatch.setattr(hq.hosts, "GIT_WAIT", 30)
+            monkeypatch.setattr(hq.identity, "GIT_WAIT", 30)
         assert hq.run_start(demo, 10) == ref, way
     assert "jflow/10" not in git(demo, "worktree", "list")
 

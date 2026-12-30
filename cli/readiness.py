@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from hq_engine import settings
+from hq_engine import identity, settings
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -602,7 +602,7 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
 
 def _submodule_origin(h: ModuleType, base: Path, rel_path: str, brain_path: Path) -> str | None:
     if (brain_path / ".git").exists():
-        origin = h.git_origin(brain_path)
+        origin = h.sibling_origin(brain_path)
         if origin:
             return origin
     gm = base / ".gitmodules"
@@ -676,7 +676,7 @@ def _check_brain_isolation(h: ModuleType, root: Path, cfg: dict, probe: _GhProbe
         stage = _git_readonly(git_base, "ls-files", "--stage", "--", rel_posix)
         modes = {line.split()[0] for line in stage.stdout.splitlines() if line.strip()} if stage.returncode == 0 else set()
         if modes - {"160000"}:
-            f_origin = h.git_origin(git_base)
+            f_origin = h.sibling_origin(git_base)
             if not f_origin:
                 return _make_check(h, "brain_isolation", "factory", "unknown",
                                    f"{rel_posix}/ is tracked in git, but the factory repo has no GitHub origin to verify private visibility",
@@ -700,7 +700,7 @@ def _check_brain_isolation(h: ModuleType, root: Path, cfg: dict, probe: _GhProbe
                 public_remedy=f"Make brain repository {sub_origin} private so factory memory stays isolated.",
             )
         ignored = _git_readonly(git_base, "check-ignore", "-q", rel_posix).returncode == 0
-        f_origin = h.git_origin(git_base)
+        f_origin = h.sibling_origin(git_base)
         if not ignored:
             if not f_origin:
                 return _make_check(h, "brain_isolation", "factory", "unknown",
@@ -715,7 +715,7 @@ def _check_brain_isolation(h: ModuleType, root: Path, cfg: dict, probe: _GhProbe
             if vis_check["status"] != "pass":
                 return vis_check
 
-    if (brain_path / ".git").exists() and (b_origin := h.git_origin(brain_path)):
+    if (brain_path / ".git").exists() and (b_origin := h.sibling_origin(brain_path)):
         return _brain_visibility_check(
             h, probe, b_origin, label="brain repository",
             pass_msg=f"brain is isolated in {{vis}} repository {b_origin}",
@@ -815,12 +815,12 @@ def _locate_checkout_readonly(h: ModuleType, root: Path, repo: str) -> tuple[Pat
                     return None, str(mapping), f"{mapping} maps {repo} to {path}, which is not a git checkout"
                 return path, str(mapping), None
 
-    if (root_res / ".git").exists() and h.git_origin(root_res) == repo.casefold():
+    if (root_res / ".git").exists() and h.sibling_origin(root_res) == repo.casefold():
         return root_res, "factory checkout", None
     for base in bases:
         if base.parent.is_dir():
             for sibling in sorted(base.parent.iterdir()):
-                if (sibling / ".git").is_dir() and h.git_origin(sibling) == repo.casefold():
+                if (sibling / ".git").is_dir() and h.sibling_origin(sibling) == repo.casefold():
                     return sibling.resolve(), "sibling checkout", None
     short = repo.split("/", 1)[1]
     for base in bases:
@@ -910,9 +910,15 @@ def _check_single_repo(h: ModuleType, root: Path, repo: str, profile: str, probe
                                    owner="operator", remedy=f"Clone https://github.com/{repo}.git beside the factory or map it in .hq/repos.yml."))
     else:
         results.append(_make_check(h, "repo_checkout", scope, "pass", f"found checkout at {checkout} ({source_label})"))
-        raw_origin = _git_readonly(checkout, "remote", "get-url", "origin").stdout.strip()
-        origin = h.git_origin(checkout)
-        if not raw_origin:
+        raw_origin = origin = broken = None
+        try:
+            raw_origin, origin = identity.origin_url(checkout), h.git_origin(checkout)
+        except identity.Broken as exc:
+            broken = str(exc)
+        if broken:
+            results.append(_make_check(h, "repo_origin", scope, "fail", broken, owner="operator",
+                                       remedy=f"Repair the git data of {checkout}, or clone {repo} again."))
+        elif not raw_origin:
             results.append(_make_check(h, "repo_origin", scope, "fail", f"{checkout} has no git 'origin' remote",
                                        owner="operator", remedy=f"Set git remote 'origin' in {checkout} to https://github.com/{repo}.git."))
         elif not origin or origin != repo.casefold():
