@@ -157,6 +157,7 @@ hq org unregister <id>                               # remove a registered HQ an
 hq conduct <repo>#<N> [--answer TEXT]                # run conductor in an isolated jflow/<N> worktree
 hq vault names [--repo R]                            # list the vault entry names a run or the factory may select
 hq vault set NAME [--repo R] < value                 # store or replace an entry's value from stdin
+hq vault confirm-local [DIR]                         # confirm, once and in a terminal, a checkout without a GitHub origin
 hq vault run NAME [NAME ...] -- TOOL [ARGS ...]      # start TOOL with only those entries in its environment
 hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
@@ -187,6 +188,8 @@ the Linux Secret Service through `secret-tool` (Arch: `libsecret`, Debian and Ub
    `hq vault set APP_TOKEN --repo acme/app` for a repo entry. Use the hidden prompt or pipe the value into stdin.
    Never put a credential in an argument. Piped input loses one final LF or CRLF and keeps internal line endings.
    Empty input and NUL bytes are rejected before the existing entry changes.
+   A factory or unregistered HQ whose checkout has no GitHub `origin` is confirmed first: look at it, then run
+   `hq vault confirm-local <checkout>` once in a terminal. Moving, copying or replacing the folder ends that.
 3. **Inspect names** with `hq vault names` or `hq vault names --repo acme/app`. These commands read no values.
 4. **Use an entry** in a run with `hq vault run DEPLOY_KEY -- ./deploy.sh`. Only the selected tool receives
    `DEPLOY_KEY` in its environment. A run started by `hq conduct` or hq web can select names from its HQ, its

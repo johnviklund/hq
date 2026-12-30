@@ -333,11 +333,8 @@ Python:
    the host, the `paths:` map and the checkout's git data. Two repos mapped to one folder, or two folders to one repo,
    stop hq. Git data is damaged when `.git` is there but git cannot read its config, its `HEAD` or the commit `HEAD` names.
    hq then stops, and never takes the folder for one with no git, or for a part of the repository around it. A folder
-   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine. These ownership
-   checks do not start git on a `.git/config` that is a pipe, and give git 30 seconds. Other git calls in hq have neither
-   guard, and can wait on such a pipe. What hq does not check yet is which repo an odd
-   checkout belongs to: `config.worktree`, `include.path`, a branch that points nowhere and a `.git` that goes away while
-   hq waits for a value. The issue "Never guess which repo a checkout belongs to" has those, and the other git calls.
+   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine.
+   [Which repo a checkout is](#which-repo-a-checkout-is) says how hq reads them.
    A git hook or a shell can hand hq variables such as `GIT_DIR` that name another repo. `hq`, `brain.py` and
    `overview_page.py` each drop the 12 that do, listed in `cli/hq_engine/git_env.py`, before their first git call, so
    what they start does not get them either. Code that calls `hq_web.serve` without `hq` must call `drop_repo_vars`
@@ -368,6 +365,31 @@ Only a file that counts for the command can stop it:
   lies in, or links into, the checkout of one of them. It follows linked folders to find out. Whose brain a factory may name at all is #359's question.
 - `hq check all`, `hq check readiness`, `hq org check` and `hq org list` report a broken file as a failed check.
   Retired keys and other lint in `hq.yml` show only there.
+
+### Which repo a checkout is
+
+`cli/hq_engine/identity.py` has the one answer. Credentials, HQ rules, the choice of a checkout and `own_repo` all use it.
+A checkout is one of three things:
+
+| Answer | What it is | What the vault does |
+|---|---|---|
+| Known origin | a Git repo hq can read, whose `origin` is on github.com | uses it, and asks nothing |
+| Local checkout | a plain folder, or a repo with no `origin` or one elsewhere | waits for one [confirmation](#local-checkouts) |
+| Refused | git data that is damaged, or that contradicts itself | stops, like everything else |
+
+- **git reads its own config.** hq asks git for the fetch URL, so `insteadOf`, includes, `config.worktree` and the first of
+  several URLs count as they do for `git fetch`. hq has no second config parser.
+- **hq looks at the files first.** git passes over a missing `include.path`, a `config.worktree` or a branch file that is a
+  broken link, and waits for ever on a pipe. So `.git`, `HEAD`, the branch it names, `commondir`, `config`,
+  `config.worktree`, the files that the checkout's own config includes and the packed refs must be regular files that hq
+  may read. hq starts no git on a pipe there, gives each git call 30 seconds, and lets none fetch a missing object.
+- **What may be absent.** An absent `config.worktree`, the file of an `includeIf`, or anything the global config includes is
+  no fault. Neither is a lock file beside a readable file. hq cannot tell that such a file was there before, so a repo whose
+  `origin` went with it is a local checkout, which nobody confirmed. The same holds for a branch file that someone deleted:
+  the branch then looks like one without commits. When it goes away while `hq vault set` waits, hq does see it, and stops.
+- **A linked worktree is its main checkout.** Both must have the same `origin`. A second URL may differ.
+- **No repo around it counts.** A damaged checkout inside another repo is refused, never taken for that repo. A search beside
+  the factory passes over one it cannot identify, and names it when it finds no other.
 
 **Verify what you execute.** `hq conduct`, `hq wake` and hq web's Start run and Answer decide on the run's real worktree and
 the files its record pins, just before conductor starts. A check before the worktree exists refuses only what is wrong
@@ -433,7 +455,8 @@ say how to point at the HQ. `hq context` prints `hq: <path>` and an `hq <doc>: <
 doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch write the resolved HQ to
 `<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
 A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone.
-No command writes to the HQ checkout. Passing the HQ's docs into headless step prompts is for
+No command writes to the HQ checkout, except that `hq vault confirm-local` leaves its
+[token](#local-checkouts) in an HQ that is not registered. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
 
 ## Vaults
@@ -457,6 +480,9 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
 - **Runs.** `hq conduct` and hq web's run launch write the run's names to a record in
   `~/.local/state/hq/vault/runs/`, outside the worktree, and give conductor only the record's id in
   `$HQ_VAULT_RUN`. A launch replaces the worktree's earlier record, and the record goes when conductor exits.
+  The record also says how hq knows each checkout: its GitHub repo, or the id of its confirmation. The context and the
+  record are written together, after hq has worked both out again from the same checkouts. A change since the first check
+  stops the launch, and leaves the earlier context and an unfinished run's worktree as they are.
 - **Use.** Inside the run, `hq vault names` lists the names with no lookup, and
   `hq vault run NAME [NAME ...] -- TOOL [ARGS ...]` checks every name against the record, looks every value up, and
   only then starts the tool with the values added to its environment. An unknown, ambiguous, unset or unavailable
@@ -469,6 +495,29 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   The final rules decide which files count: when the HQ drops `different_vendors: true` during the wait, a missing
   vendor file no longer matters. A registered HQ with a remote nobody confirmed stops the write. hq cannot see a change
   made in the moment between that check and the store. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+
+### Local checkouts
+
+Without a GitHub `origin`, a scope is only a folder's path, and any repo can be put at a path. So before hq looks up, stores
+or grants a value, a person confirms each local checkout that decides the scope: the factory, and an HQ that is not
+registered, even one that names no entry. A registered HQ keeps its scope by `hq org update`. Confirming an HQ covers its
+factories that have a GitHub `origin`, and a factory's covers its names and worktrees. Nothing else asks: `hq context`,
+`hq vault names`, a dream, hq web's pages and a run that gets no name work without it. `cli/checkouts.py` has the rules.
+
+- **`hq vault confirm-local [DIR]`** shows the checkout, its kind, `HEAD`, remote without a password, name under `paths:`, HQ
+  and vault names, and asks for `confirm <folder name>`. It needs a terminal, refuses inside a run, and has no flag that
+  answers for the person. It looks again after the answer, and refuses when anything changed.
+- **What it leaves.** A random token goes in a file only the user can open: `hq-local-checkout` in the git folder, or
+  `.hq-local-checkout` in a plain folder. For an HQ that is not registered, this is the one thing hq writes in its checkout.
+  `~/.local/state/hq/vault/checkouts.json` gets the token's digest, the path, the kind, a digest of the remote, the name under
+  `paths:`, the HQ, and the inode numbers of the folders and the token's file. No device number, which btrfs changes.
+- **What ends it.** A move, a copy or a backup in its place, another kind of repo, another remote, another name under
+  `paths:` or another HQ. An equal path, name or first commit proves nothing.
+- **A GitHub `origin` ends it for good.** The next vault command that accepts the origin first removes the confirmation, or
+  stops. Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between.
+- **A run** keeps its access only while the confirmation it started with is the current one.
+- **Limits.** hq cannot tell a restore that keeps every inode number, or a program of the same user that drives a terminal
+  or edits these files. It cannot see a change between its last check and the store either.
 
 Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
 The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
