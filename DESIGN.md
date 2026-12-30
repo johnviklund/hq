@@ -373,21 +373,31 @@ A checkout is one of three things:
 
 | Answer | What it is | What the vault does |
 |---|---|---|
-| Known origin | a Git repo hq can read, whose `origin` is on github.com | uses it, and asks nothing |
+| Known origin | a Git repo hq can read, whose `origin` is on github.com, or on its SSH host ssh.github.com | uses it, and asks nothing |
 | Local checkout | a plain folder, or a repo with no `origin` or one elsewhere | waits for one [confirmation](#local-checkouts) |
 | Refused | git data that is damaged, or that contradicts itself | stops, like everything else |
 
 - **git reads its own config.** hq asks git for the fetch URL, so `insteadOf`, includes, `config.worktree` and the first of
-  several URLs count as they do for `git fetch`. hq has no second config parser.
+  several URLs count as they do for `git fetch`. hq has no second config parser. An `origin` is a remote when git's settings
+  give it a URL, also an empty one or the word `origin`. A fetch rule alone makes no remote.
 - **hq looks at the files first.** git passes over a missing `include.path`, a `config.worktree` or a branch file that is a
-  broken link, and waits for ever on a pipe. So `.git`, `HEAD`, the branch it names, `commondir`, `config`,
-  `config.worktree`, the files that the checkout's own config includes and the packed refs must be regular files that hq
-  may read. hq starts no git on a pipe there, gives each git call 30 seconds, and lets none fetch a missing object.
+  broken link, and waits for ever on a pipe. So `.git`, `HEAD`, the branch it names, `commondir`, a linked worktree's
+  `gitdir`, `config`, `config.worktree`, the files that the checkout's own config includes, the packed refs and the tables of
+  a reftable repo must be regular files that hq may read. hq starts no git on a pipe there, gives each git call 30 seconds,
+  and lets none fetch a missing object.
+- **A branch's place is looked at even when its commit is packed.** git takes a broken link or a file in place of `refs`,
+  `refs/heads` or a deeper folder for an absent one, and reads the packed commit. hq refuses that, and a folder in place of
+  the branch file. An absent branch file is fine.
+- **An `includeIf` that does not apply.** hq cannot tell whether it does, so a pipe, a broken link or another non-regular
+  file there is refused. A syntax error or a denied read is left to git, which stops when the condition holds.
 - **What may be absent.** An absent `config.worktree`, the file of an `includeIf`, or anything the global config includes is
   no fault. Neither is a lock file beside a readable file. hq cannot tell that such a file was there before, so a repo whose
   `origin` went with it is a local checkout, which nobody confirmed. The same holds for a branch file that someone deleted:
   the branch then looks like one without commits. When it goes away while `hq vault set` waits, hq does see it, and stops.
 - **A linked worktree is its main checkout.** Both must have the same `origin`. A second URL may differ.
+- **One look per decision.** What hq found in a checkout is handed on within that one decision, and kept no longer: each new
+  request, action, wait or read of a value looks again. A search among many folders reads only their files and remotes, and
+  the whole of the one it chooses.
 - **No repo around it counts.** A damaged checkout inside another repo is refused, never taken for that repo. A search beside
   the factory passes over one it cannot identify, and names it when it finds no other.
 
@@ -504,18 +514,27 @@ registered, even one that names no entry. A registered HQ keeps its scope by `hq
 factories that have a GitHub `origin`, and a factory's covers its names and worktrees. Nothing else asks: `hq context`,
 `hq vault names`, a dream, hq web's pages and a run that gets no name work without it. `cli/checkouts.py` has the rules.
 
+When `hq:`, `--hq` or `$HQ_ORG` names such an HQ by a linked worktree, both its scope and its vault names come from its main
+checkout, so a branch of the HQ cannot add a name. Every other rule comes from the worktree that is named. Values that were
+stored under the worktree's own folder before #375 must be stored again.
+
 - **`hq vault confirm-local [DIR]`** shows the checkout, its kind, `HEAD`, remote without a password, name under `paths:`, HQ
   and vault names, and asks for `confirm <folder name>`. It needs a terminal, refuses inside a run, and has no flag that
-  answers for the person. It looks again after the answer, and refuses when anything changed.
+  answers for the person. It says that hq's state folder or file cannot be used before it asks. It looks again after the
+  answer, and refuses when anything changed. A refusal elsewhere prints the command to run, with the HQ that `--hq` or
+  `$HQ_ORG` chose.
 - **What it leaves.** A random token goes in a file only the user can open: `hq-local-checkout` in the git folder, or
   `.hq-local-checkout` in a plain folder. For an HQ that is not registered, this is the one thing hq writes in its checkout.
   `~/.local/state/hq/vault/checkouts.json` gets the token's digest, the path, the kind, a digest of the remote, the name under
   `paths:`, the HQ, and the inode numbers of the folders and the token's file. No device number, which btrfs changes.
 - **What ends it.** A move, a copy or a backup in its place, another kind of repo, another remote, another name under
   `paths:` or another HQ. An equal path, name or first commit proves nothing.
-- **A GitHub `origin` ends it for good.** The next vault command that accepts the origin first removes the confirmation, or
-  stops. Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between.
-- **A run** keeps its access only while the confirmation it started with is the current one.
+- **A GitHub `origin` ends it for good, when it is used.** Looking and comparing change nothing. Once nothing else can refuse,
+  just before the first lookup, the store or the run's record, hq removes the confirmation, or stops when it cannot.
+  Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between. Only the
+  checkout itself can end its confirmation this way, never a copy of it.
+- **A run** keeps its access only while the confirmation it started with is the current one: it ends when that confirmation
+  ends or is replaced. A remote that is added during the run is seen at the next start, not in the run (#369).
 - **Limits.** hq cannot tell a restore that keeps every inode number, or a program of the same user that drives a terminal
   or edits these files. It cannot see a change between its last check and the store either.
 
