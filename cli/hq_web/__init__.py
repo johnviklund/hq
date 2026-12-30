@@ -2905,7 +2905,7 @@ class Console:
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             h.org.write_context(h, root, clog.parent, h.org.context(h, granted["hq"]))
-            env = {**env, **h.vault.start_run(h, root, granted["hq"], repo, worktree, granted)}
+            env = {**env, **h.vault.start_run(h, worktree, granted)}
             t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
                      log_path=clog)
         except BaseException:

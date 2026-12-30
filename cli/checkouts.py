@@ -4,13 +4,13 @@ and a path says nothing about what is in the folder. So a person looks at it onc
 
 The confirmation is a random token in a file beside the checkout's data, and a row in hq's state folder that holds the
 token's digest and what was confirmed. It holds only for that very file in that very folder: a copy, a restored backup, a
-move or another remote ends it. A checkout that gets a GitHub origin loses its row before the origin counts, so taking
-the origin away again brings nothing back. Only the vault asks. Everything else in hq works without a confirmation."""
+move or another remote ends it. A checkout that gets a GitHub origin loses its row just before that origin gives a value or
+a grant, so taking the origin away again brings nothing back. Looking alone changes nothing. Only the vault asks. Everything else in hq works without a confirmation."""
 from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
+import errno
 import hashlib
 import json
 import os
@@ -19,7 +19,6 @@ import secrets
 import shlex
 import stat
 import sys
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -56,7 +55,7 @@ def subject(h: ModuleType, path: Path, host: dict, explicit: str | None = None, 
     if hq is False:
         hq = h.org.resolve(h, found.main, explicit, host=host)
     owner = (hq["id"] or hq["repo"] or str(h.main_checkout(hq["path"]))) if hq else None
-    return Subject(found, next(iter(h.org.mapped(h, found.main, host)), None), owner)
+    return Subject(found, next(iter(h.org.mapped(h, found, host)), None), owner)
 
 
 def printable(text: str) -> str:
@@ -86,12 +85,13 @@ def lock(h: ModuleType):
     """One writer of the rows at a time, across processes."""
     folder = state_file(h).parent
     try:
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        fd = h.hosts.lock_folder(folder, 0o700)
+        if not os.access(folder, os.W_OK | os.X_OK):
+            os.close(fd)
+            raise PermissionError(errno.EACCES, "you may not write in it")
     except OSError as e:
         raise h.HqError(f"cannot use hq's state folder {folder}: {e.strerror}") from None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
@@ -128,34 +128,11 @@ def rows(h: ModuleType) -> list[dict]:
     return found
 
 
-def _write(file: Path, data: bytes) -> tuple[Path, int]:
-    """(a new private file beside `file`, its inode), on disk, for os.replace."""
-    tmp = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(fd)
-        return tmp, os.fstat(fd).st_ino
-
-
-def _replace(tmp: Path, file: Path) -> None:
-    try:
-        os.replace(tmp, file)
-        fd = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-
-
 def save(h: ModuleType, kept: list[dict]) -> None:
     file = state_file(h)
     try:
-        _replace(_write(file, (json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n").encode())[0], file)
+        with h.hosts.replacing(file, (json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n").encode()):
+            pass
     except OSError as e:
         raise h.HqError(f"cannot write {file}: {e.strerror}, so no confirmation was changed") from None
 
@@ -164,12 +141,8 @@ def digest(*parts: str) -> str:
     return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def marker(found: identity.Identity) -> Path:
-    """Where the token is: in the git folder all worktrees share, else in the plain folder itself."""
-    return found.store / (f".{MARKER}" if found.kind == identity.NO_GIT else MARKER)
-
-
 def token(file: Path) -> tuple[str, int] | None:
+    """(the token in a checkout's file, the file's inode), None when hq cannot use the file."""
     try:
         got = _own_file(file)
         return (got[0].decode("ascii").strip(), got[1]) if got else None
@@ -177,22 +150,31 @@ def token(file: Path) -> tuple[str, int] | None:
         return None
 
 
-def inodes(found: identity.Identity) -> list[int]:
-    """The checkout's folder and the one with the token. No device number: btrfs gives another one after each mount."""
-    return [os.stat(found.main).st_ino, os.stat(found.store).st_ino]
+def place(main: Path) -> tuple[Path, tuple[str, int] | None, list[int]]:
+    """(the file for a checkout's token, the token there, the inodes of the checkout's folder and of the file's). The file
+    is in the git folder that all worktrees share, else in the plain folder itself. No device number: btrfs gives another one
+    after each mount."""
+    dirs = identity.layout(main)
+    file = dirs[1] / MARKER if dirs else main / f".{MARKER}"
+    return file, token(file), [os.stat(main).st_ino, os.stat(file.parent).st_ino]
+
+
+def holds(row: dict, have: tuple[str, int] | None) -> bool:
+    """Whether the row is about this very token file. A copy has the token too, but another inode."""
+    return bool(have) and [row["token"], *row["inodes"][2:]] == [digest(have[0]), have[1]]
 
 
 def facts(sub: Subject, secret: str) -> dict:
     """What a row pins besides the files. The remote's digest is made with the token, so the row alone lets nobody test a
     guess of a password in it."""
     found = sub.found
-    return {"path": str(found.main), "kind": found.kind, "remote": digest(secret, found.url) if found.url else None,
+    return {"path": str(found.main), "kind": found.kind, "remote": None if found.url is None else digest(secret, found.url),
             "map": sub.map, "owner": sub.owner}
 
 
 def confirmation(h: ModuleType, sub: Subject) -> tuple[dict | None, str]:
     """(the row that confirms this checkout, ''), or (None, why it has none)."""
-    known, have = rows(h), token(marker(sub.found))
+    known, (_, have, folders) = rows(h), place(sub.found.main)
     here = next((r for r in known if r["path"] == str(sub.found.main)), None)
     row = next((r for r in known if have and r["token"] == digest(have[0])), None)
     if row is None:
@@ -202,41 +184,36 @@ def confirmation(h: ModuleType, sub: Subject) -> tuple[dict | None, str]:
                "remote": "its remote changed since you confirmed it", "map": "`paths:` names it otherwise since you confirmed it",
                "owner": "its HQ changed since you confirmed it"}
     why = next((text for key, text in changed.items() if row[key] != want[key]), None)
-    if not why and row["inodes"] != [*inodes(sub.found), have[1]]:
+    if not why and row["inodes"] != [*folders, have[1]]:
         why = "it is a copy, or was replaced since you confirmed it"
     return (None, f"; {why}") if why else (row, "")
 
 
 def remember(h: ModuleType, sub: Subject) -> dict:
     """Confirm the checkout as it is now, under `lock`. Its earlier confirmation ends."""
-    file, secret = marker(sub.found), secrets.token_hex(32)
-    old = token(file)
-    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not (old and r["token"] == digest(old[0])
-                                                                           and r["inodes"][-1:] == [old[1]])]
+    (file, old, folders), secret = place(sub.found.main), secrets.token_hex(32)
+    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not holds(r, old)]
     try:
-        tmp, ino = _write(file, f"{secret}\n".encode())
+        with h.hosts.replacing(file, f"{secret}\n".encode()) as inode:
+            row = {"id": secrets.token_hex(8), "token": digest(secret), **facts(sub, secret), "inodes": [*folders, inode],
+                   "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+            save(h, [*kept, row])
     except OSError as e:
         raise h.HqError(f"cannot write {file}: {e.strerror}, so nothing was confirmed") from None
-    row = {"id": secrets.token_hex(8), "token": digest(secret), **facts(sub, secret), "inodes": [*inodes(sub.found), ino],
-           "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
-    try:
-        save(h, [*kept, row])
-        _replace(tmp, file)
-    except OSError as e:
-        raise h.HqError(f"cannot write {file}: {e.strerror}, so nothing was confirmed") from None
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
     return row
 
 
-def retire(h: ModuleType, found: identity.Identity) -> None:
-    """End any confirmation the checkout had before its GitHub origin counts, for good, or stop."""
-    files = marker(found), found.main / f".{MARKER}"  # it may have been a plain folder then
+def retire(h: ModuleType, refs: list[dict]) -> None:
+    """End any confirmation that a checkout with a GitHub origin had without one, for good, or stop. `refs` is `verified`'s
+    answer. This is the last step before a value is read or stored or a grant is recorded, once nothing else can refuse it."""
+    mains = {Path(r["path"]): r["repo"] for r in refs if r.get("repo")}
+    files = [f for main in mains for f in (place(main)[0], main / f".{MARKER}")]  # it may have been a plain folder then
+    folders = [[str(main), os.stat(main).st_ino] for main in mains]
 
     def ends(known: list[dict]) -> list[dict]:
-        held = {digest(got[0]) for got in map(token, files) if got}
-        return [r for r in known if r["path"] == str(found.main) or r["token"] in held]
+        """The rows of these very folders and token files, never those of a folder that one is a copy of."""
+        tokens = [token(f) for f in files]
+        return [r for r in known if [r["path"], *r["inodes"][:1]] in folders or any(holds(r, t) for t in tokens)]
 
     try:
         if not ends(rows(h)):
@@ -244,11 +221,11 @@ def retire(h: ModuleType, found: identity.Identity) -> None:
     except h.HqError:
         if any(os.path.lexists(f) for f in files):
             raise
-        return  # it never was a confirmed checkout, so another one's trouble is not its own
+        return  # none of them ever was a confirmed checkout, so another one's trouble is not theirs
     with lock(h):
-        now = identity.inspect(found.path)
-        if (now.main, now.kind, now.repo) != (found.main, found.kind, found.repo):
-            raise h.HqError(f"the origin of {found.main} changed while hq looked at it; run the command again")
+        for main, repo in mains.items():
+            if identity.inspect(main).repo != repo:
+                raise h.HqError(f"the origin of {main} changed while hq looked at it; run the command again")
         known = rows(h)
         gone = ends(known)
         save(h, [r for r in known if r not in gone])
@@ -259,29 +236,29 @@ def retire(h: ModuleType, found: identity.Identity) -> None:
 
 # ---------------------------------------------------------------- what the vault asks
 
-def ref(h: ModuleType, role: str, sub: Subject) -> dict:
+def ref(h: ModuleType, role: str, sub: Subject, explicit: str | None) -> dict:
     """How hq knows this checkout, for a run's record: no remote and no token. Stops when nobody confirmed a local one."""
     found = sub.found
     out = {"role": role, "kind": found.kind, "path": str(found.main)}
     if found.repo:
-        retire(h, found)
         return {**out, "repo": found.repo}
     row, why = confirmation(h, sub)
     if row is None:
-        what = "HQ" if role == "hq" else "factory"
+        what, (chosen, _) = "HQ" if role == "hq" else "factory", h.org.host_hq(h, explicit, {})  # --hq or $HQ_ORG
+        words = ["hq", "vault", "confirm-local", *(["--hq", str(chosen)] if chosen else []), str(found.main)]
         raise h.HqError(f"the {what} checkout at {printable(str(found.main))} has {state(h, found)}, so hq cannot tell whether it is the one "
                         f"its vault entries belong to{why}. Look at it, then confirm it once in a terminal: "
-                        f"hq vault confirm-local {shlex.quote(str(found.main))}")
+                        f"{' '.join(map(shlex.quote, words))}")
     return {**out, "binding": row["id"]}
 
 
 def verified(h: ModuleType, root: Path, hq: dict | None, sc: dict, explicit: str | None = None) -> list[dict]:
     """The refs of each checkout whose folder or origin decides a scope: an HQ that is not registered, then the factory.
-    `sc` is the vault scope worked out before; it must still be the one these checkouts give."""
+    `sc` is the vault scope worked out before; it must still be the one these checkouts give. Writes nothing."""
     host, out = h.org.read_host(h), []
 
     def add(role: str, sub: Subject, scope: str, name: str | None) -> None:
-        out.append(ref(h, role, sub))
+        out.append(ref(h, role, sub, explicit))
         if (sub.found.repo or name or str(sub.found.main)) != scope:
             raise h.HqError(f"the repo at {sub.found.main} changed while hq looked at it; run the command again")
 
@@ -294,8 +271,8 @@ def verified(h: ModuleType, root: Path, hq: dict | None, sc: dict, explicit: str
     return out
 
 
-def still(h: ModuleType, refs: object) -> None:
-    """A run keeps its access only while each confirmation it started with is the current one."""
+def still(h: ModuleType, refs: object) -> list[dict]:
+    """A run keeps its access only while each confirmation it started with is the current one. Nothing is left to retire."""
     if not isinstance(refs, list) or not all(isinstance(r, dict) for r in refs):
         raise h.HqError("this run's vault record does not say which checkouts it was given for; start the run again")
     bound = [r for r in refs if r.get("binding")]
@@ -304,16 +281,14 @@ def still(h: ModuleType, refs: object) -> None:
         row = next((x for x in known if x["id"] == r["binding"] and x["path"] == r.get("path")), None)
         main = Path(str(r.get("path")))
         try:
-            dirs = identity.layout(main)
-            store = dirs[1] if dirs else main
-            have = token(store / (MARKER if dirs else f".{MARKER}"))
-            ok = bool(row and have) and digest(have[0]) == row["token"] and \
-                [os.stat(main).st_ino, os.stat(store).st_ino, have[1]] == row["inodes"]
+            _, have, folders = place(main)
+            ok = bool(row) and holds(row, have) and row["inodes"][:2] == folders
         except (OSError, identity.Broken):
             ok = False
         if not ok:
             raise h.HqError(f"the confirmation of the local checkout at {main}, which this run started with, has ended or was "
                             "replaced, so the run's vault access has ended; start the run again")
+    return []
 
 
 # ---------------------------------------------------------------- hq vault confirm-local
@@ -341,7 +316,7 @@ def _look(h: ModuleType, path: Path, explicit: str | None) -> tuple[Subject, dic
         branch = h.hosts.git(found.path, "symbolic-ref", "--quiet", "--short", "HEAD")
         head = f"{f'branch {branch}' if branch else 'detached'}, {f'commit {commit}' if commit else 'no commits yet'}"
     shown = {"checkout": str(main), **({"worktree": str(found.path)} if found.linked else {}), "kind": KINDS[found.kind],
-             "HEAD": head, "remote": shown_url(h, found.url) if found.url else "none",
+             "HEAD": head, "remote": "none" if found.url is None else shown_url(h, found.url),
              "paths: name": sub.map or "none", "owner": owner, "vault names": ", ".join(dict.fromkeys(names)) or "none"}
     return sub, {k: printable(v) for k, v in shown.items()}
 
@@ -360,9 +335,11 @@ def confirm_local(h: ModuleType, a) -> None:
     if not h.present(main / "hq.yml") and not h.present(main / h.org.ORG_FILE):
         raise h.HqError(f"{main} is neither a factory nor an HQ: it has no hq.yml and no {h.org.ORG_FILE}")
     sub, shown = _look(h, path, a.hq)
-    before = shown, sub, inodes(sub.found), os.stat(path).st_ino
+    before = shown, sub, place(main), os.stat(path).st_ino
     if not sys.stdin.isatty():
         raise h.HqError("hq vault confirm-local needs a person at a terminal, so it takes no piped answer")
+    with lock(h):
+        rows(h)  # whatever stops the confirmation stops it before the person types
     phrase = f"confirm {printable(main.name)}"
     print("hq keeps this checkout's vault entries under its folder, since no GitHub origin says which repo it is.\n"
           + "".join(f"  {k}: {v}\n" for k, v in shown.items())
@@ -372,7 +349,7 @@ def confirm_local(h: ModuleType, a) -> None:
         raise h.HqError("that is not the phrase, so nothing was confirmed")
     with lock(h):
         sub, shown = _look(h, path, a.hq)
-        if (shown, sub, inodes(sub.found), os.stat(path).st_ino) != before:
+        if (shown, sub, place(main), os.stat(path).st_ino) != before:
             raise h.HqError(f"{main} changed while you looked at it, so nothing was confirmed; run the command again")
         remember(h, sub)
     print(f"hq: confirmed {printable(str(main))}", file=sys.stderr)

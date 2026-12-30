@@ -2479,8 +2479,8 @@ def find_checkout(root: Path, repo: str) -> Path:
                     unreadable.append(sibling.name)
                 continue
             try:
-                if (identity.github(identity.origin_url(sibling)) or "").casefold() == repo.casefold() \
-                        and git_origin(sibling) == repo.casefold():
+                seen = identity.glance(sibling)
+                if seen.repo == repo.casefold() and identity.inspect(sibling, seen):
                     return sibling
             except identity.Broken as e:
                 unreadable.append(f"{sibling.name}: {e.cause}")
@@ -2832,7 +2832,7 @@ def cmd_conduct(a):
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         granted = vault.grant(h, root, repo, worktree, planned, a.hq, a.zero_human_merge)
         org.write_context(h, root, clog.parent, org.context(h, granted["hq"]))
-        env = {**env, **vault.start_run(h, root, granted["hq"], repo, worktree, granted)}
+        env = {**env, **vault.start_run(h, worktree, granted)}
         child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
         code = 1

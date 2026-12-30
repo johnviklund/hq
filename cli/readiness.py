@@ -912,13 +912,14 @@ def _check_single_repo(h: ModuleType, root: Path, repo: str, profile: str, probe
         results.append(_make_check(h, "repo_checkout", scope, "pass", f"found checkout at {checkout} ({source_label})"))
         raw_origin = origin = broken = None
         try:
-            raw_origin, origin = identity.origin_url(checkout), h.git_origin(checkout)
+            seen = identity.inspect(checkout)
+            raw_origin, origin = seen.url, seen.repo
         except identity.Broken as exc:
             broken = str(exc)
         if broken:
             results.append(_make_check(h, "repo_origin", scope, "fail", broken, owner="operator",
                                        remedy=f"Repair the git data of {checkout}, or clone {repo} again."))
-        elif not raw_origin:
+        elif raw_origin is None:
             results.append(_make_check(h, "repo_origin", scope, "fail", f"{checkout} has no git 'origin' remote",
                                        owner="operator", remedy=f"Set git remote 'origin' in {checkout} to https://github.com/{repo}.git."))
         elif not origin or origin != repo.casefold():

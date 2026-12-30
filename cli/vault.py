@@ -108,15 +108,14 @@ def grant(h: ModuleType, root: Path, repo: str, worktree: Path, before: dict, ex
     if now["seen"] != before["seen"]:
         raise h.HqError("the factory or its HQ changed while hq got the run ready, so nothing was started; run the command "
                         "again")
+    h.checkouts.retire(h, now["checkouts"])
     return now
 
 
-def start_run(h: ModuleType, root: Path, hq: dict | None, repo: str, worktree: Path,
-              granted: dict | None = None) -> dict[str, str]:
-    """Record the names a run about to start may select, and return the environment conductor gets: the record's id
-    alone. Any earlier record for the same worktree goes first, so a resumed or reused run starts from today's
-    config. `granted` is grant()'s answer."""
-    granted = granted or plan(h, root, hq, repo, worktree=worktree)
+def start_run(h: ModuleType, worktree: Path, granted: dict) -> dict[str, str]:
+    """Record the names a run about to start may select, which are grant()'s answer, and return the environment conductor
+    gets: the record's id alone. Any earlier record for the same worktree goes first, so a resumed or reused run starts from
+    today's config."""
     record = {**granted["scope"], "checkouts": granted["checkouts"]}
     folder = runs_dir(h)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -194,9 +193,9 @@ def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path], tuple[bool, P
     return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen, refs), files, vendors
 
 
-def selected(h: ModuleType, a) -> tuple[dict, Callable[[], object]]:
-    """(the run's scope inside a run, else the terminal's; the check of its checkouts, for before a value is read). A run
-    selects only the names hq gave it: no flag or folder moves it to another scope."""
+def selected(h: ModuleType, a) -> tuple[dict, Callable[[], list[dict]]]:
+    """(the run's scope inside a run, else the terminal's; the check of its checkouts, for before a value is read, which gives
+    what to retire). A run selects only the names hq gave it: no flag or folder moves it to another scope."""
     run = current_run(h)
     if run is None:
         root, hq, repo = terminal(h, a)
@@ -325,6 +324,7 @@ def cmd_set(h: ModuleType, a) -> None:
     if now != before:
         raise h.HqError(f"the factory, HQ or level that owns {a.name} changed while hq read its value, so nothing was "
                         "stored; check `hq vault names` and run the command again")
+    h.checkouts.retire(h, now[-1])
     store(h, tool, a.name, owner, value)
     print(f"hq: stored {a.name} for {owner['level']} {owner['owner']}", file=sys.stderr)
 
@@ -382,8 +382,9 @@ def cmd_run(h: ModuleType, a) -> None:
     names, command = split_run(h, a.argv)
     sc, check = selected(h, a)
     owners = [(name, owner_of(h, sc, name, n)) for n, name in enumerate(names, 1)]
-    check()
+    refs = check()
     tool = backend(h)
+    h.checkouts.retire(h, refs)
     values = {name: lookup(h, tool, name, owner) for name, owner in owners}
     env = {k: v for k, v in os.environ.items() if k != RUN_ENV}
     try:

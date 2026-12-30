@@ -63,28 +63,51 @@ class OrgError(Exception):
 # ---------------------------------------------------------------- factories.yml
 
 
+def lock_folder(folder: Path, mode: int = 0o777) -> int:
+    """The folder's own descriptor once no other process holds its lock, so no lock file is left. Closing it lets go."""
+    folder.mkdir(parents=True, exist_ok=True, mode=mode)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
 @contextlib.contextmanager
 def host_lock(h: ModuleType):
     """One writer of factories.yml at a time, across processes."""
-    folder = h.factories_file().parent
-    folder.mkdir(parents=True, exist_ok=True)
-    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)  # the folder itself, so no lock file is left
+    fd = lock_folder(h.factories_file().parent)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
 
 
-def write_host(h: ModuleType, data: dict) -> None:
-    """Replace factories.yml in one step, under `host_lock`. YAML comments are lost."""
-    file = h.factories_file().resolve()  # a symlinked file keeps its link
+@contextlib.contextmanager
+def replacing(file: Path, data: bytes, mode: int = 0o600):
+    """Put a new file in `file`'s place in one step, when the body ends without an error. The body gets its inode."""
     tmp = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        tmp.write_text(h.yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, mode), "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            inode = os.fstat(f.fileno()).st_ino
+        yield inode
         os.replace(tmp, file)
+        fd = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     finally:
-        tmp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def write_host(h: ModuleType, data: dict) -> None:
+    """Replace factories.yml in one step, under `host_lock`. YAML comments are lost."""
+    text = h.yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    with replacing(h.factories_file().resolve(), text.encode(), 0o666):  # a symlinked file keeps its link
+        pass
 
 
 def registered(host: dict) -> bool:
@@ -284,27 +307,22 @@ def factory_error(h: ModuleType, path: Path) -> str | None:
     return f"{path}/hq.yml: {errors[0]}" if errors else None
 
 
-def readable(path: Path) -> bool:
-    try:
-        return bool(identity.inspect(path))
-    except identity.Broken:
-        return False
-
-
 def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict]:
     """Each factory an organization's org.yml lists, with its canonical id, checkout, status and reason."""
     out, beside = [], {}
     for repo in sorted(listed(o)):
         path = h.org.factory_checkout(h, o["path"], repo, host, beside)
         name, status, reason = repo.split("/")[1], OK, None
-        broken = factory_error(h, path) if path else None
+        broken, seen = factory_error(h, path) if path else None, None
+        with contextlib.suppress(identity.Broken):
+            seen = path and identity.inspect(path)
         if path is None:
             status, reason = UNAVAILABLE, "missing_checkout"
-        elif not readable(path):
+        elif seen is None:
             status, reason = UNAVAILABLE, "broken_git"
-        elif len(h.org.mapped(h, path, host)) > 1:
+        elif len(h.org.mapped(h, seen, host)) > 1:
             status, reason = CONFLICT, "mapped_twice"
-        elif h.org.factory_repo(h, path, host) != repo:
+        elif h.org.named(h, seen, host) != repo:
             status, reason = CONFLICT, "origin_mismatch"
         elif broken:
             status, reason = UNAVAILABLE, "invalid_factory"

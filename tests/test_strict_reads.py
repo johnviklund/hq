@@ -29,10 +29,10 @@ NEW = "hqv-replacement-marker"  # synthetic
 
 
 @contextlib.contextmanager
-def locked(path):
-    """`path` with every permission removed, given back at the end so pytest can clean up."""
+def locked(path, only=0):
+    """`path` with every permission removed but `only`, given back at the end so pytest can clean up."""
     mode = path.stat().st_mode
-    path.chmod(0)
+    path.chmod(only)
     try:
         yield
     finally:

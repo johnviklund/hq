@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 try:
@@ -23,9 +23,12 @@ except ImportError:  # brain.py run as a script put this folder on sys.path
 GIT_WAIT = 30  # seconds for one git call
 SMALL = 1 << 20  # bytes hq reads of a file; git looks for the includes of a larger config
 ORIGIN, NO_GIT, NO_ORIGIN, OTHER_ORIGIN = "origin", "no_git", "no_origin", "other_origin"
-# Only a URL whose host is github.com. A folder of that name in another host's path is another repo.
-GITHUB_RE = re.compile(r"^(?:(?:https?|git|(?:git\+)?ssh)://(?:[^/]*@)?(?:www\.)?github\.com(?::\d*)?/+"
-                       r"|(?:[^/@:]+@)?github\.com:/*)([\w.-]+/[\w.-]+?)(?:\.git)?/*$", re.IGNORECASE)
+UNBORN = b"ref: refs/heads/.invalid"  # what HEAD's file holds in a repo that keeps its branches in tables
+# Only a URL whose host is github.com, or GitHub's own for SSH through a firewall. A folder of that name in another host's
+# path is another repo.
+GITHUB_RE = re.compile(r"^(?:(?:https?|git|(?:git\+)?ssh|ssh\+git)://(?:[^/]*@)?(?:www\.)?github\.com(?::\d*)?/+"
+                       r"|(?:(?:git\+)?ssh|ssh\+git)://(?:[^/]*@)?ssh\.github\.com(?::443)?/+"
+                       r"|(?:[^/@:]+@)?(?:ssh\.)?github\.com:/*)([\w.-]+/[\w.-]+?)(?:\.git)?/*$", re.IGNORECASE)
 
 
 class Broken(HqError):
@@ -44,8 +47,8 @@ class Identity:
     kind: str
     name: str | None = None  # a GitHub origin's owner/name as written
     url: str | None = field(default=None, repr=False)  # the fetch URL git selects; it may hold a credential: never print it
-    store: Path | None = None  # what belongs to this checkout alone: the git folder its worktrees share, else the folder
-    born: bool = False  # HEAD names a commit
+    born: bool = False  # HEAD names a commit; `glance` does not look
+    holder: Path | None = field(default=None, repr=False, compare=False)  # the file that holds that commit's id, if one must
 
     @property
     def repo(self) -> str | None:
@@ -127,63 +130,75 @@ def top_of(path: Path) -> Path | None:
     return next((p for p in (path, *path.parents) if _there(p, p / ".git")), None)
 
 
-def _check_branch(top: Path, own: Path, common: Path, head: bytes) -> None:
-    """git opens the packed refs and the branch that HEAD names for the remote's sake too."""
+def _check_branch(top: Path, own: Path, common: Path) -> Path | None:
+    """The file that holds the id of HEAD's commit: HEAD itself, or its branch's own file. None when the branch has none, so
+    it is packed, in a table or without commits. git takes a branch behind a broken folder for one of those, and waits on a
+    pipe in any of these places, also when it reads no more than the remote."""
     if _there(top, common / "packed-refs"):
         _read(top, common / "packed-refs")
+    bases = dict.fromkeys((own, common))
+    for tables in (base / "reftable" for base in bases):
+        if _there(top, tables / "tables.list"):
+            for name in _read(top, tables / "tables.list").split():
+                if _there(top, tables / os.fsdecode(name)):  # git may have merged it into another one meanwhile
+                    _read(top, tables / os.fsdecode(name))
+    holder = own / "HEAD"
     for _ in range(5):  # git follows no longer chain of names
+        head = _read(top, holder)
+        if head.strip() == UNBORN:
+            return None
         ref = os.fsdecode(head[len(b"ref:"):].strip()) if head.startswith(b"ref:") else ""
-        file = next((base / ref for base in (own, common) if ref and _there(top, base / ref)), None)
-        if file is None or os.path.isdir(file):
-            return
-        head = _read(top, file)
+        for up in (base / up for base in bases for up in reversed(Path(ref or "refs/heads/any").parents)):
+            if _there(top, up) and not os.path.isdir(up):
+                raise Broken(top, f"{_label(up)} is not a folder")
+        if not ref:
+            break
+        holder = next((base / ref for base in bases if _there(top, base / ref)), None)
+        if holder is None:
+            break
+    return holder
 
 
-def check_files(path: Path) -> tuple[Path, Path, bytes, set] | None:
-    """Everything git opens to learn a checkout's remote is a regular file hq may read. Returns (own git folder, shared one,
-    HEAD, includes to look at again), None without `.git`. git is only started on a config file that holds an include."""
+def check_files(path: Path) -> tuple[Path | None, set] | None:
+    """Everything git opens to learn a checkout's remote and branch is a regular file hq may read. Returns (_check_branch's
+    file, includes to look at again), None without `.git`. git is only started on a config file that holds an include."""
     dirs = layout(path)
     if dirs is None:
         return None
     own, common = dirs
-    head, later, seen = _read(path, own / "HEAD"), set(), set()
-    _check_branch(path, own, common, head)
+    if own != common and _there(path, own / "gitdir"):
+        _read(path, own / "gitdir")
+    holder, later, seen = _check_branch(path, own, common), set(), set()
 
     def scan(file: Path, counts: bool) -> None:
         """`counts`: git surely reads this file, as it does not for the target of an includeIf that does not apply."""
-        if file in seen:
+        place = os.path.realpath(file), os.path.realpath(file.parent)  # what it includes is looked up from its folder
+        if place in seen:
             return
-        seen.add(file)
+        seen.add(place)
         text = _read(path, file)
         if len(text) < SMALL and b"include" not in text.lower():
             return
         # from outside the repo, since git reads the config of the one it stands in, and that one's includes
         code, out = run_git(path, "config", "--file", str(file), "--no-includes", "--type=path", "--null",
                             "--get-regexp", r"^include(if\..*)?\.path$", checked=True, cwd="/")
-        if code not in (0, 1):
+        if code not in (0, 1) and counts:
             raise Broken(path, f"{_label(file)} is not a valid config file")
         for entry in filter(None, out.split("\0")):
             key, _, value = entry.partition("\n")
-            target = Path(os.path.normpath(file.parent / value))
-            if key.startswith("include."):
-                if counts:
-                    scan(target, True)
-                    continue
-                if not _there(path, target):
+            target, always = file.parent / value, key.startswith("include.")  # `..` after a link leads where git goes
+            if always and counts:
+                scan(target, True)
+            elif not _there(path, target):
+                if always:
                     later.add((file, target))
-                    continue
-            try:
-                if _there(path, target):
-                    scan(target, False)
-            except Broken:
-                if os.path.exists(target) and not os.access(target, os.R_OK) and os.path.isfile(target):
-                    continue  # git stops on it by itself when the condition applies
-                raise
+            elif not os.path.isfile(target) or os.access(target, os.R_OK):
+                scan(target, False)  # else git stops on it by itself when the condition applies
 
     scan(common / "config", True)
     if _there(path, own / "config.worktree"):
         scan(own / "config.worktree", True)
-    return own, common, head, later
+    return holder, later
 
 
 # ---------------------------------------------------------------- git
@@ -208,59 +223,41 @@ def run_git(path: Path, *args: str, checked: bool = False, cwd: str | None = Non
     return out.returncode, out.stdout.decode("utf-8", "surrogateescape").strip("\n")
 
 
-def _listed(path: Path) -> list[tuple[str, str]]:
-    """(the file it comes from, key) for each setting git uses here."""
-    code, out = run_git(path, "config", "--list", "--null", "--name-only", "--show-origin", "--includes", checked=True)
+def _remote(path: Path, later: set) -> str | None:
+    """The fetch URL git selects for origin, None when git's settings give origin none. git itself then answers `origin`, as
+    it does for an empty URL and for one that says so."""
+    code, out = run_git(path, "config", "--list", "--null", "--show-origin", "--includes", checked=True)
     if code:
         raise Broken(path, "git cannot read its config")
-    parts = out.rstrip("\0").split("\0") if out else []
-    return list(zip(parts[::2], parts[1::2]))
-
-
-def _remote(path: Path, later: set) -> str | None:
-    """The fetch URL git selects for origin, None when there is no origin."""
-    keys = None
-    if later:  # what an includeIf brings in counts only when git read it
-        keys = _listed(path)
-        used = {os.path.realpath(path / o[len("file:"):]) for o, _ in keys if o.startswith("file:")}
-        for file, target in sorted(later):
-            if os.path.realpath(file) in used:
-                raise Broken(path, f"{_label(target)}, which include.path names, is missing")
-    code, url = run_git(path, "remote", "get-url", "origin", checked=True)
-    if code == 0 and url and url != "origin":  # a remote without a URL gives its own name
-        return url
-    if any(key.startswith("remote.origin.") for _, key in (_listed(path) if keys is None else keys)) and code:
+    parts = out.split("\0")
+    used = {os.path.realpath(path / o[len("file:"):]) for o in parts[:-1:2] if o.startswith("file:")}
+    for file, target in sorted(later):  # what an includeIf brings in counts only when git read it
+        if os.path.realpath(file) in used:
+            raise Broken(path, f"{_label(target)}, which include.path names, is missing")
+    settings = [entry.partition("\n")[::2] for entry in parts[1::2]]
+    urls = [value for key, value in settings if key == "remote.origin.url"]
+    if not urls or (len(urls) == 1 and urls[0] and not any(key.endswith(".insteadof") for key, _ in settings)):
+        return urls[0] if urls else None
+    code, url = run_git(path, "ls-remote", "--get-url", "origin", checked=True)  # reads the settings alone
+    if code:
         raise Broken(path, "git cannot read its origin remote")
-    return None
+    return url
 
 
-def _born(path: Path, own: Path, common: Path, head: bytes) -> bool:
-    """Whether HEAD names a commit git can read. Without one, the branch must be truly absent: git also calls it absent when
-    its file or a folder above it is broken."""
-    symbolic = head.startswith(b"ref:") or os.path.islink(own / "HEAD")
+def _born(path: Path, holder: Path | None) -> bool:
+    """Whether HEAD names a commit git can read. Without one, the branch must be truly absent."""
     if run_git(path, "cat-file", "commit", "HEAD", checked=True)[0] == 0:
-        if not symbolic and run_git(path, "for-each-ref", "--format=%(refname)", checked=True)[0]:
+        if holder and holder.name == "HEAD" and run_git(path, "for-each-ref", "--format=%(refname)", checked=True)[0]:
             raise Broken(path, "git cannot read its branches")
         return True
-    code, ref = run_git(path, "symbolic-ref", "--quiet", "HEAD", checked=True)
-    if code or run_git(path, "rev-parse", "--verify", "--quiet", "HEAD", checked=True)[0] != 1:
+    if holder:
+        raise Broken(path, f"{_label(holder)} is there, but names no commit that git can read")
+    if run_git(path, "symbolic-ref", "--quiet", "HEAD", checked=True)[0] or \
+            run_git(path, "rev-parse", "--verify", "--quiet", "HEAD", checked=True)[0] != 1:
         raise Broken(path, "git cannot read the commit that HEAD names")
-    if not os.path.isdir(common / "reftable"):
-        for base in dict.fromkeys((own, common)):
-            for up in reversed((base / ref).relative_to(base).parents):
-                if _there(path, base / up) and not os.path.isdir(base / up):
-                    raise Broken(path, f"{_label(base / up)} is not a folder")
-            if _there(path, base / ref):
-                raise Broken(path, f"{_label(base / ref)} is there, but names no commit that git can read")
     if run_git(path, "for-each-ref", "--format=%(refname)", checked=True)[0]:
         raise Broken(path, "git cannot read its branches")
     return False
-
-
-def origin_url(path: Path) -> str | None:
-    """The remote alone, for a look at many folders: `inspect` the one that is chosen."""
-    found = check_files(path)
-    return _remote(path, found[3]) if found else None
 
 
 def github(url: str | None) -> str | None:
@@ -269,8 +266,8 @@ def github(url: str | None) -> str | None:
     return m[1] if m else None
 
 
-def inspect(path: Path) -> Identity:
-    """What the checkout at `path` is, or Broken. A linked worktree must have its main checkout's origin."""
+def glance(path: Path) -> Identity:
+    """The checkout's files and remote alone, for a look at many folders: give it to `inspect` for the one that is chosen."""
     path = Path(os.path.realpath(path))
     found = check_files(path)
     if found is None:
@@ -278,17 +275,25 @@ def inspect(path: Path) -> Identity:
             os.listdir(path)
         except OSError as e:
             raise Broken(path, f"the folder: {e.strerror}") from None
-        return Identity(path, path, NO_GIT, store=path)
-    own, common, head, later = found
-    url = _remote(path, later)
+        return Identity(path, path, NO_GIT)
+    url = _remote(path, found[1])
     name = github(url)
-    kind = ORIGIN if name else OTHER_ORIGIN if url else NO_ORIGIN
-    here = Identity(path, main_of(path), kind, name, url, common, _born(path, own, common, head))
+    return Identity(path, main_of(path), ORIGIN if name else NO_ORIGIN if url is None else OTHER_ORIGIN, name, url,
+                    holder=found[0])
+
+
+def inspect(path: Path, seen: Identity | None = None) -> Identity:
+    """What the checkout at `path` is, or Broken. A linked worktree must have its main checkout's origin. `seen` is what
+    `glance` just gave for it."""
+    here = seen or glance(path)
+    if here.kind == NO_GIT:
+        return here
+    here = replace(here, born=_born(here.path, here.holder))
     if here.linked:
         try:
             main = inspect(here.main)
         except Broken as e:
-            raise Broken(path, f"its main checkout at {here.main}: {e.cause}") from None
-        if (main.kind, main.repo) != (kind, here.repo) or (kind == OTHER_ORIGIN and main.url != url):
-            raise Broken(path, f"this linked worktree and its main checkout at {here.main} have different origin remotes")
+            raise Broken(here.path, f"its main checkout at {here.main}: {e.cause}") from None
+        if (main.kind, main.repo) != (here.kind, here.repo) or (here.kind == OTHER_ORIGIN and main.url != here.url):
+            raise Broken(here.path, f"this linked worktree and its main checkout at {here.main} have different origin remotes")
     return here
