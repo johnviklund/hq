@@ -34,3 +34,5 @@
 - [lock-worktrees-before-hq-launch](memory/lock-worktrees-before-hq-launch.md) — HQ automatically prunes eligible merged worktrees and local branches, including ignored evidence files. · occurrences 1 · 2026-12-24
 - [conductor-rejected-fix-outbox-recovery](memory/conductor-rejected-fix-outbox-recovery.md) — A premature PR push during fix causes Conductor to reject the entire queue. Archiving it intact allows independent verification to resume. · occurrences 1 · 2026-12-25
 - [hq-wake-status-todo-counts-as-ready](memory/hq-wake-status-todo-counts-as-ready.md) — Keep status:todo separate from explicit launch approval. · occurrences 1 · 2026-12-26
+- [hq-probes-outside-tests-need-isolated-home](memory/hq-probes-outside-tests-need-isolated-home.md) — An external test probe overwrote the real factories.yml and caused the nightly Dream job to fail. · occurrences 1 · 2026-12-30
+- [pin-jflow-policy-outside-agent-worktree](memory/pin-jflow-policy-outside-agent-worktree.md) — HQ must supply a trusted policy copy when the effective JFLOW_CONFIG resolves inside the run worktree. · occurrences 1 · 2026-12-30
