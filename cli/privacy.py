@@ -150,7 +150,7 @@ def verify_checkout_origin(h: ModuleType, path: Path, expected_repo: str | None 
     resolved = path.expanduser().resolve()
     if not (resolved / ".git").exists():
         return None, False
-    origin = h.git_origin(resolved)
+    origin = h.sibling_origin(resolved)
     if expected_repo is not None and (not origin or origin.casefold() != expected_repo.casefold()):
         return origin, False
     return origin, True

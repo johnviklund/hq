@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 STOPPED = "hq_web_stopped"  # the API's error code while a fault stops hq web
 TTL = 30  # seconds before everything is read again when no watched file changed; every action reads it fresh
-GIT_FILES = (".git", *(f".git/{n}" for n in ("config", "HEAD", "logs/HEAD", "packed-refs", "refs/heads", "objects")))
+GIT_FILES = (".git", *(f".git/{n}" for n in ("config", "config.worktree", "HEAD", "logs/HEAD", "packed-refs", "refs/heads", "objects")))
 SETTINGS = ("hq.yml", "roster.yml", ".jflow/config.json", ".hq/repos.yml", "routing.yml", "learnings")
 
 
@@ -75,7 +75,6 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
             if o["reason"]:
                 errors = settings.check_org(o["path"]) if o["reason"] == "invalid_org" else []
                 raise h.HqError("\n".join([h.hosts.refusal(o), *errors]))
-            h.hosts.check_git(h, o["path"])
     own, absent, others = [], [], []
     watch = [h.factories_file()]
     for o in orgs:
@@ -107,12 +106,10 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
                     raise h.HqError(f"factory {repo} of {h.hosts.label(o)}: "
                                     f"{f'{path or place} is not its checkout' if there else h.hosts.REASONS['missing_checkout']}")
     served = list(dict.fromkeys([*roots, *own]))
-    for root in served:
-        usable(h, root, host, legacy)
-    out = {"own": own, "absent": absent, "refused": {}, "ids": {}, "repos": {}, "names": {}, "shared": set()}
-    for root in served:
-        repo = out["repos"][root] = h.org.factory_repo(h, root, host)
-        out["names"][root] = h.org.factory_name(h, root, host)
+    repos = {root: usable(h, root, host, legacy) for root in served}
+    out = {"own": own, "absent": absent, "refused": {}, "ids": {}, "repos": repos, "names": {}, "shared": set()}
+    for root, repo in repos.items():
+        out["names"][root] = h.org.factory_name(h, root, repo)
         mine = next((o for o in orgs if repo in h.hosts.listed(o)), None)
         if registry:
             try:
@@ -138,8 +135,8 @@ def valid(h: ModuleType, root: Path) -> None:
         raise h.HqError("\n".join(f"{root}/{e}" for e in errors))
 
 
-def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> None:
-    """Every settings file a served factory uses here can be read, and holds what the pages expect."""
+def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> str | None:
+    """The factory's owner/name, once every settings file it uses here can be read and holds what the pages expect."""
     who = f"Factory {root.name}:"
     with needs(h, f"{who} its hq.yml is missing, cannot be read or is not valid."):
         if h.present(root / "hq.yml"):
@@ -150,7 +147,7 @@ def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> N
         if not h.present(root / "hq.yml"):  # a legacy checkout, whose settings these are
             settings.read_routing(root)
     with needs(h, f"{who} hq cannot tell which repo its checkout is."):
-        h.org.factory_repo(h, root, host, active=True)
+        repo = h.org.factory_repo(h, root, host, active=True)
     with needs(h, f"{who} its .hq/repos.yml cannot be read or is not valid."):
         h.checkout_maps(root)
     with needs(h, f"{who} its roster.yml or .jflow/config.json cannot be read or is not valid."):
@@ -158,6 +155,7 @@ def usable(h: ModuleType, root: Path, host: dict, legacy: set[Path] | None) -> N
         errors = settings.setup_errors(data) if file and file.name == "roster.yml" else []  # Setup shows the rest of it
         if errors:
             raise h.HqError("\n".join(f"{file}: {e}" for e in errors))
+    return repo
 
 
 def signature(path: Path) -> tuple:

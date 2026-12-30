@@ -885,18 +885,9 @@ def write_local_state(root: Path, state: dict) -> None:
 
 def instance_repo(h: ModuleType, root: Path, repos: list[str]) -> str | None:
     """Resolve the owner/repo for the factory instance itself (where `hq-wake-heartbeat` lives)."""
-    if (root / ".git").exists():
-        remote = subprocess.run(
-            ["git", "-C", str(root), "remote", "get-url", "origin"],
-            capture_output=True, text=True,
-        ).stdout.strip()
-        m = h.ORIGIN_RE.search(remote)
-        if m:
-            found = m.group(1)
-            for r in repos:
-                if r.casefold() == found.casefold():
-                    return r
-            return found
+    found = h.identity.inspect(root).name
+    if found:
+        return next((r for r in repos if r.casefold() == found.casefold()), found)
     name = (h.load_instance(root).get("name") or "").strip().casefold()
     if name:
         for r in repos:
@@ -2166,6 +2157,8 @@ def cmd_wake(h: ModuleType, a) -> None:
                             explicit_hq=getattr(a, "hq", None),
                             roster=h.load_valid_roster(root),
                         )
+                        # hq conduct would refuse an unconfirmed checkout after the claim
+                        h.vault.plan(h, root, h.org.enforce(h, root, getattr(a, "hq", None)), cand["repo"], getattr(a, "hq", None))
                     except h.policy.PolicyDenied as exc:
                         conduct_failed = True
                         _add_refusal(

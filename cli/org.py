@@ -12,6 +12,7 @@ under an HQ cannot loosen the HQ's rules, and every run reads the HQ checkout wi
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hq_engine import settings
+from hq_engine import identity, settings
 from hq_engine.settings import DATA_RULES, ORG_FILE, PRINCIPLES
 
 if TYPE_CHECKING:
@@ -100,8 +101,8 @@ def factory_place(h: ModuleType, hq_dir: Path, repo: str, host: dict) -> Path:
 
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
-    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call.
-    A sibling that cannot be read is passed over."""
+    checkout whose origin is the repo; None when neither has it. `beside` keeps the remotes found for the next call of
+    one loop. A sibling that cannot be read is passed over."""
     for key, raw in (host.get("paths") or {}).items():
         if key.casefold() == repo.casefold():
             path = settings.host_path(raw)
@@ -111,9 +112,13 @@ def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside:
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
         for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
             if os.path.exists(sibling / ".git"):
-                beside.setdefault(h.git_origin(sibling), sibling)
-    found = beside.get(repo.casefold())
-    return h.resolved(found) if found else None
+                with contextlib.suppress(identity.Broken):
+                    seen = identity.glance(sibling)
+                    beside.setdefault(seen.repo, []).append(seen)
+    for seen in beside.get(repo.casefold(), []):
+        with contextlib.suppress(identity.Broken):
+            return identity.inspect(seen.path, seen).path
+    return None
 
 
 def org_factories(h: ModuleType, explicit: str | None = None) -> tuple[Path, list[tuple[str, Path | None]]]:
@@ -136,30 +141,40 @@ def org_factories(h: ModuleType, explicit: str | None = None) -> tuple[Path, lis
 
 # ---------------------------------------------------------------- a factory under its HQ
 
-def mapped(h: ModuleType, checkout: Path, host: dict) -> list[str]:
+def mapped(h: ModuleType, found: identity.Identity, host: dict) -> list[str]:
     """The repos factories.yml `paths:` gives a main checkout to, when git names no origin for it."""
-    if h.git_origin(checkout):
+    if found.repo:
         return []
-    return sorted({key.casefold() for key, raw in (host.get("paths") or {}).items() if settings.host_path(raw) == checkout})
+    return sorted({key.casefold() for key, raw in (host.get("paths") or {}).items() if settings.host_path(raw) == found.main})
+
+
+def named(h: ModuleType, found: identity.Identity, host: dict) -> str | None:
+    """The owner/name of the factory at a checkout: its git origin, else the factories.yml `paths:` key that maps it. Two
+    keys for one folder stop: which one counts would decide its HQ and vault scope."""
+    names = mapped(h, found, host)
+    if len(names) > 1:
+        raise h.HqError(f"{h.factories_file()}: paths gives {found.main} to more than one repo: {', '.join(names)}; keep one")
+    return found.repo or (names[0] if names else None)
 
 
 def factory_repo(h: ModuleType, root: Path, host: dict, active: bool = False) -> str | None:
-    """The factory's owner/name: its main checkout's git origin, else the factories.yml `paths:` key that maps it. Two
-    keys for one folder stop: which one counts would decide its HQ and vault scope. For the `active` factory a repo git
-    cannot read stops too: without its origin it would run without its HQ's rules."""
-    main = h.main_checkout(root)
-    if active:
-        for path in dict.fromkeys((h.resolved(root), main)):
-            h.hosts.check_git(h, path)
-    names = mapped(h, main, host)
-    if len(names) > 1:
-        raise h.HqError(f"{h.factories_file()}: paths gives {main} to more than one repo: {', '.join(names)}; keep one")
-    return h.git_origin(main) or (names[0] if names else None)
+    """`named` for the factory at `root`, by its main checkout. For the `active` factory a linked worktree that git cannot
+    read stops too: without its origin it would run without its HQ's rules."""
+    return named(h, identity.inspect(root if active else h.main_checkout(root)), host)
 
 
-def factory_name(h: ModuleType, root: Path, host: dict) -> str:
-    """What a factory's runs record it as: its owner/name, else its main checkout's path; casefolded."""
-    return (factory_repo(h, root, host) or str(h.main_checkout(root))).casefold()
+def factory_name(h: ModuleType, root: Path, repo: str | None) -> str:
+    """What a factory's runs record it as: `factory_repo`'s answer, else its main checkout's path; casefolded."""
+    return (repo or str(h.main_checkout(root))).casefold()
+
+
+def scoped(h: ModuleType, org: dict, there: identity.Identity, registered: bool) -> dict:
+    """The org.yml that applies from the HQ checkout `there`. The scope of an HQ without a GitHub origin or an entry under
+    `hqs:` is its main checkout's folder, so its vault names are that one's too: a branch cannot add a name."""
+    if registered or there.repo or not there.linked:
+        return org
+    main = load_org(h, there.main) if h.present(there.main / ORG_FILE) else {}
+    return {**org, "vault": main.get("vault") or []}
 
 
 def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkout: bool = True,
@@ -188,10 +203,10 @@ def resolve(h: ModuleType, root: Path, explicit: str | None = None, need_checkou
     listed = bool(repo) and repo in (f.casefold() for f in org["factories"])
     if not declared and not listed:
         return None
-    h.hosts.check_git(h, hq_dir)
-    hq_repo = h.git_origin(hq_dir)
-    return {"id": found["id"] if found and found["registered"] else None, "repo": hq_repo, "path": hq_dir,
-            "scope": found["vault_scope"] if found else hq_repo or str(hq_dir), "source": source, "org": org,
+    there, hq_id = identity.inspect(hq_dir), found["id"] if found and found["registered"] else None
+    org = scoped(h, org, there, bool(hq_id))
+    return {"id": hq_id, "repo": there.repo, "path": hq_dir,
+            "scope": found["vault_scope"] if found else there.repo or str(there.main), "source": source, "org": org,
             "factory": repo, "declared": declared, "listed": listed}
 
 
@@ -310,7 +325,8 @@ def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) ->
     run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
         path.unlink(missing_ok=True)
-        alone.write_text(json.dumps({"factory": factory_name(h, root, read_host(h))}) + "\n", encoding="utf-8")
+        alone.write_text(json.dumps({"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}) + "\n",
+                         encoding="utf-8")
         return None
     alone.unlink(missing_ok=True)
     path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")

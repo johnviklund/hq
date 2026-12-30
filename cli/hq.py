@@ -34,6 +34,7 @@ from urllib.request import Request, urlopen
 
 import yaml
 
+import checkouts  # noqa: F401 - vault.py takes it as h.checkouts
 import compat
 import hosts
 import org
@@ -45,7 +46,7 @@ import vault
 import wake
 import web_parity
 import worktrees
-from hq_engine import settings
+from hq_engine import identity, settings
 from hq_engine.git_env import drop_repo_vars
 from hq_engine.settings import (
     BAD_CONFIG, DEFAULT_LANE, DEFAULT_LANES, DREAM_KEYS, DREAM_ROLES, HANDLE_RE, REPO_RE, SEAT_STEPS, HqError,
@@ -960,17 +961,18 @@ def config_matches(path: Path, want: dict) -> bool:
 
 def own_repo(root: Path) -> str | None:
     """The connected repo whose checkout is the instance itself, by its git origin; None when none is."""
-    origin = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip()
-    m = ORIGIN_RE.search(origin)
+    origin = git_origin(root)
     repos = load_instance(root).get("repos")
     repos = repos if isinstance(repos, list) else []
-    return next((r for r in repos if m and isinstance(r, str) and r.casefold() == m.group(1).casefold()), None)
+    return next((r for r in repos if origin and isinstance(r, str) and r.casefold() == origin), None)
 
 
 def check_own_seats(root: Path) -> list[str]:
     """The instance's own .jflow/config.json must be what `hq seats sync` writes for it."""
-    repo = own_repo(root)
+    try:
+        repo = own_repo(root)
+    except identity.Broken as e:
+        return [str(e)]
     if repo is None:
         return []
     if not config_matches(root / ".jflow" / "config.json", jflow_config(load_roster(root), repo, root)):
@@ -1336,8 +1338,7 @@ def repo_entries(root: Path | None, skip: set[Path], require_memory: bool = True
 
 def git_top(path: Path) -> Path | None:
     """The top of the git checkout or worktree holding path, or None outside git."""
-    out = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
+    return identity.top_of(path)
 
 
 def connected_match(root: Path, path: Path) -> str | None:
@@ -1488,7 +1489,7 @@ class BrainLayers:
         stray = []
         for name, path in (listed or {}).items():
             checkout = (self.own / Path(str(path)).expanduser()).resolve()
-            if git_origin(checkout) not in repos:
+            if sibling_origin(checkout) not in repos:
                 stray.append(str(name))
         return stray
 
@@ -2407,7 +2408,7 @@ def install_skills(root: Path, dest: Path, cache: Path, url: str | None = None) 
 # ---------------------------------------------------------------- connected repos
 
 TARGET_RE = re.compile(r"^(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)|([\w.-]+(?:/[\w.-]+)?)#(\d+))/?$")
-ORIGIN_RE = re.compile(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+ORIGIN_RE = identity.GITHUB_RE
 STEERING_DOCS = ("AGENTS.md", "PRODUCT.md", "DESIGN.md", "DECISIONS.md")
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
 
@@ -2433,12 +2434,10 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
     path = resolved(path)
-    if os.path.isfile(path / ".git"):
-        common = hosts.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        main = resolved(Path(common).parent) if common else None
-        if main and main != path and os.path.isdir(main / ".git"):
-            return main
-    return path
+    try:
+        return identity.main_of(path)
+    except identity.Broken:  # what decides on the checkout inspects it, and stops
+        return path
 
 
 def checkout_maps(root: Path) -> tuple[list[Path], list[tuple[Path, Path, dict[str, str]]]]:
@@ -2454,8 +2453,9 @@ class NoCheckout(HqError):
 
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
-    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. A sibling
-    that cannot be read is passed over, and named when no other one matches."""
+    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. Only a checkout
+    whose own git data says which repo it is counts, never a repo around it. A sibling that cannot be read is passed
+    over, and named when no other one matches."""
     root = root.resolve()
     bases, maps = checkout_maps(root)
     for base, mapping, data in maps:
@@ -2464,7 +2464,10 @@ def find_checkout(root: Path, repo: str) -> Path:
                 path = base / settings.expand(value, f"{mapping} {key}")
                 if not os.path.exists(path / ".git"):
                     raise NoCheckout(f"{mapping} maps {repo} to {path}, which is not a git checkout")
-                origin = git_origin(resolved(path))
+                try:
+                    origin = git_origin(resolved(path))
+                except identity.Broken as e:
+                    raise NoCheckout(f"{mapping} maps {repo} to {path}, but {e}") from None
                 if origin is not None and origin != repo.casefold():
                     raise NoCheckout(f"{mapping} maps {repo} to a checkout with a mismatched origin")
                 return resolved(path)
@@ -2475,13 +2478,14 @@ def find_checkout(root: Path, repo: str) -> Path:
                 if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
                     unreadable.append(sibling.name)
                 continue
-            origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
-                                    capture_output=True, text=True).stdout.strip()
-            m = ORIGIN_RE.search(origin)
-            if m and m.group(1).casefold() == repo.casefold():
-                return sibling
+            try:
+                seen = identity.glance(sibling)
+                if seen.repo == repo.casefold() and identity.inspect(sibling, seen):
+                    return sibling
+            except identity.Broken as e:
+                unreadable.append(f"{sibling.name}: {e.cause}")
     home = bases[-1]
-    unread = f" ({', '.join(unreadable)} cannot be read, so hq did not look there)" if unreadable else ""
+    unread = f" ({'; '.join(dict.fromkeys(unreadable))}: cannot be read, so hq did not look there)" if unreadable else ""
     raise NoCheckout(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
                   f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
                   f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
@@ -2491,16 +2495,11 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
     """The instance that owns the git repo at `path`: --root, $HQ_ROOT, the repo's `git config hq.root`,
     the repo and its parents, then folders with hq.yml beside the repo's main checkout. The owner is
     the repo itself or an instance whose hq.yml `repos` lists the repo's origin."""
-    def git_out(*args):
-        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True).stdout.strip()
-
-    top = git_out("rev-parse", "--show-toplevel")
+    top = identity.top_of(path)
     if not top:
         raise HqError(f"{path} is not inside a git repo")
-    top = Path(top).resolve()
-    main = Path(git_out("rev-parse", "--path-format=absolute", "--git-common-dir")).parent.resolve()
-    m = ORIGIN_RE.search(git_out("remote", "get-url", "origin"))
-    repo = m.group(1) if m else None
+    found = identity.inspect(top)
+    main, repo = found.main, found.name
     label = repo or str(top)
 
     def owns(root: Path) -> bool:
@@ -2512,7 +2511,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
 
     # --root and $HQ_ROOT are relative to the cwd, as for every hq command; hq.root to the repo that sets it.
     for name, value, base in (("--root", explicit, Path.cwd()), ("HQ_ROOT", os.environ.get("HQ_ROOT"), Path.cwd()),
-                              ("git config hq.root", git_out("config", "--get", "hq.root"), top)):
+                              ("git config hq.root", hosts.git(top, "config", "--get", "hq.root"), top)):
         if value:
             root = (base / Path(value).expanduser()).resolve()
             if not is_instance(root):
@@ -2786,6 +2785,7 @@ def cmd_conduct(a):
         if not ev["allowed"]:
             raise SystemExit(1)
         return
+    planned = vault.plan(h, root, hq, repo, a.hq)
     org.enforce_labels(h, hq, repo, number)  # after the flag, which needs no GitHub
     reason = (a.reason or "").strip()
     if a.answer is not None and a.answer.strip().lower() not in YES_ANSWERS and not reason:
@@ -2811,7 +2811,6 @@ def cmd_conduct(a):
         worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq")
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
-        org.write_context(h, root, clog.parent, org.context(h, hq))
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
         args = [sys.executable, str(conductor), f"https://github.com/{repo}/issues/{number}", "--repo", str(worktree),
                 "--events", "json"]
@@ -2831,7 +2830,9 @@ def cmd_conduct(a):
         if error:
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
-        env = {**env, **vault.start_run(h, root, hq, repo, worktree)}
+        granted = vault.grant(h, root, repo, worktree, planned, a.hq, a.zero_human_merge)
+        org.write_context(h, root, clog.parent, org.context(h, granted["hq"]))
+        env = {**env, **vault.start_run(h, worktree, granted)}
         child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
         code = 1
@@ -3317,11 +3318,17 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
+    """The checkout's GitHub repo, casefolded; None for one that surely has none, such as a folder inside another
+    checkout. Raises identity.Broken when hq cannot tell."""
+    return identity.inspect(path).repo if os.path.lexists(path) else None
+
+
+def sibling_origin(path: Path) -> str | None:
+    """git_origin for a look at many folders or for a report: one hq cannot identify is passed over."""
+    try:
+        return git_origin(path)
+    except identity.Broken:
         return None
-    remote = hosts.git(path, "remote", "get-url", "origin") or ""
-    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
-    return m[1].casefold() if m else None
 
 
 def started_since(r: dict, since: dt.date, where: str) -> bool:
@@ -6727,6 +6734,10 @@ def build_parser() -> argparse.ArgumentParser:
     vp = vsub.add_parser("set", help="store or replace an entry's value, read from stdin, under the level that names it")
     vp.add_argument("name", help="the entry name, such as STRIPE_KEY")
     vp.add_argument("--repo", help="the connected repo whose repo_vaults names the entry")
+    hq_flag(vp)
+    vp = vsub.add_parser("confirm-local", help="look at a factory or HQ checkout without a GitHub origin and confirm, once and "
+                                               "in a terminal, that its vault entries belong to it")
+    vp.add_argument("dir", nargs="?", metavar="DIR", help="the checkout, or a worktree of it (default: the one the cwd is in)")
     hq_flag(vp)
     vp = vsub.add_parser("run", help="start a tool with the named entries in its environment alone: "
                                      "hq vault run NAME [NAME ...] -- TOOL [ARGS ...]")

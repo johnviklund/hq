@@ -18,8 +18,9 @@ import urllib.parse
 import yaml
 
 try:
-    from . import settings
+    from . import identity, settings
 except ImportError:  # brain.py run as a script put this folder on sys.path
+    import identity
     import settings
 
 SCOPE_VERSION = 1
@@ -249,11 +250,14 @@ class GitResolver:
 
     def _probe_git(self, directory: Path) -> GitIdentity | None:
         try:
+            identity.check_files(directory)  # no pipe for git to wait on
             rev = subprocess.run(
                 ['git', '-C', str(directory), 'rev-parse', '--show-toplevel', '--git-common-dir'],
                 capture_output=True, text=True, timeout=10,
+                # a damaged repo is no part of the one around it
+                env={**os.environ, 'GIT_CEILING_DIRECTORIES': os.path.dirname(directory)},
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired, settings.HqError):
             return None
         lines = rev.stdout.splitlines()
         if rev.returncode != 0 or len(lines) < 2:

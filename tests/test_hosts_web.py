@@ -16,7 +16,7 @@ import yaml
 from test_conduct import HQ, target_repo
 from test_hosts import SAFE, listing, org_at, register, studio
 from test_org import git, host
-from test_vault import FAKE_SECRET_TOOL, hq_cmd
+from test_vault import FAKE_SECRET_TOOL, confirm_local, hq_cmd
 from test_web import finished, wait_until
 
 from hq_web.t3 import chat_id
@@ -62,6 +62,7 @@ def hosted(web, tmp_path, monkeypatch):
     (web.root / "PRODUCT.md").write_text(f"# inst\n\n{OURS}\n")
     ours = org_at(tmp_path, "hq-a", ["org/inst"], "org/hq", jev=True, hosted_agents=True)
     host(tmp_path, hq=str(ours), paths={"org/inst": str(web.root)})
+    confirm_local(web.root)  # a folder without a Git repo, whose runs may select HQ_KEY
     for name, repo in (("shared", "acme/shared"), ("repo", "hqs/repo")):
         target_repo(tmp_path / "work" / name, repo)
     other = studio(tmp_path, "studio", "org-b/studio", repos=["acme/shared", "hqs/repo"], gate_label=OTHERS, jev=True, hosted_agents=True,
