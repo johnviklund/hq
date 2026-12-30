@@ -30,16 +30,15 @@ def _seed_finished_runs(checkout: Path, count: int, *, base_time: datetime | Non
     start = base_time or datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
     wt_root = checkout / ".git" / "worktrees"
     wt_root.mkdir(parents=True, exist_ok=True)
-    # Keep a real dummy target so `git worktree add` never prunes the synthetic entries.
-    dummy_wt = checkout.parent / f".wt-dummy-{checkout.name}"
-    dummy_wt.mkdir(parents=True, exist_ok=True)
-    dummy_git = dummy_wt / ".git"
-    dummy_git.write_text("gitdir: .\n", encoding="utf-8")
     for n in range(1, count + 1):
         if skip and n in skip:
             continue
         at = (start + timedelta(minutes=n)).isoformat(timespec="seconds")
         wt_dir = wt_root / f"wt-{n}"
+        # Git prunes duplicate gitdir targets, even when the shared target exists.
+        dummy_git = checkout.parent / f".wt-dummy-{checkout.name}" / str(n) / ".git"
+        dummy_git.parent.mkdir(parents=True, exist_ok=True)
+        dummy_git.write_text(f"gitdir: {wt_dir}\n", encoding="utf-8")
         state_dir = wt_dir / "jflow" / str(n)
         state_dir.mkdir(parents=True, exist_ok=True)
         (wt_dir / "gitdir").write_text(str(dummy_git) + "\n", encoding="utf-8")

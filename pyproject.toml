@@ -26,6 +26,7 @@ hq_templates = ["**/*"]
 hq_web = ["dist/**/*"]
 
 [tool.pytest.ini_options]
+addopts = "--durations=10 --durations-min=1.0"
 testpaths = ["tests"]  # brain/ is the hq-brain submodule, whose own tests run in hq-brain
 
 [tool.ruff]

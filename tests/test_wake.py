@@ -478,7 +478,10 @@ class WakeEnv:
         self.state_file.write_text(json.dumps(data), encoding="utf-8")
 
     def read_gh_state(self) -> dict:
-        return json.loads(self.state_file.read_text(encoding="utf-8"))
+        # The stub holds this lock while replacing the JSON contents during lease renewal.
+        with open(str(self.state_file) + ".lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            return json.loads(self.state_file.read_text(encoding="utf-8"))
 
     def env(self, extra: dict | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("HQ_ROOT", "JFLOW_CONFIG", "HQ_WAKE_RENEW_SECONDS")}

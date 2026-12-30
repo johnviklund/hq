@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 from t3_stub import ENV, Stub
-from test_conduct import HQ, instance, target_repo
+from test_conduct import HQ, instance, offline_gh, target_repo
 from test_web import finished, types
 from test_web_chat import READY, SEAT, snapshots
 
@@ -46,24 +46,9 @@ def wait_until(predicate, timeout=10, step=0.02):
 def _bridge_template(tmp_path_factory):
     """Build the base factory instance and org/demo checkout once per module; `bridge` copies them per test."""
     base = tmp_path_factory.mktemp("t3_bridge_template")
-    # No detached auto-maintenance: it can still be writing .git/objects/maintenance.lock when
-    # `bridge` copies the template, and copytree then fails on the vanished lock file.
-    git_env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-               "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
-               "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
-    old_env = {k: os.environ.get(k) for k in git_env}
-    os.environ.update(git_env)
-    try:
-        inst = instance(base, repos=["org/demo"])
-        (inst / "roster.yml").write_text(yaml.safe_dump(SEAT))
-        target_repo(base / "work" / "demo", "org/demo")
-    finally:
-        for k, v in old_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+    inst = instance(base, repos=["org/demo"])
+    (inst / "roster.yml").write_text(yaml.safe_dump(SEAT))
+    target_repo(base / "work" / "demo", "org/demo")
     return base
 
 
@@ -71,17 +56,7 @@ def _bridge_template(tmp_path_factory):
 def bridge(_bridge_template, tmp_path, monkeypatch):
     """In-process hq web server over HTTP/SSE with $HQ_T3_TOKEN set, fast test poll intervals, and a T3 Stub."""
     offline_bin = tmp_path / "offline-bin"
-    offline_bin.mkdir()
-    (offline_bin / "gh").write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        "a = sys.argv[1:]\n"
-        "if a[:1] == ['api'] and len(a) >= 2 and a[1].startswith('repos/') and a[1].count('/') == 2:\n"
-        "    print(json.dumps({'visibility': 'public', 'private': False, 'default_branch': 'main'}))\n"
-        "    sys.exit(0)\n"
-        "sys.exit('gh: offline stub')\n"
-    )
-    (offline_bin / "gh").chmod(0o755)
+    offline_gh(offline_bin)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "XDG_CONFIG_HOME": str(tmp_path / "config"), "USER": "tester",

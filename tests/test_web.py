@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from test_conduct import HQ, branch, instance, target_repo
+from test_conduct import HQ, branch, instance, offline_gh, target_repo
 
 # A conductor that speaks --events json, holds conductor.lock per conductor#25, and keeps its log where the real one
 # does. Without --answer it runs one step and stops at a wait point; with --answer yes it runs one more and finishes;
@@ -108,17 +108,7 @@ stop(0, "Nothing next: done.")
 def web(tmp_path, monkeypatch):
     """A running `hq web` on a free port over an instance with org/demo connected; yields a client."""
     offline_bin = tmp_path / "offline-bin"
-    offline_bin.mkdir()
-    (offline_bin / "gh").write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        "a = sys.argv[1:]\n"
-        "if a[:1] == ['api'] and len(a) >= 2 and a[1].startswith('repos/') and a[1].count('/') == 2:\n"
-        "    print(json.dumps({'visibility': 'public', 'private': False, 'default_branch': 'main'}))\n"
-        "    sys.exit(0)\n"
-        "sys.exit('gh: offline stub')\n"
-    )
-    (offline_bin / "gh").chmod(0o755)
+    offline_gh(offline_bin)
     for key, value in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                        "GIT_COMMITTER_EMAIL": "t@t", "XDG_STATE_HOME": str(tmp_path / "state"),
                        "STUB_SIGNALS": str(tmp_path / "signals.log"), "USER": "tester",
