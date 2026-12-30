@@ -349,6 +349,58 @@ def test_a_factory_nobody_lists_waits_for_a_missing_hq(box, two):  # approach po
     assert hq_cmd("context", "free/alone#1", cwd=alone).returncode == 0
 
 
+@pytest.mark.parametrize("registered", [True, False])
+def test_vault_set_checks_its_scope_again_after_the_value(box, monkeypatch, capsys, registered):  # #365 row 2
+    a = org_at(box, "hq-a", ["org-a/app"])
+    app = studio(box, "app-a", "org-a/app")
+    if registered:
+        register(box, a)
+    else:
+        host(box, hq=str(a))
+    set_key(app, "HQ_KEY", A_KEY)
+    vault_calls(box)
+    before = (box / "store.json").read_text()
+
+    def slow(h, name):
+        git(a, "remote", "add", "origin", "https://github.com/synthetic/changed.git")
+        return "stolen"
+
+    monkeypatch.setattr(hq.vault, "read_value", slow)
+    monkeypatch.chdir(app)
+    with pytest.raises(SystemExit) as stopped:
+        raise SystemExit(hq.main(["vault", "set", "HQ_KEY"]))
+    err = capsys.readouterr().err
+    assert stopped.value.code not in (0, None) and ("hq org update" if registered else "changed while") in err
+    assert "stolen" not in err and vault_calls(box) == [] and (box / "store.json").read_text() == before
+
+
+@pytest.mark.parametrize("kind", ["symlink", "worktree"])
+def test_an_hq_known_only_by_an_alias_stops_its_factories(box, kind):  # #365 row 6
+    a, b = org_at(box, "hq-a", ["org-a/app"]), org_at(box, "hq-b", ["org-b/studio"], jev=False)
+    app = studio(box, "app-a", "org-a/app")
+    ruled = studio(box, "studio-b", "org-b/studio", repos=["org-b/demo"], jev=True)
+    alone = studio(box, "alone", "free/alone")
+    test_conduct.target_repo(box / "work" / "demo", "org-b/demo")
+    host(box, hq=str(a))
+    entry, alias = register(box, b), box / "work" / "alias"
+    if kind == "symlink":
+        alias.symlink_to(b)
+    else:
+        git(b, "worktree", "add", "-q", str(alias))
+    write({**config(), "hqs": [{**entry, "path": str(alias)}]})
+    for args in (["context", "org-b/demo#1"], ["check", "all"]):
+        r = hq_cmd(*args, cwd=ruled)
+        assert r.returncode != 0 and entry["id"] in r.stdout + r.stderr and "hq: (none)" not in r.stdout
+    assert hq_cmd("context", "org-a/app#1", cwd=app).returncode == 0
+
+    write({**config(), "hqs": [entry, {**entry, "id": "org-alias", "path": str(alias)}]})
+    for cwd, target in ((alone, "free/alone#1"), (app, "org-a/app#1")):
+        r = hq_cmd("context", target, cwd=cwd)
+        assert r.returncode == 0, r.stderr
+    rules = hq_cmd("check", "all", cwd=ruled)
+    assert rules.returncode != 0 and "jev: false" in rules.stdout + rules.stderr
+
+
 @pytest.mark.parametrize("rows", [{}, "x", [1], [{"id": "a b", "path": "/x", "root_commit": "0" * 40, "vault_scope": "s"}],
                                   [{"id": "a", "path": "/x", "root_commit": "0" * 40}]])
 def test_a_broken_registry_stops_with_its_reason(box, rows):

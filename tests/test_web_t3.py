@@ -148,7 +148,7 @@ def bridge(_bridge_template, tmp_path, monkeypatch):
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             servers.append((server, console, thread))
-            self.url = url
+            self.url, self.console = url, console
             return self
 
         def stop(self):

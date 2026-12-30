@@ -527,8 +527,9 @@ def wake_config(h, root: Path) -> dict:
     }
 
 
-def wake_status(h, root: Path) -> dict:
-    """Live `hq wake` status built through cli/wake.py helpers; read-only and degrades cleanly offline."""
+def wake_status(h, root: Path, owns=None) -> dict:
+    """Live `hq wake` status built through cli/wake.py helpers; read-only and degrades cleanly offline. A lease is
+    locked only by a run in a folder that `owns` accepts."""
     raw_cfg = h.load_instance(root).get("wake")
     cfg = dict(h.wake.WAKE_DEFAULTS)
     if isinstance(raw_cfg, dict):
@@ -546,7 +547,7 @@ def wake_status(h, root: Path) -> dict:
 
     for nwo in repos:
         try:
-            scanned = h.wake.scan_repo(h, root, nwo, gate_label, gate_column, trust, now)
+            scanned = h.wake.scan_repo(h, root, nwo, gate_label, gate_column, trust, now, owns)
         except (h.HqError, ValueError) as exc:
             errors.append(redact_gh_error(h, f"{nwo}: {exc}"))
             continue
@@ -748,11 +749,11 @@ def overview(h, root: Path, runs: list[dict]) -> dict:
             "scores": score.get("missing") or score.get("error") or f"indexed {score['indexed_at']}"}
 
 
-def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, shared=None) -> dict:
+def queue(h, root: Path, backlog: bool, open_fn=None, writer_fn=None, owns=None) -> dict:
     """`hq feed` for the factory's connected repos, with per-repo errors instead of stopping."""
     repos, errors = h.connected_repos(root), []
     columns, items, local = h.feed(root, repos, repos, *gate(h, root), backlog, errors, open_fn=open_fn,
-                                   writer_fn=writer_fn, shared=shared)
+                                   writer_fn=writer_fn, owns=owns)
     return {"columns": columns, "items": items, "local_runs": local, "errors": errors}
 
 

@@ -256,11 +256,11 @@ DEFAULT_LANE = "jflow"
 def load_instance(root: Path | None) -> dict:
     """hq.yml as a dict, {} when absent or unreadable (`hq check all` reports the errors)."""
     path = root / "hq.yml" if root else None
-    if not path or not path.is_file():
+    if not path or not os.path.isfile(path):
         return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError):
+    except (OSError, yaml.YAMLError, UnicodeError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -270,7 +270,7 @@ def check_instance(root: Path, lanes: bool = False) -> list[str]:
     path = root / "hq.yml"
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError) as e:
+    except (OSError, yaml.YAMLError, UnicodeError) as e:
         return [f"hq.yml: cannot read: {str(e).splitlines()[0]}"]
     if not isinstance(data, dict):
         return ["hq.yml: must be a map"]
@@ -984,9 +984,14 @@ def check_secrets(root: Path, paths: list[Path]) -> list[str]:
     """Names each file and line that looks like it holds a secret, never the secret itself."""
     errors = []
     for path in paths:
-        if path.is_file():
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
+        if os.path.isfile(path):
+            name = path.relative_to(root).as_posix()
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as e:
+                errors.append(f"{name}: cannot read: {type(e).__name__}")
+                continue
+            errors.extend(f"{name}:{n}: looks like it contains a secret; remove it"
                           for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
     return errors
 
@@ -2859,7 +2864,7 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
     path = path.resolve()
-    if (path / ".git").is_file():
+    if os.path.isfile(path / ".git"):
         common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                 capture_output=True, text=True).stdout.strip()
         main = Path(common).parent.resolve() if common else None
@@ -3713,7 +3718,7 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
         return None
     remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
                             capture_output=True, text=True).stdout.strip()
@@ -4748,19 +4753,19 @@ def read_jsonl(path: Path) -> list[dict]:
     return [r for n, line in enumerate(lines, 1) if line.strip() for r in parse_record(line, f"{path}:{n}", scores_warn)]
 
 
-def checkout_runs(checkout: Path | None) -> tuple[dict, dict]:
+def checkout_runs(checkout: Path | None, owns=None) -> tuple[dict, dict]:
     """A local checkout's .jflow/<slug> records by slug, and its conductor.jsonl records by issue number, from the
-    git dirs of the checkout and of its linked worktrees."""
+    git dirs of the checkout and of its linked worktrees, less the run folders that `owns` turns down."""
     if checkout is None:
         return {}, {}
     files = {run.name: read_jsonl(run / "run.jsonl") for run in sorted((checkout / ".jflow").glob("*/"))
-             if (run / "run.jsonl").is_file()}
+             if (run / "run.jsonl").is_file() and (owns is None or owns(run))}
     common = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             capture_output=True, text=True).stdout.strip()
     logs = defaultdict(list)
     for path in sorted([*Path(common).glob("jflow/*/conductor.jsonl"),
                         *Path(common).glob("worktrees/*/jflow/*/conductor.jsonl")]) if common else []:
-        if path.parent.name.isdigit():
+        if path.parent.name.isdigit() and (owns is None or owns(path.parent)):
             logs[int(path.parent.name)] += read_jsonl(path)
     return files, logs
 
@@ -4800,18 +4805,16 @@ def run_state(records: list[dict]) -> dict:
 
 
 def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=None, with_runs: bool = True,
-              writer_fn=None, shared=None) -> tuple[list[dict], list[dict]]:
+              writer_fn=None, owns=None) -> tuple[list[dict], list[dict]]:
     """A repo's open issues and pull requests as feed items, linked pull requests folded into their issue, each
-    item with its open jflow run, and the checkout's open .jflow/ runs. A `shared` repo's checkout is not read: its
-    local runs may be another organization's (#357)."""
+    item with its open jflow run, and the checkout's open .jflow/ runs. Only the run folders that `owns` accepts
+    count, conductor logs and .jflow/ runs alike: another may be another organization's (#357, #365)."""
     def local_runs():
-        if shared and shared(nwo):
-            return None, {}, {}
         try:
             checkout = find_checkout(root, nwo)
         except HqError:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        return checkout, *checkout_runs(checkout)
+        return checkout, *checkout_runs(checkout, owns)
 
     fetch_open = open_fn or open_items
     if with_runs:
@@ -4887,7 +4890,8 @@ def scoped_repos(a) -> tuple[Path, list[str], list[str]]:
 
 
 def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_column: str, backlog: bool,
-         errors: list[str] | None = None, open_fn=None, writer_fn=None, shared=None) -> tuple[list[str], list[dict], list[dict]]:
+         errors: list[str] | None = None, open_fn=None, writer_fn=None,
+         owns=None) -> tuple[list[str], list[dict], list[dict]]:
     """`hq feed`'s columns, ranked items and local runs. With an `errors` list, a repo whose GitHub state or checkout
     cannot be read is noted there and left out; without one, its error stops the feed."""
     columns = list(dict.fromkeys([gate_column, "Review", "In Progress", "Ready", "Next"] + (["Backlog"] if backlog else [])))
@@ -4896,7 +4900,7 @@ def feed(root: Path, repos: list[str], chosen: list[str], gate_label: str, gate_
     def one(nwo: str):
         try:
             return feed_repo(root, nwo, gate_label, gate_column, open_fn=open_fn, writer_fn=writer_fn,
-                             shared=shared), None
+                             owns=owns), None
         except Exception as e:  # with an errors list, one repo's failure leaves the others listed
             if errors is None:
                 raise

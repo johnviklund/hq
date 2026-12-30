@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 ORG_FILE = "org.yml"
 CONTEXT_FILE = "hq-context.json"  # in a run's <git-dir>/jflow/<N>/, written by hq conduct and hq web run launch
 STANDALONE_FILE = "hq-standalone.json"  # there instead when the run's factory has no HQ: {"factory": its name}
+# Any of these in a run's folder means a run was there, so its factory must be on record (run_owner).
+RUN_STATE = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "outbox.jsonl", "snapshot.json"}
 DATA_RULES = ("jev", "hosted_agents")  # false in org.yml: no factory may turn it on
 PRINCIPLES = ("different_vendors", "zero_human_merge")
 REQUIRED = ("schema_version", "name", "factories", *DATA_RULES, *PRINCIPLES)
@@ -43,7 +45,7 @@ HOW_TO_POINT = "set `hq: /path/to/hq-checkout` in ~/.config/hq/factories.yml, se
 
 def read_org(h: ModuleType, hq_dir: Path) -> tuple[dict | None, list[str]]:
     path = hq_dir / ORG_FILE
-    if not path.is_file():
+    if not os.path.isfile(path):  # False, not an error, in a folder hq may not open: another HQ's stops no one else
         return None, [f"{hq_dir}: no {ORG_FILE}; `hq org init` makes one"]
     try:
         data = h.yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -59,9 +61,9 @@ def check_org(h: ModuleType, hq_dir: Path) -> list[str]:
     is not a name, and any line that looks like a secret. A secret value is never repeated."""
     hq_dir = hq_dir.resolve()
     data, errors = read_org(h, hq_dir)
-    if (hq_dir / "brain").exists():
+    if os.path.exists(hq_dir / "brain"):
         errors.append("brain/: an HQ has no brain; brains live in factories, so move it into one and delete it here")
-    errors += h.check_secrets(hq_dir, [hq_dir / ORG_FILE])
+    errors += [e for e in h.check_secrets(hq_dir, [hq_dir / ORG_FILE]) if e not in errors]  # read_org said it too
     if data is None:
         return errors
     if "brain" in data:
@@ -110,7 +112,7 @@ def check_docs(hq_dir: Path, docs) -> list[str]:
             errors.append(f"{ORG_FILE}: docs entry {entry} leaves the HQ repo; list paths inside it")
         elif path.suffix.lower() != ".md":
             errors.append(f"{ORG_FILE}: docs entry {entry} must be a Markdown (.md) file")
-        elif not target.is_file():
+        elif not os.path.isfile(target):
             errors.append(f"{ORG_FILE}: docs entry {entry} does not exist in the HQ repo")
     return errors
 
@@ -204,16 +206,21 @@ def host_hq(h: ModuleType, explicit: str | None = None, host: dict | None = None
 
 def factory_checkout(h: ModuleType, hq_dir: Path, repo: str, host: dict, beside: dict | None = None) -> Path | None:
     """A factory's local checkout: the folder factories.yml `paths:` maps it to, then a git checkout beside the HQ
-    checkout whose origin is the repo; None when neither has it. `beside` keeps the origins found for the next call."""
+    checkout whose origin is the repo; None when neither has it, or hq may not look there. `beside` keeps the origins
+    found for the next call."""
     for key, raw in (host.get("paths") or {}).items():
         if key.casefold() == repo.casefold():
             path = host_path(h, raw)
-            return path if path.is_dir() else None
+            return path if os.path.isdir(path) else None
     beside = {} if beside is None else beside
     if not beside:
+        try:
+            siblings = [*hq_dir.parent.iterdir()]
+        except OSError:
+            return None
         # A linked worktree's .git is a file; it counts too, after any main checkout of the same repo.
-        for sibling in sorted(hq_dir.parent.iterdir(), key=lambda p: (not (p / ".git").is_dir(), p.name)):
-            if (sibling / ".git").exists():
+        for sibling in sorted(siblings, key=lambda p: (not os.path.isdir(p / ".git"), p.name)):
+            if os.path.exists(sibling / ".git"):  # False, not an error, for a folder hq may not open
                 beside.setdefault(h.git_origin(sibling), sibling)
     found = beside.get(repo.casefold())
     return found.resolve() if found else None
@@ -434,11 +441,42 @@ def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) ->
     run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
         path.unlink(missing_ok=True)
-        alone.write_text(json.dumps({"factory": factory_name(h, root, read_host(h))}) + "\n", encoding="utf-8")
+        h.compat._write_json_atomic(alone, {"factory": factory_name(h, root, read_host(h))})
         return None
     alone.unlink(missing_ok=True)
-    path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")
+    h.compat._write_json_atomic(path, ctx)  # in one step: hq web may read it meanwhile and hides a half-written one
     return path
+
+
+def run_owner(run_dir: Path) -> str | None:
+    """The factory a run's folder belongs to, as `factory_name` gives it, from what write_context left there. None when
+    the folder holds no run, "" when it does but no single valid record says whose (#365)."""
+    try:
+        there = {*os.listdir(run_dir)}
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return ""
+    records = there & {CONTEXT_FILE, STANDALONE_FILE}
+    if len(records) != 1:
+        return "" if records or there & RUN_STATE else None
+    try:
+        data = json.loads((run_dir / records.pop()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    name = data.get("factory") if isinstance(data, dict) else None
+    return name.casefold() if isinstance(name, str) else ""
+
+
+def archive_record(h: ModuleType, src: Path, dst: Path) -> None:
+    """Keep a pruned run's record beside its archived log. An archive that already holds another factory's run, or one
+    with no valid record, keeps none, so hq web shows that mix to no factory."""
+    owner, held = run_owner(src), run_owner(dst)
+    for name in (CONTEXT_FILE, STANDALONE_FILE):
+        if owner and held in (None, owner) and (src / name).is_file():
+            h.compat._write_json_atomic(dst / name, json.loads((src / name).read_text(encoding="utf-8")))
+        else:
+            (dst / name).unlink(missing_ok=True)
 
 
 def cmd_org(h: ModuleType, a) -> None:

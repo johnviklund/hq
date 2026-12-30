@@ -303,7 +303,8 @@ both `hq:` and `hqs:` counts once. `cli/hosts.py` holds the registry, and readin
   with the same root commit, remote and path, can take them back.
 
 On a host that uses the registry, the HQ that lists a factory sets its rules, whichever one `hq:` names. A
-factory that two HQs list stops, and so does one that no HQ lists while a registered HQ cannot be read. A
+factory that two HQs list stops, and so does one that no HQ lists while a registered HQ cannot be read. An
+HQ registered only through a symlink or linked worktree counts as one that cannot be read. A
 `--hq` or `$HQ_ORG` that names an HQ other than the owner is refused. A host with no registry skips all of this.
 
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
@@ -358,7 +359,9 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   entry stops before the tool starts. A run cannot pass `--root`, `--hq` or `--repo` to reach another scope, and
   cannot set values.
 - **People.** `hq vault set NAME [--repo R]` stores or replaces a value read from stdin, never an argument, under the
-  level that names it. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+  level that names it. Reading can wait for minutes, so hq checks the owner, its git anchors and the entry's scope
+  again once it has the value. If one of them changed, it stores nothing and stops. Outside a run,
+  `hq vault names` and `hq vault run` take `--repo` for a repo's names.
 
 Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
 The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
@@ -1006,12 +1009,24 @@ waits for the access-control decision in `PRODUCT.md`:
   `--root` on one stops the server. `/api/settings` gives each HQ and factory's id, name, repo, path,
   status and reason, and for an HQ whether it is the default. Nothing else about them reaches a page, a count,
   a search or an error, and hq web makes no `gh` call, log read or T3 Code match for them. Ownership is
-  read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. When
-  such a factory also connects a repo that a served factory has, a request for that repo must name the
-  served factory. The repo matches no T3 Code project, and only runs whose own record names the
-  served factory show. While ownership cannot be read, such as during a broken edit of `factories.yml`, hq
-  web serves no factory and refuses every action, and Settings says why. A chat's turn already under way
+  read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. While
+  ownership cannot be read, such as during a broken edit of `factories.yml`, hq web serves no factory and refuses every action, and Settings says why. A chat's turn already under way
   goes on, but hq web reads no T3 Code thread and asks GitHub nothing for it until ownership can be read again.
+- On a host with `hqs:` or `retired_scopes:`, each run belongs to the factory its own folder names in `hq-context.json`
+  or `hq-standalone.json`, in every repo and after a restart. Pages, the event stream, the worktree map and Queue's
+  local runs, `.jflow/` folders included, show a factory only its own runs. A stop card's Proof rows come from the
+  factory's own `.jflow/` runs, else from GitHub, and a wake lease in Settings is locked only by its own run. Start,
+  answer, Cancel and Open in T3 return HTTP 409 for an issue with another factory's run. A run folder with no valid
+  record, two records or run state without a record is nobody's: it is hidden and refused too. Pruning a worktree
+  keeps the record beside the archived log.
+- On such a host a repo is shared when a factory hq web does not serve connects it, was last seen to connect it, or
+  has a run in its checkout, and when that checkout holds a run with no valid record. A request for a shared repo must
+  name the factory, and the repo matches no T3 Code project. A factory or HQ checkout that is missing, or that
+  hq cannot find because it may not look into the folder around it, shares nothing by itself. Neither does an HQ whose
+  `org.yml` hq cannot read, so the default HQ works on. Only a factory checkout that is there with an `hq.yml` hq web
+  never could read makes every repo shared.
+- Known limit until #358: after a restart hq web does not remember that a missing factory connected a repo in which it
+  never started a run. An unlabelled T3 Code thread opened in that repo's checkout can then attach to a served factory.
 - On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the
   server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
   that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one

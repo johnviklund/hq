@@ -844,8 +844,9 @@ def _is_flock_held(path: Path) -> bool:
         os.close(fd)
 
 
-def has_active_conductor_lock(h: ModuleType, root: Path, nwo: str, number: int) -> bool:
-    """True if any local conductor.lock for `nwo#number` currently has an active exclusive flock."""
+def has_active_conductor_lock(h: ModuleType, root: Path, nwo: str, number: int, owns=None) -> bool:
+    """True if any local conductor.lock for `nwo#number` currently has an active exclusive flock. hq web passes `owns`
+    to count only its factory's own run folders (#365); `hq wake` counts every lock, so it never doubles a run."""
     candidates: list[Path] = []
     try:
         checkout = h.find_checkout(root, nwo)
@@ -875,7 +876,7 @@ def has_active_conductor_lock(h: ModuleType, root: Path, nwo: str, number: int) 
         if resolved in seen:
             continue
         seen.add(resolved)
-        if _is_flock_held(path):
+        if (owns is None or owns(path.parent)) and _is_flock_held(path):
             return True
     return False
 
@@ -1102,8 +1103,9 @@ def alert_heartbeat(h: ModuleType, hb_repo: str | None, hb: dict, gate_label: st
 # ---------------------------------------------------------------- repo scanning
 
 def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column: str,
-              trust: TrustCache, now: dt.datetime) -> dict:
-    """Read open issues, open pulls, leases, follow-ups, and candidates for one repo."""
+              trust: TrustCache, now: dt.datetime, owns=None) -> dict:
+    """Read open issues, open pulls, leases, follow-ups, and candidates for one repo. `owns` picks the run folders
+    whose lock counts."""
     issues, pulls = h.open_items(nwo)
     comments = h.gh_paged(f"repos/{nwo}/issues/comments", "per_page=100")
     by_issue_comments: dict[int, list[dict]] = defaultdict(list)
@@ -1144,7 +1146,7 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
                         expired = True
                 else:
                     expired = True
-                locked = has_active_conductor_lock(h, root, nwo, num)
+                locked = has_active_conductor_lock(h, root, nwo, num, owns)
                 leases.append({
                     "repo": nwo,
                     "number": num,
