@@ -45,6 +45,19 @@ import vault
 import wake
 import web_parity
 import worktrees
+from hq_engine import settings
+from hq_engine.git_env import drop_repo_vars
+from hq_engine.settings import (
+    BAD_CONFIG, DEFAULT_LANE, DEFAULT_LANES, DREAM_KEYS, DREAM_ROLES, HANDLE_RE, REPO_RE, SEAT_STEPS, HqError,
+    check_dream, check_instance, check_lanes, check_locked_rules, check_owners, check_roster, check_secrets,
+    checkout_map, denied, factories_file, load_harnesses, load_instance, load_roster, load_routing,
+    load_valid_roster, model_key, parse_json, parse_yaml, present, redact, reporting, resolved, roster_repo,
+    same_model, seat_files,
+)
+from hq_engine.settings import (  # noqa: F401 - hq's modules and tests take these as h.<name>
+    DREAM_EFFORTS, DREAM_HARNESSES, LOCKED_RULES, SECRET_NAME_RE, SECRET_RE, Unreadable, cause, check_seat, load_roles,
+    names_list, pool_vendor_errors,
+)
 
 EVIDENCE_TYPES = ["screenshot", "recording", "test", "url", "output", "metric", "doc"]
 UI_FILE_RE = re.compile(r"\.(tsx|jsx|vue|svelte|astro|css|scss|html)$|^public/")
@@ -168,27 +181,6 @@ def count_slop(diff: str, read) -> int:
     return count
 
 
-SECRET_RE = re.compile("|".join([
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-    r"\bgithub_pat_[A-Za-z0-9_]{40,}",
-    r"\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}",
-    r"\bxai-[A-Za-z0-9]{20,}",
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bxox[abpr]-[A-Za-z0-9-]{10,}",
-    r"\b(api[_-]?key|secret|password|token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}",
-]), re.IGNORECASE)
-
-
-def redact(text: str) -> str:
-    """Hides anything SECRET_RE matches, so no diagnostic repeats a secret it found."""
-    return SECRET_RE.sub("[redacted]", text)
-
-
-class HqError(Exception):
-    """A user-facing error: printed without a traceback, exit code 1."""
-
-
 class AmbiguousInstance(HqError):
     """More than one instance lists a repo: no command may guess which factory's data it reads."""
 
@@ -201,7 +193,11 @@ def today() -> dt.date:
 
 def is_instance(path: Path) -> bool:
     """An instance has hq.yml; a legacy checkout has routing.yml and learnings/."""
-    return (path / "hq.yml").is_file() or ((path / "routing.yml").is_file() and (path / "learnings").is_dir())
+    return present(path / "hq.yml") or is_legacy(path)
+
+
+def is_legacy(path: Path) -> bool:
+    return not os.path.lexists(path / "hq.yml") and os.path.isfile(path / "routing.yml") and os.path.isdir(path / "learnings")
 
 
 def find_root(explicit: str | None = None) -> Path:
@@ -231,124 +227,11 @@ def optional_root(explicit: str | None) -> Path | None:
 
 DEFAULT_GATE_LABEL = "needs-human"
 DEFAULT_GATE_COLUMN = "Escalated"
-REPO_RE = re.compile(r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+")
-LANE_EFFORTS = ("low", "medium", "high")  # xhigh is never a lane default
-DEFAULT_LANES = {
-    "direct": {"description": "A typo, config edit, dependency bump or docs fix that one session can make",
-               "steps": ["one session", "automated review", "CI", "merge"], "effort": "low"},
-    "design": {"description": "A UI or UX change to an existing screen, with no new data or logic",
-               "steps": ["design", "design check"], "effort": "medium"},
-    "jflow": {"description": "A change to how the code behaves",
-              "steps": ["spec", "build", "check", "done"], "effort": "medium"},
-    "jflow-plus-review": {"description": "A change to auth, secrets, money, migrations or concurrency",
-                          "steps": ["spec", "build", "check", "review by the other vendor", "done"],
-                          "effort": "high"},
-    "non-code": {"description": "Copy, research or outreach with no code change",
-                 "steps": ["make", "rubric review"], "effort": "low"},
-    "answer": {"description": "A question that a reply on the issue answers, with no branch or pull request",
-               "steps": ["reply on the issue"]},
-    "clarify": {"description": "A request too unclear to start; it needs the human first",
-                "steps": ["gate label", "ask the human"]},
-}
-DEFAULT_LANE = "jflow"
-
-
-def load_instance(root: Path | None) -> dict:
-    """hq.yml as a dict, {} when absent or unreadable (`hq check all` reports the errors)."""
-    path = root / "hq.yml" if root else None
-    if not path or not path.is_file():
-        return {}
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def check_instance(root: Path, lanes: bool = False) -> list[str]:
-    """hq.yml errors; lanes only for `hq check all`, so commands that read repos work before lanes exist."""
-    path = root / "hq.yml"
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError) as e:
-        return [f"hq.yml: cannot read: {str(e).splitlines()[0]}"]
-    if not isinstance(data, dict):
-        return ["hq.yml: must be a map"]
-    errors = []
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-        errors.append("hq.yml: schema_version must be 1")
-    if "kind" in data:
-        errors.append("hq.yml: kind is no longer used; remove it and set jev, hosted_agents and brain directly")
-    if "env_paths" in data:
-        errors.append("hq.yml: env_paths is retired (#285): hq no longer reads $HQ_BRAIN or ../hq-brain; remove it "
-                      "and set brain: to the brain's folder inside the factory repo, such as brain for a submodule")
-    errors.extend(f"hq.yml: {key} must be non-empty text" for key in ("name", "gate_label", "gate_column")
-                  if not isinstance(data.get(key), str) or not data[key].strip())
-    errors.extend(f"hq.yml: {key} must be true or false" for key in ("jev", "hosted_agents")
-                  if key in data and type(data[key]) is not bool)
-    if "brain" in data and (not isinstance(data["brain"], str) or not data["brain"].strip()):
-        errors.append("hq.yml: brain must be non-empty text")
-    if "upstream_brains" in data:
-        errors.append("hq.yml: upstream_brains is retired (#283): no factory reads another factory's brain; remove it "
-                      "and put shared rules in your HQ repo's org.yml and docs, linked with hq: owner/name")
-    if "hq" in data:  # the HQ repo this factory belongs to, owner/name; `hq check all` checks it against the HQ
-        errors += org.check_declared(sys.modules[__name__], data)
-    if "owners" in data:
-        errors += check_owners(data["owners"])
-    if "people" in data:
-        errors += check_people(data["people"])
-    if "wake" in data:
-        errors += wake.check_wake(data["wake"])
-    if "dream" in data:
-        errors += check_dream(data["dream"])
-    if "repo_rules" in data:
-        errors += policy.check_repo_rules(sys.modules[__name__], data)
-    if "repo_review" in data:
-        errors += review_state.check_repo_review(sys.modules[__name__], data)
-    errors += vault.check_config(sys.modules[__name__], data)  # names only: `vault` and `repo_vaults` (#284)
-    repos = data.get("repos", [])
-    if not isinstance(repos, list):
-        errors.append("hq.yml: repos must be a list of owner/name")
-        repos = []
-    seen = set()
-    for repo in repos:
-        if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
-            errors.append(f"hq.yml: repos entry {repo!r} must be owner/name")
-        elif repo.casefold() in seen:
-            errors.append(f"hq.yml: repos lists {repo!r} twice")
-        else:
-            seen.add(repo.casefold())
-    return errors + (check_lanes(data) if lanes else [])
-
-
-LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
-HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}")  # brain.py's wiki/people/<handle>.md names
-
-
-def check_owners(value) -> list[str]:
-    """Errors in hq.yml `owners`, a non-empty list of GitHub logins allowed to approve gated work."""
-    if not isinstance(value, list) or not value:
-        return ["hq.yml: owners must be a non-empty list of GitHub logins"]
-    errors, seen = [], set()
-    for entry in value:
-        if not isinstance(entry, str) or not LOGIN_RE.fullmatch(entry) or SECRET_RE.search(entry):
-            errors.append(f"hq.yml: owners entry {redact(str(entry))!r}: must be a GitHub login")
-        elif entry.casefold() in seen:
-            errors.append(f"hq.yml: owners lists {entry!r} twice")
-        else:
-            seen.add(entry.casefold())
-    return errors
 
 
 def instance_owners(root: Path | None) -> list[str]:
     """Configured human owners from hq.yml, or [] when unset."""
-    owners = load_instance(root).get("owners")
-    if owners is None:
-        return []
-    errors = check_owners(owners)
-    if errors:
-        raise HqError("\n".join(errors))
-    return list(owners)
+    return list(load_instance(root).get("owners") or [])
 
 
 CODEOWNERS_GUARDED = (
@@ -425,43 +308,24 @@ def check_codeowners(root: Path) -> list[str]:
     return errors
 
 
-def check_people(value) -> list[str]:
-    """Errors in hq.yml `people`, which maps a GitHub login to a brain person handle for `hq brain recall`."""
-    if not isinstance(value, dict):
-        return ["hq.yml: people must map a GitHub login to a person handle"]
-    return [f"hq.yml: people entry {redact(str(login))!r}: must map a GitHub login to a handle of lowercase letters, "
-            "digits, - and _" for login, handle in value.items()
-            if not isinstance(login, str) or not LOGIN_RE.fullmatch(login) or not isinstance(handle, str)
-            or not HANDLE_RE.fullmatch(handle) or SECRET_RE.search(f"{login} {handle}")]
-
-
-def check_lanes(data: dict) -> list[str]:
-    lanes = data.get("lanes")
-    if not isinstance(lanes, dict) or not lanes:
-        return ["hq.yml: lanes must be a non-empty map of lane name to description, steps and optional effort"]
-    errors = []
-    for name, lane in lanes.items():
-        lane = lane if isinstance(lane, dict) else {}
-        if not isinstance(lane.get("description"), str) or not lane["description"].strip():
-            errors.append(f"hq.yml: lanes {name}: description must be non-empty text")
-        steps = lane.get("steps")
-        if not isinstance(steps, list) or not steps or not all(isinstance(x, str) and x.strip() for x in steps):
-            errors.append(f"hq.yml: lanes {name}: steps must be a non-empty list of text")
-        if "effort" in lane and lane["effort"] not in LANE_EFFORTS:
-            errors.append(f"hq.yml: lanes {name}: effort must be low, medium or high, not {lane['effort']!r}")
-    default = data.get("default_lane")
-    if not isinstance(default, str) or default not in lanes:
-        errors.append(f"hq.yml: default_lane must name one of lanes, not {default!r}")
-    return errors
+def instance_gate(root: Path | None) -> tuple[str, str]:
+    """(gate label, gate column) from hq.yml, else the engine's defaults. A blank one is an error, not the default: no
+    issue would ever carry it, so removing the real label would look allowed."""
+    cfg, found = load_instance(root), []
+    for key, default in (("gate_label", DEFAULT_GATE_LABEL), ("gate_column", DEFAULT_GATE_COLUMN)):
+        value = cfg.get(key, default)
+        if not isinstance(value, str) or not value.strip():
+            raise HqError(f"{root / 'hq.yml'}: {key} must be non-empty text")
+        found.append(value)
+    return found[0], found[1]
 
 
 def gate_settings(a) -> tuple[str, str]:
     """(gate label, gate column): flags first, then the instance's hq.yml, then engine defaults."""
     label, column = getattr(a, "gate_label", None), getattr(a, "gate_column", None)
     if not (label and column):
-        cfg = load_instance(optional_root(a.root))
-        label = label or cfg.get("gate_label") or DEFAULT_GATE_LABEL
-        column = column or cfg.get("gate_column") or DEFAULT_GATE_COLUMN
+        found = instance_gate(optional_root(a.root))
+        label, column = label or found[0], column or found[1]
     return label, column
 
 
@@ -914,19 +778,15 @@ def bench_incumbent(root: Path, groups: dict[str, list[dict]]) -> dict:
 def check_seats(root: Path) -> list[tuple[str, str | None, str, str]]:
     """Every primary check seat: (where, vendor or None, model, effort). Fallbacks are not gated."""
     seats = []
-    config = root / ".jflow" / "config.json"
-    if config.is_file():
-        seat = json.loads(config.read_text(encoding="utf-8")).get("seats", {}).get("check")
-        if isinstance(seat, dict):
-            seats.append((".jflow/config.json", seat.get("vendor"), seat.get("model"), seat.get("effort")))
-    roster, _ = read_yaml(root, root / "roster.yml") if (root / "roster.yml").is_file() else (None, [])
-    if isinstance(roster, dict):  # gated before `hq seats sync` writes it to any repo; `hq check seats` reports a bad file
-        found = [("roster.yml seats.check", (roster.get("seats") or {}).get("check"))]
-        repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
-        found += [(f"roster.yml repos.{repo}.seats.check", (entry.get("seats") or {}).get("check"))
-                  for repo, entry in repos.items() if isinstance(entry, dict)]
-        seats += [(where, seat.get("vendor"), seat.get("model"), seat.get("effort"))
-                  for where, seat in found if isinstance(seat, dict)]
+    seat = (settings.read_jflow(root / ".jflow" / "config.json") or {}).get("seats", {}).get("check")
+    if seat:
+        seats.append((".jflow/config.json", seat.get("vendor"), seat.get("model"), seat.get("effort")))
+    roster = settings.read_roster(root)
+    if roster:  # gated before `hq seats sync` writes it to any repo
+        found = [("roster.yml seats.check", roster.get("seats", {}).get("check"))]
+        found += [(f"roster.yml repos.{repo}.seats.check", entry.get("seats", {}).get("check"))
+                  for repo, entry in roster.get("repos", {}).items()]
+        seats += [(where, seat.get("vendor"), seat.get("model"), seat.get("effort")) for where, seat in found if seat]
     return seats
 
 
@@ -951,60 +811,18 @@ def check_benchmarks(root: Path) -> list[str]:
             elif None not in reasons:
                 errors.append(f"{where}: check seat {label} fails the benchmark gate: {reasons[-1]}")
         return errors
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HqError) as e:
         return [f"benchmarks: cannot read: {e}"]
-
-
-def load_routing(root: Path) -> dict:
-    path = root / "routing.yml"
-    if not path.is_file():
-        raise HqError("routing.yml: missing; `hq check routing`, `hq route <type>` and `hq docs` need one")
-    try:
-        routing = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError) as e:
-        raise HqError(f"routing.yml: cannot read: {str(e).splitlines()[0]}") from e
-    if not isinstance(routing, dict) or not all(isinstance(routing.get(k), dict) and routing[k]
-                                                for k in ("agents", "task_types")):
-        raise HqError("routing.yml: must be a map with non-empty agents and task_types maps")
-    return routing
-
-
-LOCKED_RULES = ("public_paid_needs_human", "checker_read_only", "no_secrets")
-
-
-def check_locked_rules(where: str, rules) -> list[str]:
-    """A config may repeat the locked safety rules, only as true; it can never turn one off or add one."""
-    if not isinstance(rules, dict):
-        return [f"{where}: rules must be a map"]
-    return [f"{where}: rules.{k} is locked to true" if k in LOCKED_RULES else f"{where}: unknown rule '{k}'"
-            for k, v in rules.items() if k not in LOCKED_RULES or v is not True]
-
-
-def check_secrets(root: Path, paths: list[Path]) -> list[str]:
-    """Names each file and line that looks like it holds a secret, never the secret itself."""
-    errors = []
-    for path in paths:
-        if path.is_file():
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            errors.extend(f"{path.relative_to(root).as_posix()}:{n}: looks like it contains a secret; remove it"
-                          for n, line in enumerate(lines, 1) if SECRET_RE.search(line))
-    return errors
 
 
 def check_jflow_config(root: Path) -> tuple[list[str], list[str]]:
     """Locked rules and build/check vendor independence in .jflow/config.json. Returns (errors, warnings)."""
-    path = root / ".jflow" / "config.json"
-    if not path.is_file():
-        return [], []
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeError) as e:
-        return [f".jflow/config.json: cannot read: {e}"], []
-    if not isinstance(config, dict):
-        return [".jflow/config.json: must be an object"], []
+        config = settings.read_jflow(root / ".jflow" / "config.json") or {}
+    except settings.BadSettings as e:
+        return [f".jflow/config.json: {w}" for w in e.why], []
     errors = check_locked_rules(".jflow/config.json", config["rules"]) if "rules" in config else []
-    seats = config.get("seats") if isinstance(config.get("seats"), dict) else {}
-    build, check = (seats.get(k) if isinstance(seats.get(k), dict) else {} for k in ("build", "check"))
+    build, check = (config.get("seats", {}).get(k, {}) for k in ("build", "check"))
     vendor = build.get("vendor")
     warnings = [f".jflow/config.json: build and check seats are both {vendor}; "
                 "a checker from another vendor catches different mistakes"] if vendor and vendor == check.get("vendor") else []
@@ -1016,7 +834,7 @@ def check_routing(root: Path, optional: bool = False) -> tuple[list[str], list[s
     errors = check_secrets(root, [root / "routing.yml", root / ".jflow" / "config.json"])
     e, warnings = check_jflow_config(root)
     errors += e
-    if optional and not (root / "routing.yml").exists():
+    if optional and not present(root / "routing.yml"):
         return errors, warnings
     try:
         routing = load_routing(root)
@@ -1055,204 +873,6 @@ def check_routing(root: Path, optional: bool = False) -> tuple[list[str], list[s
 
 # ---------------------------------------------------------------- roster and seats
 
-SEAT_STEPS = ("spec", "build", "check", "done")
-WAKES = ("session", "mention", "webhook", "resident")
-SECRET_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
-
-
-def read_yaml(root: Path, path: Path) -> tuple[object, list[str]]:
-    """(data, errors) for one YAML file; errors name the file, never a line of it."""
-    try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")), []
-    except (yaml.YAMLError, UnicodeError) as e:
-        return None, [f"{path.relative_to(root).as_posix()}: cannot read: {type(e).__name__}"]
-
-
-def seat_files(root: Path) -> list[Path]:
-    return [root / "roster.yml", *sorted(root.glob("agents/*.yml")), *sorted(root.glob("harnesses/*.yml"))]
-
-
-def names_list(where: str, value, secret_names: bool = False) -> list[str]:
-    """A list of names; a secret entry must be a name such as GH_TOKEN. Errors never repeat a value."""
-    if not isinstance(value, list):
-        return [f"{where} must be a list"]
-    errors = [f"{where}[{i}] must be non-empty text" for i, v in enumerate(value) if not isinstance(v, str) or not v.strip()]
-    if secret_names:
-        errors += [f"{where}[{i}] must be a secret name such as GH_TOKEN, never a value" for i, v in enumerate(value)
-                   if isinstance(v, str) and v.strip() and not SECRET_NAME_RE.fullmatch(v)]
-    return errors
-
-
-def load_roles(root: Path) -> tuple[dict, list[str]]:
-    roles, errors = {}, []
-    for path in sorted(root.glob("agents/*.yml")):
-        where = f"agents/{path.name}"
-        data, e = read_yaml(root, path)
-        if e or not isinstance(data, dict):
-            errors += e or [f"{where}: must be a map"]
-            continue
-        if not isinstance(data.get("job"), str) or not data["job"].strip():
-            errors.append(f"{where}: job must be non-empty text")
-        if "skill" in data and (not isinstance(data["skill"], str) or not data["skill"].strip()):
-            errors.append(f"{where}: skill must be non-empty text")
-        steps = data.get("steps", [])
-        if not isinstance(steps, list) or any(s not in SEAT_STEPS for s in steps):
-            errors.append(f"{where}: steps must list jflow steps from {', '.join(SEAT_STEPS)}")
-            steps = []
-        roles[path.stem] = {**data, "steps": steps}
-    return roles, errors
-
-
-def load_harnesses(root: Path) -> tuple[dict, list[str]]:
-    harnesses, errors = {}, []
-    for path in sorted(root.glob("harnesses/*.yml")):
-        where = f"harnesses/{path.name}"
-        data, e = read_yaml(root, path)
-        if e or not isinstance(data, dict):
-            errors += e or [f"{where}: must be a map"]
-            continue
-        for key in ("name", "command", "pays_from"):
-            if not isinstance(data.get(key), str) or not data[key].strip():
-                errors.append(f"{where}: {key} must be non-empty text")
-        wake = data.get("wake")
-        if not isinstance(wake, list) or not wake or any(w not in WAKES for w in wake):
-            errors.append(f"{where}: wake must list one or more of {', '.join(WAKES)}")
-        models = data.get("models")
-        if not isinstance(models, dict) or not models or not all(
-                isinstance(v, str) and isinstance(m, list) and m and all(isinstance(x, str) and x for x in m)
-                for v, m in models.items()):
-            errors.append(f"{where}: models must map each vendor to a non-empty list of model ids")
-            models = {}
-        errors += names_list(f"{where}: secrets", data.get("secrets", []), secret_names=True)
-        harnesses[path.stem] = {**data, "models": models}
-    return harnesses, errors
-
-
-def check_seat(where: str, seat, step: str, roles: dict, harnesses: dict, top: bool = True,
-               override: bool = False) -> list[str]:
-    """One roster seat: a role (top level only), a harness that offers its vendor and model, an effort,
-    and a fallback seat or null. An override also needs a reason."""
-    if not isinstance(seat, dict):
-        return [f"{where}: must be a seat map with harness, model, vendor and effort"]
-    allowed = {"harness", "model", "vendor", "effort", "fallback"} | ({"role"} if top else set()) | (
-        {"reason"} if override else set()) | ({"pool"} if top and step == "build" and not override else set())
-    errors = [f"{where}: unknown key '{k}'" for k in seat if k not in allowed]
-    errors += [f"{where}: {k} must be non-empty text" for k in ("harness", "model", "vendor", "effort")
-               if not isinstance(seat.get(k), str) or not seat[k].strip()]
-    if override and (not isinstance(seat.get("reason"), str) or not seat["reason"].strip()):
-        errors.append(f"{where}: a per-repo seat needs a reason for the change from the default")
-    if top:
-        role = seat.get("role")
-        if not isinstance(role, str) or role not in roles:
-            errors.append(f"{where}: role '{role}' has no agents/{role}.yml")
-        elif step not in roles[role]["steps"]:
-            errors.append(f"{where}: role '{role}' does not fill the {step} step (agents/{role}.yml steps)")
-    harness = seat.get("harness")
-    if isinstance(harness, str) and harness.strip():
-        offered = harnesses.get(harness, {}).get("models", {})
-        vendor, model = seat.get("vendor"), seat.get("model")
-        if harness not in harnesses:
-            errors.append(f"{where}: harness '{harness}' has no harnesses/{harness}.yml")
-        elif not isinstance(vendor, str) or vendor not in offered:
-            errors.append(f"{where}: harness '{harness}' offers no vendor '{vendor}'")
-        elif model not in offered[vendor]:
-            errors.append(f"{where}: harness '{harness}' does not offer model '{model}' for vendor '{vendor}'")
-    if seat.get("fallback") is not None:
-        errors += check_seat(f"{where}.fallback", seat["fallback"], step, roles, harnesses, top=False)
-    if "pool" in seat and "pool" in allowed:
-        errors += check_pool(where, seat, harnesses)
-    return errors
-
-
-def load_roster(root: Path) -> dict:
-    """roster.yml as a map; raises HqError when it is missing or unreadable."""
-    path = root / "roster.yml"
-    if not path.is_file():
-        raise HqError("roster.yml: missing; it sets the instance's jflow seats")
-    data, errors = read_yaml(root, path)
-    if errors or not isinstance(data, dict):
-        raise HqError((errors or ["roster.yml: must be a map"])[0])
-    return data
-
-
-def roster_repo(roster: dict, repo: str) -> dict:
-    """The roster's per-repo entry for owner/name, matched without case; {} when it has none."""
-    repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
-    return next((v for k, v in repos.items() if str(k).casefold() == repo.casefold() and isinstance(v, dict)), {})
-
-
-def check_roster(root: Path) -> tuple[list[str], list[str]]:
-    """roster.yml, agents/*.yml and harnesses/*.yml: secrets, roles, harnesses, seats, overrides and rules.
-    Returns (errors, warnings)."""
-    errors = check_secrets(root, seat_files(root))
-    roles, e = load_roles(root)
-    errors += e
-    harnesses, e = load_harnesses(root)
-    errors += e
-    try:
-        roster = load_roster(root)
-    except HqError as err:
-        return [*errors, str(err)], []
-    allowed = {"schema_version", "seats", "different_vendors", "other_vendor", "tools", "secrets", "repos", "rules"}
-    errors += [f"roster.yml: unknown key '{k}'" for k in roster if k not in allowed]
-    if type(roster.get("schema_version")) is not int or roster["schema_version"] != 1:
-        errors.append("roster.yml: schema_version must be 1")
-    seats = roster.get("seats")
-    if not isinstance(seats, dict):
-        errors.append("roster.yml: seats must map jflow steps to seats")
-        seats = {}
-    errors += [f"roster.yml: seats.{k} is not a jflow step; use {', '.join(SEAT_STEPS)}" for k in seats
-               if k not in SEAT_STEPS]
-    errors += [f"roster.yml: seats.{k} is missing" for k in ("spec", "build", "check") if k not in seats]
-    for step in SEAT_STEPS:
-        if step in seats:
-            errors += check_seat(f"roster.yml seats.{step}", seats[step], step, roles, harnesses)
-    errors += pool_vendor_errors(roster, seats)
-    if "different_vendors" in roster and type(roster["different_vendors"]) is not bool:
-        errors.append("roster.yml: different_vendors must be true or false")
-    if "other_vendor" in roster:
-        errors += check_seat("roster.yml other_vendor", roster["other_vendor"], "check", roles, harnesses)
-    errors += names_list("roster.yml: tools", roster.get("tools", []))
-    errors += names_list("roster.yml: secrets", roster.get("secrets", []), secret_names=True)
-    if "rules" in roster:
-        errors += check_locked_rules("roster.yml", roster["rules"])
-    repos = roster.get("repos", {})
-    if not isinstance(repos, dict):
-        errors.append("roster.yml: repos must map owner/name to per-repo seats")
-        repos = {}
-    listed = load_instance(root).get("repos")  # check_instance reports a repos that is not a list
-    connected = {r.casefold() for r in listed if isinstance(r, str)} if isinstance(listed, list) else set()
-    merged = {"": seats}  # each repo's seats after its overrides, for the vendor independence check
-    for repo, entry in repos.items():
-        where = f"roster.yml repos.{repo}"
-        if str(repo).casefold() not in connected:
-            errors.append(f"{where}: {repo} is not a connected repo in hq.yml repos")
-        if not isinstance(entry, dict) or set(entry) != {"seats"} or not isinstance(entry["seats"], dict):
-            errors.append(f"{where}: must be a map with only seats")
-            continue
-        merged[repo] = {**seats, **entry["seats"]}
-        for step, seat in entry["seats"].items():
-            if step not in SEAT_STEPS:
-                errors.append(f"{where}.seats.{step} is not a jflow step; use {', '.join(SEAT_STEPS)}")
-            else:
-                errors += check_seat(f"{where}.seats.{step}", seat, step, roles, harnesses, override=True)
-    warnings = []
-    other = roster.get("other_vendor") if isinstance(roster.get("other_vendor"), dict) else {}
-    for repo, steps in merged.items():
-        build, check = (steps.get(k) if isinstance(steps.get(k), dict) else {} for k in ("build", "check"))
-        vendor, where = build.get("vendor"), f"roster.yml{' repos.' + repo if repo else ''}"
-        if not vendor or vendor != check.get("vendor"):
-            continue
-        if roster.get("different_vendors") is False:
-            warnings.append(f"{where}: build and check seats are both {vendor}; "
-                            "a checker from another vendor catches different mistakes")
-        elif other.get("vendor") in (None, vendor):
-            # jflow swaps check to other_vendor here and refuses one on the builder's vendor; an unset
-            # other_vendor would be jflow's own default, which hq cannot see.
-            errors.append(f"{where}: build and check seats are both {vendor}, so jflow checks with other_vendor; "
-                          f"set roster.yml other_vendor to a seat on another vendor than {vendor}")
-    return errors, warnings
-
 
 def jflow_seat(seat: dict | None) -> dict | None:
     """A roster seat in jflow's exact schema: no harness, role or reason."""
@@ -1279,17 +899,6 @@ def jflow_config(roster: dict, repo: str, root: Path) -> dict:
     if instance.get("brain"):
         config["knowledge"] = KNOWLEDGE
     return config
-
-
-def load_valid_roster(root: Path) -> dict | None:
-    """Validated roster.yml when the instance has one, else None. Raises HqError when roster.yml is invalid."""
-    path = root / "roster.yml"
-    if not path.exists() and not path.is_symlink():
-        return None
-    errors, _ = check_roster(root)
-    if errors:
-        raise HqError("roster.yml is not valid; fix it first (`hq check seats`):\n" + "\n".join(errors))
-    return load_roster(root)
 
 
 def resolve_other_vendor(other: dict, check_vendor: str, different: bool, seats: dict, merged: dict,
@@ -1344,8 +953,8 @@ def runtime_jflow_config(roster: dict, repo: str, root: Path) -> dict:
 def config_matches(path: Path, want: dict) -> bool:
     """Whether the file holds `want`, compared as JSON so a hand-formatted file that says the same counts."""
     try:
-        return json.loads(path.read_text(encoding="utf-8")) == want
-    except (OSError, ValueError, UnicodeError):
+        return settings.read_jflow(path) == want
+    except settings.BadSettings:
         return False
 
 
@@ -1379,6 +988,8 @@ def routing_table(root: Path) -> str:
     routing = load_routing(root)
     agents = routing["agents"]
     def name(k):
+        if k not in (None, "panel", *agents):
+            raise HqError(f"routing.yml: unknown maker or reviewer '{redact(k)}'; run `hq check routing`")
         return "—" if k is None else ("Panel of 3, 2+ model families" if k == "panel" else agents[k]["name"])
     rows = ["| Task type | `hq route` key | Maker | Reviewer | Rubrics | Required evidence |", "|---|---|---|---|---|---|"]
     for key, t in routing["task_types"].items():
@@ -1399,7 +1010,7 @@ def seats_table(root: Path) -> str:
                     f"{a.get('runs_on', 'TODO')} | {a.get('billing', 'TODO')} | {a.get('wip', 1)} |")
     jev = routing.get("jev")
     if jev:
-        rows.append(f"| `hq` CLI | — | Jev (`{jev['model']}`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |")
+        rows.append(f"| `hq` CLI | — | Jev (`{jev.get('model', 'jev-latest')}`), typed decisions only | — | typesafe | CI and every machine | TypeSafe API | — |")
     return "\n".join(rows)
 
 
@@ -1443,7 +1054,7 @@ def suggest_route(root: Path, title: str, body: str) -> dict:
     cfg = load_instance(root)
     if check_lanes(cfg):
         raise HqError("hq.yml: lanes or default_lane is missing or invalid; run `hq check all`")
-    jev = (load_routing(root).get("jev") or {}) if (root / "routing.yml").exists() else {}
+    jev = (load_routing(root).get("jev") or {}) if present(root / "routing.yml") else {}
     lanes = {k: lane["description"] for k, lane in cfg["lanes"].items()}
     instructions = "Which lane should this GitHub issue take? Pick the closest lane."
     questions = {
@@ -1520,43 +1131,6 @@ def configured_brain(root: Path) -> str | None:
         return str(find_brain(None, root))
     except HqError:
         return None
-
-
-def factories_file() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "hq" / "factories.yml"
-
-
-DREAM_ROLES = ("writer", "pruner")
-DREAM_KEYS = ("harness", "model", "effort")
-DREAM_HARNESSES = ("claude", "codex", "agy", "copilot")
-DREAM_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-
-
-def check_dream(value) -> list[str]:
-    """Errors in hq.yml `dream:` (writer and pruner harness, model and effort for `hq brain dream`)."""
-    if not isinstance(value, dict):
-        return ["hq.yml: dream must be a map with writer and/or pruner"]
-    errors = [f"hq.yml: dream.{key}: unknown key (use {', '.join(DREAM_ROLES)})"
-              for key in value if key not in DREAM_ROLES]
-    for role in DREAM_ROLES:
-        if role not in value:
-            continue
-        cfg = value[role]
-        if not isinstance(cfg, dict):
-            errors.append(f"hq.yml: dream.{role} must be a map")
-            continue
-        errors.extend(f"hq.yml: dream.{role}.{key}: unknown key (use {', '.join(DREAM_KEYS)})"
-                      for key in cfg if key not in DREAM_KEYS)
-        if "harness" in cfg and cfg["harness"] not in DREAM_HARNESSES:
-            errors.append(f"hq.yml: dream.{role}.harness must be one of {', '.join(DREAM_HARNESSES)}, "
-                          f"got {cfg['harness']!r}")
-        if "model" in cfg and (not isinstance(cfg["model"], str) or not cfg["model"].strip()
-                               or "\n" in cfg["model"] or SECRET_RE.search(cfg["model"])):
-            errors.append(f"hq.yml: dream.{role}.model must be non-empty single-line text")
-        if "effort" in cfg and cfg["effort"] not in DREAM_EFFORTS:
-            errors.append(f"hq.yml: dream.{role}.effort must be one of {', '.join(DREAM_EFFORTS)}, "
-                          f"got {cfg['effort']!r}")
-    return errors
 
 
 def cache_dir(*parts: str, create: bool = True) -> Path:
@@ -1750,7 +1324,7 @@ def repo_entries(root: Path | None, skip: set[Path], require_memory: bool = True
     for repo in connected_repos(root) if root else []:
         try:
             path = find_checkout(root, repo).resolve()
-        except HqError:
+        except NoCheckout:
             continue
         if path in skip or (require_memory and not ((path / "memory").is_dir() or (path / "brain").is_dir())):
             continue
@@ -2446,7 +2020,7 @@ def _classify_target(root: Path, target: str, dest: privacy.Scope, cache: dict) 
         if not checkout:
             try:
                 checkout = find_checkout(root, target)
-            except HqError:
+            except NoCheckout:
                 checkout = None
         if checkout is not None:
             _, ok = privacy.verify_checkout_origin(h, checkout, expected_repo=target)
@@ -2494,7 +2068,7 @@ def decision_targets(root: Path, targets: list[str]):
                 if not checkout:
                     try:
                         checkout = find_checkout(root, nwo)
-                    except HqError:  # a repo with no local checkout still has its GitHub decisions read
+                    except NoCheckout:  # a repo with no local checkout still has its GitHub decisions read
                         checkout = None
                 return [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo, owners)]
         else:
@@ -2739,7 +2313,7 @@ def load_pin(root: Path) -> dict:
     path = root / "skills" / "j-skills.yml"
     if not path.is_file():
         raise HqError("no skills/j-skills.yml in this instance")
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return parse_yaml(path.read_text(encoding="utf-8")) or {}
 
 
 def overlay_files(root: Path) -> list[Path]:
@@ -2840,7 +2414,7 @@ SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.codex/skills")
 
 def connected_repos(root: Path) -> list[str]:
     """The connected owner/name repos: hq.yml `repos`, none when it is omitted."""
-    if (root / "hq.yml").is_file():
+    if present(root / "hq.yml"):
         errors = check_instance(root)
         if errors:
             raise HqError("\n".join(errors))
@@ -2858,44 +2432,48 @@ def resolve_target(root: Path, target: str, repos: list[str] | None = None) -> t
 
 def main_checkout(path: Path) -> Path:
     """The main checkout of a linked worktree, else the path itself. A non-git folder never reaches a parent repo."""
-    path = path.resolve()
-    if (path / ".git").is_file():
-        common = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                capture_output=True, text=True).stdout.strip()
-        main = Path(common).parent.resolve() if common else None
-        if main and main != path and (main / ".git").is_dir():
+    path = resolved(path)
+    if os.path.isfile(path / ".git"):
+        common = hosts.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main = resolved(Path(common).parent) if common else None
+        if main and main != path and os.path.isdir(main / ".git"):
             return main
     return path
 
 
+def checkout_maps(root: Path) -> tuple[list[Path], list[tuple[Path, Path, dict[str, str]]]]:
+    """(the factory's checkout and its main one, each with its .hq/repos.yml and what that maps)."""
+    bases = list(dict.fromkeys([root, main_checkout(root)]))
+    return bases, [(b, b / ".hq" / "repos.yml", checkout_map(b / ".hq" / "repos.yml")) for b in bases]
+
+
+class NoCheckout(HqError):
+    """A repo has no checkout here, which many commands go on without. A .hq/repos.yml that cannot be used is no such
+    answer: it raises settings.BadSettings, and stops them."""
+
+
 def find_checkout(root: Path, repo: str) -> Path:
     """The repo's local checkout: the .hq/repos.yml maps first, then a sibling whose git origin is the
-    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones."""
+    repo. A linked worktree of the instance also uses its main worktree's map and siblings. Never clones. A sibling
+    that cannot be read is passed over, and named when no other one matches."""
     root = root.resolve()
-    bases = list(dict.fromkeys([root, main_checkout(root)]))
-    for base in bases:
-        mapping = base / ".hq" / "repos.yml"
-        if not mapping.is_file():
-            continue
-        try:
-            data = yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError, UnicodeError) as e:
-            raise HqError(f"{mapping}: cannot read: {str(e).splitlines()[0]}") from e
-        if not isinstance(data, dict):
-            raise HqError(f"{mapping}: must map owner/repo to a local path")
+    bases, maps = checkout_maps(root)
+    for base, mapping, data in maps:
         for key, value in data.items():
             if str(key).casefold() == repo.casefold():
-                path = base / Path(str(value)).expanduser()
-                if not (path / ".git").exists():
-                    raise HqError(f"{mapping} maps {repo} to {path}, which is not a git checkout")
-                resolved = path.resolve()
-                origin = git_origin(resolved)
+                path = base / settings.expand(value, f"{mapping} {key}")
+                if not os.path.exists(path / ".git"):
+                    raise NoCheckout(f"{mapping} maps {repo} to {path}, which is not a git checkout")
+                origin = git_origin(resolved(path))
                 if origin is not None and origin != repo.casefold():
-                    raise HqError(f"{mapping} maps {repo} to a checkout with a mismatched origin")
-                return resolved
+                    raise NoCheckout(f"{mapping} maps {repo} to a checkout with a mismatched origin")
+                return resolved(path)
+    unreadable = []
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
-            if not (sibling / ".git").is_dir():  # a linked worktree has a .git file; only main checkouts count
+            if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
+                if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
+                    unreadable.append(sibling.name)
                 continue
             origin = subprocess.run(["git", "-C", str(sibling), "remote", "get-url", "origin"],
                                     capture_output=True, text=True).stdout.strip()
@@ -2903,7 +2481,8 @@ def find_checkout(root: Path, repo: str) -> Path:
             if m and m.group(1).casefold() == repo.casefold():
                 return sibling
     home = bases[-1]
-    raise HqError(f"no local checkout of {repo} beside {home}. Clone it with\n"
+    unread = f" ({', '.join(unreadable)} cannot be read, so hq did not look there)" if unreadable else ""
+    raise NoCheckout(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
                   f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
                   f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
 
@@ -2956,7 +2535,7 @@ def find_instance(path: Path, explicit: str | None = None) -> dict:
     for p in [top, *top.parents]:
         if is_instance(p) and searched(p):
             return result(p)
-    siblings = {s.resolve() for s in main.parent.iterdir() if (s / "hq.yml").is_file()} - {main}
+    siblings = {s.resolve() for s in main.parent.iterdir() if os.path.isfile(s / "hq.yml")} - {main}
     hits = [s for s in sorted(siblings) if searched(s)]
     if len(hits) > 1:
         raise AmbiguousInstance(f"{label} is listed by more than one hq instance: {', '.join(map(str, hits))}; "
@@ -2997,6 +2576,29 @@ def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
         target.symlink_to(source, target_is_directory=True)
 
 
+def run_start(checkout: Path, number: int) -> str | None:
+    """The ref that a new jflow/N worktree starts at: the local or origin jflow/N branch, else the default branch. Only git's
+    clean "no such ref" moves on to the next one: a slow or failed look says nothing about the branch, so it refuses."""
+    refs = (f"refs/heads/jflow/{number}", f"refs/remotes/origin/jflow/{number}", "refs/remotes/origin/HEAD",
+            "refs/heads/main", "refs/heads/master", "HEAD")
+    for ref in refs:
+        code = hosts.run_git(checkout, "rev-parse", "--verify", "--quiet", ref)[0]
+        if code == 0:
+            return ref
+        if code == 1 and ref in refs[:2]:  # rev-parse exits 1 for a damaged branch too, and symbolic-ref only for one not there
+            code = hosts.run_git(checkout, "symbolic-ref", "--quiet", ref)[0]
+            common = hosts.git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            packed, file = Path(common or "") / "packed-refs", Path(common or "") / ref
+            # Both pass over a dangling link, and over a folder in place of the packed refs.
+            if not common or os.path.isdir(packed) or any(os.path.islink(p) and not os.path.exists(p)
+                                                          for p in (packed, file, *file.parents)):
+                code = None
+        if code != 1:
+            raise HqError(f"git could not say whether {checkout} has {ref}, so nothing was started. Run the same command "
+                          "again once git answers")
+    return None
+
+
 def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) -> tuple[Path, bool]:
     """(path, created) of the linked worktree on branch jflow/N. Reuses the one git already has; else
     adds one from the local or origin jflow/N branch, or a new branch from the default branch.
@@ -3020,14 +2622,13 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
         return dest, False
     if dest.exists():
         raise HqError(f"{dest} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
-    def has(ref):
-        return subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "--quiet", ref],
-                              capture_output=True).returncode == 0
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if has(f"refs/heads/{branch}") or has(f"refs/remotes/origin/{branch}"):
+    start = run_start(checkout, number)
+    if start is None:
+        raise HqError(f"{checkout} has no commit to start {branch} from")
+    if start.endswith(f"/{branch}"):
         git("-C", str(checkout), "worktree", "add", "--quiet", str(dest), branch)
     else:
-        start = next(r for r in ("refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "HEAD") if has(r))
         git("-C", str(checkout), "worktree", "add", "--quiet", "-b", branch, str(dest), start)
     _link_web_node_modules(checkout, dest)
     return dest, True
@@ -3231,9 +2832,7 @@ def cmd_conduct(a):
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         env = {**env, **vault.start_run(h, root, hq, repo, worktree)}
-        child_env = {**os.environ, **env}
-        if launch["resumed"] and launch["record"]["jflow_config"]["path"] is None:
-            child_env.pop("JFLOW_CONFIG", None)
+        child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
         code = 1
         try:
@@ -3245,7 +2844,6 @@ def cmd_conduct(a):
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")
     raise SystemExit(code)
-
 
 
 def cmd_wake(a):
@@ -3314,7 +2912,7 @@ def cmd_route(a):
         h = sys.modules[__name__]
         repo = pick_repo(connected_repos(root), a.repo) if getattr(a, "repo", None) else None
         org.enforce(h, root, a.hq)  # an HQ with jev: false stops Jev before it is asked
-        if (root / "hq.yml").is_file():
+        if present(root / "hq.yml"):
             policy.enforce_jev(h, root, repo=repo, explicit_hq=a.hq)
         body = read_text_arg(a.body_file)
         result = suggest_route(root, a.title or "", body)
@@ -3352,9 +2950,14 @@ def cmd_docs(a):
 
 def check_root(root: Path, what: str, hq: str | None = None) -> tuple[list[str], list[str]]:
     """`hq check <what>` on an instance root, without printing: (errors, warnings). `all` is every check, which
-    hq web also runs on a proposed config before it writes it."""
+    hq web also runs on a proposed config before it writes it, and names each broken file instead of stopping there."""
+    with reporting() if what == "all" else contextlib.nullcontext():
+        return run_checks(root, what, hq)
+
+
+def run_checks(root: Path, what: str, hq: str | None) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
-    if what == "all" and (root / "hq.yml").exists():
+    if what == "all" and present(root / "hq.yml"):
         errors += check_instance(root, lanes=True)
         errors += check_codeowners(root)
     if what == "all":
@@ -3366,7 +2969,7 @@ def check_root(root: Path, what: str, hq: str | None = None) -> tuple[list[str],
         errors += check_trials(root)
         errors += check_improvements(root)
         errors += check_prices(root)
-    if what == "seats" or (what == "all" and (root / "roster.yml").exists()):
+    if what == "seats" or (what == "all" and present(root / "roster.yml")):
         e, w = check_roster(root)
         errors += e or check_own_seats(root)
         warnings += w
@@ -3411,10 +3014,10 @@ def check_hq(root: Path, explicit: str | None = None) -> tuple[list[str], list[s
     every HQ rule. A factory that declares hq: without a local HQ checkout passes on syntax alone. A retired
     factories.yml `factories:` is a warning here, since it names other factories, not this one."""
     try:
-        host = org.read_host(sys.modules[__name__], retired=("brains",))
-        warnings = [f"{factories_file()}: `factories:` is retired (#283): {org.RETIRED_HOST_KEYS['factories']}"
+        host = settings.read_host(retired=("brains",))
+        warnings = [f"{factories_file()}: `factories:` is retired (#283): {settings.RETIRED_HOST_KEYS['factories']}"
                     ] if "factories" in host else []
-        if (root / "hq.yml").is_file() and not check_instance(root):
+        if present(root / "hq.yml") and not check_instance(root):
             org.enforce(sys.modules[__name__], root, explicit, need_checkout=False, host=host)
     except HqError as e:
         return str(e).splitlines(), []
@@ -3427,15 +3030,15 @@ def cmd_check(a):
     if a.what != "readiness" and any(getattr(a, k, None) for k in ("repo", "profile", "issue", "json")):
         raise HqError("--repo, --profile, --issue and --json go with `hq check readiness` only")
     if a.what == "readiness":
-        root = find_root(a.root)
-        report = readiness.evaluate_readiness(
-            sys.modules[__name__],
-            root,
-            repo=a.repo,
-            profile=a.profile or "supervised",
-            issue=a.issue,
-            explicit_hq=a.hq,
-        )
+        with reporting():
+            report = readiness.evaluate_readiness(
+                sys.modules[__name__],
+                find_root(a.root),
+                repo=a.repo,
+                profile=a.profile or "supervised",
+                issue=a.issue,
+                explicit_hq=a.hq,
+            )
         if a.json:
             print(json.dumps(report, indent=2))
         else:
@@ -3451,7 +3054,8 @@ def cmd_check(a):
     elif a.what == "issue":
         errors = check_issue_body(read_text_arg(a.body_file))
     else:
-        root = find_root(a.root)
+        with reporting() if a.what == "all" else contextlib.nullcontext():
+            root = find_root(a.root)
         errors, warnings = check_root(root, a.what, a.hq)
         for w in warnings:
             print(redact(f"warning: {w}"))
@@ -3713,10 +3317,9 @@ def scores_warn(where, error):
 
 
 def git_origin(path: Path) -> str | None:
-    if not (path / ".git").exists():  # a folder inside another checkout has no origin of its own
+    if not os.path.exists(path / ".git"):  # a folder inside another checkout has no origin of its own
         return None
-    remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip()
+    remote = hosts.git(path, "remote", "get-url", "origin") or ""
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", remote)
     return m[1].casefold() if m else None
 
@@ -3779,11 +3382,6 @@ def retrieval_entries(lookups: list[dict]) -> list[dict]:
             for r in lookups for e in r.get("entries") or [] if isinstance(e, dict) and isinstance(e.get("ref"), str)]
 
 
-def model_key(model) -> str:
-    """A model id with dotted and dashed versions spelled one way: claude-opus-5-5 and claude-opus-5.5 match."""
-    return re.sub(r"(?<=\d)-(?=\d)", ".", str(model or "").replace(".", "-"))
-
-
 def usage_fields(r: dict) -> dict:
     """The usage a step or usage record carries; a missing or malformed value is left out, so it counts as unknown."""
     tokens = r.get("tokens") if isinstance(r.get("tokens"), dict) else {}
@@ -3838,8 +3436,8 @@ def check_prices(root: Path) -> list[str]:
     if errors:
         return errors
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeError, ValueError) as e:  # ValueError: a date such as 2026-13-01
+        data = parse_yaml(path.read_text(encoding="utf-8"))
+    except BAD_CONFIG as e:
         return [f"prices.yml: cannot read: {type(e).__name__}"]
     if not isinstance(data, dict):
         return ["prices.yml: must be a map"]
@@ -3880,7 +3478,7 @@ def load_prices(root: Path | None) -> dict:
     if errors:
         scores_warn(root / "prices.yml", "not used, every cost is unknown: " + "; ".join(errors))
         return {}
-    models = yaml.safe_load((root / "prices.yml").read_text(encoding="utf-8"))["models"]
+    models = parse_yaml((root / "prices.yml").read_text(encoding="utf-8"))["models"]
     return {model_key(m): dict(p, cache_write_input=p.get("cache_write_input", p["input"])) for m, p in models.items()}
 
 
@@ -3989,7 +3587,7 @@ def scores_repos(root: Path) -> list[str]:
             continue
         try:  # .hq/repos.yml first, then a sibling whose origin is this repo, not a same-named fork
             repos += [nwo, str(find_checkout(root, nwo))]
-        except HqError:  # a repo with no local checkout still has its GitHub runs read
+        except NoCheckout:  # a repo with no local checkout still has its GitHub runs read
             repos.append(nwo)
     return repos
 
@@ -4809,7 +4407,7 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
             return None, {}, {}
         try:
             checkout = find_checkout(root, nwo)
-        except HqError:
+        except NoCheckout:
             return None, {}, {}  # an uncloned repo still has its GitHub state
         return checkout, *checkout_runs(checkout)
 
@@ -5220,7 +4818,7 @@ def sweep_targets(root: Path, targets: list[str]):
             if not checkout:
                 try:
                     checkout = find_checkout(root, target)
-                except HqError:  # a repo with no local checkout still has its GitHub runs swept
+                except NoCheckout:  # a repo with no local checkout still has its GitHub runs swept
                     checkout = None
             yield target, lambda target=target, checkout=checkout: [
                 *(sweep_file_runs(checkout) if checkout else []), *sweep_github_runs(target)]
@@ -5362,63 +4960,11 @@ ZERO_HUMAN_MERGE = "zero-human-merge"
 TRIAL_PIN = "trial.json"  # in <worktree-git-dir>/jflow/<N>/: the run's arm, kept across reruns
 TRIAL_CONFIG = "trial-config.json"  # beside it: the jflow config conductor gets through JFLOW_CONFIG
 ROSTER_CONFIG = "roster-config.json"  # beside it: generated from roster.yml and hq.yml for non-trial runs
-POOL_KEYS = ("harness", "model", "vendor")
 RUN_LINE_RE = re.compile(r"(?im)^\s*[-*]\s+\*\*Run:\*\*\s*`?([\w-]+)")
 # Proof-row strata: a run whose row count is unknown counts with the small ones.
 TRIAL_STRATA = (("<= 7 rows", lambda n: n is None or n <= 7), (">= 8 rows", lambda n: n is not None and n >= 8))
 TRIAL_METRICS = (("corrections", "Corrections per run"), ("escaped", "Escaped-defect rate"),
                  ("cost", "Whole-loop cost (USD)"))
-
-
-def same_model(a, b) -> bool:
-    """Two seats or pool entries name the same vendor and model."""
-    return isinstance(a, dict) and isinstance(b, dict) and a.get("vendor") == b.get("vendor") \
-        and model_key(a.get("model")) == model_key(b.get("model"))
-
-
-def check_pool(where: str, seat: dict, harnesses: dict) -> list[str]:
-    """seats.build.pool: untried builders, each a harness, model and vendor the harness offers, none the incumbent's
-    model and no two the same."""
-    pool = seat.get("pool")
-    if not isinstance(pool, list):
-        return [f"{where}.pool: must be a list of harness, model and vendor maps"]
-    errors = []
-    for i, entry in enumerate(pool):
-        at = f"{where}.pool[{i}]"
-        if not isinstance(entry, dict):
-            errors.append(f"{at}: must be a map with harness, model and vendor")
-            continue
-        errors += [f"{at}: unknown key '{k}'" for k in entry if k not in POOL_KEYS]
-        bad = [k for k in POOL_KEYS if not isinstance(entry.get(k), str) or not entry[k].strip()]
-        errors += [f"{at}: {k} must be non-empty text" for k in bad]
-        if bad:
-            continue
-        offered = harnesses.get(entry["harness"], {}).get("models", {})
-        if entry["harness"] not in harnesses:
-            errors.append(f"{at}: harness '{entry['harness']}' has no harnesses/{entry['harness']}.yml")
-        elif entry["model"] not in offered.get(entry["vendor"], []):
-            errors.append(f"{at}: harness '{entry['harness']}' does not offer model '{entry['model']}' "
-                          f"for vendor '{entry['vendor']}'")
-        if same_model(entry, seat):
-            errors.append(f"{at}: {entry['model']} is the incumbent build seat; a challenger must differ")
-        if any(same_model(entry, other) for other in pool[:i]):
-            errors.append(f"{at}: {entry['model']} is listed twice")
-    return errors
-
-
-def pool_vendor_errors(roster: dict, seats: dict) -> list[str]:
-    """A challenger on the check seat's vendor would be checked by its own vendor, which jflow allows only with
-    different_vendors: false."""
-    build, check = (seats.get(k) if isinstance(seats.get(k), dict) else {} for k in ("build", "check"))
-    pool = build.get("pool") if isinstance(build.get("pool"), list) else []
-    vendor = check.get("vendor")
-    if roster.get("different_vendors") is False or not vendor:
-        return []
-    return [f"roster.yml seats.build.pool[{i}]: vendor {vendor} is also the check seat's vendor, and different_vendors "
-            f"is not false; a {vendor} builder needs a checker from another vendor, and a new checker must first be "
-            "certified through the benchmarks/ replay gate (`hq benchmark`). Pick a builder on another vendor, or "
-            "set different_vendors: false"
-            for i, entry in enumerate(pool) if isinstance(entry, dict) and entry.get("vendor") == vendor]
 
 
 def trial_errors(r) -> list[str]:
@@ -5515,9 +5061,7 @@ def append_trial(path: Path, record: dict):
 
 
 def lane_effort(root: Path, lane: str = TRIAL_LANE) -> str | None:
-    lanes = load_instance(root).get("lanes")
-    lanes = lanes if isinstance(lanes, dict) else DEFAULT_LANES
-    entry = lanes.get(lane) if isinstance(lanes.get(lane), dict) else {}
+    entry = settings.load_lanes(root).get("lanes", DEFAULT_LANES).get(lane, {})
     return entry.get("effort") or DEFAULT_LANES.get(lane, {}).get("effort")
 
 
@@ -5585,7 +5129,7 @@ def issue_facts(root: Path, repo: str, number: int, lane: str | None, zero_human
         facts["zero_human_merge"] |= ZERO_HUMAN_MERGE in label_names(issue)
     except HqError as e:
         facts["unread"] = str(e).splitlines()[0] if str(e) else "gh failed"
-    facts["lane"] = facts["lane"] or load_instance(root).get("default_lane") or DEFAULT_LANE
+    facts["lane"] = facts["lane"] or settings.load_lanes(root).get("default_lane") or DEFAULT_LANE
     return facts
 
 
@@ -5677,11 +5221,11 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
     pin = folder / TRIAL_PIN
     if pin.is_file():
         try:
-            data = json.loads(pin.read_text(encoding="utf-8"))
+            data = parse_json(pin.read_text(encoding="utf-8"))
             cfg_path = folder / TRIAL_CONFIG
             if isinstance(data, dict) and cfg_path.is_file():
                 if not preserve_runtime_config:
-                    existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    existing = parse_json(cfg_path.read_text(encoding="utf-8"))
                     if isinstance(existing, dict):
                         completed = complete_trial_config(root, repo, existing)
                         if completed != existing:
@@ -6447,9 +5991,14 @@ def improve_errors(c: dict, tree: Path, start: str, roster: dict, layers) -> lis
         if r.returncode:
             errors.append(f"hq brain check failed: {(r.stderr or r.stdout).strip()[-800:]}")
     else:
-        old = yaml.safe_load(run_git_in(tree, "show", f"{start}:roster.yml")) or {}
-        new, _ = read_yaml(tree, tree / "roster.yml")
-        keys = [k for k in changed_keys(old, new if isinstance(new, dict) else {}) if k != "seats.build.pool"]
+        show = subprocess.run(["git", "-C", str(tree), "show", f"{start}:roster.yml"], capture_output=True)
+        if show.returncode:
+            raise HqError(f"git show {start[:12]}:roster.yml failed in {tree}")
+        try:
+            old, new = settings.committed_roster(show.stdout, f"roster.yml at {start[:12]}"), settings.read_roster(tree) or {}
+        except settings.BadSettings as e:
+            return [f"blocked: {e}"]
+        keys = [k for k in changed_keys(old, new) if k != "seats.build.pool"]
         errors += [f"blocked: roster.yml {k} changed; only seats.build.pool may" for k in keys]
         if not keys:
             errors += [f"hq check all: {e}" for e in check_root(tree, "all")[0]]
@@ -6509,10 +6058,10 @@ def improve_docs(root: Path, c: dict, skills_repo: str | None) -> dict[str, str]
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
     docs = {}
-    with contextlib.suppress(HqError):
+    with contextlib.suppress(NoCheckout):
         if skills_repo:
             docs[f"{skills_repo} {SKILL_IMPACT}"] = read(find_checkout(root, skills_repo) / SKILL_IMPACT)
-    with contextlib.suppress(HqError):
+    with contextlib.suppress(NoCheckout):
         if c["category"] == "skill":
             docs[f"{c['repo']} PRODUCT.md"] = read(find_checkout(root, c["repo"]) / "PRODUCT.md")
     docs["hq instance PRODUCT.md"] = read(root / "PRODUCT.md")
@@ -6735,7 +6284,7 @@ def cmd_gate(a):
     explicit_log = Path(a.log) if a.log else None
     log = explicit_log
     if not log and a.apply:  # inside an instance repo
-        log = root / DECISIONS_LOG if root and (root / "hq.yml").is_file() else None
+        log = root / DECISIONS_LOG if root and present(root / "hq.yml") else None
     record = None
     gate_cache: dict = {}
     route_root = root
@@ -6850,9 +6399,10 @@ def _dream_private_decision_args(root: Path | None, brain: Path, rest: list[str]
     return ["--decisions", str(scoped)]
 
 
-def dream_one_factory(a, root: Path | None, rest: list[str], *,
-                      extra_env: dict[str, str] | None = None) -> int:
-    """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags."""
+def dream_one_factory(a, root: Path | None, rest: list[str], *, extra_env: dict[str, str] | None = None,
+                      before=None) -> int:
+    """Run brain.py dream for one factory with its own connected repos, bookmark file and hq.yml `dream:` flags.
+    `before` runs once all of the factory's settings are read, just before its first brain call."""
     h = sys.modules[__name__]
     policy_env = policy.enforce_dream(h, root, rest, explicit_hq=getattr(a, "hq", None))
     layers = BrainLayers(a, root)
@@ -6869,6 +6419,8 @@ def dream_one_factory(a, root: Path | None, rest: list[str], *,
     if root and not has_cli_flag(rest, "--state", min_prefix=len("--stat")):
         state_args = ["--state", str(dream_state_path(root, dry_run=has_cli_flag(rest, "--dry-run")))]
     merged_env = {**(extra_env or {}), **policy_env} or None
+    if before:
+        before(layers)
     return run_brain(layers.script(), brain, "dream", *extra, *dec_args, *state_args, *flags, *rest,
                      extra_env=merged_env).returncode
 
@@ -6897,66 +6449,119 @@ def dream_repo(a, root: Path, target: tuple[str, Path], rest: list[str], *,
                      extra_env=merged_env).returncode
 
 
+def dream_ready(repo: str, path: Path | None, hq_dir: Path, rest: list[str]) -> bool:
+    """Whether the factory at `path` has a brain to dream. Raises for one whose checkout, settings or HQ rules are not in
+    order, before anything opens a brain, so only a valid factory without `brain:` is passed over. A catch-up calls no
+    model, so the HQ's rules on models do not apply to it."""
+    if path is None:
+        raise HqError(f"no local checkout; map it under `paths:` in {factories_file()} or clone it beside {hq_dir}")
+    if not is_instance(path):
+        raise HqError("no hq.yml found")
+    origin = git_origin(path)
+    if origin is not None and origin != repo.casefold():
+        raise HqError("checkout origin does not match configured factory")
+    h = sys.modules[__name__]
+    (org.resolve if has_cli_flag(rest, "--catch-up") else org.enforce)(h, path, str(hq_dir))
+    checkout_maps(path)
+    if not load_instance(path).get("brain"):
+        return False
+    dream_flags(path, rest)
+    policy.enforce_dream(h, path, rest, explicit_hq=str(hq_dir))
+    return True
+
+
+def guard_brain(path: Path, failed: dict[Path, str]) -> None:
+    """Stop when the brain of the factory at `path`, or a link in it or in a folder it links to, leads into the checkout
+    of a factory that failed (`failed`: its folder and its repo): going on past that factory must not open its brain by
+    another's `brain:`. The deepest known checkout around a place owns it. Whose brain a factory may name at all is
+    #359's rule."""
+    if not failed:
+        return
+    mine = {resolved(path), main_checkout(path)}
+
+    def check(entry) -> None:
+        place = resolved(Path(entry))
+        around = [f for f in (*mine, *failed) if place == f or f in place.parents]
+        owner = max(around, key=lambda f: len(f.parts), default=None)
+        if owner in failed and owner not in mine:
+            raise HqError(f"its brain leads into the checkout of {failed[owner]}, which failed, so hq does not open it")
+
+    todo, walked = brain_candidates(path), set()
+    for brain in todo:  # what hq itself reads there before brain.py runs, also where the walk below may not look
+        for name in ("", "raw", ".hq", ".hq/projects.yml"):
+            check(os.path.join(brain, name))
+    while todo:
+        folder = resolved(Path(todo.pop()))  # checked before it came on the list
+        if folder in walked:  # a link back up
+            continue
+        walked.add(folder)
+        with contextlib.suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    check(entry.path)
+                with contextlib.suppress(OSError):  # a link to itself, which must not end the walk of its neighbours
+                    if entry.is_dir():
+                        todo.append(entry.path)
+
+
 def dream_all_factories(a, rest: list[str]) -> int:
     """Dream each factory in the host HQ's org.yml in turn, found through factories.yml `paths:` or beside the HQ
     checkout. Skips factories without a brain; continues past failures and exits non-zero naming every failed or
-    missing factory."""
+    missing factory. A broken org.yml stops the whole run first. Every factory is checked before the first one dreams, so
+    a failed one's brain stays shut wherever it is in the list."""
     if has_cli_flag(rest, "--state", min_prefix=len("--st")):
         raise HqError("hq brain dream --all-factories: cannot combine with --state; "
                       "each factory keeps its own bookmark file under ~/.local/state/hq/dream/")
     hq_dir, listed = org.org_factories(sys.modules[__name__], a.hq)
     hq_env = {"HQ_ORG": str(hq_dir)}
-    dry_run = has_cli_flag(rest, "--dry-run")
-    mock = has_cli_flag(rest, "--mock")
-    has_sessions = has_cli_flag(rest, "--sessions", min_prefix=len("--sess"))
-    exported = False
-    failed = []
+    export = not any(has_cli_flag(rest, flag, min_prefix=n) for flag, n in
+                     (("--dry-run", None), ("--mock", None), ("--sessions", len("--sess"))))
+    failed, closed, faults = [], {}, {}
+    host = settings.read_host()
+
+    def ready(repo: str, path: Path | None) -> bool:
+        try:
+            return dream_ready(repo, path, hq_dir, rest)
+        except (HqError, policy.PolicyDenied, OSError) as e:
+            faults[repo] = denied(e) if isinstance(e, OSError) else str(e)
+            place = resolved(path or org.factory_place(sys.modules[__name__], hq_dir, repo, host))
+            closed.update({place: repo, main_checkout(place): repo})
+            raise
+
+    for repo, path in listed:
+        with contextlib.suppress(HqError, policy.PolicyDenied, OSError):
+            ready(repo, path)
     for repo, path in listed:
         label = repo
-        if path is None:
-            print(f"hq brain dream: {repo}: no local checkout; map it under `paths:` in {factories_file()} or clone it "
-                  f"beside {hq_dir}", file=sys.stderr)
-            failed.append(label)
-            continue
-        if not is_instance(path):
-            print(f"hq brain dream: {label} ({path}): no hq.yml found", file=sys.stderr)
-            failed.append(label)
-            continue
-        origin = git_origin(path)
-        if origin is not None and origin != repo.casefold():
-            print(f"hq brain dream: {repo}: checkout origin does not match configured factory", file=sys.stderr)
-            failed.append(label)
-            continue
-        cfg = load_instance(path)
-        label = str(cfg.get("name") or path.name)
-        try:
-            layers = BrainLayers(argparse.Namespace(brain=None, brain_script=a.brain_script), path)
-        except HqError as e:
-            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
-            failed.append(label)
-            continue
-        if not layers.own:
-            if cfg.get("brain"):
-                print(f"hq brain dream: {label} ({path}): {layers.own_error}", file=sys.stderr)
-                failed.append(label)
-            else:
-                print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
-            continue
-        try:
-            policy.enforce_dream(sys.modules[__name__], path, rest, explicit_hq=str(hq_dir))
-            if not exported and not dry_run and not mock and not has_sessions:
+
+        def export_once(layers: BrainLayers, repo=repo) -> None:
+            nonlocal export
+            if export:
                 exp = run_brain(layers.script(), layers.own, "export", extra_env=hq_env)
                 if exp.returncode:
-                    print(f"hq brain dream: export failed before {label} (exit {exp.returncode})", file=sys.stderr)
-                exported = True
+                    print(f"hq brain dream: export failed before {repo} (exit {exp.returncode})", file=sys.stderr)
+            export = False
+
+        try:
+            if repo in faults:
+                raise HqError(faults[repo])
+            dreams = ready(repo, path)  # again: the factories before it may have taken hours
+            label = str(load_instance(path).get("name") or path.name)
+            if not dreams:
+                print(f"hq brain dream: skipping {label} ({path}): no brain configured", file=sys.stderr)
+                continue
+            guard_brain(path, closed)
             code = dream_one_factory(argparse.Namespace(brain=None, brain_script=a.brain_script, hq=str(hq_dir)),
-                                     path, rest, extra_env=hq_env)
-            if code:
-                print(f"hq brain dream: {label} ({path}) failed with exit {code}", file=sys.stderr)
-                failed.append(label)
+                                     path, rest, extra_env=hq_env, before=export_once)
+            why = f"failed with exit {code}" if code else None
         except (HqError, policy.PolicyDenied) as e:
-            print(f"hq brain dream: {label} ({path}): {e}", file=sys.stderr)
-            failed.append(label)
+            why = str(e)
+        except OSError as e:
+            why = denied(e)
+        if why:
+            print(compat.redact_text(sys.modules[__name__], f"hq brain dream: {label} ({repo}, {path or 'no checkout'}): {why}"),
+                  file=sys.stderr)
+            failed.append(label if label == repo else f"{label} ({repo})")
     if failed:
         raise HqError(f"hq brain dream --all-factories failed for: {', '.join(failed)}")
     return 0
@@ -7548,6 +7153,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    drop_repo_vars()
     parser = build_parser()
     args, rest = parser.parse_known_args(argv)
     if rest and not (args.cmd == "brain" and args.brain_cmd in BRAIN_PASS):
@@ -7563,6 +7169,9 @@ def main(argv: list[str] | None = None) -> int:
         args.fn(args)
     except (HqError, policy.PolicyDenied) as e:
         print(compat.redact_text(sys.modules[__name__], f"hq: {e}"), file=sys.stderr)
+        return 1
+    except PermissionError as e:  # a file hq needs and cannot read, or cannot write: stop, and say which
+        print(compat.redact_text(sys.modules[__name__], f"hq: {denied(e)}"), file=sys.stderr)
         return 1
     except SystemExit as e:
         return int(e.code or 0)

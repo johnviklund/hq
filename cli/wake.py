@@ -33,14 +33,6 @@ WAKE_DEFAULTS: dict[str, object] = {
     "missed_after_minutes": 60,
     "max_consecutive_failures": 5,
 }
-WAKE_INT_KEYS = (
-    "lease_minutes",
-    "max_active",
-    "max_reclaims",
-    "missed_after_minutes",
-    "max_consecutive_failures",
-)
-WAKE_KEYS = frozenset(("enabled", *WAKE_INT_KEYS))
 HEARTBEAT_TITLE = "hq-wake-heartbeat"
 STATE_REL = Path(".hq") / "wake-state.json"
 WAKE_LOCK_REL = Path(".hq") / "wake.lock"
@@ -88,24 +80,10 @@ PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-—.]+|<[^>]+>|tbd|todo)$", re.I)
 
 # ---------------------------------------------------------------- config
 
-def check_wake(value: object) -> list[str]:
-    """Validate an optional hq.yml `wake` block."""
-    if not isinstance(value, dict):
-        return ["hq.yml: wake must be a map"]
-    errors = [f"hq.yml: wake has unknown key {key!r}" for key in value if key not in WAKE_KEYS]
-    if "enabled" in value and type(value["enabled"]) is not bool:
-        errors.append("hq.yml: wake.enabled must be true or false")
-    errors.extend(
-        f"hq.yml: wake.{key} must be a positive integer"
-        for key in WAKE_INT_KEYS
-        if key in value and (type(value[key]) is not int or value[key] < 1)
-    )
-    return errors
-
 
 def load_wake_config(h: ModuleType, root: Path) -> dict[str, object]:
     """Effective wake config from hq.yml merged with engine defaults."""
-    if (root / "hq.yml").is_file():
+    if h.present(root / "hq.yml"):
         errors = h.check_instance(root)
         if errors:
             raise h.HqError("\n".join(errors))
@@ -849,7 +827,7 @@ def has_active_conductor_lock(h: ModuleType, root: Path, nwo: str, number: int) 
     candidates: list[Path] = []
     try:
         checkout = h.find_checkout(root, nwo)
-    except h.HqError:
+    except h.NoCheckout:
         checkout = None
     if checkout is not None:
         common = subprocess.run(
@@ -2332,6 +2310,7 @@ def _emit_wake_result(h: ModuleType, out: dict, as_json: bool) -> None:
             f"  unsupported: {item['capability']}: {item['reason']}"
             for item in out["policy"].get("unsupported_restrictions") or []
         )
+        lines.extend(h.policy.left_open(out["policy"]))
     for item in out.get("skipped") or []:
         ref = f"{item['repo']}#{item['number']} " if item.get("repo") else ""
         lines.append(f"  skipped {ref}({item['reason']})")

@@ -19,8 +19,8 @@ session from a Start run card once a named issue is open and `ready-for-agent`.
 - `chat-close` `close-chat` in an idle session's header, or `close-session` on its `active-sessions` row, closes it:
   its ACP server process exits at once, it leaves `active-sessions` and the factory Overview's Sessions, and Activity
   lists it as `Closed`. A running turn answers 409. A new message in it opens it again on a new ACP server.
-- `chat-start-run` Start run sends `conductor <issue URL>` as the chat's next turn, on the same ACP session (or T3
-  thread); the card settles as `Started`, with no button, across reloads. No `/api/threads` run starts.
+- `chat-start-run` Where the HQ does not require different vendors, Start run sends `conductor <issue URL>` as the chat's
+  next turn, on the same ACP session (or T3 thread); the card settles as `Started`, with no button, across reloads. No `/api/threads` run starts.
 
 ## How to get to it (user POV)
 - `Home` in the sidebar, or `New session` beside `Active sessions` (route `new`): `Factory` and `Permissions`
@@ -42,6 +42,10 @@ for permission first.
 - **Permission.** In a chat started with `Permissions` set to `Ask each time`, send `needs permission` → a card
   with `Allow` and `Reject`;
   `control click --role button --name Allow` → `Answered: Allow`, no buttons.
+- **Start run under the HQ's vendor rule.** The seeded HQ requires different vendors, so the same click says that a chat
+  cannot pass that check yet, names the issue and the Queue of `inst`, and leaves the card waiting (HTTP 403, until
+  #377). The chat still answers the next message. For the next step, set `different_vendors: false` in
+  `<scratch>/work/hq-org/org.yml`.
 - **Start the run.** `control click --role button --name "Start run" --exact` on the card → the route stays
   `chat/<id>`, the user bubble reads `conductor https://github.com/org/demo/issues/11`, the reply streams in the same
   chat, and the card turns `data-state="started"` with `Started: …` and no button, also after `control open chat/<id>`.

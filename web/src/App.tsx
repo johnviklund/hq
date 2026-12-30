@@ -17,9 +17,9 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ApiError, closeChat, mineInboxCount, openT3, post, stopHeadline, threadPath, under, VIEWS, waitingChats, waitingThreads, type ChatBackend, type ChatSummary, type Inbox as InboxData, type IssueSession, type PermissionMode, type State, type ThreadSummary, type ViewName } from "@/lib/api"
 import { chatToSession, sortIssueSessions } from "@/lib/sessions"
-import { notifyWaitingSession } from "@/lib/notifications"
+import { closeNotifications, notifyWaitingSession } from "@/lib/notifications"
 import { useJSON } from "@/components/views/page"
-import { CircleDotIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon, SquareIcon } from "lucide-react"
+import { CircleAlertIcon, CircleDotIcon, ExternalLinkIcon, MessageSquareIcon, PlayIcon, SquareIcon } from "lucide-react"
 
 // The selection lives in the URL hash, so a reload opens it again: `#owner/repo/N` for an issue, `#chat/<id>` for a
 // session, `#f/<factory>/<view>` for a factory's view, and `#new` (Home), `#inbox`, `#activity` or `#settings`. The
@@ -227,14 +227,39 @@ function Thread({
   )
 }
 
-export default function App() {
-  const [state, setState] = React.useState<State>({ factories: [], repos: [], threads: [], chats: [] })
-  const [selected, setSelected] = React.useState<string | null>(fromHash)
-  const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
-  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "auto"
-  // A new default from Settings replaces Home's own pick, so the next session and Spec in session use it.
-  React.useEffect(() => setPermissions(null), [state.default_permissions])
+// All the page shows while the server answers 503 hq_web_stopped. `reason` is the server's fixed wording, with no path
+// or file content in it.
+function Stopped({ reason }: { reason: string }) {
+  return (
+    <main className="flex min-h-svh items-center justify-center p-4 md:p-6">
+      <Empty className="max-w-lg flex-none border p-6 md:p-10" role="alert" data-testid="stopped">
+        <EmptyHeader className="max-w-md">
+          <EmptyMedia variant="icon">
+            <CircleAlertIcon />
+          </EmptyMedia>
+          <EmptyTitle className="text-base">hq web has stopped</EmptyTitle>
+          <EmptyDescription>It can't read something it depends on, so it shows no work until that is fixed.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className="max-w-md gap-4">
+          <p data-testid="stopped-reason" className="w-full rounded-lg bg-muted px-4 py-3 font-medium wrap-break-word">
+            {reason}
+          </p>
+          <p className="text-muted-foreground">
+            The terminal that runs hq web names the file. Fix it on that computer, and this page comes back by itself. Runs
+            that already started keep going.
+          </p>
+        </EmptyContent>
+      </Empty>
+    </main>
+  )
+}
 
+const NOTHING: State = { factories: [], repos: [], threads: [], chats: [] }
+
+export default function App() {
+  const [state, setState] = React.useState<State>(NOTHING)
+  const [stopped, setStopped] = React.useState<string | null>(null)
+  const [selected, setSelected] = React.useState<string | null>(fromHash)
   const select = React.useCallback((id: string) => {
     window.location.hash = toHash(id)
     setSelected(id)
@@ -250,7 +275,16 @@ export default function App() {
       .then(async (res) => {
         if (seq !== loadSeq.current) return
         if (res.status === 304) return
-        if (!res.ok) return
+        if (!res.ok) {
+          const error = (await res.json()) as { code?: string; error?: string }
+          if (seq !== loadSeq.current || error.code !== "hq_web_stopped") return
+          stateEtag.current = null
+          prevWaiting.current = null
+          closeNotifications()
+          setState(NOTHING)
+          setStopped(error.error ?? "")
+          return
+        }
         const etag = res.headers.get("ETag")
         const next = (await res.json()) as State
         if (seq !== loadSeq.current) return
@@ -268,14 +302,10 @@ export default function App() {
           }
         }
         setState(next)
+        setStopped(null)
       })
       .catch(() => {})
   }, [select])
-  const mineInbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
-  const inboxCount = mineInboxCount(state, mineInbox.data)
-  React.useEffect(() => {
-    document.title = inboxCount > 0 ? `(${inboxCount}) hq web` : "hq web"
-  }, [inboxCount])
   React.useEffect(() => {
     load()
     const timer = setInterval(load, 2000)
@@ -286,13 +316,44 @@ export default function App() {
       window.removeEventListener("hashchange", onHash)
     }
   }, [load])
+  // Unmounting Pages drops every view, event stream and answer it held, so a repair starts from fresh reads.
+  if (stopped !== null) return <Stopped reason={stopped} />
+  return <Pages state={state} setState={setState} load={load} selected={selected} select={select} />
+}
+
+function Pages({
+  state,
+  setState,
+  load,
+  selected,
+  select,
+}: {
+  state: State
+  setState: React.Dispatch<React.SetStateAction<State>>
+  load: () => void
+  selected: string | null
+  select: (id: string) => void
+}) {
+  const [permissions, setPermissions] = React.useState<PermissionMode | null>(null)
+  const effectivePermissions: PermissionMode = permissions ?? state.default_permissions ?? "auto"
+  // A new default from Settings replaces Home's own pick, so the next session and Spec in session use it.
+  React.useEffect(() => setPermissions(null), [state.default_permissions])
+
+  const mineInbox = useJSON<InboxData>("/api/inbox", { reloadOnFocus: true })
+  const inboxCount = mineInboxCount(state, mineInbox.data)
+  React.useEffect(() => {
+    document.title = inboxCount > 0 ? `(${inboxCount}) hq web` : "hq web"
+    return () => {
+      document.title = "hq web"
+    }
+  }, [inboxCount])
   const start = React.useCallback(
     async (target: string, factory?: string) => {
       const t = await post("/api/threads", { target, factory })
       setState((s) => ({ ...s, threads: s.threads.some((x) => x.id === t.id) ? s.threads.map((x) => (x.id === t.id ? t : x)) : [...s.threads, t] }))
       select(t.id)
     },
-    [select],
+    [select, setState],
   )
   const startIn = React.useCallback(
     async (target: string, factory?: string) => {
@@ -313,7 +374,7 @@ export default function App() {
       setState((s) => ({ ...s, chats: [...s.chats.filter((x) => x.id !== c.id), c] }))
       select(c.id)
     },
-    [select],
+    [select, setState],
   )
   // A close the server refuses opens the session, which says why.
   const [closeError, setCloseError] = React.useState<{ id: string; message: string } | null>(null)

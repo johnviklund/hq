@@ -83,11 +83,21 @@ export function notificationsActive(): boolean {
   return readStored() && (live === "granted" || snapshot.support === "granted")
 }
 
+const shown = new Set<Notification>()
+
+/** Take back every notification still on the desktop: what it says may no longer be shown. */
+export function closeNotifications() {
+  shown.forEach((n) => n.close?.())
+  shown.clear()
+}
+
 /** Fire one desktop notification for a session that just entered waiting while this tab is hidden. */
 export function notifyWaitingSession(session: { id: string; title: string; body: string }, onOpen: (id: string) => void) {
   if (!notificationsActive() || !document.hidden) return
   try {
     const n = new window.Notification(session.title, { body: session.body, tag: `hq-waiting:${session.id}` })
+    shown.add(n)
+    n.onclose = () => shown.delete(n)
     n.onclick = () => {
       try {
         window.focus()

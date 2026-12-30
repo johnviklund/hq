@@ -2,6 +2,53 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-29 — hq hands a run the vendor rule it checked, and a chat starts no run under that rule
+- **By:** John, in the last correction for #368
+- **What:** when the HQ requires different vendors and nothing above the worktree says so, conductor gets a `$JFLOW_CONFIG` of hq's own that does. A chat's Start run answers 403 under such an HQ, even with a `roster.yml`, a `$JFLOW_CONFIG` or a worktree. hq web no longer reads the runs back before it answers after a repair.
+- **Why:** jflow reads the worktree's settings again at every step, so an agent could turn the rule off after hq's check. A chat hands its run no settings at all. Reading the runs back made every request wait on one stuck folder.
+- **Limit:** #377 brings the chat's start back. Until #358, a repair or a newly shared repo can repeat one notification about a waiting run in a repo that two HQs share.
+- **See:** Changes [2026-12-29 — hq judges a new run by its real worktree](#2026-12-29--hq-judges-a-new-run-by-its-real-worktree-and-does-not-predict-it), where a chat could start with a `roster.yml`, a `$JFLOW_CONFIG` or a worktree. Details are in [DESIGN.md](DESIGN.md#the-hq).
+
+## 2026-12-29 — hq judges a new run by its real worktree, and does not predict it
+- **By:** John, in the reduced spec for #368
+- **What:**
+  - **No prediction:** hq no longer reads a new run's `.jflow/config.json` from git objects. The launch makes the worktree and judges the files in it. An earlier check refuses only what is wrong for certain, and says `target worktree not checked`.
+  - **One answer waits:** jflow's `different_vendors`, when the HQ requires different vendors and nothing above the worktree sets the key. A chat's Start run refuses then, and names the Start run button in Queue.
+  - **Links:** a `.jflow/config.json` that leads out of its worktree is refused before it is opened, on new and resumed runs.
+  - **Git variables:** `hq`, `brain.py` and `overview_page.py` each drop the 12 variables that point git at another repo, once, when they start.
+- **Why:** the second reader disagreed with what `git worktree add` makes three times, and each fix added more of git to hq. An inherited `GIT_DIR` passed the check of one git call and misled the next, because each helper had a filter of its own.
+- **Rejected:** a better predictor. It has to repeat git's rules for refs, links and checkout filters to be right.
+- **Limit:** a late refusal can leave a worktree, a branch and, after `hq wake`, a claim. #377 moves that check before the claim and gives the chat a checked worktree.
+- **See:** Extends [2026-12-28 — One module reads every settings file](#2026-12-28--one-module-reads-every-settings-file-and-a-test-compares-the-rest-of-hq-with-a-list). The rule is "Verify what you execute" in [DESIGN.md](DESIGN.md#the-hq).
+
+## 2026-12-28 — One module reads every settings file, and a test compares the rest of hq with a list
+- **By:** John, in the replaced spec for #368
+- **What:**
+  - **One layer:** `cli/hq_engine/settings.py` decodes and checks the eight settings families. A command gets checked values or a refusal, and a report gets the errors and the valid keys. `tests/settings_manifest.yml` names every caller and every other YAML or JSON parser in `cli/`, and a test compares the two. It sees the usual ways to call a parser, not every one. Issue #376 has the known gaps.
+  - **Blank files:** a blank or comment-only `hq.yml` or `org.yml` is broken, and no longer counts as one without rules. JSON has no comments, so a comment there is a fault too. A blank optional file still keeps its defaults, unless a flag or a variable names it.
+  - **Values:** a wrong type or shape stops the command in every key hq uses, not only in the keys that decide who may do what. A path with an unknown `~user` or a NUL byte is one.
+  - **Launch:** conductor's installed `different_vendors` is held to the HQ's rule even when a `--config` leaves the key out. A config path that cannot be read denies the launch with 403 and leaves hq web up. A resumed run ignores a `$JFLOW_CONFIG` it was not started with.
+  - **Review policy:** a `done_policy` that cannot be used makes the review state `unknown`. No default and no other branch takes its place.
+  - **Two narrow guards:** a nightly dream does not open a brain that lies in or links into the checkout of a factory that failed. The checks of who owns a checkout do not start git on a `.git/config` that is a pipe, and give git a time limit. Other git calls have neither guard.
+- **Why:** three rounds fixed single callers, and each review found another caller that read the same file its own way. Going on with the dream past a locked factory also let another factory's `brain:` reach the locked one's brain, which stopping the batch had prevented before.
+- **Rejected:** Stopping the whole nightly dream on one broken factory, since the healthy ones would lose their dreams. A ban on every brain outside its factory is #359's to decide.
+- **Limit:** hq web still stops as a whole on any fault it depends on, and is repaired outside its own page. Only the merge of #365 ends that. Which repo an odd checkout belongs to, such as one with `include.path` or a branch that points nowhere, is left to the issue "Never guess which repo a checkout belongs to". `hq vault set` still cannot see a change made between its last check and the store.
+- **See:** Changes [2026-12-27 — A config file hq cannot read stops what depends on it](#2026-12-27--a-config-file-hq-cannot-read-stops-what-depends-on-it-and-is-never-taken-for-an-absent-one), where a comment-only file kept its defaults and only rule values were checked.
+
+## 2026-12-27 — A config file hq cannot read stops what depends on it, and is never taken for an absent one
+- **By:** John, in the spec for #368
+- **What:**
+  - **Absent:** a config file is absent only when nothing has its name and its nearest existing folder is a real one. An absent, blank or comment-only optional file keeps its defaults.
+  - **Rule 1, settings:** a file that is locked, broken, not a regular file, not a map, or has a key twice or a rule value that is not valid stops each command that uses it. A file that does not count for the command, such as a vendor file when the HQ has no vendor rule, is not opened. Reports such as `hq check all` list the fault and go on.
+  - **Rule 2, ownership:** `factories.yml`, the HQs on the host, `paths:` and git data are read the same way. An empty `hqs:` or `retired_scopes:` counts as a registry, and null is refused. A registered HQ whose only path is a symlink or a linked worktree stops the factories it may own. Damaged git data never counts as no git.
+  - **Rule 3, hq web:** it stops as a whole on any fault in what it serves, lists or depends on, a missing factory of another HQ included. A start fails, and a running server answers 503 until someone repairs the cause outside hq web.
+  - **Vault:** `hq vault set` checks again after it reads the value. The checkouts, their git remotes and first commits, and the entry's owner must be the same, even when a new scope is valid. The rules may have changed but must allow the write, and the final rules decide which vendor file counts.
+  - **Nightly dream:** a factory hq cannot read is named and fails the run, and the others still dream.
+- **Why:** hq took a broken file for an empty one, so a factory ran without its HQ's rules. pathlib raises on a denied path in Python 3.9 and calls it missing in 3.14, so the same host crashed on one and ran on without the rules on the other. A value typed after a remote or a grant had changed was stored in the wrong scope.
+- **Rejected:** hq web blocking only the broken factory. A run does not record its owner yet, so hq web cannot know which runs in a shared repo to hide. That needs #369 and #365.
+- **Limit:** hq web is less available for now. One missing or broken factory takes the whole console down, and Settings cannot repair it. This ends when #365 lands. Until #369 and #365 merge, do not register another HQ on a real host. `hq vault set` cannot see a change made between its last check and the store.
+- **See:** Extends [2026-12-26 — One host registers several HQs](#2026-12-26--one-host-registers-several-hqs-under-hqs-each-pinned-to-its-own-repo-and-vault-scope).
+
 ## 2026-12-26 — One host registers several HQs under `hqs:`, each pinned to its own repo and vault scope
 - **By:** John, in the spec for #357 and a yes to its approach
 - **What:**

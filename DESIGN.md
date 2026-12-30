@@ -270,8 +270,9 @@ brain. Its `org.yml` holds what code can check:
 
 `hq org init DIR` writes `org.yml` with the strict defaults and runs `git init`. `hq org check`
 validates the schema. It also refuses a `brain/` folder or a `brain:` key, a doc path that leaves
-the repo, a vault entry that is not an `UPPER_SNAKE` name, and any line that looks like a secret. It
-names a bad vault entry by its position, so it never repeats a secret.
+the repo, a doc that is missing or cannot be read, a vault entry that is not an `UPPER_SNAKE` name,
+and any line that looks like a secret. It names a bad vault entry by its position, so it never
+repeats a secret.
 
 Each host points at its HQ checkout with `--hq`, then `$HQ_ORG`, then `hq:` in
 `~/.config/hq/factories.yml`. A configured path without `org.yml` stops every command that reads
@@ -303,8 +304,107 @@ both `hq:` and `hqs:` counts once. `cli/hosts.py` holds the registry, and readin
   with the same root commit, remote and path, can take them back.
 
 On a host that uses the registry, the HQ that lists a factory sets its rules, whichever one `hq:` names. A
-factory that two HQs list stops, and so does one that no HQ lists while a registered HQ cannot be read. A
-`--hq` or `$HQ_ORG` that names an HQ other than the owner is refused. A host with no registry skips all of this.
+factory that two HQs list stops, and so does one that no HQ lists while a registered HQ cannot be read. An entry
+whose path is a symlink or a linked worktree counts as an HQ that cannot be read, unless the main checkout it
+leads to is also listed and could be read. A `--hq` or `$HQ_ORG` that names an HQ other than the owner is refused.
+A host with neither `hqs:` nor `retired_scopes:` skips all of this. An empty list of either counts as a registry.
+
+**One layer reads settings.** `cli/hq_engine/settings.py` has one decoder for YAML and one for JSON, and one validator
+for each of the eight families: `factories.yml`, `hq.yml`, `org.yml`, `roster.yml`, `.jflow/config.json`, conductor's
+`config.json`, `.hq/repos.yml` and `routing.yml`. A command gets checked values or a refusal that names the file. A report
+gets the errors and the keys that are valid. The bundled `brain.py` uses the layer without the rest of hq.
+`tests/settings_manifest.yml` lists who calls each reader, and every function that parses YAML or JSON for another reason.
+A test compares `cli/` with that list. It sees the usual ways to call a reader or a parser, and fails when one is new or
+gone. It does not see every way: a parser reached through another route, and the scripts outside `cli/`, still need a
+reviewer. The issue "Close the last gaps in how hq checks its settings files", #376, has those and the other known gaps.
+
+**Absent and unreadable differ.** An optional settings file that is not there, or holds nothing, keeps its defaults. It is
+absent only when nothing has its name and the nearest folder above it is a real one that hq can search. `hq.yml` and
+`org.yml` hold rules, so a blank one is broken. A comment makes no difference in YAML. JSON has none, so one there is a
+fault, and a blank JSON file is fine unless a flag or a variable names it. Three rules cover the rest, the same on every
+Python:
+
+1. **A broken settings file stops the command that uses it.** The command names the file, and never goes on with an
+   empty one. Broken means a file hq may not open, a broken symlink, a folder or pipe in the file's place, text that is
+   not UTF-8 or does not parse, a value YAML cannot build such as the date `2026-02-31`, a key given twice in one map,
+   `NaN` or `Infinity` in JSON, something other than a map, or a value of the wrong type or shape in a key that hq uses.
+   A path with an unknown `~user` or a NUL byte is such a value. A YAML merge may still override a key.
+2. **What says who owns a checkout is read as strictly.** That is `factories.yml` and the folders above it, every HQ on
+   the host, the `paths:` map and the checkout's git data. Two repos mapped to one folder, or two folders to one repo,
+   stop hq. Git data is damaged when `.git` is there but git cannot read its config, its `HEAD` or the commit `HEAD` names.
+   hq then stops, and never takes the folder for one with no git, or for a part of the repository around it. A folder
+   without `.git`, a branch with no commit, a shallow clone and a repo with no remote are all fine. These ownership
+   checks do not start git on a `.git/config` that is a pipe, and give git 30 seconds. Other git calls in hq have neither
+   guard, and can wait on such a pipe. What hq does not check yet is which repo an odd
+   checkout belongs to: `config.worktree`, `include.path`, a branch that points nowhere and a `.git` that goes away while
+   hq waits for a value. The issue "Never guess which repo a checkout belongs to" has those, and the other git calls.
+   A git hook or a shell can hand hq variables such as `GIT_DIR` that name another repo. `hq`, `brain.py` and
+   `overview_page.py` each drop the 12 that do, listed in `cli/hq_engine/git_env.py`, before their first git call, so
+   what they start does not get them either. Code that calls `hq_web.serve` without `hq` must call `drop_repo_vars`
+   first. `GIT_NO_REPLACE_OBJECTS`, `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` stay. What a hook runs before it
+   starts hq is outside hq.
+3. **hq web stops as a whole** on a fault in anything it serves, lists or depends on, as [UI](#ui) says.
+
+Only a file that counts for the command can stop it:
+
+- `factories.yml` stops every command that needs the host's HQs. Another HQ's broken checkout, doc or factory does not
+  stop a factory that its own HQ lists. `hq context` passes over a sibling folder it cannot read, and names it when it
+  finds no checkout.
+- `roster.yml` stops what reads seats. When the HQ sets `different_vendors: true`, it also stops the vendor check, since
+  it may turn that rule off. `.jflow/config.json` does the same where there is no `roster.yml`. Behind a valid
+  `roster.yml`, or for the vendor check of an HQ without that rule, it is not even opened.
+- conductor's and jflow's own settings stop a launch before conductor starts, whatever flag the launch gives. hq web then
+  answers 403 to Start or Answer and serves on. A `~name` that is nobody's home is refused in `--config`,
+  `$CONDUCTOR_CONFIG` and `$JFLOW_CONFIG`, also beside a folder with that name. conductor's `different_vendors` is held
+  to the HQ's rule by itself: a `--config` that leaves the key out does not hide a `false` in the installed one. A run that was started without a
+  `$JFLOW_CONFIG` ignores the one in the shell that resumes it. Its jflow settings also ignore a `roster.yml` added
+  since, but the factory's own vendor check still reads that file. A run that was started with a `$JFLOW_CONFIG`
+  refuses a changed file.
+- A repo's `done_policy` comes from its trusted default branch. When that copy cannot be used, `hq review-state` says
+  `unknown` and names it. No default and no other branch takes its place. Only a missing key means the defaults: a null
+  `done_policy` is refused.
+- `hq brain dream --all-factories` names a factory it cannot read, goes on with the rest, and exits 1. A broken
+  `org.yml` stops the whole run. It finds the broken factories before the first dream, and does not open a brain that
+  lies in, or links into, the checkout of one of them. It follows linked folders to find out. Whose brain a factory may name at all is #359's question.
+- `hq check all`, `hq check readiness`, `hq org check` and `hq org list` report a broken file as a failed check.
+  Retired keys and other lint in `hq.yml` show only there.
+
+**Verify what you execute.** `hq conduct`, `hq wake` and hq web's Start run and Answer decide on the run's real worktree and
+the files its record pins, just before conductor starts. A check before the worktree exists refuses only what is wrong
+for certain, and says what it did not check. hq does not predict from git objects what `git worktree add` will make: a
+second reader of the same files disagreed with git three times. A chat's Start run hands the run no settings, so it
+refuses under an HQ that requires different vendors, and names the start that works.
+
+What this means for a new run of an issue:
+
+- **The early check.** `hq policy`, `hq conduct --dry-run` and `hq wake --dry-run` say `target worktree not checked`, in
+  text and as `not_checked` in JSON, until the run has a worktree. A broken settings file, a refused seat or an ordinary
+  rule stops the run here, before a worktree, a claim or a record. So does a checkout whose `.jflow/config.json` is
+  broken or leads out of it, though the branch may hold another file. The checkout's seats stand in for the branch's.
+  Only one answer waits: whether jflow's `different_vendors` meets the HQ's rule. It waits when the HQ requires different
+  vendors and neither `roster.yml` nor `$JFLOW_CONFIG` sets the key. The preview then says so apart, as `deferred`.
+- **The real worktree.** Each launch reads the worktree's own files before conductor starts, for a new run and a resumed
+  one. A `.jflow/config.json` that leads out of its worktree is refused and never opened, also when it is the file that a
+  resumed run's record pins. A link that stays inside works.
+- **The rule goes with the run.** jflow reads the worktree's file again at every step, and an agent can edit it after hq's
+  check. So when the HQ requires different vendors, and nothing above the worktree sets the key, or only a `$JFLOW_CONFIG`
+  that is a file in the worktree itself does, conductor gets a `$JFLOW_CONFIG` of hq's own from the run's folder. It
+  holds what the run's own `$JFLOW_CONFIG` holds, if it has one, plus `different_vendors: true`. Each launch writes it
+  anew, new or resumed. The run's record does not change.
+- **The start point.** Only git's clean "no such ref" makes hq start `jflow/N` from the next place. When git is slow or
+  fails on that branch, here or on `origin`, or the branch is there but damaged, nothing starts, and the same command
+  works once git can read it. hq asks every git version the same way.
+- **What a late refusal leaves.** The worktree, its `jflow/N` branch and the config hq wrote for jflow can stay. After
+  `hq wake`, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
+  conductor has not started. The same start refuses again until someone repairs the file in that worktree, or removes the
+  worktree and starts from a repaired branch.
+- **A chat's Start run.** It sends only `conductor <issue URL>`, so neither `roster.yml` nor a pin reaches that run. Under an
+  HQ that requires different vendors, hq web therefore always answers 403 until #377, sends no turn, leaves the card
+  waiting, and names the issue, its factory and the Start run button in that factory's Queue. Without that rule the chat
+  starts the run. A run under way whose record or pinned files cannot be read gets 403 first, and one whose pinned file
+  changed or is no regular file gets 400, even on a host without the tools.
+- **What hq cannot hold off.** Software with full access to this computer can change hq itself, its settings and the run's
+  folder. These checks are for the agents hq starts and for mistakes, not for that.
 
 A factory belongs to an HQ when its `hq.yml` says `hq: owner/name`, or when the host's HQ lists the
 factory's `origin`. A factory with neither is standalone and works as before. Under an HQ:
@@ -312,10 +412,15 @@ factory's `origin`. A factory with neither is standalone and works as before. Un
 - The HQ checkout's `origin` must be the factory's `hq:`, and `org.yml` must list the factory.
 - `jev: true` or `hosted_agents: true` in `hq.yml` is refused where the HQ sets it false.
 - `different_vendors: false` is refused under `different_vendors: true`. Outside a run, hq reads the factory's
-  `roster.yml`, where the key defaults to true, else its own `.jflow/config.json`. A run is judged just before
-  conductor starts, by what jflow will read: the `jflow/N` worktree's `.jflow/config.json` under the file
-  conductor gets. That file is `--config`, else the config hq writes from `roster.yml` or a pinned trial's, else
-  an inherited `$JFLOW_CONFIG`.
+  `roster.yml`, where the key defaults to true, else its own `.jflow/config.json`. A run is judged by what jflow will
+  read: the installed jflow's `config.json`, then the `jflow/N` worktree's `.jflow/config.json`, then the file hq hands
+  jflow through `$JFLOW_CONFIG`. That file is a pinned trial's, else the config hq writes from `roster.yml`, else the
+  `$JFLOW_CONFIG` hq inherited, whatever its name. Where that does not set the key, hq adds the rule, as "The rule goes with
+  the run" says. `policy.effective_jflow_config` works out which files count for the dry run, for
+  `hq wake` before it claims an issue, and for the launch. Before the worktree exists, the checkout's file stands in for
+  the worktree's, but does not settle this rule. The factory's own `.jflow/config.json` is no part of an issue's run, not
+  even when the target has no checkout here. conductor's `--config` is not either: it sets conductor, whose own
+  `different_vendors` is judged by itself.
 - Every factory `owners` login must be an HQ owner, when the HQ lists owners.
 - Under `zero_human_merge: false`, hq refuses both `--zero-human-merge` and issues labelled
   `zero-human-merge`. The CLI and web check current labels on every start and answer, including a
@@ -358,7 +463,12 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   entry stops before the tool starts. A run cannot pass `--root`, `--hq` or `--repo` to reach another scope, and
   cannot set values.
 - **People.** `hq vault set NAME [--repo R]` stores or replaces a value read from stdin, never an argument, under the
-  level that names it. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
+  level that names it. Once the value is read, and just before the store, it checks everything again. The factory and HQ
+  checkouts, their git remotes and first commits, and the entry's one owner must be the same as before the wait, even
+  when a new owner is valid. The files that count must still be there and valid, and the HQ's rules must allow the write.
+  The final rules decide which files count: when the HQ drops `different_vendors: true` during the wait, a missing
+  vendor file no longer matters. A registered HQ with a remote nobody confirmed stops the write. hq cannot see a change
+  made in the moment between that check and the store. Outside a run, `hq vault names` and `hq vault run` take `--repo` for a repo's names.
 
 Values never go into an argument, config, git, a brain, a run record, a prompt, a diagnostic or a web response.
 The model sees names, and only the tool it starts sees values. The limit is the OS account: software running as the
@@ -1009,13 +1119,31 @@ waits for the access-control decision in `PRODUCT.md`:
   read again when `factories.yml`, an `org.yml` or a checkout changes, and before every action. When
   such a factory also connects a repo that a served factory has, a request for that repo must name the
   served factory. The repo matches no T3 Code project, and only runs whose own record names the
-  served factory show. While ownership cannot be read, such as during a broken edit of `factories.yml`, hq
-  web serves no factory and refuses every action, and Settings says why. A chat's turn already under way
-  goes on, but hq web reads no T3 Code thread and asks GitHub nothing for it until ownership can be read again.
-- On discovery, each factory must hold a valid `hq.yml`; a bad `--factory` stops the
-  server, and an HQ factory with no usable checkout is skipped with a warning. A `factories.yml`
-  that still has `factories:` or `brains:` stops the server with its migration error. An issue runs in one factory, since it has one
-  `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
+  served factory show.
+- **hq web stops as a whole** while it cannot read or trust any of: `factories.yml`, a registered HQ, a factory that it
+  serves or lists, or a factory of another HQ, one that was never cloned included. For a served factory that covers
+  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. `serving.check` is the one place that
+  reads all this, and every API route, event stream and background loop goes through it.
+  - At start, hq web exits 1 with the cause. Later, every API request gets HTTP 503 with the code `hq_web_stopped` and a
+    fixed reason that names at most a factory's folder or an HQ. Paths and details go to the terminal. Event streams
+    close, and an open page drops everything it showed, then waits.
+  - Conductors that already run go on, and so does a chat's turn under way. hq web reads no T3 Code thread and asks
+    GitHub nothing until it is back.
+  - It comes back by itself once the cause is fixed, by hand and outside hq web: Settings cannot save during a stop.
+    After a repair, or when a repo becomes shared, an open tab can notify once more about a waiting run in a repo that
+    two HQs share. That limit goes with #358.
+  - A factory of the default HQ that has no checkout here, or an empty folder, is only skipped with a warning. Once
+    served, it may not disappear. A legacy checkout has no `hq.yml` and is served while hq can read its
+    `routing.yml`.
+  - It reads everything again when a file it watches changes, every 30 seconds and before every action. So most faults
+    stop the pages at the next poll. Damage deep in a checkout's git objects, or a dangling link where no `.hq` or
+    `.jflow` folder was, can take 30 seconds. Either stops an action at once. #376 has the dangling link.
+  - A `roster.yml` must also hold what Setup shows, such as `tools` as a list of text. A command that reads the file
+    only for the vendor rule does not need that.
+  - This is a temporary limit: one broken or missing factory takes the whole console down. Until runs record their
+    owner, hq web cannot tell whose run it would show. #365 brings back a stop of only the factory or run concerned.
+- A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error. An issue
+  runs in one factory, since it has one `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
   has a run, a request for another factory is refused. A start request holds the issue from
   binding its factory until conductor runs, so two requests in two factories start one process and
   the second gets HTTP 409.
@@ -1169,7 +1297,8 @@ waits for the access-control decision in `PRODUCT.md`:
   own ACP session or T3 Code thread, so the run stays where the spec was written; no separate run
   thread starts. The server settles the card as Started, with no button, so a reload shows it
   settled and a second start for it gets 409; a click while the chat is answering gets 409 and the
-  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread.
+  card stays waiting. The Queue and sidebar Start run buttons still start their own run thread. Under an HQ that requires
+  different vendors a run can only start there: see "A chat's Start run" under [The HQ](#the-hq).
   The card comes only once GitHub says the issue is open, is not a pull request and carries
   `ready-for-agent`. An issue that is not ready, or that `gh` cannot be asked about, gets no card
   and is asked about again after each later turn, until it gets its one card. The No spec yet

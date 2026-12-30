@@ -10,9 +10,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import subprocess
 from pathlib import Path
 from statistics import median
+
+from hq_engine import settings as settings_files  # `settings` is a view here
 
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
 LESSON_CHARS = 4000  # a lesson page's text shown in the view; the page itself stays in the brain
@@ -44,9 +45,7 @@ def factory_github_repo(h, root: Path) -> str | None:
     """The factory checkout's own GitHub origin as owner/repo, or None when it has no GitHub origin."""
     if not (root / ".git").exists():
         return None
-    remote = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
-                            capture_output=True, text=True).stdout.strip()
-    m = h.ORIGIN_RE.search(remote)
+    m = h.ORIGIN_RE.search(h.hosts.git(root, "remote", "get-url", "origin") or "")
     if not m:
         return None
     found = m.group(1)
@@ -218,29 +217,27 @@ def names(h, values) -> list[str]:
 
 def agents(h, root: Path) -> dict:
     """roster.yml's seats, per-repo overrides, roles, harnesses, tools and secret names; else .jflow/config.json."""
-    if not (root / "roster.yml").is_file():
-        config = root / ".jflow" / "config.json"
-        if not config.is_file():
-            return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
+    if not h.present(root / "roster.yml"):
         try:
-            seats = json.loads(config.read_text(encoding="utf-8")).get("seats") or {}
-        except (ValueError, AttributeError) as e:
-            return {"source": ".jflow/config.json", "error": f".jflow/config.json: cannot read: {type(e).__name__}"}
-        return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS
-                                                          if isinstance(seats.get(step), dict)}}
+            config = settings_files.read_jflow(root / ".jflow" / "config.json")
+        except h.HqError as e:
+            return {"source": ".jflow/config.json", "error": str(e)}
+        if config is None:
+            return {"source": None, "missing": "No roster.yml and no .jflow/config.json: this factory sets no seats."}
+        seats = config.get("seats", {})
+        return {"source": ".jflow/config.json", "seats": {step: seat_chain(seats[step]) for step in h.SEAT_STEPS if step in seats}}
     try:
         roster = h.load_roster(root)
     except h.HqError as e:
         return {"source": "roster.yml", "error": str(e)}
     roles, role_errors = h.load_roles(root)
     harnesses, harness_errors = h.load_harnesses(root)
-    seats = roster.get("seats") if isinstance(roster.get("seats"), dict) else {}
-    repos = roster.get("repos") if isinstance(roster.get("repos"), dict) else {}
+    seats = roster.get("seats", {})
     return {
         "source": "roster.yml",
-        "seats": {step: seat_chain(seats.get(step)) for step in h.SEAT_STEPS if isinstance(seats.get(step), dict)},
-        "overrides": {str(repo): {step: seat_chain(seat) for step, seat in (entry.get("seats") or {}).items()}
-                      for repo, entry in repos.items() if isinstance(entry, dict)},
+        "seats": {step: seat_chain(seats[step]) for step in h.SEAT_STEPS if step in seats},
+        "overrides": {str(repo): {step: seat_chain(seat) for step, seat in entry.get("seats", {}).items()}
+                      for repo, entry in roster.get("repos", {}).items()},
         "roles": {name: {"job": r.get("job"), "steps": r.get("steps"), "skill": r.get("skill")}
                   for name, r in roles.items()},
         "harnesses": {name: {"name": x.get("name"), "command": x.get("command"), "pays_from": x.get("pays_from"),
@@ -256,8 +253,8 @@ def agents(h, root: Path) -> dict:
 
 
 def lanes(h, root: Path) -> dict:
-    cfg = h.load_instance(root)
-    if isinstance(cfg.get("lanes"), dict):
+    cfg = settings_files.load_lanes(root)
+    if "lanes" in cfg:
         return {"source": "hq.yml", "lanes": cfg["lanes"], "default_lane": cfg.get("default_lane")}
     return {"source": "engine defaults: hq.yml sets no lanes", "lanes": h.DEFAULT_LANES,
             "default_lane": h.DEFAULT_LANE}
@@ -604,6 +601,7 @@ def host_hq(h, explicit: str | None = None) -> dict:
     warning, never an error, so Settings still loads; hq web never edits org.yml."""
     out = {"file": str(h.factories_file()), "path": None, "source": None, "repo": None, "name": None,
            "factories": [], "policy": {}, "owners": [], "docs": {}, "vault": [], "warning": None}
+    org = None
     try:
         host = h.org.read_host(h)
         hq_dir, source = h.org.host_hq(h, explicit, host)
@@ -611,12 +609,12 @@ def host_hq(h, explicit: str | None = None) -> dict:
             return out
         if h.hosts.registered(host):
             chosen = h.hosts.organizations(h, explicit, host)[0]
-            hq_dir = chosen["path"]
+            hq_dir, org = chosen["path"], chosen["org"]
             out.update(path=str(hq_dir), source=source)
             if chosen["reason"]:
                 raise h.HqError(h.hosts.refusal(chosen))
         out.update(path=str(hq_dir), source=source, repo=h.git_origin(hq_dir))
-        org = h.org.load_org(h, hq_dir)
+        org = org or h.org.load_org(h, hq_dir)
     except h.HqError as e:
         out["warning"] = str(e)
         return out
@@ -703,6 +701,7 @@ SWITCH_KEYS = ("name", "gate_label", "gate_column", "jev", "hosted_agents", "bra
 def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: dict | None = None,
              hq: str | None = None, conductor: str | None = None, config: str | None = None) -> dict:
     """A factory's Settings; `hq` is hq web's --hq, so the HQ shown is the one runs and saves check against."""
+    repos = h.connected_repos(root)  # first: an invalid hq.yml is refused with every error it has
     cfg = h.load_instance(root)
     switches = {k: cfg[k] for k in SWITCH_KEYS if k in cfg and not isinstance(cfg[k], (dict, list))}
     know = knowledge(h, root)
@@ -712,7 +711,7 @@ def settings(h, root: Path, *, wake_live: dict | None = None, workflows_live: di
         h, root, explicit_hq=hq, explicit_conductor=conductor, explicit_config=config,
     )
     return {
-        "repos": [checkout(h, root, repo) for repo in h.connected_repos(root)],
+        "repos": [checkout(h, root, repo) for repo in repos],
         "switches": switches,
         "repo_rules": data_rules["repo_rules"],
         "repo_review": h.review_state.repo_review_map(h, root),

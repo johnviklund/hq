@@ -31,11 +31,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from hq_engine import settings
+from hq_engine.settings import PERMISSION_MODES
+
 from . import cards, serving
 
 ACP_TIMEOUT = 120  # seconds for each request before the prompt: initialize, session/new or load, model and effort
 CANCEL_WAIT = 5  # seconds the agent gets to end its turn after session/cancel, before its process group is killed
-PERMISSION_MODES = ("ask", "auto-read", "auto")
 READ_KINDS = ("read", "search", "think", "fetch")
 # The ACP server for a seat, by roster harness first, then by vendor for a .jflow/config.json seat, which names none.
 ACP_BY_HARNESS = {"claude-code": ["claude-agent-acp"], "codex": ["codex-acp"], "antigravity": ["agy", "acp", "--stdio"],
@@ -52,11 +54,6 @@ ISSUE_REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)\b|(?
 
 
 # ---------------------------------------------------------------- factories
-
-def factories_file() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "hq" / "factories.yml"
-
 
 def read_factories_config(h) -> dict:
     """Read ~/.config/hq/factories.yml when present: `hq`, `paths`, `chat_permissions` and `t3`. The retired
@@ -76,9 +73,7 @@ def default_permissions(h, explicit: str | None = None) -> str:
         return validate_permissions(h, explicit, "--chat-permissions")
     data = read_factories_config(h)
     raw = data.get("chat_permissions")
-    if raw is None:
-        return "auto"
-    return validate_permissions(h, str(raw), f"{factories_file()} chat_permissions")
+    return raw or "auto"
 
 
 def save_default_permissions(h, mode: str) -> str:
@@ -92,48 +87,35 @@ def save_default_permissions(h, mode: str) -> str:
     return mode
 
 
-def factory_error(h, path: Path) -> str | None:
-    """Why path is not a factory, or None: a factory is a folder with a valid hq.yml."""
-    if not (path / "hq.yml").is_file():
-        return f"{path} has no hq.yml"
-    try:
-        h.connected_repos(path)
-    except h.HqError as e:
-        return f"{path}/hq.yml: {str(e).splitlines()[0]}"
-    return None
-
-
 def discover(h, root: Path, flags: list[str], skipped: list[dict] | None = None, hq: str | None = None) -> list[dict]:
     """The local factories: the active root first, then each factory the host HQ's org.yml lists, found through
     factories.yml `paths:` or beside the HQ checkout, then each --factory, each once. Without an HQ only --root and
-    --factory count. A bad --factory stops hq web; an HQ factory with no usable checkout is skipped with a warning,
-    so one missing clone does not keep the page from opening. Each factory names its source; a skipped entry goes
-    to `skipped` with why. A checkout and its linked worktree are one factory. A factory that another registered HQ
-    owns, or whose owner is not clear, is not served: as the active root it stops hq web (serving.py).
+    --factory count. A bad --factory stops hq web, and so does anything serving.check cannot read; an HQ factory that is
+    simply not here is skipped with a warning, so one missing clone does not keep the page from opening. Each factory
+    names its source; a skipped entry goes to `skipped` with why. A checkout and its linked worktree are one factory. A
+    factory that another registered HQ owns, or whose owner is not clear, is not served: as the active root it stops hq
+    web (serving.py).
 
     A factory's id is its name's slug while no other served factory has it, else its canonical id, which always works."""
-    found: list[tuple[Path, str]] = [(root, "--root")]
-    if h.org.host_hq(h, hq, read_factories_config(h))[0]:
-        _, listed = h.org.org_factories(h, hq)
-        for repo, path in listed:
-            why = factory_error(h, path) if path else "no local checkout: map it under `paths:` in factories.yml " \
-                                                     "or clone it beside the HQ checkout"
-            if why:
-                print(f"hq web: skipping org.yml factory {repo}: {why}", file=sys.stderr, flush=True)
-                if skipped is not None:
-                    skipped.append({"entry": repo, "warning": why})
-            else:
-                found.append((path, "org.yml"))
+    named = []
     for raw in flags:
-        path = Path(os.path.expanduser(raw)).resolve()
-        why = factory_error(h, path)
+        path = h.resolved(Path(os.path.expanduser(raw)))
+        why = h.hosts.factory_error(h, path)
         if why:
             raise h.HqError(f"--factory {raw}: not a factory: {why}")
-        found.append((path, "--factory"))
+        named.append(path)
+    try:
+        verdict = serving.check(h, [root, *named], hq)
+    except serving.Fault as e:
+        raise h.HqError(f"hq web cannot start: {e}") from None
+    for repo, why in verdict["absent"]:
+        print(f"hq web: skipping org.yml factory {repo}: {why}", file=sys.stderr, flush=True)
+        if skipped is not None:
+            skipped.append({"entry": repo, "warning": why})
     sources: dict[Path, tuple[Path, str]] = {}
-    for path, source in found:  # each checkout once, in order, with the first folder and source that named it
+    for path, source in [(root, "--root"), *((p, "org.yml") for p in verdict["own"]), *((p, "--factory") for p in named)]:
+        # each checkout once, in order, with the first folder and source that named it
         sources.setdefault(h.main_checkout(path), (path, source))
-    verdict = serving.judge(h, [path for path, _ in sources.values()], hq)
     out = []
     for path, source in sources.values():
         why = verdict["refused"].get(path)
@@ -159,20 +141,14 @@ def spec_seat(h, root: Path, repo: str | None) -> dict:
     """The factory's `spec` seat: roster.yml's, with a per-repo override for an issue's chat, else
     .jflow/config.json's."""
     seat = None
-    if (root / "roster.yml").is_file():
+    if h.present(root / "roster.yml"):
         roster = h.load_roster(root)
-        seat = ((h.roster_repo(roster, repo).get("seats") or {}).get("spec") if repo else None) or \
-            (roster.get("seats") or {}).get("spec")
+        seat = (h.roster_repo(roster, repo).get("seats", {}).get("spec") if repo else None) or roster.get("seats", {}).get("spec")
         where = "roster.yml seats.spec"
     else:
-        config = root / ".jflow" / "config.json"
         where = ".jflow/config.json seats.spec"
-        if config.is_file():
-            try:
-                seat = (json.loads(config.read_text(encoding="utf-8")).get("seats") or {}).get("spec")
-            except (OSError, ValueError, AttributeError) as e:
-                raise h.HqError(f"{config}: cannot read: {type(e).__name__}") from e
-    if not isinstance(seat, dict) or not seat.get("model") or not seat.get("vendor"):
+        seat = (settings.read_jflow(root / ".jflow" / "config.json") or {}).get("seats", {}).get("spec")
+    if not seat or not seat.get("model") or not seat.get("vendor"):
         raise h.HqError(f"{root.name}: no spec seat with a model and vendor; set {where}")
     raw_harness = seat.get("harness")
     if raw_harness is not None:

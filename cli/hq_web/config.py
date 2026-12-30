@@ -17,6 +17,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from hq_engine import settings
+
 # The keys each file's edits may set; null removes an optional key. Anything else in a file is kept as it is.
 EDITABLE = {
     "hq.yml": ("name", "gate_label", "gate_column", "jev", "hosted_agents", "repo_rules", "repo_review", "brain", "hq",
@@ -51,16 +53,10 @@ def git(h, cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedPro
 
 def committed(h, root: Path, name: str):
     """The file's map at HEAD, or None when HEAD has no such file."""
-    p = git(h, root, "show", f"HEAD:{name}", check=False)
+    p = subprocess.run(["git", "-C", str(root), "show", f"HEAD:{name}"], capture_output=True)
     if p.returncode:
         return None
-    try:
-        data = h.yaml.safe_load(p.stdout)
-    except h.yaml.YAMLError as e:
-        raise h.HqError(f"{name}: cannot read at HEAD: {type(e).__name__}") from e
-    if not isinstance(data, dict):
-        raise h.HqError(f"{name}: must be a map at HEAD")
-    return data
+    return {"hq.yml": settings.committed_instance, "roster.yml": settings.committed_roster}[name](p.stdout, f"{name} at HEAD")
 
 
 def proposed(h, root: Path, edits: dict) -> dict[str, str]:
@@ -162,7 +158,8 @@ def land(h, root: Path, texts: dict[str, str], mode: str, hq: str | None = None)
     git(h, root, "worktree", "add", "--quiet", *(["-b", branch] if branch else ["--detach"]), str(tree), "HEAD")
     try:
         try:
-            changed = prepare(h, tree, texts)
+            with h.reporting():  # `hq check all` names what is wrong with the proposed files
+                changed = prepare(h, tree, texts)
             errors, warnings = h.check_root(tree, "all", hq)
         except (TypeError, AttributeError, KeyError, ValueError) as e:  # a JSON shape no check expected
             errors = [f"hq check all cannot read the proposed config: {type(e).__name__}: {e}"]

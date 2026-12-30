@@ -449,7 +449,7 @@ def test_a_turn_that_ends_while_ownership_cannot_be_read_asks_github_later(chats
     file = tmp_path / "config" / "hq" / "factories.yml"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hqs: [{id: unfinished}]")
-    assert chats.call("GET", f"/api/chats/{c['id']}")[0] == 404
+    assert chats.call("GET", f"/api/chats/{c['id']}")[0] == 503
     time.sleep(4)
     assert not (tmp_path / "gh.jsonl").exists()
     file.unlink()
@@ -491,6 +491,7 @@ def in_runs(evs):
 
 def test_chat_start_rechecks_hq_labels_before_sending_conductor(chats, tmp_path, monkeypatch):
     link_strict_hq(chats, tmp_path, monkeypatch)
+    (org := tmp_path / "hq-org" / "org.yml").write_text(org.read_text().replace("different_vendors: true", "different_vendors: false"))
     monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
     chats.start()
     cid = chats.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]
@@ -589,7 +590,9 @@ def test_settings_refuses_bad_permission_writes(chats, tmp_path):
                 b"null\n", b"~\n"):
         file.write_bytes(bad)
         code, body = chats.call("POST", path, {"mode": "ask"})
-        assert code == 400 and "factories.yml" in body["error"] and file.read_bytes() == bad
+        assert code == 503 and "factories.yml" in body["error"] and file.read_bytes() == bad
+        assert chats.call("GET", "/api/state") == (503, body)
+    file.unlink()
     assert chats.call("GET", "/api/state")[1]["default_permissions"] == "auto"
 
 

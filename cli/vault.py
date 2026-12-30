@@ -29,12 +29,13 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hq_engine.settings import VAULT_NAME_RE
+
 if TYPE_CHECKING:
     from types import ModuleType
 
 SERVICE = "hq-vault"  # the Secret Service attribute every hq entry carries, beside `scope` and `name`
 RUN_ENV = "HQ_VAULT_RUN"
-NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
 LOOKUP_SECONDS = 60  # a locked keyring asks the desktop to unlock it; a backend that never answers is unavailable
 BACKEND = "secret-tool"
@@ -43,60 +44,10 @@ INSTALL = "install libsecret's secret-tool (Arch: libsecret, Debian and Ubuntu: 
 
 # ---------------------------------------------------------------- config: names only
 
-def check_names(h: ModuleType, where: str, value) -> list[str]:
-    """Errors in a list of entry names. A bad entry is named by its position, never its value."""
-    if not isinstance(value, list):
-        return [f"{where} must be a list of entry names such as STRIPE_KEY, never values"]
-    errors, seen = [], set()
-    for n, entry in enumerate(value, 1):
-        if isinstance(entry, str) and h.SECRET_RE.search(entry):
-            errors.append(f"{where} entry {n} looks like a secret value ([redacted]); list the entry's name, such as "
-                          "STRIPE_KEY, never its value")
-        elif not isinstance(entry, str) or not NAME_RE.fullmatch(entry):
-            errors.append(f"{where} entry {n} must be an UPPER_SNAKE name such as STRIPE_KEY, never a value")
-        elif entry in seen:
-            errors.append(f"{where} lists {entry} twice")
-        else:
-            seen.add(entry)
-    return errors
-
-
-def check_config(h: ModuleType, data: dict) -> list[str]:
-    """hq.yml `vault` and `repo_vaults`: names only, each repo connected in `repos`, each name at one level."""
-    errors = check_names(h, "hq.yml: vault", data["vault"]) if "vault" in data else []
-    own = set(data["vault"]) if not errors and isinstance(data.get("vault"), list) else set()
-    if "repo_vaults" not in data:
-        return errors
-    grants = data["repo_vaults"]
-    if not isinstance(grants, dict):
-        return [*errors, "hq.yml: repo_vaults must map each connected owner/name in repos to a list of entry names"]
-    repos = data.get("repos") if isinstance(data.get("repos"), list) else []
-    connected = {r.casefold() for r in repos if isinstance(r, str)}
-    seen = set()
-    for n, (repo, names) in enumerate(grants.items(), 1):
-        if not isinstance(repo, str) or h.SECRET_RE.search(repo) or not h.REPO_RE.fullmatch(repo):
-            errors.append(f"hq.yml: repo_vaults key {n} must be a connected repo as owner/name")
-            continue
-        where = f"hq.yml: repo_vaults {repo}"
-        if repo.casefold() not in connected:
-            errors.append(f"{where}: {repo} is not in repos; connect it there or remove its entry")
-        elif repo.casefold() in seen:
-            errors.append(f"hq.yml: repo_vaults lists {repo} twice")
-        seen.add(repo.casefold())
-        bad = check_names(h, where, names)
-        errors += bad or [f"{where}: {name} is also in hq.yml vault; name an entry at one level" for name in names
-                          if name in own]
-    return errors
-
 
 def trusted_config(h: ModuleType, root: Path) -> dict:
     """The factory's hq.yml from its main checkout, so a run's branch or another linked worktree adds no grant."""
-    main = h.main_checkout(root)
-    cfg = h.load_instance(main)
-    errors = check_config(h, cfg)
-    if errors:
-        raise h.HqError(f"{main / 'hq.yml'} has vault errors; run `hq check all` there:\n" + "\n".join(errors))
-    return cfg
+    return h.load_instance(h.main_checkout(root))
 
 
 # ---------------------------------------------------------------- scope
@@ -180,12 +131,40 @@ def current_run(h: ModuleType) -> dict | None:
     return record
 
 
-def terminal_scope(h: ModuleType, a) -> dict:
+def terminal(h: ModuleType, a) -> tuple[Path, dict | None, str | None]:
     """Outside a run: the factory found from --root or the cwd, its HQ, and --repo when given."""
     root = h.find_root(a.root)
     hq = h.org.enforce(h, root, getattr(a, "hq", None))
-    repo = h.pick_repo(trusted_config(h, root).get("repos") or [], a.repo) if a.repo else None
-    return scope(h, root, hq, repo)
+    return root, hq, h.pick_repo(trusted_config(h, root).get("repos") or [], a.repo) if a.repo else None
+
+
+def terminal_scope(h: ModuleType, a) -> dict:
+    return scope(h, *terminal(h, a))
+
+
+def destination(h: ModuleType, a) -> tuple[dict, tuple, set[Path], tuple[bool, Path | None]]:
+    """(the one level that owns the entry `hq vault set` names, everything that makes it the owner, each hq.yml that said
+    so, (whether the HQ has a rule on vendors, the factory's file with that setting))."""
+    folder, files = h.find_root(a.root), set()
+    for path in dict.fromkeys((h.main_checkout(folder), Path(os.path.realpath(folder)))):
+        if not h.present(path / "hq.yml"):
+            continue
+        files.add(path / "hq.yml")
+        h.load_instance(path)
+    root, hq, repo = terminal(h, a)
+    rule = bool(hq and hq["org"]["different_vendors"])
+    vendors = rule, h.org.vendor_file(h, root) if rule else None
+    seen = (h.hosts.anchors(h, h.main_checkout(root)), h.hosts.anchors(h, hq["path"]) if hq else None)
+    if hq and hq["id"] and not hq["repo"] and h.hosts.git(hq["path"], "config", "--get-all", "remote.origin.url"):
+        raise h.HqError(f"HQ {hq['id']} at {hq['path']} is registered without a GitHub remote, but it has an origin that "
+                        "nobody confirmed. Set origin to its GitHub URL and confirm it with "
+                        f"`hq org update {hq['id']} --confirm-scope SCOPE`, or remove it")
+    sc = scope(h, root, hq, repo)
+    if a.name not in sc["entries"] and VAULT_NAME_RE.fullmatch(a.name):
+        raise h.HqError(f"{a.name} is not named in {where(sc)}; list it in org.yml vault, hq.yml vault or hq.yml "
+                        "repo_vaults (with --repo) first")
+    owner = owner_of(h, sc, a.name, 1)
+    return owner, (owner, sc["hq"], sc["factory"], sc["repo"], seen), files, vendors
 
 
 def selected(h: ModuleType, a) -> dict:
@@ -206,7 +185,7 @@ def where(sc: dict) -> str:
 
 def owner_of(h: ModuleType, sc: dict, name: str, n: int) -> dict:
     """The one level that names `name` in this scope; an unknown or ambiguous name stops without a lookup."""
-    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+    if not isinstance(name, str) or not VAULT_NAME_RE.fullmatch(name):
         raise h.HqError(f"entry {n} is not a vault entry name such as STRIPE_KEY; pass names, never values")
     owners = sc["entries"].get(name) or []
     if not owners:
@@ -303,13 +282,21 @@ def cmd_names(h: ModuleType, a) -> None:
 def cmd_set(h: ModuleType, a) -> None:
     if current_run(h) is not None:
         raise h.HqError("a run cannot set vault values; a person sets them with `hq vault set` outside the run")
-    sc = terminal_scope(h, a)
-    if a.name not in sc["entries"] and NAME_RE.fullmatch(a.name):
-        raise h.HqError(f"{a.name} is not named in {where(sc)}; list it in org.yml vault, hq.yml vault or hq.yml "
-                        "repo_vaults (with --repo) first")
-    owner = owner_of(h, sc, a.name, 1)
+    owner, before, files, (_, vendors) = destination(h, a)
     tool = backend(h)
-    store(h, tool, a.name, owner, read_value(h, a.name))
+    value = read_value(h, a.name)
+    # Reading may wait on a person for as long as they like, so everything is resolved again before the store.
+    # The HQ's rules as they are now decide whether the vendor file still counts. A roster.yml may take over from it.
+    _, now, left, (rule, applies) = destination(h, a)
+    if rule and vendors and applies != vendors and (applies is None or applies.name != "roster.yml"):
+        files.add(vendors)
+    if files - left:
+        raise h.HqError(f"{min(files - left)} is gone since hq started to read the value of {a.name}, so nothing was "
+                        "stored; put it back, or run the command again without it")
+    if now != before:
+        raise h.HqError(f"the factory, HQ or level that owns {a.name} changed while hq read its value, so nothing was "
+                        "stored; check `hq vault names` and run the command again")
+    store(h, tool, a.name, owner, value)
     print(f"hq: stored {a.name} for {owner['level']} {owner['owner']}", file=sys.stderr)
 
 

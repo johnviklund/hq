@@ -21,13 +21,14 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
 
-ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 OK, UNAVAILABLE, CONFLICT = "ok", "unavailable", "conflict"
+GIT_WAIT = 30  # seconds for one git call
 ALIASES = ("symlink_alias", "worktree_alias")  # a second name for one checkout: it claims nothing of its own
 
 # Why an organization or factory is not ok, in words that hold no org.yml or hq.yml content.
@@ -48,6 +49,7 @@ REASONS = {
     "invalid_factory": "the checkout has no valid hq.yml",
     "origin_mismatch": "the checkout belongs to another repo",
     "claimed_twice": "more than one HQ lists this factory",
+    "mapped_twice": "factories.yml `paths:` gives its folder to more than one repo",
 }
 
 
@@ -60,33 +62,6 @@ class OrgError(Exception):
 
 
 # ---------------------------------------------------------------- factories.yml
-
-def check_registry(h: ModuleType, hqs, retired) -> list[str]:
-    """Schema errors in `hqs:` and `retired_scopes:`. Colliding entries are not errors here: they are quarantined."""
-    errors = []
-    for key, rows, required, optional in (
-        ("hqs", hqs, ("id", "path", "root_commit", "vault_scope"), ("repo",)),
-        ("retired_scopes", retired, ("id", "scope", "root_commit", "path", "retired"), ("repo",)),
-    ):
-        if rows is None:
-            continue
-        if not isinstance(rows, list):
-            errors.append(f"{key} must be a list; `hq org register` writes it")
-            continue
-        for n, row in enumerate(rows, 1):
-            where = f"{key} entry {n}"
-            if not isinstance(row, dict) or not {*required} <= {*row} <= {*required, *optional}:
-                errors.append(f"{where} must have {', '.join(required)} and, with a GitHub remote, repo")
-                continue
-            bad = [k for k in required if k != "retired" and (not isinstance(row[k], str) or not row[k].strip())]
-            if not bad and not ID_RE.fullmatch(row["id"]):
-                bad.append("id")
-            if not bad and not SHA_RE.fullmatch(row["root_commit"]):
-                bad.append("root_commit")
-            if "repo" in row and (not isinstance(row["repo"], str) or not h.REPO_RE.fullmatch(row["repo"])):
-                bad.append("repo")
-            errors += [f"{where}: {k} is not valid" for k in bad]
-    return errors
 
 
 @contextlib.contextmanager
@@ -114,17 +89,68 @@ def write_host(h: ModuleType, data: dict) -> None:
 
 
 def registered(host: dict) -> bool:
-    """False for a host that never used the registry: every rule here is then off."""
-    return bool(host.get("hqs") or host.get("retired_scopes"))
+    """False for a host that never used the registry: every rule here is then off. An empty list counts as used."""
+    return "hqs" in host or "retired_scopes" in host
 
 
 # ---------------------------------------------------------------- git anchors
 
-def git(path: Path, *args: str) -> str | None:
-    """git's output in `path`, None when it fails. A caller's GIT_DIR and replace refs cannot change the answer."""
+def run_git(path: Path, *args: str) -> tuple[int, str]:
+    """git's exit code and output in `path`. A caller's GIT_DIR and replace refs cannot change the answer, nor can a repo
+    in a folder above. git opens a config that is a pipe and waits for its writer, so this check never starts it on one, and no
+    other wait here lasts longer than GIT_WAIT; subprocess.run kills the git that ran out of it."""
+    config = path / ".git" / "config"
+    if os.path.lexists(config) and not os.path.isfile(config):
+        return 128, ""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
-    out = subprocess.run(["git", "--no-replace-objects", "-C", str(path), *args], capture_output=True, text=True, env=env)
-    return out.stdout.strip() if out.returncode == 0 else None
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(path))
+    try:
+        out = subprocess.run(["git", "--no-replace-objects", "-C", str(path), *args], capture_output=True, env=env,
+                             timeout=GIT_WAIT)
+    except subprocess.TimeoutExpired:
+        return 128, ""
+    return out.returncode, out.stdout.decode("utf-8", "replace").strip()
+
+
+def git(path: Path, *args: str) -> str | None:
+    """run_git's output, None when git fails."""
+    code, out = run_git(path, *args)
+    return out if code == 0 else None
+
+
+def check_git(h: ModuleType, path: Path) -> bool:
+    """Whether the folder is a git repo, which only a folder without `.git` is not. One git cannot read stops: a failed
+    read looks like a repo with no remote, and hq would then drop its HQ's rules or use another vault scope. git itself
+    passes over a config that is a broken link, and calls a branch it cannot read one without commits."""
+    try:
+        os.lstat(path / ".git")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        common = None
+    else:
+        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common and os.path.isfile(os.path.join(common, "config")):
+        if git(path, "cat-file", "commit", "HEAD") is not None:
+            return True
+        if run_git(path, "rev-parse", "--verify", "--quiet", "HEAD")[0] == 1 and git(path, "symbolic-ref", "-q", "HEAD"):
+            return True  # a branch without commits
+    raise h.HqError(f"git cannot read the repo at {path}, so hq cannot tell whose it is; run `git -C {path} status` "
+                    "to see why")
+
+
+def anchors(h: ModuleType, path: Path) -> tuple:
+    """Everything git says a checkout is: its folder, GitHub repo, raw remote settings and root commit. A failed read
+    stops, and is never taken for no remote or no commit. The remotes may hold a credential, so never print them."""
+    if not check_git(h, path):
+        return str(path), None, None, None
+    head, root = git(path, "rev-parse", "--verify", "--quiet", "HEAD"), root_commit(path)
+    remotes = git(path, "config", "--null", "--get-regexp", r"^(remote|url)\.")  # None: there are none
+    unborn = head is None and git(path, "symbolic-ref", "--quiet", "HEAD") is not None
+    if not unborn and root is None and git(path, "rev-parse", "--is-shallow-repository") != "true":
+        raise h.HqError(f"git cannot read the first commit of the repo at {path}, so hq cannot tell whose it is; run "
+                        f"`git -C {path} fsck` to see why")
+    return str(path), h.git_origin(path), remotes, root
 
 
 def root_commit(path: Path) -> str | None:
@@ -163,13 +189,13 @@ def factory_id(org: str | None, repo: str | None, path: Path | None = None) -> s
 
 def written_path(h: ModuleType, entry: dict) -> Path:
     """An entry's path as the owner wrote it, with no symlink followed."""
-    return Path(os.path.abspath(h.factories_file().parent / Path(entry["path"]).expanduser()))
+    return Path(os.path.abspath(h.factories_file().parent / settings.expand(entry["path"], entry["id"])))
 
 
 def anchor(h: ModuleType, entry: dict, path: Path) -> str | None:
     """Why the checkout at a registered path is not the one its owner registered, or None."""
-    if not (path / ".git").exists():
-        return "path_reused" if (path / h.org.ORG_FILE).exists() else "missing_checkout"
+    if not os.path.exists(path / ".git"):
+        return "path_reused" if os.path.exists(path / h.org.ORG_FILE) else "missing_checkout"
     repo, pinned = h.git_origin(path), (entry.get("repo") or "").casefold() or None
     if root_commit(path) != entry["root_commit"]:
         rewritten = (pinned and repo == pinned) or git(path, "cat-file", "-e", entry["root_commit"]) is not None
@@ -186,7 +212,7 @@ def selected(h: ModuleType, explicit: str | None, host: dict) -> tuple[Path | No
     several. A missing --hq or $HQ_ORG still stops."""
     if explicit or os.environ.get("HQ_ORG") or not host.get("hq"):
         return h.org.host_hq(h, explicit, host)
-    return h.org.host_path(h, host["hq"]), f"{h.factories_file()} hq"
+    return settings.host_path(host["hq"]), f"{h.factories_file()} hq"
 
 
 def organizations(h: ModuleType, explicit: str | None = None, host: dict | None = None) -> list[dict]:
@@ -198,7 +224,7 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     chosen_main = h.main_checkout(chosen) if chosen else None
     orgs = []
     for entry in host.get("hqs") or []:
-        path = h.org.host_path(h, entry["path"])
+        path = settings.host_path(entry["path"])
         why = anchor(h, entry, path)
         orgs.append({"id": entry["id"], "repo": (entry.get("repo") or "").casefold() or None, "path": path,
                      "at": written_path(h, entry), "root_commit": entry["root_commit"], "default": False,
@@ -210,8 +236,8 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     if same:
         same[0].update(default=True, source=source)
     elif chosen:
-        there = (chosen / h.org.ORG_FILE).is_file()
-        repo, root = (h.git_origin(chosen), root_commit(chosen) if (chosen / ".git").exists() else None)
+        there = os.path.isfile(chosen / h.org.ORG_FILE)
+        repo, root = (h.git_origin(chosen), root_commit(chosen) if os.path.exists(chosen / ".git") else None)
         orgs.append({"id": org_id(repo, root, chosen), "repo": repo, "path": chosen, "at": chosen, "root_commit": root,
                      "vault_scope": repo or str(chosen), "registered": False, "default": True, "source": source,
                      "reason": None if there else "missing_checkout"})
@@ -219,10 +245,11 @@ def organizations(h: ModuleType, explicit: str | None = None, host: dict | None 
     for o in orgs:
         o["org"] = None
         if o["reason"] not in ("missing_checkout", "path_reused", *ALIASES):
-            if h.org.check_org(h, o["path"]):
+            org, errors = settings.read_org(o["path"])
+            if errors:
                 o["reason"] = o["reason"] or "invalid_org"
             else:
-                o["org"] = h.org.read_org(h, o["path"])[0]
+                o["org"] = org
         o["status"] = OK if not o["reason"] else UNAVAILABLE if o["reason"] in ("missing_checkout", "invalid_org") \
             else CONFLICT
         o["name"] = o["org"]["name"] if o["org"] else (o["repo"] or o["path"].name)
@@ -263,17 +290,31 @@ def listed(o: dict) -> list[str]:
     return [f.casefold() for f in o["org"]["factories"]] if o["org"] else []
 
 
+def factory_error(h: ModuleType, path: Path) -> str | None:
+    """Why a folder is not a factory, or None: a factory has a valid hq.yml that hq can read."""
+    if not os.path.lexists(path / "hq.yml"):
+        return f"{path} has no hq.yml that hq can read"
+    try:
+        errors = h.check_instance(path)
+    except OSError as e:
+        return h.denied(e)
+    return f"{path}/hq.yml: {errors[0]}" if errors else None
+
+
 def factories(h: ModuleType, orgs: list[dict], o: dict, host: dict) -> list[dict]:
     """Each factory an organization's org.yml lists, with its canonical id, checkout, status and reason."""
     out, beside = [], {}
     for repo in sorted(listed(o)):
         path = h.org.factory_checkout(h, o["path"], repo, host, beside)
         name, status, reason = repo.split("/")[1], OK, None
+        broken = factory_error(h, path) if path else None
         if path is None:
             status, reason = UNAVAILABLE, "missing_checkout"
+        elif len(h.org.mapped(h, path, host)) > 1:
+            status, reason = CONFLICT, "mapped_twice"
         elif h.org.factory_repo(h, path, host) != repo:
             status, reason = CONFLICT, "origin_mismatch"
-        elif not (path / "hq.yml").is_file() or h.check_instance(path):
+        elif broken:
             status, reason = UNAVAILABLE, "invalid_factory"
         else:
             name = str(h.load_instance(path)["name"])
@@ -297,6 +338,12 @@ def inventory(h: ModuleType, orgs: list[dict], host: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- who owns a factory
 
+def spare(h: ModuleType, o: dict, orgs: list[dict]) -> bool:
+    """Whether an entry is an alias that hides nothing: the checkout it names is listed too and could be read. Alone, an
+    alias may hide a claim."""
+    return o["reason"] in ALIASES and h.main_checkout(o["path"]) in {x["path"] for x in orgs if x["org"] is not None}
+
+
 def owner(h: ModuleType, repo: str | None, declared: str | None, orgs: list[dict], pinned: bool) -> dict | None:
     """The one organization whose rules apply to the factory `repo`, or None for a standalone factory. Raises when two
     organizations claim it, its organization cannot be verified, or --hq or $HQ_ORG (`pinned`) names another one."""
@@ -315,7 +362,7 @@ def owner(h: ModuleType, repo: str | None, declared: str | None, orgs: list[dict
         if pinned and found is not chosen:
             raise h.HqError(f"{who} belongs to HQ {label(found)}, not {label(chosen)}, which {chosen['source']} names")
         return found
-    unread = [o for o in orgs if o["org"] is None and o["reason"] not in ALIASES]
+    unread = [o for o in orgs if o["org"] is None and not spare(h, o, orgs)]
     if unread:
         raise h.HqError(f"no HQ on this host lists {who}, but {', '.join(sorted(label(o) for o in unread))} cannot be "
                         f"read, so hq cannot tell whether it does: {refusal(unread[0])}")
@@ -337,14 +384,17 @@ def refusal(o: dict) -> str:
     fix = {"remote_changed": f"confirm it with `hq org update {o['id']} --confirm-scope SCOPE`",
            "missing_checkout": f"restore it, or confirm a move with `hq org update {o['id']} --path DIR --confirm-scope "
                                "SCOPE`"}.get(o["reason"] if o["registered"] else "", "see `hq org list`")
-    return f"HQ {label(o)} at {o['path']} is not usable: {REASONS[o['reason']]}; {fix}"
+    why = REASONS[o["reason"]]
+    if o["reason"] == "missing_checkout" and os.path.lexists(o["path"]) and not os.access(o["path"], os.R_OK | os.X_OK):
+        why = "its checkout is there but cannot be read"
+    return f"HQ {label(o)} at {o['at']} is not usable: {why}; {fix}"
 
 
 # ---------------------------------------------------------------- hq org register, update, unregister
 
-def checkout(h: ModuleType, folder: Path) -> tuple[Path, str | None, str]:
-    """(main checkout, GitHub repo or None, root commit) of the HQ in a folder, or why it cannot be registered."""
-    path = folder.expanduser().resolve()
+def checkout(h: ModuleType, folder: Path) -> tuple[Path, str | None, str, dict]:
+    """(main checkout, GitHub repo or None, root commit, org.yml) of the HQ in a folder, or why it cannot be registered."""
+    path = settings.resolved(settings.expand(str(folder), "the HQ folder"))
     if not (path / h.org.ORG_FILE).is_file():
         raise OrgError("not_an_hq", f"{path} has no {h.org.ORG_FILE}", f"run `hq org init {path}`, or name your HQ folder")
     if not (path / ".git").exists():
@@ -359,12 +409,13 @@ def checkout(h: ModuleType, folder: Path) -> tuple[Path, str | None, str]:
     if root is None:
         raise OrgError("shallow_checkout", f"{path} is a shallow clone, so its first commit is unknown",
                        "run `git fetch --unshallow` there")
-    if h.org.check_org(h, path):
+    org, errors = settings.read_org(path)
+    if errors:
         raise OrgError("invalid_org", f"{path / h.org.ORG_FILE} is not valid", f"run `hq org check {path}` and fix it")
-    return path, h.git_origin(path), root
+    return path, h.git_origin(path), root, org
 
 
-def refuse_claims(h: ModuleType, host: dict, others: list[dict], mine: dict, path: Path) -> None:
+def refuse_claims(h: ModuleType, host: dict, others: list[dict], mine: dict, org: dict) -> None:
     """Stop when another organization already claims this HQ's repo, root commit, id, vault scope or a factory."""
     look = "run `hq org list` to see it, and unregister the entry that is wrong"
     for key, reason, what in (("repo", "repo_claimed", "GitHub repo"), ("root_commit", "root_claimed", "root commit"),
@@ -380,7 +431,7 @@ def refuse_claims(h: ModuleType, host: dict, others: list[dict], mine: dict, pat
         if row["scope"].casefold() == mine["vault_scope"].casefold():
             raise OrgError("scope_retired", "this vault scope belongs to an HQ that was unregistered",
                            "register with --fresh-scope, then set its vault values again")
-    wanted = {f.casefold() for f in h.org.read_org(h, path)[0]["factories"]}
+    wanted = {f.casefold() for f in org["factories"]}
     for o in others:
         shared = sorted(wanted & set(listed(o)))
         if shared:
@@ -391,18 +442,18 @@ def refuse_claims(h: ModuleType, host: dict, others: list[dict], mine: dict, pat
 def register(h: ModuleType, a) -> dict:
     with host_lock(h):
         host = h.org.read_host(h)
-        path, repo, root = checkout(h, Path(a.dir or "."))
+        path, repo, root, org = checkout(h, Path(a.dir or "."))
         orgs = organizations(h, a.hq, host)
         if any(o["registered"] and o["path"] == path and o["reason"] not in ALIASES for o in orgs):
             raise OrgError("already_registered", f"{path} is already registered", "run `hq org list` to see it")
         # The HQ in use now, by --hq, $HQ_ORG or `hq:`: its credentials already live under its default scope.
         using = [o for o in orgs if not o["registered"] and h.main_checkout(o["path"]) == path]
-        if host.get("hq") and not using and h.main_checkout(h.org.host_path(h, host["hq"])) == path:
-            using = [{"id": org_id(repo, root, path), "vault_scope": repo or str(h.org.host_path(h, host["hq"]))}]
+        if host.get("hq") and not using and h.main_checkout(settings.host_path(host["hq"])) == path:
+            using = [{"id": org_id(repo, root, path), "vault_scope": repo or str(settings.host_path(host["hq"]))}]
         others = [o for o in orgs if o not in using]
         retired = host.get("retired_scopes") or []
         entry = {"id": a.id or org_id(repo, root, path), "path": str(path), "repo": repo, "root_commit": root}
-        if not ID_RE.fullmatch(entry["id"]):
+        if not settings.ID_RE.fullmatch(entry["id"]):
             raise OrgError("invalid_id", "an id holds letters, digits, - and _ only", "pass another --id")
         back = next((r for r in retired if r["id"] == a.id and r["scope"] == a.confirm_scope and r["path"] == str(path)
                      and r["root_commit"] == root and (r.get("repo") or None) == repo), None)
@@ -417,14 +468,14 @@ def register(h: ModuleType, a) -> dict:
             free = known not in {*(o["id"] for o in others), *(r["id"] for r in retired)}
             want = known if free else a.id
             entry["vault_scope"] = default
-            refuse_claims(h, host, others, {**entry, "id": want or known}, path)
+            refuse_claims(h, host, others, {**entry, "id": want or known}, org)
             confirm(a.id, a.confirm_scope, want, default,
                     f"{path} is this host's HQ, and its credentials are stored under an existing vault scope" if using
                     else f"{path} is not registered yet",
                     f"hq org register {path} --id {want} --confirm-scope {default}")
         else:
             entry["vault_scope"] = repo or "hq-" + secrets.token_hex(16)
-        refuse_claims(h, host, others, entry, path)
+        refuse_claims(h, host, others, entry, org)
         if repo is None:
             entry.pop("repo")
         host["hqs"] = [*(host.get("hqs") or []), entry]
@@ -464,10 +515,10 @@ def update(h: ModuleType, a) -> dict:
     with host_lock(h):
         host = h.org.read_host(h)
         entry = one_entry(h, host, a.id)
-        old = h.org.host_path(h, entry["path"])
+        old = settings.host_path(entry["path"])
         if not a.path and not (old / ".git").exists():
             raise OrgError("missing_checkout", f"{old} is gone", "pass the folder it moved to as --path")
-        path, repo, root = checkout(h, Path(a.path) if a.path else old)
+        path, repo, root, org = checkout(h, Path(a.path) if a.path else old)
         pinned = (entry.get("repo") or "").casefold() or None
         again = f"hq org update {a.id}{f' --path {path}' if a.path else ''} --confirm-scope {entry['vault_scope']}"
         moving = str(path) != entry["path"]
@@ -486,13 +537,13 @@ def update(h: ModuleType, a) -> dict:
             raise OrgError("nothing_to_update", f"{path} is already what is registered", "nothing to do")
         others = [o for o in organizations(h, a.hq, host)
                   if (o["id"] != a.id if o["registered"] else h.main_checkout(o["path"]) != path)]
-        refuse_claims(h, host, others, {**entry, "repo": repo}, path)
+        refuse_claims(h, host, others, {**entry, "repo": repo}, org)
         confirm(a.id, a.confirm_scope, a.id, entry["vault_scope"],
                 f"HQ {a.id} {f'moved from {old} to {path}' if moving else f'now has GitHub remote {repo}'}", again)
         entry["path"] = str(path)
         if repo:
             entry["repo"] = repo
-        if host.get("hq") and h.org.host_path(h, host["hq"]) == old:
+        if host.get("hq") and settings.host_path(host["hq"]) == old:
             host["hq"] = str(path)  # `hq:` named the folder that moved
         save(h, host)
     return entry
@@ -503,9 +554,9 @@ def unregister(h: ModuleType, a) -> dict:
     with host_lock(h):
         host = h.org.read_host(h)
         entry = one_entry(h, host, a.id)
-        path = h.org.host_path(h, entry["path"])
+        path = settings.host_path(entry["path"])
         alias = anchor(h, entry, path) in ALIASES
-        if not alias and host.get("hq") and h.main_checkout(h.org.host_path(h, host["hq"])) == path:
+        if not alias and host.get("hq") and h.main_checkout(settings.host_path(host["hq"])) == path:
             raise OrgError("is_default_hq", f"`hq:` in {h.factories_file()} points at this HQ",
                            "point `hq:` elsewhere or remove it first")
         rest = [e for e in host["hqs"] if e is not entry]

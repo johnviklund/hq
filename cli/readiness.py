@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -94,7 +96,13 @@ def _git_readonly(path: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _scan_secrets(h: ModuleType, base: Path, paths: list[Path]) -> list[str]:
     """Check `paths` for SECRET_RE and EXTRA_SECRET_RE without echoing matched lines."""
-    errors = list(h.check_secrets(base, paths))
+    def scan(path: Path) -> list[str]:
+        try:
+            return h.check_secrets(base, [path])
+        except OSError as exc:  # a finding, so the report still prints
+            return [f"{path.name}: cannot read: {type(exc).__name__}"]
+
+    errors = [e for path in paths for e in scan(path)]
     seen = set(errors)
     for path in paths:
         if not path.is_file():
@@ -307,7 +315,7 @@ def _check_roster_seats(h: ModuleType, root: Path, target_repos: list[str]) -> l
     roles, role_errors = h.load_roles(root)
     harnesses, harness_errors = h.load_harnesses(root)
 
-    if not (root / "roster.yml").is_file():
+    if not h.present(root / "roster.yml"):
         rh_errors = [*role_errors, *harness_errors]
         if not roles:
             rh_errors.append("no agents/*.yml role definitions found")
@@ -530,7 +538,9 @@ def _check_skills_pin(h: ModuleType, root: Path) -> dict:
 
 def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tuple[dict | None, dict]:
     cfg = h.load_instance(root)
-    decl_errs = h.org.check_declared(h, cfg)
+    # A report's cfg leaves a bad `hq` out, and is empty when hq.yml cannot be used: neither makes a factory standalone.
+    decl_errs = [e for e in h.check_instance(root) if not cfg or e.startswith("hq.yml: hq must")] \
+        if h.present(root / "hq.yml") else []
     if decl_errs:
         return None, _make_check(h, "hq_policy", "factory", "fail", "; ".join(decl_errs), owner="operator",
                                  remedy="Set hq.yml `hq:` to your HQ repo as owner/name, or remove it for a standalone factory.")
@@ -541,12 +551,16 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
                                  remedy="Fix ~/.config/hq/factories.yml so `hq:` and `paths:` match the current schema.")
     registered = h.hosts.registered(host)
+    factory_id = None
     try:
         if registered:
             found = h.org.resolve(h, root, explicit_hq, host=host)
             hq_dir, source = (found["path"], found["source"]) if found else (None, None)
         else:
             hq_dir, source = h.org.host_hq(h, explicit_hq, host)
+        if hq_dir is not None:
+            factory_id = h.org.factory_repo(h, root, host, active=True)
+            h.hosts.check_git(h, hq_dir)
     except h.HqError as exc:
         return None, _make_check(h, "hq_policy", "factory", "fail", str(exc), owner="operator",
                                  remedy="Fix the HQ that `hq org list` shows as unavailable or in conflict." if registered
@@ -560,25 +574,26 @@ def _check_hq_policy(h: ModuleType, root: Path, explicit_hq: str | None) -> tupl
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (no HQ on this host lists it)" if registered
                                  else "standalone factory (no HQ configured)")
 
-    org_data, read_errs = h.org.read_org(h, hq_dir)
-    factory_id = h.org.factory_repo(h, root, host)
+    org_data, org_errors = settings.read_org(hq_dir)
     raw_factories = org_data.get("factories") if isinstance(org_data, dict) else None
     listed = (
         bool(factory_id)
         and isinstance(raw_factories, list)
         and any(isinstance(f, str) and f.casefold() == factory_id for f in raw_factories)
     )
-    if not declared and not listed and not read_errs and isinstance(raw_factories, list):
+    if not declared and not listed and isinstance(raw_factories, list):
         return None, _make_check(h, "hq_policy", "factory", "pass", "standalone factory (not linked to or listed by the host HQ)")
 
-    org_errors = h.org.check_org(h, hq_dir)
     if org_errors:
         return None, _make_check(h, "hq_policy", "factory", "fail", f"HQ at {hq_dir} failed org check: " + "; ".join(org_errors),
                                  owner="human", remedy=f"Fix org.yml errors in HQ checkout {hq_dir} (`hq org check`).")
 
     hq_info = {"repo": h.git_origin(hq_dir), "path": hq_dir, "source": source, "org": org_data,
                "factory": factory_id, "declared": declared, "listed": listed}
-    viol = h.org.violations(h, root, hq_info)
+    try:
+        viol = h.org.violations(h, root, hq_info)
+    except h.HqError as exc:  # roster.yml or .jflow/config.json cannot be read, so the vendor rule is not proved
+        viol = [str(exc)]
     if viol:
         return hq_info, _make_check(h, "hq_policy", "factory", "fail", "; ".join(viol), owner="human",
                                     remedy="Align hq.yml, roster.yml, and HQ org.yml so registration, owners, data rules, and principles match.")
@@ -715,7 +730,7 @@ def _check_workflows(h: ModuleType, base: Path) -> tuple[list[Path], list[str]]:
     wf_files = sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")]) if wf_dir.is_dir() else []
     errors = _scan_secrets(h, base, wf_files) if wf_files else []
     for wf in wf_files:
-        data, werrs = h.read_yaml(base, wf)
+        data, werrs = settings.read_yaml(base, wf)
         if werrs:
             errors.extend(werrs)
         elif not isinstance(data, dict) or not data.get("jobs"):
@@ -789,19 +804,13 @@ def _locate_checkout_readonly(h: ModuleType, root: Path, repo: str) -> tuple[Pat
     bases = list(dict.fromkeys([root_res, h.main_checkout(root_res)]))
     for base in bases:
         mapping = base / ".hq" / "repos.yml"
-        if not mapping.is_file():
-            continue
         try:
-            data = h.yaml.safe_load(mapping.read_text(encoding="utf-8")) or {}
-        except (OSError, UnicodeError, h.yaml.YAMLError) as exc:
-            return None, str(mapping), f"{mapping}: cannot read: {type(exc).__name__}"
-        if not isinstance(data, dict):
-            return None, str(mapping), f"{mapping}: must map owner/repo to a local path"
+            data = h.checkout_map(mapping)
+        except h.HqError as exc:
+            return None, str(mapping), str(exc)
         for key, value in data.items():
-            if str(key).casefold() == repo.casefold():
-                if not isinstance(value, str) or not value.strip():
-                    return None, str(mapping), f"{mapping}: path for {repo} must be non-empty text"
-                path = (base / Path(value).expanduser()).resolve()
+            if key.casefold() == repo.casefold():
+                path = h.resolved(base / settings.expand(value, f"{mapping} {key}"))
                 if not path.is_dir() or not (path / ".git").exists():
                     return None, str(mapping), f"{mapping} maps {repo} to {path}, which is not a git checkout"
                 return path, str(mapping), None

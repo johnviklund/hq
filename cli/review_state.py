@@ -15,20 +15,13 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hq_engine import settings
+
 if TYPE_CHECKING:
     from types import ModuleType
 
 SCHEMA_VERSION = 1
 DEFAULT_BOOKKEEPING = ("WORKLOG.md",)
-REPO_REVIEW_KEYS = frozenset({
-    "exact_head",
-    "bookkeeping_paths",
-    "required_suites",
-    "required_checks",
-    "after_draft_checks",
-    "board",
-})
-BOARD_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]{0,38})/(\d+)$")
 URL_TARGET_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+)/(pull|issues)/(\d+)/?$")
 SHORT_TARGET_RE = re.compile(r"^([\w.-]+(?:/[\w.-]+)?)#(\d+)$")
 JFLOW_MARK_RE = re.compile(r"^<!-- jflow:(spec|accepted|notes|receipt|record) v1((?: [a-z]+=[\w.#-]+)*) -->\n?")
@@ -51,134 +44,15 @@ VENDOR_PREFIXES = (
 )
 
 
-# ---------------------------------------------------------------- hq.yml `repo_review` validation
-
-def parse_board(h: ModuleType, value: object, where: str = "--board") -> tuple[str, int]:
-    """Validate and parse OWNER/NUMBER into (owner, project_number)."""
-    if not isinstance(value, str):
-        raise h.HqError(f"{where} must be OWNER/NUMBER, got {type(value).__name__}")
-    raw = value.strip()
-    m = BOARD_RE.fullmatch(raw)
-    if not m or int(m.group(2)) < 1 or h.SECRET_RE.search(raw):
-        raise h.HqError(f"{where} must be OWNER/NUMBER with a positive project number, got {h.redact(raw)!r}")
-    return m.group(1), int(m.group(2))
+# ---------------------------------------------------------------- policy
 
 
-def _valid_relative_path(path_str: str) -> bool:
-    if not path_str or not path_str.strip() or "\n" in path_str or "\r" in path_str:
-        return False
-    if path_str.startswith(("/", "~", "\\")):
-        return False
-    return ".." not in Path(path_str).parts
-
-
-def _check_string_list(h: ModuleType, value: object, where: str) -> list[str]:
-    if not isinstance(value, list):
-        return [f"{where} must be a list of non-empty strings"]
-    errors: list[str] = []
-    seen: set[str] = set()
-    for i, item in enumerate(value):
-        if not isinstance(item, str) or not item.strip() or item.splitlines() != [item]:
-            errors.append(f"{where}[{i}] must be a single non-empty line")
-            continue
-        if h.SECRET_RE.search(item):
-            errors.append(f"{where}[{i}] looks like a secret")
-            continue
-        norm = item.strip()
-        if norm in seen:
-            errors.append(f"{where} lists {h.redact(norm)!r} twice")
-        else:
-            seen.add(norm)
-    return errors
+class BadPolicy(settings.BadSettings):
+    """The trusted default branch's .jflow/config.json is there and cannot be used, so no assessment may be made."""
 
 
 def check_repo_review(h: ModuleType, data: dict) -> list[str]:
-    """Validate optional `hq.yml` `repo_review` map keyed by connected `owner/name` repo."""
-    raw = data.get("repo_review")
-    if raw is None:
-        return []
-    if not isinstance(raw, dict):
-        return ["hq.yml: repo_review must be a map keyed by connected owner/name repo"]
-    repos = data.get("repos") if isinstance(data.get("repos"), list) else []
-    connected = {r.casefold(): r for r in repos if isinstance(r, str)}
-    errors: list[str] = []
-    seen_repos: set[str] = set()
-    for repo_key, entry in raw.items():
-        if not isinstance(repo_key, str) or not h.REPO_RE.fullmatch(repo_key):
-            errors.append(f"hq.yml: repo_review key {h.redact(str(repo_key))!r} must be owner/name")
-            continue
-        low = repo_key.casefold()
-        if low in seen_repos:
-            errors.append(f"hq.yml: repo_review lists {repo_key!r} twice")
-            continue
-        seen_repos.add(low)
-        if low not in connected:
-            errors.append(f"hq.yml: repo_review repo {repo_key!r} is not listed in hq.yml repos")
-        where = f"hq.yml: repo_review.{repo_key}"
-        if not isinstance(entry, dict) or not entry:
-            errors.append(f"{where} must be a non-empty map")
-            continue
-        unknown = sorted(str(k) for k in entry if k not in REPO_REVIEW_KEYS)
-        if unknown:
-            errors.append(f"{where}: unknown key(s): {', '.join(unknown)}")
-        if "exact_head" in entry and type(entry["exact_head"]) is not bool:
-            errors.append(f"{where}.exact_head must be true or false")
-        if "bookkeeping_paths" in entry:
-            bp = entry["bookkeeping_paths"]
-            if not isinstance(bp, list):
-                errors.append(f"{where}.bookkeeping_paths must be a list of relative paths")
-            else:
-                seen_bp: set[str] = set()
-                for i, p in enumerate(bp):
-                    if not isinstance(p, str) or not _valid_relative_path(p) or h.SECRET_RE.search(p):
-                        errors.append(f"{where}.bookkeeping_paths[{i}] must be a valid relative path")
-                    elif p in seen_bp:
-                        errors.append(f"{where}.bookkeeping_paths lists {p!r} twice")
-                    else:
-                        seen_bp.add(p)
-        if entry.get("exact_head") is True and entry.get("bookkeeping_paths"):
-            errors.append(f"{where}: cannot set both exact_head: true and non-empty bookkeeping_paths")
-        if "required_suites" in entry:
-            suites = entry["required_suites"]
-            if not isinstance(suites, list):
-                errors.append(f"{where}.required_suites must be a list of {{name, command?}} objects")
-            else:
-                seen_suites: set[str] = set()
-                for i, s in enumerate(suites):
-                    swhere = f"{where}.required_suites[{i}]"
-                    if not isinstance(s, dict):
-                        errors.append(f"{swhere} must be an object with name and optional command")
-                        continue
-                    extra = sorted(str(k) for k in s if k not in ("name", "command"))
-                    if extra or "name" not in s:
-                        errors.append(f"{swhere} must have name and optional command only")
-                        continue
-                    name = s.get("name")
-                    if not isinstance(name, str) or not name.strip() or name.splitlines() != [name] or h.SECRET_RE.search(name):
-                        errors.append(f"{swhere}.name must be a single non-empty line")
-                    elif name in seen_suites:
-                        errors.append(f"{where}.required_suites lists {name!r} twice")
-                    else:
-                        seen_suites.add(name)
-                    if "command" in s and s["command"] is not None:
-                        cmd = s["command"]
-                        ok_str = isinstance(cmd, str) and bool(cmd.strip()) and cmd.splitlines() == [cmd] and not h.SECRET_RE.search(cmd)
-                        ok_list = (
-                            isinstance(cmd, list)
-                            and bool(cmd)
-                            and all(isinstance(x, str) and bool(x) and not h.SECRET_RE.search(x) for x in cmd)
-                        )
-                        if not (ok_str or ok_list):
-                            errors.append(f"{swhere}.command must be a non-empty string or list of strings")
-        for list_key in ("required_checks", "after_draft_checks"):
-            if list_key in entry:
-                errors.extend(_check_string_list(h, entry[list_key], f"{where}.{list_key}"))
-        if "board" in entry:
-            try:
-                parse_board(h, entry["board"], f"{where}.board")
-            except h.HqError as exc:
-                errors.append(str(exc))
-    return errors
+    return settings.check_repo_review(data)
 
 
 def repo_review_map(h: ModuleType, root: Path | None) -> dict[str, dict]:
@@ -245,7 +119,7 @@ def _local_checkout(h: ModuleType, root: Path | None, repo: str) -> Path | None:
         return None
     try:
         return h.find_checkout(root, repo)
-    except h.HqError:
+    except h.NoCheckout:
         return None
 
 
@@ -307,33 +181,55 @@ def _trusted_default_branch(h: ModuleType, repo: str, pr: dict | None, checkout:
 def _read_default_branch_jflow_config(
     h: ModuleType, repo: str, default_branch: str, checkout: Path | None,
 ) -> tuple[dict | None, str]:
-    """Read `.jflow/config.json` from the repo's trusted default branch, NEVER from an unmerged PR or non-default target branch."""
+    """Read `.jflow/config.json` from the repo's trusted default branch, NEVER from an unmerged PR or non-default target
+    branch. Raises BadPolicy for one that is there and cannot be used: its looser defaults, or another branch's copy,
+    would pass what the owner refused."""
     if checkout is not None:
         for ref in (f"refs/remotes/origin/{default_branch}", f"refs/heads/{default_branch}"):
             rc_ref, _ = _git_out(checkout, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
             if rc_ref != 0:
                 continue
-            rc_show, out = _git_out(checkout, "show", f"{ref}:.jflow/config.json")
-            if rc_show == 0 and out.strip():
-                try:
-                    data = json.loads(out)
-                except ValueError:
-                    return None, "invalid_local"
-                return (data if isinstance(data, dict) else None), f"git:{ref}"
-            # The default branch ref exists locally and has no `.jflow/config.json`.
-            return None, "absent"
+            raw = _committed_file(checkout, ref, ".jflow/config.json")
+            if raw is None:  # the default branch ref exists locally and has no such file
+                return None, "absent"
+            return _policy_document(raw, ref), f"git:{ref}"
     try:
         resp = h.gh("api", f"repos/{repo}/contents/.jflow/config.json?ref={default_branch}", parse_json=True)
     except h.HqError:
         return None, "unavailable"
-    if isinstance(resp, dict) and isinstance(resp.get("content"), str):
-        try:
-            decoded = base64.b64decode(resp["content"]).decode("utf-8")
-            data = json.loads(decoded)
-        except (ValueError, UnicodeError):
-            return None, "invalid_remote"
-        return (data if isinstance(data, dict) else None), f"github:{default_branch}"
-    return None, "absent"
+    where = f"GitHub's {default_branch}"
+    if not isinstance(resp, dict) or resp.get("type", "file") != "file" or not isinstance(resp.get("content"), str) \
+            or resp.get("encoding", "base64") != "base64":
+        raise BadPolicy(f".jflow/config.json on {where}", ["it is not a regular file"])
+    try:
+        raw = base64.b64decode("".join(resp["content"].split()), validate=True)
+    except ValueError:
+        raise BadPolicy(f".jflow/config.json on {where}", ["cannot read: it is not base64"]) from None
+    return _policy_document(raw, where), f"github:{default_branch}"
+
+
+def _policy_document(raw: bytes, where: str) -> dict:
+    where = f".jflow/config.json on {where}"
+    try:
+        return settings.committed_jflow(raw, where)
+    except settings.BadSettings as e:
+        raise BadPolicy(where, e.why) from None
+
+
+def _committed_file(checkout: Path, ref: str, name: str) -> bytes | None:
+    """A file's bytes in a commit, None when the commit has nothing by its name or by a folder's above it."""
+    parts = name.split("/")
+    for n in range(1, len(parts) + 1):
+        rc, out = _git_out(checkout, "ls-tree", "-z", "--full-tree", ref, "--", "/".join(parts[:n]))
+        kind = out.split()[1:2]  # "<mode> <type> <oid>\t<path>"
+        if rc == 0 and not out:
+            return None
+        if rc or kind != (["blob"] if n == len(parts) else ["tree"]) or out.startswith("120000"):
+            raise BadPolicy(f"{name} on {ref}", ["cannot read: git cannot read it" if rc else "it is not a regular file"])
+    blob = subprocess.run(["git", "-C", str(checkout), "cat-file", "blob", out.split()[2]], capture_output=True)
+    if blob.returncode:
+        raise BadPolicy(f"{name} on {ref}", ["cannot read: git cannot read it"])
+    return blob.stdout
 
 
 def _read_branch_protection_checks(h: ModuleType, repo: str, base_ref: str) -> tuple[list[str], str]:
@@ -363,21 +259,13 @@ def _effective_different_vendors(
     h: ModuleType, root: Path | None, jflow_cfg: dict | None, explicit_hq: str | None = None,
 ) -> bool:
     """Resolve `different_vendors` across HQ org.yml, factory roster.yml, and repo .jflow/config.json (stricter wins)."""
-    if root is not None:
-        try:
-            hq_info = h.org.resolve(h, root, explicit_hq, need_checkout=False)
-            if hq_info and hq_info["org"].get("different_vendors") is True:
-                return True
-        except h.HqError:
-            pass
     values: list[bool] = []
-    if root is not None and (root / "roster.yml").is_file():
-        try:
-            roster = h.load_roster(root)
-            dv = roster.get("different_vendors")
-            values.append(True if dv is None else bool(dv))
-        except h.HqError:
-            values.append(True)
+    if root is not None:
+        hq_info = h.org.resolve(h, root, explicit_hq, need_checkout=False)
+        if hq_info and hq_info["org"].get("different_vendors") is True:
+            return True
+        if h.present(root / "roster.yml"):
+            values.append(h.org.read_vendor_file(h, root)[1].get("different_vendors", True))
     if isinstance(jflow_cfg, dict) and "different_vendors" in jflow_cfg and type(jflow_cfg["different_vendors"]) is bool:
         values.append(jflow_cfg["different_vendors"])
     if not values:
@@ -409,7 +297,7 @@ def resolve_policy(
     """
     trusted_branch = default_branch or _trusted_default_branch(h, repo, None, checkout)
     jflow_cfg, dp_source = _read_default_branch_jflow_config(h, repo, trusted_branch, checkout)
-    raw_dp = jflow_cfg.get("done_policy") if isinstance(jflow_cfg, dict) and isinstance(jflow_cfg.get("done_policy"), dict) else {}
+    raw_dp = (jflow_cfg or {}).get("done_policy") or {}
     rr = _repo_review_entry(h, root, repo)
     bp_checks, bp_source = _read_branch_protection_checks(h, repo, base_ref)
     if trusted_branch != base_ref:
@@ -481,7 +369,7 @@ def resolve_policy(
 
     board = board_override.strip() if isinstance(board_override, str) and board_override.strip() else rr.get("board")
     if board:
-        parse_board(h, board, "board")
+        settings.parse_board(board, "board")
 
     policy_out = {
         "exact_head": exact_head,
@@ -535,18 +423,15 @@ def _model_vendor_map(h: ModuleType, root: Path | None, jflow_cfg: dict | None) 
                                 mapping[model.strip().casefold()] = vendor.strip().casefold()
         except h.HqError:
             pass
-        if (root / "roster.yml").is_file():
-            try:
-                roster = h.load_roster(root)
-                for seat in (roster.get("seats") or {}).values():
-                    register_seat(seat)
-                register_seat(roster.get("other_vendor"))
-                for repo_entry in (roster.get("repos") or {}).values():
-                    if isinstance(repo_entry, dict):
-                        for seat in (repo_entry.get("seats") or {}).values():
-                            register_seat(seat)
-            except h.HqError:
-                pass
+        if h.present(root / "roster.yml"):
+            roster = h.load_roster(root)
+            for seat in (roster.get("seats") or {}).values():
+                register_seat(seat)
+            register_seat(roster.get("other_vendor"))
+            for repo_entry in (roster.get("repos") or {}).values():
+                if isinstance(repo_entry, dict):
+                    for seat in (repo_entry.get("seats") or {}).values():
+                        register_seat(seat)
     if isinstance(jflow_cfg, dict):
         for seat in (jflow_cfg.get("seats") or {}).values():
             register_seat(seat)
@@ -1557,7 +1442,7 @@ def _read_board_cards(
     h: ModuleType, project: str, repo: str, pr_num: int | None, linked_issues: list[int],
 ) -> tuple[list[dict] | None, str | None]:
     """Read matching ProjectV2 cards via read-only GraphQL queries (zero mutations)."""
-    owner, number = parse_board(h, project, "board")
+    owner, number = settings.parse_board(project, "board")
     wanted_pr = pr_num
     wanted_issues = set(linked_issues)
     cards: list[dict] = []
@@ -1777,6 +1662,7 @@ def _unknown_assessment(
     pr_num: int | None = None,
     issue_num: int | None = None,
     board_project: str | None = None,
+    code: str = "github_unavailable",
 ) -> dict:
     url_kind = "pull" if kind == "pr" else "issues"
     return {
@@ -1803,7 +1689,7 @@ def _unknown_assessment(
             "branch_protection_checks": [],
             "different_vendors": True,
             "board": board_project,
-            "sources": {"done_policy": "unavailable", "repo_review": False, "branch_protection": "unavailable"},
+            "sources": {"done_policy": "invalid" if code == "policy_invalid" else "unavailable", "repo_review": False, "branch_protection": "unavailable"},
         },
         "head": {
             "sha": None,
@@ -1866,7 +1752,7 @@ def _unknown_assessment(
             "discrepancies": [],
             "error": reason if board_project else None,
         },
-        "unverified": [{"code": "github_unavailable", "area": "github", "message": reason}],
+        "unverified": [{"code": code, "area": code.split("_")[0], "message": reason}],
         "summary": f"Unknown: {reason}",
     }
 
@@ -1950,12 +1836,7 @@ def _assess_pr_object(
     explicit_issue: int | None = None,
 ) -> dict:
     pr_num = int(pr["number"])
-    gate_label, gate_column = (
-        (h.load_instance(root).get("gate_label") or h.DEFAULT_GATE_LABEL,
-         h.load_instance(root).get("gate_column") or h.DEFAULT_GATE_COLUMN)
-        if root is not None
-        else (h.DEFAULT_GATE_LABEL, h.DEFAULT_GATE_COLUMN)
-    )
+    gate_label, gate_column = h.instance_gate(root)
     checkout = _local_checkout(h, root, repo)
     head_initial = str((pr.get("head") or {}).get("sha") or "") or None
     perm_cache: dict[tuple[str, str], tuple[bool | None, str | None]] = {}
@@ -1975,10 +1856,14 @@ def _assess_pr_object(
         is_merged = bool(cur_pr.get("merged") is True or cur_pr.get("merged_at"))
 
         default_branch = _trusted_default_branch(h, repo, cur_pr, checkout)
-        policy, jflow_cfg = resolve_policy(
-            h, root, repo, base_ref, checkout,
-            default_branch=default_branch, board_override=board_override, explicit_hq=explicit_hq,
-        )
+        try:
+            policy, jflow_cfg = resolve_policy(
+                h, root, repo, base_ref, checkout,
+                default_branch=default_branch, board_override=board_override, explicit_hq=explicit_hq,
+            )
+        except BadPolicy as exc:
+            return h.redact_data(_unknown_assessment(repo, "pr", pr_num, str(exc), pr_num=pr_num, issue_num=explicit_issue,
+                                                     code="policy_invalid"))
         model_map = _model_vendor_map(h, root, jflow_cfg)
 
         linked_issues = list(h.parse_linked_issues(cur_pr.get("body") or ""))
@@ -2177,7 +2062,7 @@ def assess_target(
 ) -> dict:
     """Assess one PR or issue read-only. Never raises on GitHub API failures (returns `state: unknown`)."""
     if board:
-        parse_board(h, board, "--board")
+        settings.parse_board(board, "--board")
     nwo, kind_hint, number = _parse_cli_target(h, root, target, repo, pr, issue)
     rr_board = board or _repo_review_entry(h, root, nwo).get("board")
 
@@ -2220,14 +2105,13 @@ def assess_target(
         return _assess_pr_object(h, root, nwo, linked_pr, board_override=board, explicit_hq=explicit_hq, explicit_issue=number)
 
     # Issue with no pull request yet.
-    gate_label, gate_column = (
-        (h.load_instance(root).get("gate_label") or h.DEFAULT_GATE_LABEL,
-         h.load_instance(root).get("gate_column") or h.DEFAULT_GATE_COLUMN)
-        if root is not None
-        else (h.DEFAULT_GATE_LABEL, h.DEFAULT_GATE_COLUMN)
-    )
+    gate_label, gate_column = h.instance_gate(root)
     checkout = _local_checkout(h, root, nwo)
-    policy, _ = resolve_policy(h, root, nwo, "main", checkout, board_override=board, explicit_hq=explicit_hq)
+    try:
+        policy, _ = resolve_policy(h, root, nwo, "main", checkout, board_override=board, explicit_hq=explicit_hq)
+    except BadPolicy as exc:
+        return h.redact_data(_unknown_assessment(nwo, "issue", number, str(exc), issue_num=number, board_project=rr_board,
+                                                 code="policy_invalid"))
     labels = [lbl["name"] for lbl in (issue_obj.get("labels") or []) if isinstance(lbl, dict) and lbl.get("name")]
     holds = [
         {"kind": "label", "label": lbl, "target": f"{nwo}#{number}", "reason": f"{nwo}#{number} carries hold label {lbl!r}"}
@@ -2292,7 +2176,7 @@ def assess_factory(
 ) -> dict:
     """Assess all open pull requests across the factory's connected repos (or one `--repo`)."""
     if board:
-        parse_board(h, board, "--board")
+        settings.parse_board(board, "--board")
     repos = h.connected_repos(root)
     chosen = [h.pick_repo(repos, repo)] if repo else list(repos)
     items: list[dict] = []

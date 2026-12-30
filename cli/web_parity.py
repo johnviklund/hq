@@ -31,22 +31,20 @@ SETUP = (VIEWS_DIR + "config-forms.tsx", VIEWS_DIR + "factory.tsx")  # the forms
 
 # schema: (key sources, web/src pages). A source is (file, function or None for module level, the names that hold
 # the schema's map or a literal key set). "flags" and "titles" are the two CLI contracts, read their own way.
+SETTINGS = "cli/hq_engine/settings.py"
 SCHEMAS = {
-    "factories.yml": ([("cli/hq_web/chat.py", "read_factories_config", ("data",)),
-                       ("cli/hq_web/chat.py", "default_permissions", ("data",)),
-                       ("cli/hq_web/chat.py", "discover", ("data",)),
+    "factories.yml": ([("cli/hq_web/chat.py", "default_permissions", ("data",)),
                        ("cli/hq_web/t3.py", "settings", ("data",)),
-                       ("cli/org.py", "read_host", ("data",))], (GLOBAL,)),
-    "org.yml": ([("cli/org.py", "check_org", ("data",))], (GLOBAL, VIEWS_DIR + "factory.tsx")),
-    "t3": ([("cli/hq_web/t3.py", None, ("KEYS",)), ("cli/hq_web/t3.py", "settings", ("block",))],
-           (GLOBAL, "web/src/lib/api.ts")),
-    "hq.yml": ([("cli/hq.py", "check_instance", ("data",)), ("cli/hq.py", "check_lanes", ("data",)),
-                ("cli/vault.py", "check_config", ("data",))], FORMS),
-    "lanes": ([("cli/hq.py", "check_lanes", ("lane",))], FORMS),
-    "roster.yml": ([("cli/hq.py", "check_roster", ("roster", "allowed"))], FORMS),
-    "seats": ([("cli/hq.py", "check_seat", ("seat", "allowed"))], FORMS),
-    "agents/*.yml": ([("cli/hq.py", "load_roles", ("data",))], FORMS),
-    "harnesses/*.yml": ([("cli/hq.py", "load_harnesses", ("data",))], (VIEWS_DIR + "factory.tsx",)),
+                       (SETTINGS, "check_host", ("data",)), (SETTINGS, "check_registry", ("host",))], (GLOBAL,)),
+    "org.yml": ([(SETTINGS, "read_org", ("data",))], (GLOBAL, VIEWS_DIR + "factory.tsx")),
+    "t3": ([(SETTINGS, None, ("T3_KEYS",)), (SETTINGS, "check_t3", ("block",))], (GLOBAL, "web/src/lib/api.ts")),
+    "hq.yml": ([(SETTINGS, name, ("data",)) for name in ("instance_errors", "rule_errors", "check_declared",
+                                                         "check_repo_vaults", "check_lanes")], FORMS),
+    "lanes": ([(SETTINGS, "check_lanes", ("lane",))], FORMS),
+    "roster.yml": ([(SETTINGS, "check_roster", ("roster", "allowed"))], FORMS),
+    "seats": ([(SETTINGS, "check_seat", ("seat", "allowed"))], FORMS),
+    "agents/*.yml": ([(SETTINGS, "load_roles", ("data",))], FORMS),
+    "harnesses/*.yml": ([(SETTINGS, "load_harnesses", ("data",))], (VIEWS_DIR + "factory.tsx",)),
     "scores_tables": ([("cli/hq.py", "scores_tables", "titles")], (VIEWS_DIR + "quality.tsx",)),
     "hq web flags": ([("cli/hq.py", "build_parser", "flags")], (GLOBAL,)),
 }
