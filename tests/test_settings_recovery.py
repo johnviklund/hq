@@ -1002,7 +1002,8 @@ def waking(tmp_path, monkeypatch, make):
         return {"claims": [x for x in w.read_gh_state().get("writes", []) if "/issues/10/" in x["path"]],
                 "calls": w.conductor_calls(), "trees": git(demo, "worktree", "list"),
                 "files": sorted(p.name for p in (demo / ".git").glob("worktrees/*/jflow/10/*")),
-                "grants": sorted(str(p) for p in (tmp_path / "state" / "hq").rglob("*") if p.is_file() and "/worktrees/" not in str(p))}
+                "grants": sorted(str(p) for p in (tmp_path / "state/hq").rglob("*")
+                                 if p.is_file() and not {"worktrees", "jflow-locks"} & {*p.parts})}  # a lock file is empty
     return w, demo, left
 
 
