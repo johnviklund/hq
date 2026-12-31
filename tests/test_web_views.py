@@ -15,6 +15,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
+from conftest import write_index
 from test_web import web  # noqa: F401 - web is a pytest fixture, used by name
 from test_web_chat import factory
 
@@ -56,7 +57,7 @@ def two(web, tmp_path, monkeypatch):  # noqa: F811 - the fixture, by name
     run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "org/demo", "repo": "org/demo", "slug": "s", "status": "done", "retrieval": "off",
                                           "healthy": 1, "builder_model": "m", "builder_effort": "medium",
                                           "sessions": 3, "checks": 1, "fix_rounds": 0, "corrections": 2}
-    hq.scores_write(a, [run], [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
+    write_index(a, [run], [{"key": "org/demo", "short": "demo", "name": "org/demo"}])
     brain = tmp_path / "brain"
     (brain / "raw").mkdir(parents=True)
     (brain / "wiki" / "lessons").mkdir(parents=True)
@@ -170,10 +171,10 @@ def test_quality_api_prices_runs_at_read_time(two):
     step = dict.fromkeys(hq.STEP_USAGE_COLUMNS[1:]) | dict(model="m", **tokens, active_seconds=90)
     run = dict.fromkeys(hq.RUN_COLUMNS) | {"grp": "org/demo", "repo": "org/demo", "status": "done", "retrieval": "off",
                                           "healthy": 1, "builder_model": "m", "checker_model": "m"}
-    hq.scores_write(two.root, [run | {"slug": "full", "steps": [step | {"step": "spec", "active_seconds": None},
+    write_index(two.root, [run | {"slug": "full", "steps": [step | {"step": "spec", "active_seconds": None},
                                                                   step | {"step": "build"}, step | {"step": "check"}]},
                                run | {"slug": "none", "steps": [step | {"step": "build"}, step | {"step": "check", "input": None, "active_seconds": None}]}],
-                    [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
+                    [{"key": "org/demo", "short": "demo", "name": "org/demo"}])
     (two.root / "prices.yml").write_text(yaml.safe_dump({"schema_version": 1, "currency": "USD", "as_of": "2026-12-05",
                                                          "unit": "per_million_tokens", "models": {"m": {
                                                              "input": 4, "cached_input": 0.4, "output": 20}}}))

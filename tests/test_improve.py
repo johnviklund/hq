@@ -10,7 +10,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
-from conftest import copy_roster
+from conftest import copy_roster, write_index
 
 REPO = Path(__file__).resolve().parent.parent
 SHADOWED = "print('SHADOWED')\nraise SystemExit(99)\n"  # a brain's own scripts/brain.py, which hq must never run
@@ -22,7 +22,8 @@ ROW = ("| 2026-12-05 | jflow | Stop at two checks. Judge: the next three runs ne
        "demo #2; builder claude-opus-5-5, checker gpt-6.1-sol | 3 runs | proposed |\n")
 SONNET = {"harness": "claude-code", "model": "claude-sonnet-5-5", "vendor": "anthropic"}
 # gh: every call goes to $STUB_GH_LOG. `pr list` gives $STUB_OPEN_PRS[repo], `issue list` $STUB_ISSUES, `pr|issue
-# view URL` the state in $STUB_STATES (default OPEN); `pr create` and `issue create` print a URL in the --repo.
+# view URL` the state in $STUB_STATES (default OPEN); `pr create` and `issue create` print a URL in the --repo. A repo in
+# $STUB_PRIVATE is private to `someone`, and no repo has runs on GitHub.
 GH = """import json, os, sys
 a = sys.argv[1:]
 with open(os.environ["STUB_GH_LOG"], "a") as out:
@@ -30,7 +31,10 @@ with open(os.environ["STUB_GH_LOG"], "a") as out:
 env = lambda k, d: json.loads(os.environ.get(k) or d)
 repo = a[a.index("--repo") + 1] if "--repo" in a else ""
 if a[:1] == ["api"] and len(a) >= 2 and a[1].startswith("repos/") and a[1].count("/") == 2:
-    print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
+    private = a[1][len("repos/"):] in env("STUB_PRIVATE", "[]")
+    print(json.dumps({"visibility": "private" if private else "public", "private": private, "default_branch": "main"}))
+elif a[:1] == ["api"]:
+    print(json.dumps([[{"login": "someone"}] if any(x.endswith("/collaborators") for x in a) else []]))
 elif a[1:2] == ["list"] and os.environ.get("STUB_GH_FAIL_LIST"):
     sys.exit(print("HTTP 502", file=sys.stderr) or 1)
 elif a[1:2] == ["list"]:
@@ -129,9 +133,13 @@ def run_row(n, **kw):
     return dict(r, steps=[])
 
 
-def seed(root, rows, entries=()):
-    rows = [dict(r, retrieval_entries=list(entries) if i == 0 else []) for i, r in enumerate(rows)]
-    hq.scores_write(root, rows, [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
+# What a lookup that found only a memory page lists; a retrieval run that lists nothing makes lesson use unknown.
+MEMORY = {"ref": "wiki/memory/other.md", "kind": "memory", "layer": "factory", "at": f"{TODAY}T00:00:00+00:00"}
+
+
+def seed(root, rows, *entries, **coverage):
+    rows = [dict(r, retrieval_entries=[MEMORY, *entries] if i == 0 else [MEMORY]) for i, r in enumerate(rows)]
+    write_index(root, rows, [{"key": "org/demo", "short": "demo", "name": "org/demo"}], **coverage)
 
 
 def improve(root, *args, **env):
@@ -214,18 +222,17 @@ def test_index_stores_retrieval_entries_and_flags_only_unused_factory_lessons(fa
     spec = {"v": 1, "step": "spec", "at": "2026-12-05T10:01:00+00:00", "model": "m", "effort": "high"}
     (app / ".jflow" / "run1").mkdir(parents=True)
     (app / ".jflow" / "run1" / "run.jsonl").write_text(json.dumps(lookup) + "\n" + json.dumps(spec) + "\n")
-    rows, repo_rows, skipped = hq.scores_collect([str(app)], None)
-    hq.scores_write(fac, rows, repo_rows, skipped)
+    write_index(fac, *hq.scores_collect([str(app)], None))
     import sqlite3
     con = sqlite3.connect(fac / ".hq" / "scores.db")
     assert con.execute("SELECT * FROM retrieval_entries").fetchall() == [
         ("wiki/lessons/unused.md#Fix", "lesson", "factory", "2026-12-05T10:00:00+00:00", "app", "run1")]
     con.close()
     brain = fac.parent / "brain"
-    runs = [run_row(n) for n in range(10)]
+    runs = [dict(run_row(n), retrieval_entries=[MEMORY]) for n in range(10)]
     hit = [{"ref": "wiki/lessons/unused.md#Fix", "layer": "factory", "at": f"{TODAY}T00:00:00+00:00"}]
     assert hq.unused_lessons(brain, runs[:5], [], TODAY, 30, 10) == []  # case 1: too few runs
-    assert hq.unused_lessons(brain, runs, [], TODAY, 30, 10) == [("wiki/lessons/unused.md", 10)]  # case 2
+    assert hq.unused_lessons(brain, runs, [MEMORY], TODAY, 30, 10) == [("wiki/lessons/unused.md", 10)]  # case 2
     assert hq.unused_lessons(brain, runs, hit, TODAY, 30, 10) == []  # case 3: retrieved once
     seed(fac, runs)
     retired = page("Unused lesson", status="retired")
@@ -233,6 +240,114 @@ def test_index_stores_retrieval_entries_and_flags_only_unused_factory_lessons(fa
     assert r.returncode == 0, r.stdout + r.stderr
     assert "retire unused lesson wiki/lessons/unused.md" in r.stdout and "status: retired" in r.stdout
     assert writes(tmp_path) == []
+
+
+def entry(ref="wiki/lessons/a.md", **kw):
+    return {"ref": ref, "kind": "lesson", "layer": "factory", "at": f"{TODAY}T00:00:00+00:00", **kw}
+
+
+BOTH = ["wiki/lessons/a.md", "wiki/lessons/unused.md"]
+
+
+@pytest.mark.parametrize("found, unused, why", [
+    ([entry("lrev-0123456789abcdef")], [], "names a factory lesson by an ID"),
+    ([entry("lrev-0123456789abcdef", kind=None)], [], "names a factory lesson by an ID"),
+    ([], [], "returned knowledge without listing"),
+    ([entry(None, kind=None, layer=None)], [], "returned knowledge without listing"),
+    ([entry(layer=None)], [], "without its layer"),
+    ([entry("a.md#Fix")], BOTH, None),  # not a lesson page of this brain
+    ([entry("org/brain:wiki/lessons/a.md#Fix")], BOTH[1:], None),
+    ([entry()], BOTH[1:], None),
+    ([entry("wiki/lessons/other.md")], BOTH, None),
+    ([entry("lrev-0123456789abcdef", at=f"{OLD}T00:00:00+00:00")], BOTH, None),  # before the window
+    ([entry("lrev-0123456789abcdef", layer="upstream")], BOTH, None),  # another layer's lesson
+], ids=["opaque", "opaque-no-kind", "nothing-listed", "placeholder", "no-layer", "other-path", "prefixed", "readable",
+        "other-page", "old-opaque", "upstream"])
+def test_lessons_retire_only_when_every_recent_lookup_can_be_read(fac, found, unused, why):  # #312 row 2
+    brain = fac.parent / "brain"
+    (brain / "wiki" / "lessons" / "a.md").write_text(page("Lesson A"))
+    rows = [dict(run_row(n), retrieval_entries=[MEMORY]) for n in range(10)] + [dict(run_row(10), retrieval_entries=found)]
+    entries = [MEMORY, *found]
+    assert [rel for rel, _ in hq.unused_lessons(brain, rows, entries, TODAY, 30, 10)] == unused
+    if why is None:
+        return
+    write_index(fac, rows, [{"key": "org/demo", "short": "demo", "name": "org/demo"}])
+    r = improve(fac, STUB_EDIT={"roster.yml": with_pool(fac, SONNET)})
+    assert r.returncode == 0 and "retire unused" not in r.stdout, r.stdout + r.stderr
+    assert "no lesson retired, since lesson use is unknown: a recent lookup" in r.stdout and why in r.stdout
+
+
+def test_only_an_index_that_holds_every_lookup_retires_a_lesson(fac):  # #312 row 2
+    def record(slug, *entries, scored=True):
+        at = f"{TODAY}T00:00:00+00:00"
+        lookup = {"step": "retrieval", "at": at, "status": "ok", "tokens": 9, "entries": list(entries)}
+        path = fac / ".jflow" / slug / "run.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in [lookup, {"step": "spec", "at": at}][:1 + scored]))
+
+    def outcome(edit, **env):
+        r = subprocess.run([sys.executable, hq.__file__, "--root", str(fac), "scores", "index"], capture_output=True,
+                           text=True, env={**os.environ, **{k: json.dumps(v) for k, v in env.items()}})
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = improve(fac, STUB_EDIT=edit, **env)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return "retire unused lesson wiki/lessons/unused.md" in out.stdout, r.stdout, out.stdout
+
+    for n in range(10):
+        record(f"run{n}", MEMORY)
+    retires = {"wiki/lessons/unused.md": page("Unused lesson", status="retired")}
+    pool = {"roster.yml": with_pool(fac, SONNET)}
+    listed, opaque = fac / ".hq" / "scores-repos.txt", "lrev-0123456789abcdef"
+    record("asked", MEMORY, scored=False)  # a run with no step yet, whose lookup can be read
+    assert outcome(retires)[0]
+    record("asked", entry(opaque), scored=False)
+    retired, _, out = outcome(pool)
+    assert not retired and "names a factory lesson by an ID" in out
+    record("asked", entry(opaque, layer=" "))
+    retired, _, out = outcome(pool)
+    assert not retired and "without its layer" in out
+    record("asked", MEMORY)
+    listed.write_text(f"{fac}\n")
+    retired, indexed, out = outcome(pool)
+    assert not retired and "Score index: outdated." in indexed and "skipped lesson retirement" in out
+    listed.unlink()
+    retired, indexed, out = outcome(pool, STUB_PRIVATE=["org/demo"])
+    assert not retired and "Score index: current. The index is within the age limit" in indexed
+    assert "lesson use is unknown: the index may not hold every lookup" in out and "demo" not in indexed + out
+
+
+def test_a_lookup_that_lists_nothing_is_stored_as_unknown():  # #312 row 2
+    at = "2026-12-05T10:00:00+00:00"
+    blank = {"ref": None, "kind": None, "layer": None, "at": at}
+    assert hq.retrieval_entries([{"status": "ok", "tokens": 9, "at": at}]) == [blank]
+    assert hq.retrieval_entries([{"status": "ok", "tokens": 9, "at": at, "entries": ["x", {"ref": "a.md"}]}]) == [
+        blank, {**blank, "ref": "a.md"}]
+    assert hq.retrieval_entries([{"status": "ok", "tokens": 0, "at": at}, {"status": "error", "at": at}]) == []
+
+
+@pytest.mark.parametrize("state", ["outdated", "unknown", "current"])
+def test_index_backed_proposals_wait_for_a_current_index(fac, state):  # #312 row 5
+    seed(fac, [run_row(n, checks=3, escaped=1) for n in range(10)],
+         started=hq.utc_now() - dt.timedelta(hours=25 if state == "outdated" else 0))
+    if state == "unknown":
+        (fac / ".hq" / "scores-status.json").write_text("{")
+    old = {"v": 1, "id": "improve-agent/skill-1", "at": "2026-12-01T00:00:00+00:00", "key": "failure: earlier",
+           "category": "skill", "kind": "pr", "repo": "org/j-skills", "url": "https://github.com/org/j-skills/pull/3",
+           "title": "earlier", "state": "open"}
+    hq.append_trial(fac / hq.IMPROVE_LOG, old)
+    git(fac, "add", ".")
+    git(fac, "commit", "-qm", "ledger")
+    roster = with_pool(fac, SONNET)
+    r = improve(fac, "--open-prs", STUB_EDIT={"roster.yml": roster} if state != "current" else SKILL_EDIT,
+                STUB_STATES={old["url"]: "CLOSED"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    offered = "\n".join(line for line in r.stdout.splitlines() if line.startswith("  - "))
+    backed = ["retire unused lesson wiki/lessons/unused.md" in offered, "skill in org/j-skills" in offered,
+              "let escaped defects through" in offered]
+    assert backed == [state == "current"] * 3 and "pool in org/inst" in offered, r.stdout
+    skipped = f"skipped lesson retirement, repeated failures and check-seat escaped defects. Score index: {state}."
+    assert (skipped in r.stdout and "`hq scores index`" in r.stdout) is (state != "current")
+    assert {r["id"]: r["state"] for r in ledger(fac)}[old["id"]] == "rejected"  # the ledger follows GitHub either way
 
 
 def test_failures_need_two_runs_and_one_backlog_issue_is_never_filed_twice(fac, tmp_path):  # row 3
@@ -307,6 +422,7 @@ def test_one_pull_request_per_run_skips_a_busy_repo_and_never_an_installed_copy(
     data["repos"].remove("org/j-skills")
     (fac / "hq.yml").write_text(yaml.safe_dump(data, sort_keys=False))
     git(fac, "commit", "-qam", "no j-skills")
+    seed(fac, CAP)
     (tmp_path / "gh.jsonl").unlink()
     again = improve(fac, STUB_EDIT={"SKILL.md": "# edited\n", **SKILL_EDIT})
     assert "skill in" not in again.stdout and installed.read_text() == "# installed\n"
@@ -363,8 +479,8 @@ def test_an_index_without_retrieval_entries_retires_nothing(fac, tmp_path):  # c
     con.commit()
     con.close()
     r = improve(fac, STUB_EDIT={"roster.yml": with_pool(fac, SONNET)})
-    assert r.returncode == 0 and "no retrieval_entries table" in r.stderr, r.stdout + r.stderr
-    assert "retire" not in r.stdout and "pool in org/inst" in r.stdout
+    assert r.returncode == 0 and "Score index: unknown. .hq/scores.db has no retrieval_entries table." in r.stdout
+    assert "retire unused" not in r.stdout and "pool in org/inst" in r.stdout
 
 
 def test_an_unreadable_pull_request_list_skips_the_repo(fac, tmp_path):  # check-1 defect 3

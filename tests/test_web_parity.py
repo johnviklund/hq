@@ -117,13 +117,16 @@ def git(root, *args):
 DEFERRED = "  - schema: hq.yml\n    key: zz_new\n    category: deferred\n    reason: Testing a new key.\n"
 
 
+SCORECARD = "def scorecard(h, root: Path, read: dict | None = None) -> dict:"
+
+
 @pytest.mark.parametrize(("edits", "code", "names"), [
     ([(SETTINGS, 'if "people" in data:', 'if "zz_new" in data or "people" in data:'),
       ("cli/web_parity.yml", "allow:\n", "allow:\n" + DEFERRED)],
      2, ["`hq.yml` key `zz_new` is deferred", "instance_errors (hq.yml)", VIEWS + "config-forms.tsx"]),
-    ([("cli/hq_web/views.py", "def scorecard(h, root: Path) -> dict:", "def scorecard(h, root: Path) -> dict:\n    pass")],
+    ([("cli/hq_web/views.py", SCORECARD, SCORECARD + "\n    pass")],
      2, ["`cli/hq_web/views.py` `scorecard` changed", VIEWS + "quality.tsx"]),
-    ([("cli/hq_web/views.py", "def scorecard(h, root: Path) -> dict:", "def scorecard(h, root: Path) -> dict:\n    pass"),
+    ([("cli/hq_web/views.py", SCORECARD, SCORECARD + "\n    pass"),
       (VIEWS + "quality.tsx", "\n", "\n// follows scorecard\n")], 0, ["web check passed"]),
     ([("cli/hq_web/views.py", '"hours_spec_to_end", ', "")],  # a module-level contract scorecard returns
      2, ["`cli/hq_web/views.py` `RUN_FIELDS` changed", VIEWS + "quality.tsx"]),

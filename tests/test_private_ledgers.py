@@ -359,7 +359,7 @@ def test_row3_visibility_audience_and_opt_in_counts(tmp_path, monkeypatch, capsy
 
     make_gh_stub(monkeypatch, visibility=vis, collaborators=collabs)
     for argv in (["decisions", "sync", "--anonymous-counts"], ["sweep", "--now", NOW.isoformat(), "--anonymous-counts"],
-                 ["scores", "--anonymous-counts"]):
+                 ["scores", "--live", "--anonymous-counts"]):
         rc = hq.main(["--root", str(factory), *argv])
         cap = capsys.readouterr()
         if case in ("unknown_vis_opt_in", "unknown_audience_opt_in"):
@@ -644,7 +644,7 @@ def test_check1_defects_cache_web_identity_output_and_audience(tmp_path, monkeyp
     for argv in (
         ["decisions", "sync", "--anonymous-counts"],
         ["sweep", "--now", NOW.isoformat(), "--anonymous-counts"],
-        ["scores", "--anonymous-counts"],
+        ["scores", "--live", "--anonymous-counts"],
     ):
         assert hq.main(["--root", str(factory), *argv]) == 1
         cap = capsys.readouterr()

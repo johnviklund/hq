@@ -13,7 +13,7 @@ from pathlib import Path
 import hq
 import pytest
 import yaml
-from conftest import copy_roster
+from conftest import copy_roster, write_index
 from test_conduct import target_repo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
@@ -209,8 +209,8 @@ def trial(**kw):
             "checker": {"harness": "codex", "model": "gpt-6.1-sol", "vendor": "openai", "effort": "high"}, **kw}
 
 
-def seed(root, rows):
-    hq.scores_write(root, rows, [{"key": "org/demo", "short": "demo", "name": "org/demo"}], 0)
+def seed(root, rows, **coverage):
+    write_index(root, rows, [{"key": "org/demo", "short": "demo", "name": "org/demo"}], **coverage)
 
 
 EQUAL_CHEAPER = (lambda i: {"cost": 1.0 + i % 5 / 10, "corrections": i % 2},
@@ -442,6 +442,37 @@ def test_a_win_opens_a_pull_request_and_reports_show_trials(fac, tmp_path):  # r
     assert "## Trials" in (fac / "docs" / "scorecard.md").read_text()
 
 
+@pytest.mark.parametrize("state", ["outdated", "unknown"])
+def test_an_index_that_is_not_current_decides_no_trial(fac, tmp_path, state):  # #312 row 5
+    set_pool(fac, GEMINI)
+    (fac / hq.TRIALS_LOG).parent.mkdir(exist_ok=True)
+    (fac / hq.TRIALS_LOG).write_text(json.dumps(trial()) + "\n")
+    git(fac, "add", ".")
+    git(fac, "commit", "-qm", "trial")
+    runs = arms(*EQUAL_CHEAPER)  # enough to win
+    seed(fac, runs, started=hq.utc_now() - hq.dt.timedelta(hours=25))
+    if state == "unknown":
+        (fac / ".hq" / "scores-status.json").unlink()
+    before = (fac / hq.TRIALS_LOG).read_bytes()
+    for cmd in ("evaluate", "sync"):
+        r = hq_run(fac, "trials", cmd)
+        assert r.returncode == 1 and f"Score index: {state}." in r.stderr and "`hq scores index`" in r.stderr
+    assert (fac / hq.TRIALS_LOG).read_bytes() == before and git(fac, "status", "--porcelain") == ""
+    assert not [c for c in map(json.loads, (tmp_path / "gh.jsonl").read_text().splitlines()) if c[:1] == ["pr"]] \
+        if (tmp_path / "gh.jsonl").exists() else True
+    shown = hq_run(fac, "trials", "status")
+    assert shown.returncode == 0 and "| active |" in shown.stdout and f"Score index: {state}." in shown.stdout
+    (fac / hq.TRIALS_LOG).write_text("")  # with no active trial the gate is not reached, so a sync still starts one
+    (fac / hq.DECISIONS_LOG).symlink_to("gone")  # evidence that only an active trial needs
+    assert hq_run(fac, "trials", "evaluate").returncode == 0
+    queued = hq_run(fac, "trials", "sync", "--skill-hash", "h2")
+    assert queued.returncode == 0 and lines(fac)[-1]["status"] == "active", queued.stdout + queued.stderr
+    before = (fac / hq.TRIALS_LOG).read_bytes()
+    refused = hq_run(fac, "trials", "sync", "--skill-hash", "h2")
+    assert refused.returncode == 1 and "decisions.jsonl: cannot read this ledger" in refused.stderr
+    assert (fac / hq.TRIALS_LOG).read_bytes() == before
+
+
 def test_setup_save_queues_a_trial_and_quality_shows_it(fac):  # row 8
     seats = yaml.safe_load((fac / "roster.yml").read_text())["seats"]
     result = config.save(hq, fac, {"roster.yml": {"seats": {**seats, "build": {**seats["build"], "pool": [GEMINI]}}}},
@@ -456,6 +487,10 @@ def test_setup_save_queues_a_trial_and_quality_shows_it(fac):  # row 8
     shown = views.quality(hq, fac)["trials"]
     assert [r[:2] for r in shown["rows"]] == [["t20261206-next", "active"], [active["trial_id"], "tie"]]
     assert shown["rows"][0][5:7] == ["3 of 20", "4 of 40"]
+    (fac / ".hq" / "scores.db").write_text("damaged")  # without runs to count there is no table, only which trials (#312)
+    assert "rows" not in (shown := views.quality(hq, fac)["trials"]) and "t20261206-next is active" in shown["missing"]
+    status = hq_run(fac, "trials", "status")
+    assert status.returncode == 1 and "t20261206-next: active" in status.stdout and "|" not in status.stdout
 
 
 def test_trial_pin_keeps_precedence_and_carries_full_roster_config(fac):  # #238 row 3
