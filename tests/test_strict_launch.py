@@ -89,7 +89,7 @@ def ready(box, monkeypatch):
         """Everything a launch leaves: grants, ceilings, run records and what the conductor saw."""
         places = [box / "state", *(demo / ".git").glob("worktrees/*/jflow")]
         return {str(p): p.read_bytes() for place in places for p in place.rglob("*")
-                if p.is_file() and "worktrees/org" not in str(p)}, len(stub_calls(box))
+                if p.is_file() and "worktrees/org" not in str(p) and "jflow-locks" not in str(p)}, len(stub_calls(box))
     return a, conduct, written
 
 

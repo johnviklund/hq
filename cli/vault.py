@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
 
+    import hosts
+
 SERVICE = "hq-vault"  # the Secret Service attribute every hq entry carries, beside `scope` and `name`
 RUN_ENV = "HQ_VAULT_RUN"
 RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -103,31 +105,30 @@ def plan(h: ModuleType, root: Path, hq: dict | None, repo: str, explicit: str | 
 def grant(h: ModuleType, root: Path, repo: str, worktree: Path, before: dict, explicit: str | None = None,
           zero_human_merge: bool = False) -> dict:
     """The plan again, just before the run's context and record are written: getting a run ready takes a while, and both must
-    come from the checkouts that `before` was checked against. The names are today's."""
+    come from the checkouts that `before` was checked against. The names are today's. compat.spawn ends old confirmations."""
     now = plan(h, root, h.org.enforce(h, root, explicit, zero_human_merge), repo, explicit, worktree)
     if now["seen"] != before["seen"]:
         raise h.HqError("the factory or its HQ changed while hq got the run ready, so nothing was started; run the command "
                         "again")
-    h.checkouts.retire(h, now["checkouts"])
     return now
 
 
-def start_run(h: ModuleType, worktree: Path, granted: dict) -> dict[str, str]:
+def start_run(h: ModuleType, worktree: Path, granted: dict, undo: hosts.Undo) -> dict[str, str]:
     """Record the names a run about to start may select, which are grant()'s answer, and return the environment conductor
     gets: the record's id alone. Any earlier record for the same worktree goes first, so a resumed or reused run starts from
-    today's config."""
+    today's config. `undo` brings that one back, and takes this one away, when the run does not start."""
     record = {**granted["scope"], "checkouts": granted["checkouts"]}
     folder = runs_dir(h)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     tree = str(Path(worktree).resolve())
     for old in folder.glob("*.json"):
         if read_record(old).get("worktree") == tree:
+            undo.keep(old)
             old.unlink(missing_ok=True)
     run_id = secrets.token_hex(16)
     record.update(worktree=tree, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
-    fd = os.open(folder / f"{run_id}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=2)
+    undo.keep(folder / f"{run_id}.json")
+    h.hosts.write_text(folder / f"{run_id}.json", json.dumps(record, indent=2))
     return {RUN_ENV: run_id}
 
 

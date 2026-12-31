@@ -129,12 +129,8 @@ def rows(h: ModuleType) -> list[dict]:
 
 
 def save(h: ModuleType, kept: list[dict]) -> None:
-    file = state_file(h)
-    try:
-        with h.hosts.replacing(file, (json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n").encode()):
-            pass
-    except OSError as e:
-        raise h.HqError(f"cannot write {file}: {e.strerror}, so no confirmation was changed") from None
+    """Under `lock` and an Undo that keeps the state file, which gives the earlier rows back when this or a later step fails."""
+    h.hosts.write_text(state_file(h), json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n")
 
 
 def digest(*parts: str) -> str:
@@ -159,9 +155,11 @@ def place(main: Path) -> tuple[Path, tuple[str, int] | None, list[int]]:
     return file, token(file), [os.stat(main).st_ino, os.stat(file.parent).st_ino]
 
 
-def holds(row: dict, have: tuple[str, int] | None) -> bool:
-    """Whether the row is about this very token file. A copy has the token too, but another inode."""
-    return bool(have) and [row["token"], *row["inodes"][2:]] == [digest(have[0]), have[1]]
+def holds(row: dict, have: tuple[str, int] | None, folders: list[int]) -> bool:
+    """Whether the row is about this very token file, in the checkout's own folder or Git folder. A copy has the token too,
+    but another inode, and a hard-linked copy has the same file in other folders."""
+    return bool(have) and [row["token"], *row["inodes"][2:]] == [digest(have[0]), have[1]] and any(
+        a == b for a, b in zip(row["inodes"], folders))
 
 
 def facts(sub: Subject, secret: str) -> dict:
@@ -192,46 +190,60 @@ def confirmation(h: ModuleType, sub: Subject) -> tuple[dict | None, str]:
 def remember(h: ModuleType, sub: Subject) -> dict:
     """Confirm the checkout as it is now, under `lock`. Its earlier confirmation ends."""
     (file, old, folders), secret = place(sub.found.main), secrets.token_hex(32)
-    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not holds(r, old)]
-    try:
+    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not holds(r, old, folders)]
+    with h.hosts.undoing(f"confirm {sub.found.main}") as undo:
+        undo.keep(state_file(h), file)
         with h.hosts.replacing(file, f"{secret}\n".encode()) as inode:
             row = {"id": secrets.token_hex(8), "token": digest(secret), **facts(sub, secret), "inodes": [*folders, inode],
                    "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             save(h, [*kept, row])
-    except OSError as e:
-        raise h.HqError(f"cannot write {file}: {e.strerror}, so nothing was confirmed") from None
     return row
 
 
-def retire(h: ModuleType, refs: list[dict]) -> None:
-    """End any confirmation that a checkout with a GitHub origin had without one, for good, or stop. `refs` is `verified`'s
-    answer. This is the last step before a value is read or stored or a grant is recorded, once nothing else can refuse it."""
+@contextlib.contextmanager
+def retiring(h: ModuleType, refs: list[dict]):
+    """End any confirmation that a checkout with a GitHub origin had without one, for good once the body has worked, or stop.
+    When the body fails, the confirmation is as it was. `refs` is `verified`'s answer. This is the last step before a value
+    is read or stored or a run starts, once nothing else can refuse it. No other row can change until the body ends."""
     mains = {Path(r["path"]): r["repo"] for r in refs if r.get("repo")}
-    files = [f for main in mains for f in (place(main)[0], main / f".{MARKER}")]  # it may have been a plain folder then
-    folders = [[str(main), os.stat(main).st_ino] for main in mains]
+    folders, files = [], {}
+    for main in mains:
+        file, _, inodes = place(main)
+        folders.append([str(main), inodes[0]])
+        files.update({file: inodes, main / f".{MARKER}": inodes[:1]})  # it may have been a plain folder then
 
     def ends(known: list[dict]) -> list[dict]:
         """The rows of these very folders and token files, never those of a folder that one is a copy of."""
-        tokens = [token(f) for f in files]
-        return [r for r in known if [r["path"], *r["inodes"][:1]] in folders or any(holds(r, t) for t in tokens)]
+        tokens = [(token(f), inodes) for f, inodes in files.items()]
+        return [r for r in known if [r["path"], *r["inodes"][:1]] in folders or any(holds(r, *t) for t in tokens)]
 
     try:
-        if not ends(rows(h)):
-            return
+        due = bool(ends(rows(h)))
     except h.HqError:
         if any(os.path.lexists(f) for f in files):
             raise
-        return  # none of them ever was a confirmed checkout, so another one's trouble is not theirs
+        due = False  # none of them ever was a confirmed checkout, so another one's trouble is not theirs
+    if not due:
+        yield
+        return
     with lock(h):
         for main, repo in mains.items():
             if identity.inspect(main).repo != repo:
                 raise h.HqError(f"the origin of {main} changed while hq looked at it; run the command again")
         known = rows(h)
         gone = ends(known)
-        save(h, [r for r in known if r not in gone])
+        with h.hosts.undoing("end an earlier confirmation") as undo:
+            undo.keep(state_file(h))
+            save(h, [r for r in known if r not in gone])
+            yield
         for file in files:
             with contextlib.suppress(OSError):  # its row is gone, so the file alone confirms nothing
                 file.unlink()
+
+
+def retire(h: ModuleType, refs: list[dict]) -> None:
+    with retiring(h, refs):
+        pass
 
 
 # ---------------------------------------------------------------- what the vault asks
@@ -282,7 +294,7 @@ def still(h: ModuleType, refs: object) -> list[dict]:
         main = Path(str(r.get("path")))
         try:
             _, have, folders = place(main)
-            ok = bool(row) and holds(row, have) and row["inodes"][:2] == folders
+            ok = bool(row) and holds(row, have, folders) and row["inodes"][:2] == folders
         except (OSError, identity.Broken):
             ok = False
         if not ok:

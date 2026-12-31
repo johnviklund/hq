@@ -2571,9 +2571,7 @@ def worktree_home() -> Path:
 
 
 def write_runtime_config(path: Path, config: dict) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    return path
+    return hosts.write_text(path, json.dumps(config, indent=2) + "\n", 0o666)
 
 
 def _link_web_node_modules(checkout: Path, worktree: Path) -> None:
@@ -2633,6 +2631,9 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
     dest = worktree_home() / repo / str(number)
     if not create:
         return dest, False
+    # Another clone's run of this issue may wait there, under the repo's name in other letters.
+    dest = next((p for p in worktree_home().glob(f"*/*/{number}")
+                 if "/".join(p.parts[-3:-1]).casefold() == repo.casefold()), dest)
     if dest.exists():
         raise HqError(f"{dest} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2707,15 +2708,18 @@ def cmd_context(a):
 CONDUCTOR_EVENTS = "conductor-events.jsonl"
 
 
-def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_path: Path) -> int:
-    """Run conductor with `--events json`, writing redacted live events to `events_path` and deleting it on exit."""
+def _run_conductor_events(start, events_path: Path, done) -> int:
+    """Run conductor with `--events json`, writing redacted live events to `events_path` and deleting it on exit. `start`
+    starts it or raises. `done` gets the exit code of a conductor that started."""
     raw_tid = (os.environ.get("T3CODE_THREAD_ID") or "").strip()
     t3_thread_id = redact(raw_tid) if raw_tid else None
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+    proc, early = None, []
     prev_handlers: dict[int, object] = {}
 
     def forward(signum, _frame):
-        if proc.poll() is None:
+        if proc is None:  # hq cannot stop halfway through the start, so conductor gets it as soon as it runs
+            early.append(signum)
+        elif proc.poll() is None:
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.send_signal(signum)
 
@@ -2725,7 +2729,11 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
 
     events_file = None
     events_id: tuple[int, int] | None = None
+    rc = 1
     try:
+        proc = start()
+        for signum in early:
+            forward(signum, None)
         with contextlib.ExitStack() as stack:
             assert proc.stdout is not None
             for raw in proc.stdout:
@@ -2773,7 +2781,10 @@ def _run_conductor_events(args: list[str], env: dict[str, str] | None, events_pa
         for sig, prev in prev_handlers.items():
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, prev)
-    return (128 + (-rc)) if rc < 0 else rc
+        rc = (128 + (-rc)) if rc < 0 else rc
+        if proc is not None:
+            done(rc)
+    return rc
 
 
 def cmd_conduct(a):
@@ -2810,9 +2821,9 @@ def cmd_conduct(a):
         src = privacy.resolve_repo_scope(h, repo, cache)
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
-    with worktrees.hold_conduct_lock(checkout, number):
+    with worktrees.hold_conduct_lock(h, repo, number) as lock_fd, hosts.undoing(f"start {repo}#{number}") as undo:
         launch = compat.prepare_launch(
-            h, root, repo, number, checkout,
+            h, root, repo, number, checkout, undo,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
             explicit_hq=a.hq, lane=a.lane, zero_human_merge=a.zero_human_merge,
             roster=roster, hq=hq, answer=a.answer,
@@ -2846,15 +2857,12 @@ def cmd_conduct(a):
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         granted = vault.grant(h, root, repo, worktree, planned, a.hq, a.zero_human_merge)
         org.write_context(h, root, clog.parent, org.context(h, granted["hq"]))
-        env = {**env, **vault.start_run(h, worktree, granted)}
+        env = {**env, **vault.start_run(h, worktree, granted, undo)}
         child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
-        code = 1
-        try:
-            code = _run_conductor_events(args, child_env, clog.parent / CONDUCTOR_EVENTS)
-        finally:
-            compat.mark_exit(clog.parent, code)
-            vault.end_run(h, env)
+        code = _run_conductor_events(
+            lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, args, bufsize=1, env=child_env),
+            clog.parent / CONDUCTOR_EVENTS, lambda code: (vault.end_run(h, env), compat.mark_exit(clog.parent, code)))
         if a.answer is not None:
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")
@@ -5456,7 +5464,7 @@ def pin_trial(root: Path, repo: str, number: int, worktree: Path, lane: str | No
         return None
     data = route_trial(trial, repo, number, issue_facts(root, repo, number, lane, zero_human_merge))
     write_runtime_config(folder / TRIAL_CONFIG, trial_config(root, repo, trial, data["arm"], data["eligible"]))
-    pin.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    write_runtime_config(pin, data)
     return dict(data, config_path=str(folder / TRIAL_CONFIG))
 
 
