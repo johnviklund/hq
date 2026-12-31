@@ -36,8 +36,7 @@ def write_index(root, rows, repo_rows, skipped=0, **coverage):
                for r in repo_rows]
     hq.scores_write(root, rows, repo_rows, skipped, coverage={
         "started": now, "inputs": score_index.local_inputs(hq, root)[0], "sources": sources, "codes": {},
-        "subset": False, **coverage})
-    score_index.write_status(root / ".hq", "ok", now, now)
+        "subset": False, "attempt": "test", "use_unknown": False, **coverage})
 
 
 @pytest.fixture(scope="session", autouse=True)

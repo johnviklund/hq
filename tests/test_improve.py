@@ -22,7 +22,8 @@ ROW = ("| 2026-12-05 | jflow | Stop at two checks. Judge: the next three runs ne
        "demo #2; builder claude-opus-5-5, checker gpt-6.1-sol | 3 runs | proposed |\n")
 SONNET = {"harness": "claude-code", "model": "claude-sonnet-5-5", "vendor": "anthropic"}
 # gh: every call goes to $STUB_GH_LOG. `pr list` gives $STUB_OPEN_PRS[repo], `issue list` $STUB_ISSUES, `pr|issue
-# view URL` the state in $STUB_STATES (default OPEN); `pr create` and `issue create` print a URL in the --repo.
+# view URL` the state in $STUB_STATES (default OPEN); `pr create` and `issue create` print a URL in the --repo. A repo in
+# $STUB_PRIVATE is private to `someone`, and no repo has runs on GitHub.
 GH = """import json, os, sys
 a = sys.argv[1:]
 with open(os.environ["STUB_GH_LOG"], "a") as out:
@@ -30,7 +31,10 @@ with open(os.environ["STUB_GH_LOG"], "a") as out:
 env = lambda k, d: json.loads(os.environ.get(k) or d)
 repo = a[a.index("--repo") + 1] if "--repo" in a else ""
 if a[:1] == ["api"] and len(a) >= 2 and a[1].startswith("repos/") and a[1].count("/") == 2:
-    print(json.dumps({"visibility": "public", "private": False, "default_branch": "main"}))
+    private = a[1][len("repos/"):] in env("STUB_PRIVATE", "[]")
+    print(json.dumps({"visibility": "private" if private else "public", "private": private, "default_branch": "main"}))
+elif a[:1] == ["api"]:
+    print(json.dumps([[{"login": "someone"}] if any(x.endswith("/collaborators") for x in a) else []]))
 elif a[1:2] == ["list"] and os.environ.get("STUB_GH_FAIL_LIST"):
     sys.exit(print("HTTP 502", file=sys.stderr) or 1)
 elif a[1:2] == ["list"]:
@@ -271,6 +275,45 @@ def test_lessons_retire_only_when_every_recent_lookup_can_be_read(fac, found, un
     r = improve(fac, STUB_EDIT={"roster.yml": with_pool(fac, SONNET)})
     assert r.returncode == 0 and "retire unused" not in r.stdout, r.stdout + r.stderr
     assert "no lesson retired, since lesson use is unknown: a recent lookup" in r.stdout and why in r.stdout
+
+
+def test_only_an_index_that_holds_every_lookup_retires_a_lesson(fac):  # #312 row 2
+    def record(slug, *entries, scored=True):
+        at = f"{TODAY}T00:00:00+00:00"
+        lookup = {"step": "retrieval", "at": at, "status": "ok", "tokens": 9, "entries": list(entries)}
+        path = fac / ".jflow" / slug / "run.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in [lookup, {"step": "spec", "at": at}][:1 + scored]))
+
+    def outcome(edit, **env):
+        r = subprocess.run([sys.executable, hq.__file__, "--root", str(fac), "scores", "index"], capture_output=True,
+                           text=True, env={**os.environ, **{k: json.dumps(v) for k, v in env.items()}})
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = improve(fac, STUB_EDIT=edit, **env)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return "retire unused lesson wiki/lessons/unused.md" in out.stdout, r.stdout, out.stdout
+
+    for n in range(10):
+        record(f"run{n}", MEMORY)
+    retires = {"wiki/lessons/unused.md": page("Unused lesson", status="retired")}
+    pool = {"roster.yml": with_pool(fac, SONNET)}
+    listed, opaque = fac / ".hq" / "scores-repos.txt", "lrev-0123456789abcdef"
+    record("asked", MEMORY, scored=False)  # a run with no step yet, whose lookup can be read
+    assert outcome(retires)[0]
+    record("asked", entry(opaque), scored=False)
+    retired, _, out = outcome(pool)
+    assert not retired and "names a factory lesson by an ID" in out
+    record("asked", entry(opaque, layer=" "))
+    retired, _, out = outcome(pool)
+    assert not retired and "without its layer" in out
+    record("asked", MEMORY)
+    listed.write_text(f"{fac}\n")
+    retired, indexed, out = outcome(pool)
+    assert not retired and "Score index: outdated." in indexed and "skipped lesson retirement" in out
+    listed.unlink()
+    retired, indexed, out = outcome(pool, STUB_PRIVATE=["org/demo"])
+    assert not retired and "Score index: current. The index is within the age limit" in indexed
+    assert "lesson use is unknown: the index may not hold every lookup" in out and "demo" not in indexed + out
 
 
 def test_a_lookup_that_lists_nothing_is_stored_as_unknown():  # #312 row 2

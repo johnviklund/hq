@@ -2017,7 +2017,7 @@ def _classify_target(root: Path, target: str, dest: privacy.Scope, cache: dict) 
     Returns (verdict, resolved_checkout_or_None, nwo_or_None, missing_path).
     """
     h = sys.modules[__name__]
-    if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+    if is_repo_name(target, root):
         checkout = root if git_origin(root) == target.casefold() else None
         if not checkout:
             try:
@@ -2064,7 +2064,7 @@ def decision_targets(root: Path, targets: list[str]):
     and, when it has a local checkout, its .jflow/ files too."""
     owners = instance_owners(root)
     for target in targets or connected_repos(root):
-        if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+        if is_repo_name(target, root):
             def collect(nwo=target, owners=owners):
                 checkout = root if git_origin(root) == nwo.casefold() else None
                 if not checkout:
@@ -2112,7 +2112,7 @@ def cmd_decisions(a):
         if verdict == "restricted":
             restricted_sources += 1
         try:
-            if nwo and REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+            if nwo and is_repo_name(target, root):
                 records = [*(file_decisions(checkout, nwo) if checkout else []), *github_decisions(nwo, owners)]
             else:
                 records = file_decisions(checkout, nwo or checkout.name)
@@ -2454,7 +2454,8 @@ class NoCheckout(HqError):
 
 class BrokenCheckout(NoCheckout):
     """There is a place for the repo's checkout, and hq cannot use what is there: `.hq/repos.yml` maps the repo to a
-    folder that is gone or another repo's, or the folder beside the instance with the repo's name cannot be read."""
+    folder that is gone or another repo's, or what is beside the instance under the repo's name does not say whose it is:
+    it cannot be read, or has no remote or git data though it holds runs."""
 
 
 def find_checkout(root: Path, repo: str) -> Path:
@@ -2480,18 +2481,22 @@ def find_checkout(root: Path, repo: str) -> Path:
     unreadable, named = [], False
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
-            if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
+            ours = sibling.name.casefold() == repo.split("/")[1].casefold() and not os.path.isfile(sibling)
+            main = os.path.isdir(sibling / ".git")  # a linked worktree has a .git file; only main checkouts count
+            if not (main or ours):
                 if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
                     unreadable.append(sibling.name)
-                    named |= sibling.name.casefold() == repo.split("/")[1].casefold()
                 continue
             try:
                 seen = identity.glance(sibling)
-                if seen.repo == repo.casefold() and identity.inspect(sibling, seen):
+                if main and seen.repo == repo.casefold() and identity.inspect(sibling, seen):
                     return sibling
+                if ours and seen.path not in bases and (seen.kind == identity.NO_ORIGIN or (
+                        seen.kind == identity.NO_GIT and score_index.there(sibling / ".jflow"))):
+                    raise identity.Broken(sibling, "it has no origin remote")
             except identity.Broken as e:
                 unreadable.append(f"{sibling.name}: {e.cause}")
-                named |= sibling.name.casefold() == repo.split("/")[1].casefold()
+                named |= ours
     home = bases[-1]
     unread = f" ({'; '.join(dict.fromkeys(unreadable))}: cannot be read, so hq did not look there)" if unreadable else ""
     fault = BrokenCheckout if named else NoCheckout
@@ -3404,7 +3409,7 @@ def retrieval_entries(lookups: list[dict]) -> list[dict]:
         listed = r.get("entries") or ([None] if r.get("status") == "ok" and r.get("tokens") else [])
         for e in listed:
             known = isinstance(e, dict) and isinstance(e.get("ref"), str)
-            out.append({**{k: e.get(k) if known and isinstance(e.get(k), str) else None for k in ("ref", "kind", "layer")},
+            out.append({**{k: e[k].strip() if known and isinstance(e.get(k), str) else None for k in ("ref", "kind", "layer")},
                         "at": r.get("at")})
     return out
 
@@ -3607,9 +3612,9 @@ def _filter_judge_tuples(root: Path, tuples: list[tuple], cache: dict, *, offlin
     return out
 
 
-def scores_repos(root: Path) -> list[str]:
-    """`.hq/scores-repos.txt`, else this repo and each hq.yml repo with its local checkout, when it has one. A list hq
-    cannot read, or a checkout that should be there and cannot be used, is an error and not a shorter list."""
+def scores_repos(root: Path, ordinary: list[str] | None = None) -> list[str]:
+    """`.hq/scores-repos.txt`, else factory_sources, or `ordinary` when the caller has read those. A list hq cannot read is
+    an error and not a shorter list."""
     path = root / ".hq" / "scores-repos.txt"
     try:
         listed = score_index.read_file(path)
@@ -3617,6 +3622,12 @@ def scores_repos(root: Path) -> list[str]:
             return [line.strip() for line in listed.decode("utf-8").splitlines() if line.strip()]
     except (OSError, UnicodeError) as e:
         raise HqError(f"{path}: cannot read the list of repos: {e}") from None
+    return factory_sources(root) if ordinary is None else ordinary
+
+
+def factory_sources(root: Path) -> list[str]:
+    """This repo and each hq.yml repo with its local checkout, when it has one. A checkout that should be there and cannot
+    be used is an error and not a shorter list."""
     own = git_origin(root)
     repos = [str(root), *filter(None, [own])]
     for nwo in connected_repos(root):
@@ -3631,9 +3642,20 @@ def scores_repos(root: Path) -> list[str]:
     return repos
 
 
-def is_repo_name(target: str) -> bool:
-    """Whether a scores source is a GitHub repo's owner/name and not a path."""
-    return bool(REPO_RE.fullmatch(target)) and not Path(target).expanduser().exists()
+def is_repo_name(target: str, root: Path | None = None) -> bool:
+    """Whether a source is a GitHub repo's owner/name and not a path. The name of one of the factory's repos never is a
+    path, whatever the working directory holds: `./owner/name` is that folder."""
+    return bool(REPO_RE.fullmatch(target)) and (
+        not Path(target).expanduser().exists()
+        or (root is not None and present(root / "hq.yml") and privacy.is_member_repo(sys.modules[__name__], root, target)))
+
+
+def leaves_out(root: Path, sources: list[str], ordinary: list[str]) -> bool:
+    """Whether `sources` lack any of factory_sources, so what is read from them is not the whole factory."""
+    def keys(names):
+        return {n.casefold() if is_repo_name(n, root) else Path(n).expanduser().resolve() for n in names}
+
+    return not keys(sources) >= keys(ordinary)
 
 
 def refuse_foreign_sources(root: Path, targets: list[str]) -> None:
@@ -3644,7 +3666,7 @@ def refuse_foreign_sources(root: Path, targets: list[str]) -> None:
     h, faults = sys.modules[__name__], []
     for target in targets:
         repo = target
-        if not is_repo_name(target):
+        if not is_repo_name(target, root):
             path = Path(target).expanduser().resolve()
             if path == root.resolve() or not path.is_dir():  # collecting names a missing folder
                 continue
@@ -3658,12 +3680,13 @@ def refuse_foreign_sources(root: Path, targets: list[str]) -> None:
         raise ForeignSource("refused: every source must be this factory's own\n" + "\n".join(faults))
 
 
-def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict, *,
+def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict, *, factory: Path | None = None,
                               check_membership: bool = False) -> tuple[list[str], int]:
     """Verify visibility/audience of destination and every scores target before collecting, logging, or writing.
 
-    Returns (permitted_targets, restricted_source_count). Fails closed on unknown visibility/audience, and with
-    `check_membership` on a source that is not the factory's own.
+    Returns (permitted_targets, restricted_source_count), a folder as the resolved path that was checked, so a link that
+    moves meanwhile leads nowhere else. Fails closed on unknown visibility/audience, and with `check_membership` on a
+    source that is not the factory's own. `factory` is whose repo names a report without a `root` knows.
     """
     h = sys.modules[__name__]
     if check_membership and root is not None:
@@ -3672,7 +3695,7 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
     permitted: list[str] = []
     restricted_keys: set[str] = set()
     for target in targets:
-        if is_repo_name(target):
+        if is_repo_name(target, root or factory):
             src = privacy.resolve_repo_scope(h, target, cache)
             effective_dest = dest if dest is not None else privacy.Scope(visibility="public")
             verdict = privacy.classify_flow(h, src, effective_dest, cache)
@@ -3687,10 +3710,10 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
             if not p.exists():
                 if dest is not None and dest.visibility == "unknown" and (root is None or git_origin(root) or os.environ.get("GITHUB_REPOSITORY")):
                     raise HqError(privacy.FAIL_CLOSED_MSG)
-                permitted.append(target)
+                permitted.append(str(p))
                 continue
             if not p.is_dir():
-                permitted.append(target)
+                permitted.append(str(p))
                 continue
             if (root is None or p != root.resolve()) and not privacy.verify_target_path_not_inherited(h, p):
                 raise HqError(privacy.FAIL_CLOSED_MSG)
@@ -3707,7 +3730,7 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
             if verdict == "restricted":
                 restricted_keys.add((origin or str(p)).casefold())
             else:
-                permitted.append(target)
+                permitted.append(str(p))
     return permitted, len(restricted_keys)
 
 
@@ -3757,7 +3780,8 @@ def cmd_scores(a):
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
     instance = root or optional_root(a.root)
-    permitted, n_restricted = _preflight_scores_targets(root, repos or scores_repos(root), cache, check_membership=True)
+    permitted, n_restricted = _preflight_scores_targets(root, repos or scores_repos(root), cache, factory=instance,
+                                                        check_membership=True)
     collected = scores_collect(permitted, a.since, swept=set(sweep_state(instance)))
     scores_report(*collected, a.since, load_prices(instance), trial_states(read_trials(instance)) if instance else [])
     if getattr(a, "anonymous_counts", False) and n_restricted:
@@ -3789,33 +3813,29 @@ def refresh_index(root: Path, named: list[str]) -> int:
     first read to the last write; a failed one leaves the index as it was and says so in the status file. Returns the
     number of restricted sources left out."""
     h, folder, cache = sys.modules[__name__], root / ".hq", {}
-
-    def keys(sources: list[str]) -> set:
-        return {s.casefold() if is_repo_name(s) else Path(s).expanduser().resolve() for s in sources}
-
     try:
         with score_index.lock(folder):
-            started, codes, sources = utc_now(), {}, []
-            score_index.write_status(folder, "running", started)
+            attempt, started, codes, sources, lookups = os.urandom(16).hex(), utc_now(), {}, [], []
             try:
+                score_index.write_status(folder, attempt, "running", started)
                 score_index.clear_leftovers(folder)
                 inputs, faults = score_index.local_inputs(h, root)  # first, so a change while the refresh reads counts
-                default = scores_repos(root)
-                permitted, n_restricted = _preflight_scores_targets(root, named or default, cache, check_membership=True)
+                ordinary = factory_sources(root)
+                chosen = named or scores_repos(root, ordinary)
+                permitted, n_restricted = _preflight_scores_targets(root, chosen, cache, check_membership=True)
                 swept = set(sweep_state(root, lambda code: score_index.note(codes, code)))
-                collected = scores_collect(permitted, None, strict=True, swept=swept, sources=sources)
+                collected = scores_collect(permitted, None, strict=True, swept=swept, sources=sources, unscored=lookups)
                 if faults and not any(s["codes"] for s in sources):  # nothing that read the runs has named it yet
                     for fault in faults:
                         scores_warn("unreadable input", fault)
                         score_index.note(codes, "unreadable_input")
-                scores_write(root, *collected, cache=cache, coverage=dict(
-                    started=started, inputs=inputs, sources=sources, codes=codes,
-                    subset=bool(named) and keys(named) != keys(default)))
+                done = scores_write(root, *collected, cache=cache, lookups=lookups, coverage=dict(
+                    attempt=attempt, started=started, inputs=inputs, sources=sources, codes=codes,
+                    subset=leaves_out(root, chosen, ordinary), use_unknown=bool(n_restricted)))
             except BaseException as e:
                 with contextlib.suppress(OSError):  # else it stays `running`, which reads as stopped
-                    score_index.write_status(folder, "failed", started, utc_now(), refresh_failure(e))
+                    score_index.write_status(folder, attempt, "failed", started, utc_now(), refresh_failure(e))
                 raise
-            score_index.write_status(folder, "ok", started, utc_now())
     except score_index.Busy as e:
         raise HqError(f"another `hq scores index` is running in this factory ({e or 'just started'}); "
                       "nothing was changed, so wait for it to finish") from None
@@ -3825,16 +3845,19 @@ def refresh_index(root: Path, named: list[str]) -> int:
         raise HqError(f"could not build .hq/scores.db: {e}; the last one is unchanged") from e
     except OSError as e:
         raise HqError(f"could not refresh .hq/scores.db: {e}") from e
+    print(done)
     return n_restricted
 
 
 def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: int, cache: dict | None = None, *,
-                 coverage: dict | None = None):
-    """Build .hq/scores.db in a temporary file and swap it in, so a failed build leaves the old one. `coverage` is what
-    refresh_index knows of the sources; an index without it is `unknown` to every reader."""
+                 coverage: dict, lookups: list[dict] = ()) -> str:
+    """Build .hq/scores.db in a temporary file, record the attempt as `ok` and swap the file in as the last step, so a
+    build that stops anywhere before leaves the old index, which then is not that attempt's. `coverage` is what
+    refresh_index knows of the sources, `lookups` the knowledge entries of runs that are not in `rows`. Returns what it
+    wrote, in words."""
     cache = {} if cache is None else cache
-    codes = coverage["codes"] if coverage else {}
-    judged_rows = _filter_judge_tuples(root, list(judge_rows(root, lambda code: score_index.note(codes, code))), cache)
+    judged_rows = _filter_judge_tuples(root, list(judge_rows(root, lambda code: score_index.note(coverage["codes"], code))),
+                                       cache)
     db = root / ".hq" / "scores.db"
     db.parent.mkdir(exist_ok=True)
     tmp = db.with_name(f"scores.db.{os.getpid()}-{os.urandom(4).hex()}.tmp")
@@ -3852,25 +3875,25 @@ def scores_write(root: Path, rows: list[dict], repo_rows: list[dict], skipped: i
             con.execute(f"CREATE TABLE retrieval_entries ({', '.join(RETRIEVAL_ENTRY_COLUMNS)})")
             con.executemany(f"INSERT INTO retrieval_entries VALUES ({', '.join('?' * len(RETRIEVAL_ENTRY_COLUMNS))})",
                             [[e[c] for c in RETRIEVAL_ENTRY_COLUMNS[:4]] + [r["repo"], r["slug"]]
-                             for r in rows for e in r.get("retrieval_entries") or []])
+                             for r in [*rows, *lookups] for e in r.get("retrieval_entries") or []])
             con.execute("CREATE TABLE repos (key, short, name)")
             con.executemany("INSERT INTO repos VALUES (?, ?, ?)", [(r["key"], r["short"], r["name"]) for r in repo_rows])
             con.execute("CREATE TABLE meta (key PRIMARY KEY, value)")
             con.execute("INSERT INTO meta VALUES ('skipped', ?)", (skipped,))
-            if coverage:
-                con.executemany("INSERT INTO meta VALUES (?, ?)",
-                                score_index.coverage_meta(finished=utc_now(), **coverage).items())
+            con.executemany("INSERT INTO meta VALUES (?, ?)",
+                            score_index.coverage_meta(finished=utc_now(), **coverage).items())
             # One row per judged run: scores are compared only within one judge_model and scorer_version.
             con.execute("CREATE TABLE judge_scores (repo TEXT, slug TEXT, scorer TEXT, scorer_version TEXT, "
                         "judge_model TEXT, score REAL, at TEXT, details TEXT)")
             con.executemany("INSERT INTO judge_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?)", judged_rows)
             judged = con.execute("SELECT count(*) FROM judge_scores").fetchone()[0]
         con.close()
+        score_index.write_status(db.parent, coverage["attempt"], "ok", coverage["started"], utc_now())
         tmp.replace(db)
     finally:
         con.close()
         tmp.unlink(missing_ok=True)
-    print(f"indexed {len(rows)} runs from {len(repo_rows)} repos and {judged} judge scores into {db}")
+    return f"indexed {len(rows)} runs from {len(repo_rows)} repos and {judged} judge scores into {db}"
 
 
 def scores_load(db: Path) -> SimpleNamespace:
@@ -4271,11 +4294,12 @@ def github_lost_it(e: Exception) -> bool:
 
 
 def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False, swept=frozenset(),
-                   sources: list[dict] | None = None):
+                   sources: list[dict] | None = None, unscored: list[dict] | None = None):
     """Every run in the repos as a dict of RUN_COLUMNS, each repo read, and the count of runs with no run.jsonl.
     Strict, for an index build: a repo, diff or permission that cannot be fetched stops it, not a warning. Only a diff
     GitHub no longer has leaves its run's Slop blank. `swept` holds the (repo, slug) keys `hq sweep` has finished, for
-    the Sweep column. `sources` gets each source's coverage, with what was malformed or unreadable in it."""
+    the Sweep column. `sources` gets each source's coverage, with what was malformed or unreadable in it. `unscored` gets
+    the knowledge entries of each run left out for having no step yet, which may have used a lesson all the same."""
     warn, now, source = scores_warn, utc_now(), {}
 
     def lost(where, e):
@@ -4358,7 +4382,7 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
 
     rows, repo_rows, skipped, seen = [], [], 0, set()
     for name in repos:
-        slug = is_repo_name(name)
+        slug = bool(REPO_RE.fullmatch(name))  # a folder comes as an absolute path
         source = score_index.new_source("github" if slug else "local")
         try:
             if slug:
@@ -4394,6 +4418,8 @@ def scores_collect(repos: list[str], since: dt.date | None, strict: bool = False
             records = [r for r in records if r["step"] not in ("escaped", "retrieval", "usage")]
             steps = [r for r in records if r["step"] != "conductor"]
             if not steps:
+                if unscored is not None:
+                    unscored.append({"repo": repo_name, "slug": run_name, "retrieval_entries": retrieval_entries(lookups)})
                 continue
             start = next((r for r in steps if r["step"] == "spec"), steps[0])
             if since and not started_since(start, since, f"{repo_name} {run_name}"):
@@ -4781,14 +4807,20 @@ def parse_time(text) -> dt.datetime:
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
-def sweep_state(root: Path | None, note=lambda code: None) -> dict:
-    """scores/sweeps.jsonl as {(repo, slug): entry}; a bad line warns, is skipped and is given to `note`.
-    A file hq cannot read is an error: without it, every swept run would look unswept."""
-    path, state = root / SWEEP_STATE if root else None, {}
+def read_ledger(path: Path) -> bytes | None:
+    """A scores/ ledger's bytes, None when there is none. One hq cannot reach, such as behind a broken link in place of
+    scores/, is an error: without it, every swept run would look unswept and no trial active."""
     try:
-        data = score_index.read_file(path) if path else None
+        score_index.list_folder(path.parent)
+        return score_index.read_file(path)
     except OSError as e:
-        raise HqError(f"{path}: cannot read the sweep state: {e}") from None
+        raise HqError(f"{path}: cannot read this ledger: {e}") from None
+
+
+def sweep_state(root: Path | None, note=lambda code: None) -> dict:
+    """scores/sweeps.jsonl as {(repo, slug): entry}; a bad line warns, is skipped and is given to `note`."""
+    path, state = root / SWEEP_STATE if root else None, {}
+    data = read_ledger(path) if path else None
     for n, line in enumerate((data or b"").splitlines(), 1):
         if not line.strip():
             continue
@@ -4982,7 +5014,7 @@ def sweep_targets(root: Path, targets: list[str]):
     """(label, runs) per target: a path sweeps its checkout's file-mode runs; owner/name sweeps the repo's
     GitHub-mode runs and, when it has a local checkout, its file-mode runs too."""
     for target in targets or connected_repos(root):
-        if REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+        if is_repo_name(target, root):
             checkout = root if git_origin(root) == target.casefold() else None
             if not checkout:
                 try:
@@ -5020,7 +5052,7 @@ def cmd_sweep(a):
             restricted_sources += 1
         warn = quiet_warn if restricted else scores_warn
         try:
-            if nwo and REPO_RE.fullmatch(target) and not Path(target).expanduser().exists():
+            if nwo and is_repo_name(target, root):
                 found = [*(sweep_file_runs(checkout, warn=warn) if checkout else []), *sweep_github_runs(nwo, warn=warn)]
             else:
                 found = list(sweep_file_runs(checkout, warn=warn))
@@ -5780,7 +5812,11 @@ def trial_rows(root: Path) -> list[dict]:
         return visible_scores(root, stored, cache)[0]
     print("hint: reading runs live; run `hq scores index` to build .hq/scores.db for a fast local read",
           file=sys.stderr)
-    permitted, _ = _preflight_scores_targets(root, scores_repos(root), cache, check_membership=True)
+    ordinary = factory_sources(root)
+    chosen = scores_repos(root, ordinary)
+    permitted, _ = _preflight_scores_targets(root, chosen, cache, check_membership=True)
+    if leaves_out(root, chosen, ordinary):
+        raise HqError("no trial decision: .hq/scores-repos.txt leaves out some of this factory's sources")
     codes, sources = {}, []
     swept = set(sweep_state(root, lambda code: score_index.note(codes, code)))
     rows = scores_collect(permitted, None, strict=True, swept=swept, sources=sources)[0]
@@ -5791,6 +5827,8 @@ def trial_rows(root: Path) -> list[dict]:
 
 def evaluate_active(root: Path, mode: str) -> tuple[dict | None, dict | None, str | None]:
     """(trial, result, what was written) for the active trial; (None, None, None) without one."""
+    for log in (TRIALS_LOG, DECISIONS_LOG):
+        read_ledger(root / log)  # its own reader takes one that cannot be reached for an empty one
     trial = active_trial(root)
     if trial is None:
         return None, None, None
@@ -6058,7 +6096,7 @@ def lesson_use_unknown(rows: list[dict], entries: list[dict], today: dt.date, ma
             r.get("retrieval") == "on" and recent(r.get("start_at")) and not r.get("retrieval_entries")
             and (r.get("repo"), r.get("slug")) not in listed for r in rows):
         return "a recent lookup returned knowledge without listing what it was"
-    if any(not isinstance(e.get("layer"), str) or not e["layer"] for e in late):
+    if any(not isinstance(e.get("layer"), str) or not e["layer"].strip() for e in late):
         return "a recent lookup lists an entry without its layer"
     if any(e["layer"] == "factory" and e.get("kind") not in KNOWN_OTHER_KINDS and not lesson_page(e["ref"]) for e in late):
         return "a recent lookup names a factory lesson by an ID, not by its page"
@@ -6401,10 +6439,8 @@ def cmd_improve(a):
     stored, found = read_index(root)
     rows, entries = [], None
     if found["state"] == "current":
-        # A repo that left hq.yml counts for nothing. A hidden one still counts as use, and rows_for keeps it unnamed.
-        rows = visible_scores(root, stored, {}, offline=True)[0]
-        ours = {(r["repo"], r["slug"]) for r in rows}
-        entries = [e for e in stored.entries if (e["repo"], e["slug"]) in ours]
+        # A current index holds only the factory's repos. A hidden one still counts as use, and rows_for keeps it unnamed.
+        rows, entries = visible_scores(root, stored, {}, offline=True)[0], stored.entries
     else:
         print("hq improve: skipped lesson retirement, repeated failures and check-seat escaped defects. "
               + score_index.line(found))
@@ -6437,7 +6473,8 @@ def cmd_improve(a):
             raise HqError(privacy.FAIL_CLOSED_MSG)
         if brain_to_skills == "permitted":
             cands += promotion_candidates(report.stdout, skills_repo)
-        unknown = lesson_use_unknown(rows, entries, today(), a.max_unused_days) if entries is not None else None
+        unknown = None if entries is None else "the index may not hold every lookup" if stored.meta["use_unknown"] else \
+            lesson_use_unknown(rows, entries, today(), a.max_unused_days)
         if unknown:
             print(f"hq improve: no lesson retired, since lesson use is unknown: {unknown}")
         brain_rows = rows_for(brain_repo) if brain_repo else []

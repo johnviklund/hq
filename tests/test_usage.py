@@ -38,7 +38,7 @@ def factory(tmp_path):
     """An instance with prices.yml scoring its own file-mode runs; `runs` writes and indexes them."""
     root = tmp_path / "inst"
     (root / ".hq").mkdir(parents=True)
-    (root / "hq.yml").write_text("schema_version: 1\nname: t\n")
+    (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\n")
     (root / ".hq" / "scores-repos.txt").write_text(f"{root}\n")
     (root / "prices.yml").write_text(yaml.safe_dump(PRICES))
 

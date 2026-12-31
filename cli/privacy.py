@@ -616,7 +616,7 @@ def read_authorized_decisions(
 def repo_key_to_scope(h: ModuleType, key: str, cache: dict, root: Path | None = None) -> Scope:
     """Resolve a scores.db `grp` or `repos.key` value (owner/name or local path) into a Scope."""
     text = str(key or "").strip()
-    if h.REPO_RE.fullmatch(text) and not Path(text).expanduser().exists():
+    if h.REPO_RE.fullmatch(text):  # a folder's key is an absolute path
         return resolve_repo_scope(h, text, cache)
     p = Path(text).expanduser()
     if p.exists():

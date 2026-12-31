@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import time
@@ -46,8 +47,11 @@ PROBLEMS = {  # what makes coverage partial, singular and plural
     "unreadable_input": ("unreadable local input", "unreadable local inputs"),
 }
 FACTORY_PROBLEMS = ("malformed_judge_line", "unreadable_judge_file", "malformed_sweep_line")  # of no single source
-META_KEYS = ("health_version", "refresh_started_at", "refresh_finished_at", "partial", "partial_codes", "subset",
-             "inputs_sha256", "sources")
+META_KEYS = ("health_version", "attempt", "refresh_started_at", "refresh_finished_at", "partial", "partial_codes", "subset",
+             "use_unknown", "inputs_sha256", "sources")
+# A temporary file as write_file and scores_write name it, or what SQLite keeps beside one.
+LEFTOVER_RE = re.compile(rf"(?:{re.escape(DB)}\.[0-9]+-[0-9a-f]{{8}}\.tmp(?:-journal|-wal|-shm)?"
+                         rf"|{re.escape(STATUS)}\.[0-9]+-[0-9a-f]{{8}}\.tmp)")
 
 
 class Busy(Exception):
@@ -142,9 +146,10 @@ def active(folder: Path) -> bool:
     return False
 
 
-def write_status(folder: Path, state: str, started: dt.datetime, finished: dt.datetime | None = None,
+def write_status(folder: Path, attempt: str, state: str, started: dt.datetime, finished: dt.datetime | None = None,
                  code: str | None = None) -> None:
-    record = {"v": VERSION, "state": state, "started_at": stamp(started),
+    """Record the refresh `attempt`. The index it builds holds the same ID, so an `ok` counts only for that index."""
+    record = {"v": VERSION, "attempt": attempt, "state": state, "started_at": stamp(started),
               "finished_at": stamp(finished) if finished else None, "code": code}
     write_file(folder / STATUS, (json.dumps(record) + "\n").encode())
 
@@ -156,7 +161,7 @@ def read_status(folder: Path) -> dict | None:
         moment(record["started_at"])
         if record["state"] != "running":
             moment(record["finished_at"])
-        valid = record["v"] == VERSION and (record["state"] in ("running", "ok") or (
+        valid = record["v"] == VERSION and isinstance(record["attempt"], str) and (record["state"] in ("running", "ok") or (
             record["state"] == "failed" and record["code"] in FAILURES))
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -165,8 +170,9 @@ def read_status(folder: Path) -> dict | None:
 
 def clear_leftovers(folder: Path) -> None:
     """Drop the temporary files of killed refreshes. Only the holder of the lock may call this."""
-    for path in (*folder.glob(f"{DB}*.tmp*"), *folder.glob(f"{STATUS}.*.tmp")):
-        path.unlink(missing_ok=True)
+    for path in folder.iterdir():
+        if LEFTOVER_RE.fullmatch(path.name):
+            path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- what the index was built from
@@ -203,15 +209,17 @@ def local_inputs(h: ModuleType, root: Path) -> tuple[str, list[Exception]]:
             return None
 
     own = attempt(h.git_origin, root)
-    sources = attempt(h.scores_repos, root) or []
+    ordinary = attempt(h.factory_sources, root) or []
     add("members", own, *sorted(r.casefold() for r in attempt(h.connected_repos, root) or []))
     checkouts = {}
-    for source in sources:
-        if h.is_repo_name(source):
-            add("repo", source.casefold())
-        else:
-            path = Path(source).expanduser().resolve()
-            checkouts[path] = add("checkout", path)
+    for listed in (ordinary, attempt(h.scores_repos, root, ordinary) or []):  # a list is whole only against the ordinary one
+        add("sources")
+        for source in listed:
+            if h.is_repo_name(source, root):
+                add("repo", source.casefold())
+            else:
+                path = Path(source).expanduser().resolve()
+                checkouts[path] = add("checkout", path)
     for path in dict.fromkeys([root.resolve(), *checkouts]):
         add("runs", path, attempt(h.git_origin, path))
         attempt(os.listdir, path)
@@ -241,15 +249,16 @@ def newest(h: ModuleType, records: list[dict], latest: str | None) -> str | None
     return stamp(max(times)) if times else None
 
 
-def coverage_meta(started: dt.datetime, finished: dt.datetime, inputs: str, sources: list[dict], codes: dict,
-                  subset: bool) -> dict:
-    """The `meta` rows that make a new index's health known. `codes` are the problems of no single source."""
+def coverage_meta(attempt: str, started: dt.datetime, finished: dt.datetime, inputs: str, sources: list[dict], codes: dict,
+                  subset: bool, use_unknown: bool) -> dict:
+    """The `meta` rows that make a new index's health known. `codes` are the problems of no single source. `use_unknown`
+    says only that lessons may have been used where this index cannot tell, and never why."""
     total = dict(codes)
     for s in sources:
         s["partial"] = bool(s["codes"])
         for code, n in s["codes"].items():
             total[code] = total.get(code, 0) + n
-    return {"health_version": VERSION, "refresh_started_at": stamp(started), "refresh_finished_at": stamp(finished),
+    return {"health_version": VERSION, "attempt": attempt, "use_unknown": int(use_unknown), "refresh_started_at": stamp(started), "refresh_finished_at": stamp(finished),
             "partial": int(bool(total)), "partial_codes": json.dumps(total, sort_keys=True), "subset": int(subset),
             "inputs_sha256": inputs, "sources": json.dumps(sources)}
 
@@ -262,7 +271,7 @@ def coverage(meta: dict) -> dict | None:
         out["partial_codes"], out["sources"] = json.loads(out["partial_codes"]), json.loads(out["sources"])
         counts = [out["partial_codes"], *(s["codes"] for s in out["sources"])]
         valid = (out["health_version"] == VERSION and out["partial"] in (0, 1) and out["subset"] in (0, 1)
-                 and isinstance(out["inputs_sha256"], str)
+                 and out["use_unknown"] in (0, 1) and isinstance(out["inputs_sha256"], str) and isinstance(out["attempt"], str)
                  and all(code in PROBLEMS and type(n) is int for codes in counts for code, n in codes.items())
                  and all(isinstance(s["key"], str) and s["kind"] in ("github", "local") and type(s["runs"]) is int
                          and type(s["skipped"]) is int and type(s["without_slop"]) is int and type(s["partial"]) is bool
@@ -315,7 +324,9 @@ def health(h: ModuleType, root: Path, meta: dict | None, fault: str | None, now:
         return answer("outdated", "The last refresh was stopped before it finished.")
     if last["state"] == "failed":
         return answer("outdated", f"The last refresh failed: {FAILURES[last['code']]}.")
-    if cover["partial"]:
+    if last["attempt"] != cover["attempt"]:
+        return answer("outdated", "This is not the index that the last refresh built.")
+    if cover["partial"] or cover["partial_codes"] or any(s["partial"] or s["codes"] for s in cover["sources"]):
         return answer("outdated", "The last refresh could not read every record; it printed where.")
     if cover["subset"]:
         return answer("outdated", "The last refresh read only the repos it was given.")
@@ -329,7 +340,7 @@ def health(h: ModuleType, root: Path, meta: dict | None, fault: str | None, now:
         return answer("unknown", "The refresh is dated in the future.")
     if age > dt.timedelta(hours=hours):
         return answer("outdated", f"The refresh is older than {hours:g} hours.")
-    return answer("current", "Every source was read and no local input has changed since.")
+    return answer("current", "The index is within the age limit and local inputs are unchanged.")
 
 
 def skipped(stored: SimpleNamespace, repo_rows: list[dict]) -> int | None:

@@ -842,7 +842,7 @@ def retrieval_factory(tmp_path, runs):
     """An instance scoring one file-mode repo whose finished runs each have (slug, retrieval state, fix rounds, clean)."""
     root = tmp_path / "inst"
     root.mkdir()
-    (root / "hq.yml").write_text("schema_version: 1\nname: t\n")
+    (root / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\n")
     (root / ".hq").mkdir()
     (root / ".hq" / "scores-repos.txt").write_text(f"{root}\n")
     for slug, state, fix_rounds, clean in runs:

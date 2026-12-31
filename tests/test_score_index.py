@@ -1,4 +1,5 @@
 """Whether .hq/scores.db can be trusted (#312): its health, one refresh at a time, and the repos it may hold."""
+import inspect
 import json
 import shutil
 import signal
@@ -94,7 +95,7 @@ def failed_refresh(root, repo, monkeypatch):
 
 
 def killed_refresh(root, repo, monkeypatch):
-    score_index.write_status(root / ".hq", "running", hq.utc_now())
+    score_index.write_status(root / ".hq", "killed", "running", hq.utc_now())
 
 
 def old_refresh(root, repo, monkeypatch):
@@ -157,6 +158,13 @@ def refresh_malformed(root, repo):
     assert index(root) == 0
 
 
+def unmarked_partial(root, repo):
+    refresh_malformed(root, repo)
+    edit_meta(root, "UPDATE meta SET value = 0 WHERE key = 'partial'")
+    with pytest.raises(hq.HqError, match="no trial decision"):
+        hq.trial_rows(root)
+
+
 def later_unreadable(root, repo):
     unreadable(repo / ".jflow" / "alpha" / "run.jsonl")
 
@@ -165,6 +173,7 @@ def later_unreadable(root, repo):
     (lambda root, repo: write_run(root, "added", [step("build")]), "outdated", True),
     (refresh_unreadable, "outdated", True),
     (refresh_malformed, "outdated", True),
+    (unmarked_partial, "outdated", True),
     (later_unreadable, "unknown", True),
     (lambda root, repo: edit_meta(root, "DELETE FROM meta WHERE key != 'skipped'"), "unknown", True),
     (lambda root, repo: edit_meta(root, "UPDATE meta SET value = '[1]' WHERE key = 'sources'"), "unknown", True),
@@ -172,7 +181,7 @@ def later_unreadable(root, repo):
     (lambda root, repo: edit_meta(root, "ALTER TABLE runs DROP COLUMN docs"), "unknown", False),
     (lambda root, repo: (root / ".hq" / "scores.db").write_text("not a database"), "unknown", False),
     (lambda root, repo: (root / ".hq" / "scores.db").unlink(), "unknown", False),
-], ids=["added-run", "refresh-unreadable", "malformed", "later-unreadable", "pre-change", "bad-coverage", "bad-status",
+], ids=["added-run", "refresh-unreadable", "malformed", "unmarked-partial", "later-unreadable", "pre-change", "bad-coverage", "bad-status",
         "dropped-column", "corrupt", "missing"])
 def test_each_fault_shows_its_state_and_tables(instance, scores, capsys, fault, want, tables):  # noqa: F811 - the fixtures, by name; row 3
     assert index(instance) == 0 and state(instance) == "current"
@@ -217,15 +226,20 @@ import sys, time
 sys.path.insert(0, sys.argv[1])
 import hq
 from hq_engine import score_index
-def stop(**kw):
+name, state = sys.argv[3], sys.argv[4:]
+real = getattr(score_index, name)
+def stop(*args, **kw):
+    if state and state[0] not in args:
+        return real(*args, **kw)
     print("writing", flush=True)
     time.sleep(60)
-score_index.coverage_meta = stop
+setattr(score_index, name, stop)
 hq.main(["--root", sys.argv[2], "scores", "index"])
 """
 
 
-def test_a_second_refresh_waits_its_turn_and_a_kill_keeps_the_index(tmp_path, monkeypatch, capsys):  # row 4
+@pytest.mark.parametrize("pause", [("coverage_meta",), ("write_status", "ok")], ids=["half-written", "publishing"])
+def test_a_second_refresh_waits_its_turn_and_a_kill_keeps_the_index(tmp_path, monkeypatch, capsys, pause):  # row 4
     monkeypatch.setattr(hq, "utc_now", lambda: hq.dt.datetime.now(hq.dt.timezone.utc))  # as the child's clock
     root = tmp_path / "solo"
     root.mkdir()
@@ -234,11 +248,11 @@ def test_a_second_refresh_waits_its_turn_and_a_kill_keeps_the_index(tmp_path, mo
     assert index(root) == 0
     db = files(root)[0]
     write_run(root, "two", [step("spec"), step("build"), DONE])
-    child = subprocess.Popen([sys.executable, "-c", HELD_REFRESH, str(hq.Path(hq.__file__).parent), str(root)],
+    child = subprocess.Popen([sys.executable, "-c", HELD_REFRESH, str(hq.Path(hq.__file__).parent), str(root), *pause],
                              stdout=subprocess.PIPE, text=True)
     try:
         lines = iter(child.stdout.readline, "")
-        assert any("writing" in line for line in lines)  # its new database is half written
+        assert any("writing" in line for line in lines)
         before = files(root)
         code, _, err = run(root, capsys, "index")
         assert code == 1 and f"another `hq scores index` is running in this factory (pid {child.pid})" in err
@@ -250,9 +264,51 @@ def test_a_second_refresh_waits_its_turn_and_a_kill_keeps_the_index(tmp_path, mo
         child.wait()
         child.stdout.close()
     assert files(root)[0] == db and list((root / ".hq").glob("*.tmp"))
+    mine = root / ".hq" / "scores.db.manual.tmp-backup"
+    mine.write_text("mine")
     assert "outdated. The last refresh was stopped before it finished." in run(root, capsys)[1]
     assert index(root) == 0 and state(root) == "current" and not list((root / ".hq").glob("*.tmp"))
-    assert "two" in run(root, capsys)[1]
+    assert "two" in run(root, capsys)[1] and mine.read_text() == "mine"
+
+
+@pytest.mark.parametrize("state_, swap", [("running", False), ("ok", False), (None, True)])
+def test_a_refresh_that_cannot_publish_keeps_the_index(instance, monkeypatch, capsys, state_, swap):  # noqa: F811 - the fixtures, by name; row 4
+    assert index(instance) == 0
+    db, real, failed = files(instance)[0], (hq.Path.replace if swap else score_index.write_status), []
+
+    def once(*args, **kwargs):
+        if not failed and (args[1].name == score_index.DB if swap else state_ in args):
+            failed.append(1)
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    write_run(instance, "added", [step("build")])
+    with monkeypatch.context() as m:
+        m.setattr(*((hq.Path, "replace") if swap else (score_index, "write_status")), once)
+        assert run(instance, capsys, "index")[0] == 1 and failed
+    assert files(instance)[0] == db and json.loads(files(instance)[1])["code"] == "write_failed"
+    (instance / ".jflow" / "added" / "run.jsonl").unlink()  # as the index has it, so only the attempt is wrong
+    (instance / ".jflow" / "added").rmdir()
+    (instance / ".jflow").rmdir()
+    assert state(instance) == "outdated"
+
+
+def test_a_decision_never_takes_one_refresh_s_runs_for_another_s(instance, scores, monkeypatch):  # noqa: F811 - the fixtures, by name; row 4
+    assert index(instance) == 0
+    load = hq.scores_load
+
+    def slow(db):
+        stored = load(db)
+        with monkeypatch.context() as m:
+            m.setattr(hq, "scores_load", load)
+            assert index(instance) == 0  # in the same second, as fixed_now has it, with nothing local changed
+        return stored
+
+    monkeypatch.setattr(hq, "scores_load", slow)
+    with pytest.raises(hq.HqError, match="no trial decision"):
+        hq.trial_rows(instance)
+    monkeypatch.setattr(hq, "scores_load", load)
+    assert hq.trial_rows(instance)
 
 
 def test_a_failed_refresh_keeps_the_index_and_a_fixed_code(instance, monkeypatch, capsys):  # noqa: F811 - the fixtures, by name; row 4
@@ -282,6 +338,43 @@ def lock_out_a_sibling(root, repo):
     (root.parent / "absent" / ".git" / "config").symlink_to("gone")
 
 
+def sibling(root, *git_args):
+    """owner/absent's checkout beside the instance, holding a run, once indexed."""
+    path = root.parent / "absent"
+    write_run(path, "beside", [step("build")])
+    git(path, "init", "-q", *git_args)
+    git(path, "remote", "add", "origin", "https://github.com/owner/absent")
+    return path
+
+
+def lose_a_linked_git_folder(root, repo):
+    path = sibling(root)
+    (path / ".git").rename(root.parent / "data")
+    (path / ".git").symlink_to("../data")
+    yield
+    (root.parent / "data").rename(root.parent / "gone")
+
+
+def lose_a_linked_sibling(root, repo):
+    sibling(root).rename(root.parent.parent / "disk")
+    (root.parent / "absent").symlink_to(root.parent.parent / "disk")
+    yield
+    (root.parent.parent / "disk").rename(root.parent.parent / "gone")
+
+
+def lose_a_git_file_s_folder(root, repo):
+    path = sibling(root)
+    yield
+    shutil.rmtree(path / ".git")
+    (path / ".git").write_text("gitdir: ../data\n")
+
+
+def lose_an_origin(root, repo):
+    path = sibling(root)
+    yield
+    git(path, "remote", "remove", "origin")
+
+
 def dangling_sweeps(root, repo):
     (root / "scores" / "sweeps.jsonl").symlink_to("gone.jsonl")
 
@@ -296,12 +389,17 @@ def dangling_spec(root, repo):
 
 
 @pytest.mark.parametrize("fault, kept", [  # check-1 defects 1 and 3
-    (move_mapped, True), (map_another_repo, True), (lock_out_a_sibling, True), (dangling_sweeps, True),
+    (move_mapped, True), (map_another_repo, True), (lock_out_a_sibling, True), (lose_a_linked_git_folder, True),
+    (lose_a_linked_sibling, True), (lose_a_git_file_s_folder, True), (lose_an_origin, True), (dangling_sweeps, True),
     (dangling_scores, True), (dangling_spec, False)])
 def test_a_refresh_never_passes_over_an_input_it_cannot_reach(instance, scores, capsys, fault, kept):  # noqa: F811 - the fixtures, by name; row 3
-    assert index(instance) == 0
+    broken = fault(instance, scores) if inspect.isgeneratorfunction(fault) else None
+    if broken:
+        next(broken)
+    assert index(instance) == 0 and state(instance) == "current"
+    assert "| beside |" in run(instance, capsys)[1] or not broken
     db = files(instance)[0]
-    fault(instance, scores)
+    list(broken) if broken else fault(instance, scores)
     code, _, err = run(instance, capsys, "index")
     assert code == (1 if kept else 0) and (files(instance)[0] == db) is kept, err
     assert state(instance) == "outdated"
@@ -319,7 +417,24 @@ def test_a_named_subset_is_not_the_whole_factory(instance, capsys):  # noqa: F81
     assert run(instance, capsys, "index", *hq.scores_repos(instance))[0] == 0 and state(instance) == "current"
 
 
-def test_hidden_sources_leave_no_name_and_no_count(instance, scores, monkeypatch, tmp_path, capsys):  # noqa: F811 - the fixtures, by name; row 6
+def test_a_shortened_list_is_no_basis_for_a_decision(instance, capsys):  # noqa: F811 - the fixtures, by name; row 5
+    whole = hq.scores_repos(instance)
+    listed = instance / ".hq" / "scores-repos.txt"
+    for text, complete in ((f"{instance}\n", False), (" \n", False), ("\n".join(whole), True)):
+        listed.write_text(text)
+        (instance / ".hq" / score_index.DB).unlink(missing_ok=True)
+        if complete:
+            assert hq.trial_rows(instance)
+        else:
+            with pytest.raises(hq.HqError, match="no trial decision"):
+                hq.trial_rows(instance)
+        assert index(instance) == 0 and state(instance) == ("current" if complete else "outdated")
+    git(instance.parent, "init", "-q", "absent")
+    git(instance.parent / "absent", "remote", "add", "origin", "https://github.com/owner/absent")
+    assert state(instance) == "outdated"  # the list was whole until this checkout came
+
+
+def test_hidden_sources_leave_no_name_and_no_count(instance, scores, github, monkeypatch, tmp_path, capsys):  # noqa: F811 - the fixtures, by name; row 6
     (scores / ".jflow" / "legacy").mkdir()
     two = tmp_path / "two"
     shutil.copytree(instance, two)
@@ -330,6 +445,12 @@ def test_hidden_sources_leave_no_name_and_no_count(instance, scores, monkeypatch
     out = run(instance, capsys)[1]
     assert all(f"- {s['name']} (" in out and f": {s['runs']} run" in out for s in whole["index"]["sources"])
     gh, paged = hq.gh, hq.gh_paged
+    git(tmp_path, "init", "-q", "cwd/owner/mapped")  # a public checkout where the listed repo's name leads as a path
+    git(tmp_path / "cwd" / "owner" / "mapped", "remote", "add", "origin", "https://github.com/owner/inst")
+    monkeypatch.chdir(tmp_path / "cwd")
+    github.calls.clear()
+    assert index(instance) == 0 and state(instance) == "current"
+    assert "repos/owner/mapped/pulls" in github.calls
 
     def private(*args, **kwargs):
         if args[1] == "repos/owner/mapped":
@@ -342,6 +463,7 @@ def test_hidden_sources_leave_no_name_and_no_count(instance, scores, monkeypatch
     code, out, err = run(instance, capsys)
     quality = views.quality(hq, instance)
     assert code == 0 and quality["index"]["runs"] == 2 and quality["scorecard"]["skipped"] == 0
+    assert {r["repo"] for r in hq.trial_rows(instance)} == {"good"}
     assert not [n for n in ("project", "mapped", "alpha", "legacy") if n in out + err + json.dumps(quality)]
     assert "Skipped 0 runs" in out and quality["index"]["latest"] == "2026-11-27T10:00:00+00:00"
     edit_meta(instance, "DELETE FROM meta WHERE key != 'skipped'")  # check-1 defect 2: only one total, of every source
@@ -350,6 +472,26 @@ def test_hidden_sources_leave_no_name_and_no_count(instance, scores, monkeypatch
     monkeypatch.setattr(hq, "gh", gh)
     assert "Skipped 1 runs" in run(instance, capsys)[1]
     assert {p: p.read_bytes() for p in two.rglob("*") if p.is_file()} == other
+
+
+def test_a_one_off_reads_the_checkout_it_checked(instance, scores, monkeypatch, tmp_path, capsys):  # noqa: F811 - the fixtures, by name; row 6
+    public, link, gh = tmp_path / "public", tmp_path / "link", hq.gh
+    write_run(public, "open-run", [step("build")])
+    git(public, "init", "-q")
+    git(public, "remote", "add", "origin", "https://github.com/owner/inst")
+    link.symlink_to(public)
+
+    def answer(*args, **kwargs):
+        if args[1] == "repos/owner/good":  # the second source's check
+            link.unlink()
+            link.symlink_to(scores)
+        if args[1] == "repos/owner/mapped":
+            return {"visibility": "private", "private": True, "default_branch": "main"}
+        return gh(*args, **kwargs)
+
+    monkeypatch.setattr(hq, "gh", answer)
+    code, out, _ = run(instance, capsys, link, "owner/good")
+    assert code == 0 and "open-run" in out and "alpha" not in out and link.resolve() == scores
 
 
 @pytest.mark.parametrize("part, error, kept", [
@@ -380,8 +522,27 @@ def test_only_a_gone_diff_leaves_slop_blank(instance, monkeypatch, capsys, part,
             hq.trial_rows(instance)
 
 
+def test_a_folder_that_is_not_the_repo_s_stops_nothing(instance):  # noqa: F811 - the fixtures, by name; row 3
+    beside = instance.parent / "absent"
+    beside.mkdir()
+    assert index(instance) == 0 and state(instance) == "current"  # a plain folder
+    git(beside, "init", "-q")
+    git(beside, "remote", "add", "origin", "https://github.com/else/absent")
+    git(beside, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    assert index(instance) == 0 and state(instance) == "current"  # another repo
+    git(beside, "remote", "set-url", "origin", "https://github.com/owner/absent")
+    beside.rename(instance.parent / "main")
+    git(instance.parent / "main", "worktree", "add", "-q", "--detach", str(beside))
+    write_run(beside, "linked", [step("build")])
+    assert index(instance) == 0 and state(instance) == "current"  # a linked worktree, whose main checkout is read
+
+
 def test_a_live_trial_read_refuses_malformed_records(instance, scores):  # noqa: F811 - the fixtures, by name; row 7
     assert hq.trial_rows(instance)
+    dangling_scores(instance, scores)
+    with pytest.raises(hq.HqError, match="cannot read"):
+        hq.trial_rows(instance)
+    (instance / "scores").unlink()
     bad_line(instance, scores)
     with pytest.raises(hq.HqError, match="some records could not be read"):
         hq.trial_rows(instance)

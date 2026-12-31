@@ -557,23 +557,30 @@ machine that can be rebuilt at any time.
 - **`hq scores index`** builds `.hq/scores.db`, which `hq scores`, the scorecard, trials, `hq improve`
   and hq web read. One refresh runs at a time: it holds `.hq/scores.lock` from its first read to its
   last write, and a second one exits 1 and changes nothing. The new index replaces the old one in one
-  step, so a failed or killed refresh leaves the last good one, and a reader never waits.
+  step, the last of the refresh, so a failed or killed refresh leaves the last good one, and a reader
+  never waits.
   If GitHub answers HTTP 404 for one old run's diff, that run's Slop stays blank and the refresh goes
   on. Every other read error stops it. So does a checkout that should be there and cannot be used: one
-  `.hq/repos.yml` maps to a folder that is gone or another repo's, or a folder beside the instance with
-  the repo's name that hq cannot read. A malformed record does not stop it. The terminal shows where the
+  `.hq/repos.yml` maps to a folder that is gone or another repo's, or one beside the instance under the
+  repo's name whose repo hq cannot tell. That is a broken link, damaged git data, a checkout without an
+  origin remote, or a folder that holds `.jflow/` runs and no git data. A checkout of another repo, a
+  linked worktree and any other plain folder are passed over. A malformed record does not stop it. The terminal shows where the
   record is.
 - **Index health** is one answer, computed offline by `health` in `cli/hq_engine/score_index.py` for
   every CLI and web reader. The index's `meta` table records what a refresh covered: its times, each
   source's run count and latest record, what it could not read, and a SHA-256 of the local inputs.
-  `.hq/scores-status.json` records the last attempt. Both hold fixed codes, never an error, a path or a
+  `.hq/scores-status.json` records the last attempt. Both hold that attempt's ID, so an index counts
+  only with the status of the refresh that built it. Both hold fixed codes, never an error, a path or a
   URL.
 
   | State | When |
   |---|---|
-  | `current` | The last refresh finished and read every source, no local input has changed, and it is at most 24 hours old. `--max-age HOURS` on `hq scores` sets another limit. |
-  | `outdated` | The last refresh failed, was killed, skipped a record or read only named repos, a refresh runs now, a local input changed, or the index is too old. |
+  | `current` | The last refresh built this index and read every source it may, no local input has changed, and it is at most 24 hours old. `--max-age HOURS` on `hq scores` sets another limit. |
+  | `outdated` | The last refresh failed, was killed, skipped a record or read only some of the factory's sources, a refresh runs now, a local input changed, or the index is too old. |
   | `unknown` | The index is missing, damaged, has other columns than this hq, or is from before coverage was recorded. Also when the status file is damaged or a local input cannot be read. |
+
+  The factory's sources are its own repo, each repo in `hq.yml` `repos` and their local checkouts. Named
+  repos or a `.hq/scores-repos.txt` that leaves one out give an `outdated` index.
 
   Local inputs are the source list, `hq.yml` `repos`, the `.jflow/` run folders of each local source,
   judge scores and `scores/sweeps.jsonl`. GitHub sources are as of the refresh and are not checked
@@ -583,12 +590,16 @@ machine that can be rebuilt at any time.
   shown only when every stored repo is visible.
 - **Automatic decisions need a `current` index.** `hq trials evaluate` and `hq trials sync` with an
   active trial exit 1 without one. When there is no index at all, as in the daily defect-sweep
-  workflow, they read the repos live and refuse a partial read. `hq improve` skips lesson retirement,
+  workflow, they read the repos live and refuse a partial read, a shortened `.hq/scores-repos.txt` or a
+  `scores/` ledger they cannot reach. `hq improve` skips lesson retirement,
   repeated failures and check-seat escaped defects, and still does the rest.
 - **An index holds only the factory's own repos.** Every source must be the factory's own checkout or
   repo, or be listed in `hq.yml` `repos`. That covers named repos and `.hq/scores-repos.txt` too. A
   refresh with any other source exits 1. `privacy.is_member_repo` is the only ownership test, and
-  readers apply it again to what is stored. `hq scores REPO` saves nothing, so it takes any repo.
+  readers apply it again to what is stored. `hq scores REPO` saves nothing, so it takes any repo. The
+  name of one of the factory's repos always means that repo on GitHub, also where the working directory
+  holds a folder `owner/name`; `./owner/name` is the folder. A report reads the folder whose visibility
+  it checked, even when a link to it moves meanwhile.
 - **Cost is priced when read.** The index keeps each step's tokens and active seconds in
   `step_usage`; `prices.yml` at the instance root holds dated USD prices per million tokens, so a
   price change needs no re-index. A run's active minutes and cost cover every step after the spec
@@ -646,7 +657,8 @@ machine that can be rebuilt at any time.
     runs since its `last-confirmed` date. Only `wiki/lessons/` may change, and `hq brain check` must
     pass. Nothing is retired while lesson use is unknown: when a lookup in those days names a factory
     lesson by an opaque ID such as `lrev-…`, returned knowledge without listing it, or lists an entry
-    without its layer;
+    without its layer. A run with no scored step yet counts here too. Nor is any retired when the refresh
+    had to leave out a source the factory's audience may not see. The reason then names no source;
   - a **seat-pool update** in the instance: one builder added to `seats.build.pool`. A YAML diff of
     `roster.yml` refuses any other key, and `hq check all` must pass in the worktree.
 
