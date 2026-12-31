@@ -411,10 +411,46 @@ def test_a_refresh_never_passes_over_an_input_it_cannot_reach(instance, scores, 
         assert index(instance) == 0 and state(instance) == "current"
 
 
+def checkout(path, slug, origin):
+    """A checkout of `origin` holding one run."""
+    write_run(path, slug, [step("build")])
+    git(path, "init", "-q")
+    git(path, "remote", "add", "origin", f"https://github.com/{origin}")
+    return path
+
+
 def test_a_named_subset_is_not_the_whole_factory(instance, capsys):  # noqa: F811 - the fixtures, by name
     assert run(instance, capsys, "index", "owner/good")[0] == 0 and state(instance) == "outdated"
     assert "read only the repos it was given" in run(instance, capsys)[1]
     assert run(instance, capsys, "index", *hq.scores_repos(instance))[0] == 0 and state(instance) == "current"
+
+
+@pytest.mark.parametrize("how, tracked", [("named", False), ("moved-link", False), ("configured", True),
+                                          ("short-override", True)])
+def test_only_sources_the_fingerprint_covers_are_current(instance, monkeypatch, tmp_path, capsys, how, tracked):  # noqa: F811 - the fixtures, by name; rows 1, 3 and 5
+    whole, extra, link = hq.scores_repos(instance), checkout(tmp_path / "extra", "first", "owner/mapped"), tmp_path / "link"
+    link.symlink_to(extra)
+    paged, listed = hq.gh_paged, instance / ".hq" / "scores-repos.txt"
+
+    def move(path, *fields):
+        if how == "moved-link" and link.resolve() == extra:  # after the preflight, and it stays there
+            link.unlink()
+            link.symlink_to(instance)
+        return paged(path, *fields)
+
+    monkeypatch.setattr(hq, "gh_paged", move)
+    if tracked:
+        listed.write_text("\n".join([*whole, str(link)] if how == "configured" else [str(instance)]))
+    named = {"named": [*whole, extra], "moved-link": [*whole, link], "configured": [], "short-override": whole}[how]
+    assert run(instance, capsys, "index", *named)[0] == 0 and scorecard(instance) == 0
+    assert ("| first |" in run(instance, capsys)[1]) is (how != "short-override")
+    assert state(instance) == ("current" if tracked else "outdated")
+    if tracked:
+        assert check(instance, capsys)[0] == 0 and hq.trial_rows(instance)
+    write_run(extra if how != "short-override" else instance, "second", [step("build")])
+    assert state(instance) == "outdated" and check(instance, capsys)[0] == 2
+    with pytest.raises(hq.HqError, match="no trial decision"):
+        hq.trial_rows(instance)
 
 
 def test_a_shortened_list_is_no_basis_for_a_decision(instance, capsys):  # noqa: F811 - the fixtures, by name; row 5
@@ -474,24 +510,32 @@ def test_hidden_sources_leave_no_name_and_no_count(instance, scores, github, mon
     assert {p: p.read_bytes() for p in two.rglob("*") if p.is_file()} == other
 
 
-def test_a_one_off_reads_the_checkout_it_checked(instance, scores, monkeypatch, tmp_path, capsys):  # noqa: F811 - the fixtures, by name; row 6
-    public, link, gh = tmp_path / "public", tmp_path / "link", hq.gh
-    write_run(public, "open-run", [step("build")])
-    git(public, "init", "-q")
-    git(public, "remote", "add", "origin", "https://github.com/owner/inst")
-    link.symlink_to(public)
+@pytest.mark.parametrize("how", ["one-off", "trial", "refresh"])
+def test_a_source_is_read_where_it_was_checked(instance, scores, monkeypatch, tmp_path, capsys, how):  # noqa: F811 - the fixtures, by name; rows 6 and 8
+    one_off, link, gh = how == "one-off", tmp_path / "link", hq.gh
+    public = checkout(tmp_path / "public", "open-run", "owner/inst" if one_off else "else/where")
+    before, after = (public, scores) if one_off else (scores, public)
+    link.symlink_to(before)
 
     def answer(*args, **kwargs):
-        if args[1] == "repos/owner/good":  # the second source's check
+        if args[1] == "repos/owner/good":  # another source's check
             link.unlink()
-            link.symlink_to(scores)
-        if args[1] == "repos/owner/mapped":
+            link.symlink_to(after)
+        if one_off and args[1] == "repos/owner/mapped":
             return {"visibility": "private", "private": True, "default_branch": "main"}
         return gh(*args, **kwargs)
 
+    (instance / ".hq" / "scores-repos.txt").write_text("\n".join([*hq.scores_repos(instance), str(link)]))
     monkeypatch.setattr(hq, "gh", answer)
-    code, out, _ = run(instance, capsys, link, "owner/good")
-    assert code == 0 and "open-run" in out and "alpha" not in out and link.resolve() == scores
+    if one_off:
+        code, out, _ = run(instance, capsys, link, "owner/good")
+        assert code == 0 and "open-run" in out and "alpha" not in out
+    else:
+        if how == "refresh":
+            assert index(instance) == 0 and state(instance) == "outdated"  # the listed link now leads elsewhere
+        rows = hq.trial_rows(instance) if how == "trial" else hq.scores_load(instance / ".hq" / "scores.db").rows
+        assert {"alpha", "#7"} <= {r["slug"] for r in rows} and "open-run" not in {r["slug"] for r in rows}
+    assert link.resolve() == after
 
 
 @pytest.mark.parametrize("part, error, kept", [

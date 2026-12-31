@@ -576,30 +576,34 @@ machine that can be rebuilt at any time.
   | State | When |
   |---|---|
   | `current` | The last refresh built this index and read every source it may, no local input has changed, and it is at most 24 hours old. `--max-age HOURS` on `hq scores` sets another limit. |
-  | `outdated` | The last refresh failed, was killed, skipped a record or read only some of the factory's sources, a refresh runs now, a local input changed, or the index is too old. |
+  | `outdated` | The last refresh failed, was killed, skipped a record, left out one of the factory's sources or read one that nothing tracks, a refresh runs now, a local input changed, or the index is too old. |
   | `unknown` | The index is missing, damaged, has other columns than this hq, or is from before coverage was recorded. Also when the status file is damaged or a local input cannot be read. |
 
   The factory's sources are its own repo, each repo in `hq.yml` `repos` and their local checkouts. Named
-  repos or a `.hq/scores-repos.txt` that leaves one out give an `outdated` index.
+  repos or a `.hq/scores-repos.txt` that leaves one out give an `outdated` index. So does a named
+  checkout that is in neither the factory's sources nor `.hq/scores-repos.txt`, because hq would not
+  notice a run added there. A refresh resolves every link once, before the membership check, and uses
+  that folder to the end.
 
-  Local inputs are the source list, `hq.yml` `repos`, the `.jflow/` run folders of each local source,
-  judge scores and `scores/sweeps.jsonl`. GitHub sources are as of the refresh and are not checked
-  live. An `outdated` index still shows its tables. One that cannot be read shows none, and `hq scores`
+  Local inputs are the factory's sources, `.hq/scores-repos.txt`, `hq.yml` `repos`, the `.jflow/` run
+  folders of each local source, judge scores and `scores/sweeps.jsonl`. GitHub sources are as of the
+  refresh and are not checked live. An `outdated` index still shows its tables. One that cannot be read shows none, and `hq scores`
   exits 1. Coverage passes the same membership and visibility filter as the runs, so a hidden source
   shows no name and no count. An index from before coverage has one total of runs without `run.jsonl`,
   shown only when every stored repo is visible.
 - **Automatic decisions need a `current` index.** `hq trials evaluate` and `hq trials sync` with an
   active trial exit 1 without one. When there is no index at all, as in the daily defect-sweep
   workflow, they read the repos live and refuse a partial read, a shortened `.hq/scores-repos.txt` or a
-  `scores/` ledger they cannot reach. `hq improve` skips lesson retirement,
-  repeated failures and check-seat escaped defects, and still does the rest.
+  `scores/` ledger they cannot reach. Without an active trial, `hq trials sync` reads no decisions and
+  can start a queued trial. `hq improve` skips lesson retirement, repeated failures and check-seat
+  escaped defects, and still does the rest.
 - **An index holds only the factory's own repos.** Every source must be the factory's own checkout or
   repo, or be listed in `hq.yml` `repos`. That covers named repos and `.hq/scores-repos.txt` too. A
   refresh with any other source exits 1. `privacy.is_member_repo` is the only ownership test, and
   readers apply it again to what is stored. `hq scores REPO` saves nothing, so it takes any repo. The
   name of one of the factory's repos always means that repo on GitHub, also where the working directory
-  holds a folder `owner/name`; `./owner/name` is the folder. A report reads the folder whose visibility
-  it checked, even when a link to it moves meanwhile.
+  holds a folder `owner/name`; `./owner/name` is the folder. A refresh, a report and a live trial read
+  all read the folder whose repo and visibility they checked, even when a link to it moves meanwhile.
 - **Cost is priced when read.** The index keeps each step's tokens and active seconds in
   `step_usage`; `prices.yml` at the instance root holds dated USD prices per million tokens, so a
   price change needs no re-index. A run's active minutes and cost cover every step after the spec

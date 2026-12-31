@@ -3650,24 +3650,30 @@ def is_repo_name(target: str, root: Path | None = None) -> bool:
         or (root is not None and present(root / "hq.yml") and privacy.is_member_repo(sys.modules[__name__], root, target)))
 
 
-def leaves_out(root: Path, sources: list[str], ordinary: list[str]) -> bool:
-    """Whether `sources` lack any of factory_sources, so what is read from them is not the whole factory."""
-    def keys(names):
-        return {n.casefold() if is_repo_name(n, root) else Path(n).expanduser().resolve() for n in names}
+def bind_sources(root: Path | None, targets: list[str]) -> list[str]:
+    """Each source as the one thing every later step reads: a repo by its name, a folder by its resolved path, so a link
+    that moves meanwhile leads nowhere else. A bound folder is an absolute path, which REPO_RE never takes for a repo."""
+    return [t if is_repo_name(t, root) else str(Path(t).expanduser().resolve()) for t in targets]
 
-    return not keys(sources) >= keys(ordinary)
+
+def whole_factory(sources: list[str], ordinary: list[str], configured: list[str]) -> bool:
+    """Whether bound `sources` hold every ordinary one, and none that the fingerprint of the local inputs leaves out."""
+    chosen, usual, listed = ({n.casefold() if REPO_RE.fullmatch(n) else Path(n) for n in names}
+                             for names in (sources, ordinary, configured))
+    return usual <= chosen <= usual | listed
 
 
 def refuse_foreign_sources(root: Path, targets: list[str]) -> None:
     """Stop when a source of a factory's index is not its own: neither its folder, its repo nor one in hq.yml repos. The
-    one ownership test is privacy.is_member_repo. A folder without hq.yml has no list to hold a source against."""
+    one ownership test is privacy.is_member_repo. A folder without hq.yml has no list to hold a source against. `targets`
+    are bound."""
     if not present(root / "hq.yml"):
         return
     h, faults = sys.modules[__name__], []
     for target in targets:
         repo = target
-        if not is_repo_name(target, root):
-            path = Path(target).expanduser().resolve()
+        if not REPO_RE.fullmatch(target):
+            path = Path(target)
             if path == root.resolve() or not path.is_dir():  # collecting names a missing folder
                 continue
             repo = git_origin(path) if privacy.verify_target_path_not_inherited(h, path) else None
@@ -3680,13 +3686,12 @@ def refuse_foreign_sources(root: Path, targets: list[str]) -> None:
         raise ForeignSource("refused: every source must be this factory's own\n" + "\n".join(faults))
 
 
-def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict, *, factory: Path | None = None,
+def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict, *,
                               check_membership: bool = False) -> tuple[list[str], int]:
     """Verify visibility/audience of destination and every scores target before collecting, logging, or writing.
 
-    Returns (permitted_targets, restricted_source_count), a folder as the resolved path that was checked, so a link that
-    moves meanwhile leads nowhere else. Fails closed on unknown visibility/audience, and with `check_membership` on a
-    source that is not the factory's own. `factory` is whose repo names a report without a `root` knows.
+    Takes what bind_sources returned. Returns (permitted_targets, restricted_source_count). Fails closed on unknown
+    visibility/audience, and with `check_membership` on a source that is not the factory's own.
     """
     h = sys.modules[__name__]
     if check_membership and root is not None:
@@ -3695,7 +3700,7 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
     permitted: list[str] = []
     restricted_keys: set[str] = set()
     for target in targets:
-        if is_repo_name(target, root or factory):
+        if REPO_RE.fullmatch(target):
             src = privacy.resolve_repo_scope(h, target, cache)
             effective_dest = dest if dest is not None else privacy.Scope(visibility="public")
             verdict = privacy.classify_flow(h, src, effective_dest, cache)
@@ -3706,7 +3711,7 @@ def _preflight_scores_targets(root: Path | None, targets: list[str], cache: dict
             else:
                 permitted.append(target)
         else:
-            p = Path(target).expanduser().resolve()
+            p = Path(target)
             if not p.exists():
                 if dest is not None and dest.visibility == "unknown" and (root is None or git_origin(root) or os.environ.get("GITHUB_REPOSITORY")):
                     raise HqError(privacy.FAIL_CLOSED_MSG)
@@ -3780,7 +3785,7 @@ def cmd_scores(a):
         print("hint: reading live; run `hq scores index` to build .hq/scores.db for a fast local read",
               file=sys.stderr)
     instance = root or optional_root(a.root)
-    permitted, n_restricted = _preflight_scores_targets(root, repos or scores_repos(root), cache, factory=instance,
+    permitted, n_restricted = _preflight_scores_targets(root, bind_sources(instance, repos or scores_repos(root)), cache,
                                                         check_membership=True)
     collected = scores_collect(permitted, a.since, swept=set(sweep_state(instance)))
     scores_report(*collected, a.since, load_prices(instance), trial_states(read_trials(instance)) if instance else [])
@@ -3819,9 +3824,11 @@ def refresh_index(root: Path, named: list[str]) -> int:
             try:
                 score_index.write_status(folder, attempt, "running", started)
                 score_index.clear_leftovers(folder)
-                inputs, faults = score_index.local_inputs(h, root)  # first, so a change while the refresh reads counts
-                ordinary = factory_sources(root)
-                chosen = named or scores_repos(root, ordinary)
+                ordinary = bind_sources(root, factory_sources(root))
+                configured = bind_sources(root, scores_repos(root, ordinary))
+                chosen = bind_sources(root, named) or configured
+                # Before anything is read, so a change while the refresh reads counts.
+                inputs, faults = score_index.local_inputs(h, root, (ordinary, configured))
                 permitted, n_restricted = _preflight_scores_targets(root, chosen, cache, check_membership=True)
                 swept = set(sweep_state(root, lambda code: score_index.note(codes, code)))
                 collected = scores_collect(permitted, None, strict=True, swept=swept, sources=sources, unscored=lookups)
@@ -3831,7 +3838,7 @@ def refresh_index(root: Path, named: list[str]) -> int:
                         score_index.note(codes, "unreadable_input")
                 done = scores_write(root, *collected, cache=cache, lookups=lookups, coverage=dict(
                     attempt=attempt, started=started, inputs=inputs, sources=sources, codes=codes,
-                    subset=leaves_out(root, chosen, ordinary), use_unknown=bool(n_restricted)))
+                    subset=not whole_factory(chosen, ordinary, configured), use_unknown=bool(n_restricted)))
             except BaseException as e:
                 with contextlib.suppress(OSError):  # else it stays `running`, which reads as stopped
                     score_index.write_status(folder, attempt, "failed", started, utc_now(), refresh_failure(e))
@@ -5812,10 +5819,10 @@ def trial_rows(root: Path) -> list[dict]:
         return visible_scores(root, stored, cache)[0]
     print("hint: reading runs live; run `hq scores index` to build .hq/scores.db for a fast local read",
           file=sys.stderr)
-    ordinary = factory_sources(root)
-    chosen = scores_repos(root, ordinary)
+    ordinary = bind_sources(root, factory_sources(root))
+    chosen = bind_sources(root, scores_repos(root, ordinary))
     permitted, _ = _preflight_scores_targets(root, chosen, cache, check_membership=True)
-    if leaves_out(root, chosen, ordinary):
+    if not whole_factory(chosen, ordinary, chosen):
         raise HqError("no trial decision: .hq/scores-repos.txt leaves out some of this factory's sources")
     codes, sources = {}, []
     swept = set(sweep_state(root, lambda code: score_index.note(codes, code)))
@@ -5827,11 +5834,11 @@ def trial_rows(root: Path) -> list[dict]:
 
 def evaluate_active(root: Path, mode: str) -> tuple[dict | None, dict | None, str | None]:
     """(trial, result, what was written) for the active trial; (None, None, None) without one."""
-    for log in (TRIALS_LOG, DECISIONS_LOG):
-        read_ledger(root / log)  # its own reader takes one that cannot be reached for an empty one
+    read_ledger(root / TRIALS_LOG)  # its own reader takes one that cannot be reached for an empty one
     trial = active_trial(root)
     if trial is None:
         return None, None, None
+    read_ledger(root / DECISIONS_LOG)
     result = evaluate_trial(trial, trial_rows(root), read_decisions(root), load_prices(root))
     done = None if result["status"] == "active" else close_trial(root, trial, result, mode)
     return trial, result, done

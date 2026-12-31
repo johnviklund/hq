@@ -191,9 +191,10 @@ def moment(text) -> dt.datetime:
     return t
 
 
-def local_inputs(h: ModuleType, root: Path) -> tuple[str, list[Exception]]:
+def local_inputs(h: ModuleType, root: Path, lists: tuple | None = None) -> tuple[str, list[Exception]]:
     """(SHA-256 of the local files an index is built from, why hq could not read some of them). prices.yml, the trial,
-    decision and proposal ledgers and the private sweep state are read live, so they are not in it."""
+    decision and proposal ledgers and the private sweep state are read live, so they are not in it. `lists` are the bound
+    ordinary and configured sources, when a refresh that reads them has them already."""
     digest, faults = hashlib.sha256(), []
 
     def add(*parts) -> None:
@@ -209,16 +210,18 @@ def local_inputs(h: ModuleType, root: Path) -> tuple[str, list[Exception]]:
             return None
 
     own = attempt(h.git_origin, root)
-    ordinary = attempt(h.factory_sources, root) or []
+    if lists is None:  # a configured list is whole only against the ordinary one
+        ordinary = attempt(h.factory_sources, root) or []
+        lists = [h.bind_sources(root, listed) for listed in (ordinary, attempt(h.scores_repos, root, ordinary) or [])]
     add("members", own, *sorted(r.casefold() for r in attempt(h.connected_repos, root) or []))
     checkouts = {}
-    for listed in (ordinary, attempt(h.scores_repos, root, ordinary) or []):  # a list is whole only against the ordinary one
+    for listed in lists:
         add("sources")
         for source in listed:
-            if h.is_repo_name(source, root):
+            if h.REPO_RE.fullmatch(source):
                 add("repo", source.casefold())
             else:
-                path = Path(source).expanduser().resolve()
+                path = Path(source)
                 checkouts[path] = add("checkout", path)
     for path in dict.fromkeys([root.resolve(), *checkouts]):
         add("runs", path, attempt(h.git_origin, path))

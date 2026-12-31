@@ -463,9 +463,14 @@ def test_an_index_that_is_not_current_decides_no_trial(fac, tmp_path, state):  #
     shown = hq_run(fac, "trials", "status")
     assert shown.returncode == 0 and "| active |" in shown.stdout and f"Score index: {state}." in shown.stdout
     (fac / hq.TRIALS_LOG).write_text("")  # with no active trial the gate is not reached, so a sync still starts one
+    (fac / hq.DECISIONS_LOG).symlink_to("gone")  # evidence that only an active trial needs
     assert hq_run(fac, "trials", "evaluate").returncode == 0
     queued = hq_run(fac, "trials", "sync", "--skill-hash", "h2")
     assert queued.returncode == 0 and lines(fac)[-1]["status"] == "active", queued.stdout + queued.stderr
+    before = (fac / hq.TRIALS_LOG).read_bytes()
+    refused = hq_run(fac, "trials", "sync", "--skill-hash", "h2")
+    assert refused.returncode == 1 and "decisions.jsonl: cannot read this ledger" in refused.stderr
+    assert (fac / hq.TRIALS_LOG).read_bytes() == before
 
 
 def test_setup_save_queues_a_trial_and_quality_shows_it(fac):  # row 8
