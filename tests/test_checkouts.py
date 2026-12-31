@@ -1,5 +1,6 @@
 """Never guess which repo a checkout belongs to (#375): one reading of a checkout's git data for every choice hq makes from
 it, and a person's one confirmation of a checkout that no GitHub origin names, before the vault uses its folder's keys."""
+import contextlib
 import errno
 import json
 import os
@@ -60,6 +61,18 @@ def held(box):
     """Every confirmation as it is on disk: the rows, and each checkout's token with its file's inode."""
     files = [hq.checkouts.state_file(hq), *box.rglob("*hq-local-checkout")]
     return {f: (f.read_bytes(), f.stat().st_ino) for f in files if f.exists()}
+
+
+def fails(m, owner, name, code, when=lambda *args: True):
+    """`owner.name` raises the OSError `code` for each call that `when` picks, and still works for the others."""
+    real = getattr(owner, name)
+
+    def call(*args, **kw):
+        if when(*args):
+            raise OSError(code, os.strerror(code))
+        return real(*args, **kw)
+    m.setattr(owner, name, call)
+    return contextlib.nullcontext()
 
 
 @pytest.fixture
@@ -459,21 +472,15 @@ def test_a_plain_folder_that_becomes_a_github_repo_ends_its_own(local, cli):  # 
 def test_a_folder_that_does_not_sync_changes_no_confirmation(local, cli, monkeypatch):  # #386 row 4
     """The new state file is in place when its folder's fsync fails, so hq says no change only once it put the old one back."""
     box, _, app = local
-    confirmed, real, store = held(box), os.fsync, (box / "store.json").read_bytes()
-
-    def fsync(fd):
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError(errno.EIO, "Input/output error")
-        real(fd)
-    monkeypatch.setattr(os, "fsync", fsync)
-    with pytest.raises(hq.HqError, match="Input/output error; hq kept the earlier state"):
-        confirm_local(app)
-    assert held(box) == confirmed and used(box, cli, app)
-    git(app, "remote", "add", "origin", URL)
-    for r in (cli(app, "vault", "set", "F_KEY", stdin="x"), cli(app, *RUN_KEY)):
-        stops(r, "cannot end an earlier confirmation", "Input/output error; hq kept the earlier state")
-    assert held(box) == confirmed and (box / "store.json").read_bytes() == store and vault_calls(box) == []
-    monkeypatch.setattr(os, "fsync", real)
+    confirmed, store = held(box), (box / "store.json").read_bytes()
+    with monkeypatch.context() as m, fails(m, os, "fsync", errno.EIO, lambda fd: stat.S_ISDIR(os.fstat(fd).st_mode)):
+        with pytest.raises(hq.HqError, match="Input/output error; hq kept the earlier state"):
+            confirm_local(app)
+        assert held(box) == confirmed and used(box, cli, app)
+        git(app, "remote", "add", "origin", URL)
+        for r in (cli(app, "vault", "set", "F_KEY", stdin="x"), cli(app, *RUN_KEY)):
+            stops(r, "cannot end an earlier confirmation", "Input/output error; hq kept the earlier state")
+        assert held(box) == confirmed and (box / "store.json").read_bytes() == store and vault_calls(box) == []
     assert used(box, cli, app) and hq.checkouts.rows(hq) == []
 
 

@@ -1,13 +1,12 @@
 """A launch that fails puts back all it changed, and one launch of an issue runs at a time on this host (#386)."""
-import contextlib
 import errno
 import json
 import os
 import signal
 import subprocess
 import sys
-import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import hq
 import pytest
@@ -16,14 +15,14 @@ import test_conduct
 import test_strict_reads
 import test_web
 import yaml
-from test_checkouts import URL, held
+from test_checkouts import URL, fails, held
 from test_conduct import HQ, conduct, instance, stub_calls, target_repo
 from test_hosts import studio
 from test_org import git
 from test_strict_reads import edit, locked, stops
 from test_vault import confirm_local
 from test_wake import WakeEnv, make_issue, make_spec_comments
-from test_web import finished, types, wait_until
+from test_web import find_state_file, finished, types, wait_until
 
 ws, box, cli, local = test_conduct.ws, test_checkouts.box, test_strict_reads.cli, test_checkouts.local
 web = test_web.web
@@ -37,36 +36,19 @@ def kept(ws):
 
 
 def no_process(m, meanwhile=lambda: None):
-    """Conductor cannot start; every other process can."""
-    real = subprocess.Popen
-
-    def popen(args, *rest, **kw):
-        if "--events" in args:
-            meanwhile()
-            raise OSError(errno.ENOMEM, "Cannot allocate memory")
-        return real(args, *rest, **kw)
-    m.setattr(subprocess, "Popen", popen)
-    return contextlib.nullcontext()
-
-
-def unsynced(folder):
-    """The folder's own fsync fails, which comes after the new file took the old one's place."""
-    def fault(ws, m):
-        [inode], real = [p.stat().st_ino for p in ws.glob(folder)], os.fsync
-
-        def fsync(fd):
-            if os.fstat(fd).st_ino == inode:
-                raise OSError(errno.EIO, "Input/output error")
-            real(fd)
-        m.setattr(os, "fsync", fsync)
-        return contextlib.nullcontext()
-    return fault
+    """Conductor cannot start, once `meanwhile` has run; every other process can."""
+    return fails(m, subprocess, "Popen", errno.ENOMEM, lambda args, *rest: "--events" in args and not meanwhile())
 
 
 RUN, GRANTS, CEILINGS, ROWS = "work/demo/.git/worktrees/*/jflow/1", "state/hq/vault/runs", "state/hq/policy/runs", "state/hq/vault"
 FAULTS = {**{f"{f} unwritable": lambda ws, m, f=f: locked(next(ws.glob(f)), 0o500) for f in (RUN, GRANTS, CEILINGS, ROWS)},
-          **{f"{f} not synced": unsynced(f) for f in (RUN, GRANTS, CEILINGS, ROWS)},
-          "no process": lambda ws, m: no_process(m)}
+          # The folder's own fsync, which comes after the new file took the old one's place.
+          **{f"{f} not synced": lambda ws, m, f=f: fails(m, os, "fsync", errno.EIO, lambda fd: os.path.samestat(
+              os.fstat(fd), next(ws.glob(f)).stat())) for f in (RUN, GRANTS, CEILINGS, ROWS)},
+          "an earlier grant unreadable": lambda ws, m: locked(next(ws.glob(f"{GRANTS}/*.json")), 0),
+          "no process": lambda ws, m: no_process(m),
+          "no process, and no second look at a backup": lambda ws, m: (  # so hq must know which ones it made
+              fails(m, os, "lstat", errno.EIO, lambda path, *rest: str(path).endswith(".undo")), no_process(m))[1]}
 
 
 @pytest.fixture
@@ -109,19 +91,38 @@ def test_a_failed_launch_leaves_a_waiting_run_as_it_was(waiting, monkeypatch, na
 def test_a_failed_first_launch_leaves_nothing_and_loses_no_other_confirmation(waiting, monkeypatch):  # row 1
     box, app, launch = waiting
     before, rows = kept(box), hq.checkouts.rows(hq)
-    other = threading.Thread(target=confirm_local, args=(box / "work/third",))
+    [refs] = [json.loads(f.read_text())["checkouts"] for f in (box / GRANTS).iterdir()]
+    others = []
 
-    def confirm_meanwhile():
-        other.start()
-        other.join(0.3)
-        assert other.is_alive()  # it waits, or its row would go when the launch puts the rows back
-    with monkeypatch.context() as m, no_process(m, confirm_meanwhile):
+    def meanwhile():  # another checkout's confirmation, and the check of a run that this one's binds: both wait
+        others.extend((pool.submit(confirm_local, box / "work/third"), pool.submit(hq.checkouts.still, hq, refs)))
+        assert not wait(others, 0.3, FIRST_COMPLETED).done
+    with ThreadPoolExecutor() as pool, monkeypatch.context() as m, no_process(m, meanwhile):
         stops(launch(2), "cannot start conductor: Cannot allocate memory")
-    other.join(10)
+    assert others[1].result() == []
     assert hq.checkouts.rows(hq)[:-1] == rows and hq.checkouts.rows(hq)[-1]["path"] == str(box / "work/third")
     after, state = kept(box), str(hq.checkouts.state_file(hq))
     assert {**after, state: 0} == {**before, state: 0} and (app / ".git/hq-local-checkout").exists()
     assert launch(2).returncode == 2
+
+
+def test_a_failed_launch_brings_back_no_confirmation_that_another_launch_ended(waiting, monkeypatch):  # F-374071cab1b3
+    """Launch A has saved the rows without the checkout's when launch B, of another issue, comes to end the same one."""
+    box, app, launch = waiting
+    b = []
+
+    def b_comes():
+        assert str(app) not in [r["path"] for r in hq.checkouts.rows(hq)]
+        grants = set((box / GRANTS).iterdir())
+        b.append(pool.submit(conduct, box, app, "org/demo#1"))
+        wait_until(lambda: b[0].done() or set((box / GRANTS).iterdir()) - grants, 20)  # B's grant is its last step before it
+        wait(b, 1)
+    with ThreadPoolExecutor() as pool, monkeypatch.context() as m, no_process(m, b_comes):
+        stops(launch(2), "cannot start conductor")
+    assert b[0].result().returncode == 2 and len(stub_calls(box)) == 2
+    git(app, "remote", "remove", "origin")
+    stops(launch(), "hq vault confirm-local")
+    assert [r["path"] for r in hq.checkouts.rows(hq)] == [str(box / "work/other")]
 
 
 def test_hq_could_not_put_back_says_where_the_earlier_content_is(tmp_path, monkeypatch):  # row 1
@@ -131,7 +132,7 @@ def test_hq_could_not_put_back_says_where_the_earlier_content_is(tmp_path, monke
             hq.hosts.undoing("start") as undo:
         undo.keep(file)
         hq.hosts.write_text(file, "new")
-        monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error")))
+        fails(monkeypatch, os, "replace", errno.EIO)
         raise hq.HqError("stop")
     [backup] = tmp_path.glob("*.undo")
     assert str(backup) in str(e.value) and backup.read_text() == "old"
@@ -182,12 +183,6 @@ def clones(web, monkeypatch):
         proc.communicate(timeout=20)
 
 
-def running(repo, number):
-    """The live conductor of an issue in one clone, from its lock."""
-    from hq_web import read_lock
-    return next(filter(None, map(read_lock, repo.glob(f".git/worktrees/*/jflow/{number}/conductor.lock"))), None)
-
-
 def test_only_one_launch_of_an_issue_runs_on_this_host(web, clones):  # row 2
     ws, two, clone, gate, start = clones
     web.start()
@@ -216,11 +211,14 @@ def test_only_one_launch_of_an_issue_runs_on_this_host(web, clones):  # row 2
     first.send_signal(signal.SIGKILL)
     first.wait()
     refused()  # conductor lives on, and holds the lock
-    conductor = running(web.checkout, 1)["pid"]
+    conductor = json.loads(find_state_file(web.checkout, 1, "conductor.lock").read_text())["pid"]
     gate.unlink()
     wait_until(lambda: not os.path.exists(f"/proc/{conductor}"), 20)
     assert [p.wait(20) for p in others] == [2, 2]
     stops(conduct(ws, two, "Org/Demo#1"), "exists but is not the jflow/1 worktree")  # the first clone's run waits there
+    with locked(ws / "state/hq/worktrees/org", 0o300):  # hq cannot look for it
+        stops(conduct(ws, two, "Org/Demo#1"), "cannot start Org/Demo#1", "Permission denied")
+    assert not list(clone.glob(".git/worktrees/1"))
     assert conduct(ws, web.root, "demo#1").returncode == 2
 
 
@@ -228,7 +226,7 @@ def test_cancel_frees_the_issue_and_a_lock_hq_cannot_take_refuses(web, clones): 
     ws, two, clone, gate, _ = clones
     web.start()
     assert web.call("POST", "/api/threads", {"target": "org/demo#3"})[0] == 202
-    wait_until(lambda: running(web.checkout, 3), 20)
+    wait_until(lambda: find_state_file(web.checkout, 3, "conductor.jsonl"), 20)
     stops(conduct(ws, two, "Org/Demo#3"), "is already running")
     assert web.call("POST", "/api/threads/org/demo/3/cancel", {})[0] == 202
     web.events("org/demo#3", finished(1))
@@ -246,16 +244,11 @@ def test_cancel_frees_the_issue_and_a_lock_hq_cannot_take_refuses(web, clones): 
 
 # ---------------------------------------------------------------- hq web
 
-NO_PROCESS = """import os, subprocess, sys
-sys.path.insert(0, {cli!r})
-import hq
-real = subprocess.Popen
-class Popen(real):
-    def __init__(self, args, *rest, **kw):
-        if "--events" in args and os.path.exists({flag!r}):
-            raise OSError(12, "Cannot allocate memory")
-        super().__init__(args, *rest, **kw)
-subprocess.Popen = Popen
+NO_PROCESS = """import errno, os, subprocess, sys
+sys.path[:0] = {path!r}
+import hq, pytest, test_checkouts
+test_checkouts.fails(pytest.MonkeyPatch(), subprocess, "Popen", errno.ENOMEM,
+                     lambda args, *rest: "--events" in args and os.path.exists({flag!r}))
 sys.exit(hq.main())
 """
 
@@ -263,7 +256,7 @@ sys.exit(hq.main())
 def test_hq_web_shows_no_run_that_did_not_start(web, monkeypatch):  # row 3
     ws = web.root.parent.parent
     flag, grants = ws / "no-process", ws / GRANTS
-    (ws / "hq-web.py").write_text(NO_PROCESS.format(cli=str(HQ.parent), flag=str(flag)))
+    (ws / "hq-web.py").write_text(NO_PROCESS.format(path=[str(HQ.parent), os.path.dirname(__file__)], flag=str(flag)))
     monkeypatch.setattr(test_web, "HQ", ws / "hq-web.py")
     grants.mkdir(parents=True)
     web.start()

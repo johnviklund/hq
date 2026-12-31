@@ -2631,11 +2631,13 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
     dest = worktree_home() / repo / str(number)
     if not create:
         return dest, False
-    # Another clone's run of this issue may wait there, under the repo's name in other letters.
-    dest = next((p for p in worktree_home().glob(f"*/*/{number}")
-                 if "/".join(p.parts[-3:-1]).casefold() == repo.casefold()), dest)
-    if dest.exists():
-        raise HqError(f"{dest} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
+    # Another clone's run of this issue may wait there, under the repo's name in other letters. A failed look stops.
+    waiting = [worktree_home()]
+    waiting[0].mkdir(parents=True, exist_ok=True)
+    for part in (*repo.split("/"), str(number)):
+        waiting = [folder / name for folder in waiting for name in os.listdir(folder) if name.casefold() == part.casefold()]
+    if waiting:
+        raise HqError(f"{waiting[0]} exists but is not the {branch} worktree of {checkout}; move it away and rerun")
     dest.parent.mkdir(parents=True, exist_ok=True)
     start = run_start(checkout, number)
     if start is None:
@@ -2708,9 +2710,8 @@ def cmd_context(a):
 CONDUCTOR_EVENTS = "conductor-events.jsonl"
 
 
-def _run_conductor_events(start, events_path: Path, done) -> int:
-    """Run conductor with `--events json`, writing redacted live events to `events_path` and deleting it on exit. `start`
-    starts it or raises. `done` gets the exit code of a conductor that started."""
+def _run_conductor_events(start, events_path: Path) -> int:
+    """Run the conductor that `start` starts, writing redacted live events to `events_path` and deleting it on exit."""
     raw_tid = (os.environ.get("T3CODE_THREAD_ID") or "").strip()
     t3_thread_id = redact(raw_tid) if raw_tid else None
     proc, early = None, []
@@ -2729,7 +2730,6 @@ def _run_conductor_events(start, events_path: Path, done) -> int:
 
     events_file = None
     events_id: tuple[int, int] | None = None
-    rc = 1
     try:
         proc = start()
         for signum in early:
@@ -2781,10 +2781,7 @@ def _run_conductor_events(start, events_path: Path, done) -> int:
         for sig, prev in prev_handlers.items():
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, prev)
-        rc = (128 + (-rc)) if rc < 0 else rc
-        if proc is not None:
-            done(rc)
-    return rc
+    return (128 + (-rc)) if rc < 0 else rc
 
 
 def cmd_conduct(a):
@@ -2860,9 +2857,15 @@ def cmd_conduct(a):
         env = {**env, **vault.start_run(h, worktree, granted, undo)}
         child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
-        code = _run_conductor_events(
-            lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, args, bufsize=1, env=child_env),
-            clog.parent / CONDUCTOR_EVENTS, lambda code: (vault.end_run(h, env), compat.mark_exit(clog.parent, code)))
+        code = 1
+        try:
+            code = _run_conductor_events(
+                lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, args, bufsize=1, env=child_env),
+                clog.parent / CONDUCTOR_EVENTS)
+        finally:
+            if undo.over:  # conductor started
+                vault.end_run(h, env)
+                compat.mark_exit(clog.parent, code)
         if a.answer is not None:
             log_answer(root, repo, number, a.answer, reason, read_jsonl(clog)[seen:] if clog.is_file() else [], code,
                        "hq conduct")

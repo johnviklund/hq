@@ -2822,6 +2822,8 @@ class Console:
             if self.issue_holder(t.factory["root"], repo, number) is not None:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             self.launch(t, t.factory["root"], repo, number, answer, reason)
+        except self.h.worktrees.LaunchHeld as e:
+            raise Busy(str(e), extra={"id": t.id}) from None
         finally:
             with t.cond:
                 t.starting = False
@@ -3124,7 +3126,7 @@ class Handler(BaseHTTPRequestHandler):
             errors = [c.h.redact(x) for x in e.errors]
             return self.reply(400, {"error": "hq check all fails on this change, so nothing was written",
                                     "errors": errors})
-        except (Busy, config.Conflict, c.h.worktrees.LaunchHeld) as e:
+        except (Busy, config.Conflict) as e:
             extra = getattr(e, "extra", None) or {}
             return self.reply(409, {"error": c.h.redact(str(e)), **extra})
         except NotFound as e:

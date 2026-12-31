@@ -105,7 +105,7 @@ def plan(h: ModuleType, root: Path, hq: dict | None, repo: str, explicit: str | 
 def grant(h: ModuleType, root: Path, repo: str, worktree: Path, before: dict, explicit: str | None = None,
           zero_human_merge: bool = False) -> dict:
     """The plan again, just before the run's context and record are written: getting a run ready takes a while, and both must
-    come from the checkouts that `before` was checked against. The names are today's. compat.spawn ends old confirmations."""
+    come from the checkouts that `before` was checked against. The names are today's."""
     now = plan(h, root, h.org.enforce(h, root, explicit, zero_human_merge), repo, explicit, worktree)
     if now["seen"] != before["seen"]:
         raise h.HqError("the factory or its HQ changed while hq got the run ready, so nothing was started; run the command "
@@ -121,8 +121,8 @@ def start_run(h: ModuleType, worktree: Path, granted: dict, undo: hosts.Undo) ->
     folder = runs_dir(h)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     tree = str(Path(worktree).resolve())
-    for old in folder.glob("*.json"):
-        if read_record(old).get("worktree") == tree:
+    for old in map(folder.joinpath, os.listdir(folder)):  # glob would pass over a folder it cannot list
+        if old.suffix == ".json" and read_record(old, FileNotFoundError).get("worktree") == tree:
             undo.keep(old)
             old.unlink(missing_ok=True)
     run_id = secrets.token_hex(16)
@@ -132,10 +132,11 @@ def start_run(h: ModuleType, worktree: Path, granted: dict, undo: hosts.Undo) ->
     return {RUN_ENV: run_id}
 
 
-def read_record(path: Path) -> dict:
+def read_record(path: Path, none: type[OSError] = OSError) -> dict:
+    """{} for a damaged record, which grants nothing, and for one whose read fails with `none`."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (none, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 

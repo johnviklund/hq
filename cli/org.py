@@ -323,8 +323,7 @@ def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) ->
     run's other record goes."""
     path, alone = run_dir / CONTEXT_FILE, run_dir / STANDALONE_FILE
     if ctx is None:
-        name = factory_name(h, root, factory_repo(h, root, read_host(h)))
-        h.hosts.write_text(alone, json.dumps({"factory": name}) + "\n", 0o666)
+        h.hosts.write_text(alone, json.dumps({"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}) + "\n", 0o666)
         path.unlink(missing_ok=True)
         return None
     h.hosts.write_text(path, json.dumps(ctx, indent=2) + "\n", 0o666)

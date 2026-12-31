@@ -120,9 +120,11 @@ class Undo:
     def keep(self, *files: Path) -> None:
         for file in files:
             backup = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.undo")
-            with contextlib.suppress(FileNotFoundError):
+            try:
                 os.link(file, backup, follow_symlinks=False)
-            self.kept.append((file, backup if os.path.lexists(backup) else None))
+            except FileNotFoundError:
+                backup = None
+            self.kept.append((file, backup))
 
     def done(self) -> None:
         """The step has worked: from here nothing is put back."""
@@ -130,17 +132,6 @@ class Undo:
         for _, backup in self.kept:
             with contextlib.suppress(OSError):
                 backup and backup.unlink()
-
-
-def put_back(file: Path, backup: Path | None) -> str | None:
-    """Why hq could not, None when it did."""
-    try:
-        if backup:
-            os.replace(backup, file)
-        (backup or file).unlink(missing_ok=True)  # rename leaves both names when they are still the same file
-    except OSError as e:
-        return f"{file} ({e.strerror}{f', its earlier content is in {backup}' if backup else ''})"
-    return None
 
 
 @contextlib.contextmanager
@@ -152,7 +143,14 @@ def undoing(what: str):
     except BaseException as e:
         if undo.over:
             raise
-        left = [why for kept in reversed(undo.kept) if (why := put_back(*kept))]
+        left = []
+        for file, backup in reversed(undo.kept):
+            try:
+                if backup:
+                    os.replace(backup, file)
+                (backup or file).unlink(missing_ok=True)  # rename leaves both names when they are still the same file
+            except OSError as why:  # noqa: PERF203 - a file that stays is named, and the others still come back
+                left.append(f"{file} ({why.strerror}{f', its earlier content is in {backup}' if backup else ''})")
         plain = isinstance(e, OSError) and not isinstance(e, settings.Unreadable)
         if not left and not plain:
             raise

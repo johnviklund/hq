@@ -480,11 +480,12 @@ conductor and j-skills to add.
   recorded the exit. So the issue stays locked when hq dies and conductor goes on. Conductor's own child processes do not get
   it. `hq worktrees prune` takes the same lock and skips an issue that runs from any clone. Cancel does not need it.
 - **A waiting run holds no lock, but keeps its worktree.** Another clone then finds that worktree under
-  `~/.local/state/hq/worktrees/`, whatever letters it spells the repo in, and refuses.
+  `~/.local/state/hq/worktrees/`, whatever letters it spells the repo in, and refuses. It also refuses when it cannot list
+  one of those folders.
 - **A launch that fails is undone.** Until conductor starts, hq keeps a second name, a hard link, of each file it is about
   to change: the run's record, configs, ceiling and conductor policy, its HQ context, earlier vault grants and the
   confirmations of local checkouts. If anything fails, also the start itself, hq puts them all back before it lets the lock
-  go, removes the new grant, and records no exit, run or answer. A waiting run can be answered again. A new run leaves no
+  go, removes the new grant, and records no exit, run or answer. An earlier grant that hq cannot read stops the launch too. A waiting run can be answered again. A new run leaves no
   record, ceiling, policy or grant. When a file cannot be put back, the error says where its earlier content is.
 - **Once conductor has started, nothing is put back.** A run that fails later is an ordinary stop.
 - **Limits.** The lock and the undo cover one user, one state folder and one host. When hq itself is killed before conductor
@@ -558,7 +559,9 @@ stored under the worktree's own folder before #375 must be stored again.
   just before the first lookup, the store or the start of conductor, hq removes the confirmation, or stops when it cannot.
   Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between.
 - **A launch ends it only when conductor starts.** hq takes the row out, starts conductor, and only then removes the token's
-  file. No other confirmation can change in that moment, so when the start fails, the earlier rows come back and none is lost.
+  file. From hq's first look at the rows until then, no confirmation can change, so when the start fails, the earlier rows
+  come back and none is lost. A launch of another issue from the same checkout, and a run that checks its confirmation,
+  wait for that and see the result.
 - **Only the checkout itself can end its confirmation, never a copy of it.** A copy made with `cp -al` shares the token's very
   file, so hq also compares the folder: the checkout's own, or its git folder. A plain folder that becomes a Git repo in place
   is still the same folder, and its confirmation ends.

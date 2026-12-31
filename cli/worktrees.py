@@ -141,22 +141,10 @@ def _git_path(cwd: Path, flag: str) -> Path | None:
 class LaunchHeld(HqError):
     """Another launch, run or prune of the same issue holds its lock."""
 
-    def __init__(self, issue: str):
-        super().__init__(f"{issue} is already running or being started on this host, so nothing was started")
-        self.extra = {"id": issue}  # hq web's 409 names the run to watch
-
 
 def _conduct_lock_path(h: ModuleType, repo: str, number: int) -> Path:
     """One empty file per GitHub issue on this host, whatever clone, factory or spelling of the repo a launch uses."""
     return h.state_home() / CONDUCT_LOCKS_DIR / repo.casefold() / f"{number}.lock"
-
-
-def _locked(fd: int) -> bool:
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True
 
 
 @contextlib.contextmanager
@@ -169,27 +157,20 @@ def hold_conduct_lock(h: ModuleType, repo: str, number: int):
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
             opened.callback(os.close, fd)
-            # A prune that only looks holds it for an instant.
-            held = any(_locked(fd) or time.sleep(wait) for wait in (0.05, 0.1, 0.1, 0))
+            for wait in (0.05, 0.1, 0.1, 0):  # a prune that only looks holds it for an instant
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                time.sleep(wait)
+            else:
+                raise LaunchHeld(f"{repo}#{number} is already running or being started on this host, so nothing was started")
         except OSError as e:
             raise HqError(f"cannot take the launch lock {path}: {e.strerror}, so nothing was started") from None
-        if not held:
-            raise LaunchHeld(f"{repo}#{number}")
         yield fd
 
 
 def _is_conduct_lock_held(h: ModuleType, repo: str, number: int) -> bool:
     return wake._is_flock_held(_conduct_lock_path(h, repo, number))
-
-
-@contextlib.contextmanager
-def _try_prune_lock(h: ModuleType, repo: str, number: int):
-    """Hold the issue's launch lock before mutating. The body gets None when it cannot be taken."""
-    with contextlib.ExitStack() as held:
-        fd = None
-        with contextlib.suppress(HqError):
-            fd = held.enter_context(hold_conduct_lock(h, repo, number))
-        yield fd
 
 
 def _has_live_conductor_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
@@ -205,10 +186,6 @@ def _has_live_conductor_lock(wt_git_dir: Path | None, common_dir: Path, number: 
         if wake._is_flock_held(path):
             return True
     return False
-
-
-def _has_live_lock(h: ModuleType, repo: str, wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
-    return _has_live_conductor_lock(wt_git_dir, common_dir, number) or _is_conduct_lock_held(h, repo, number)
 
 
 def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
@@ -508,14 +485,12 @@ def _check_merged(
 
 
 def _check_worktree_clean(
-    h: ModuleType,
-    repo: str,
     wt: Path,
     common_dir: Path,
     number: int,
     branch: str,
     *,
-    check_conduct_lock: bool,
+    launching: bool,
 ) -> tuple[Path | None, str | None, tuple[str, str] | None]:
     """Verify worktree exists, is unlocked, clean, and still on `branch`.
 
@@ -528,9 +503,7 @@ def _check_worktree_clean(
     if wt_git_dir is None:
         return None, None, ("git_status_failed", "could not resolve worktree git dir")
 
-    locked = _has_live_lock(h, repo, wt_git_dir, common_dir, number) if check_conduct_lock else \
-        _has_live_conductor_lock(wt_git_dir, common_dir, number)
-    if locked:
+    if launching or _has_live_conductor_lock(wt_git_dir, common_dir, number):
         return wt_git_dir, None, ("conductor_lock_active", "conductor.lock holds a live flock")
 
     if _has_unsynced_outbox(wt_git_dir, common_dir, number):
@@ -624,7 +597,7 @@ def prune_worktrees(
                 continue
             wt: Path = item["worktree"]
             wt_git_dir, head_oid, skip = _check_worktree_clean(
-                h, nwo, wt, common_dir, number, item["branch"], check_conduct_lock=True,
+                wt, common_dir, number, item["branch"], launching=_is_conduct_lock_held(h, nwo, number),
             )
             if skip is not None or head_oid is None:
                 reason, detail = skip or ("unmerged", "worktree check failed")
@@ -706,13 +679,15 @@ def prune_worktrees(
             continue
 
         # Serialize against concurrent `hq conduct` / `hq web` / prune and revalidate everything under the lock.
-        with _try_prune_lock(h, nwo, number) as fd:
-            if fd is None:
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(hold_conduct_lock(h, nwo, number))
+            except HqError:
                 skipped.append(_skip_record(nwo, item, "conductor_lock_active", "conductor.lock holds a live flock"))
                 continue
 
             fresh_git_dir, current_head, skip = _check_worktree_clean(
-                h, nwo, wt, common_dir, number, branch, check_conduct_lock=False,
+                wt, common_dir, number, branch, launching=False,
             )
             if skip is not None or current_head is None or fresh_git_dir is None:
                 reason, detail = skip or ("unmerged", "worktree changed before removal")
