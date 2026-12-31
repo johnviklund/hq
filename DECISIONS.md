@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-31 — One launch of an issue runs at a time on a host, and a failed launch is undone
+- **By:** John, in the spec for #386
+- **What:**
+  - **One exclusive lock:** the launch lock moves from each clone's git folder to hq's state folder, one file per repo and issue. A second launch is refused at once. Conductor holds the lock too, so it outlives a killed hq.
+  - **Undo:** until conductor starts, hq keeps every file it changes and puts them all back when any step fails, also the end of a local checkout's confirmation.
+  - **hq web:** a run or an answer shows in the thread only once conductor has started.
+- **Why:** a failed launch could end a confirmation, delete a waiting run's grant or lower its saved ceiling. The old lock was shared, so two launches of one issue could overwrite each other. Two clones did not share it at all.
+- **Rejected:** a journal that survives a killed hq or a power cut, and a lock across hosts. A list of who owns a run, which belongs to #369.
+- **Limit:** a chat's Start run takes no lock until #377. A waiting worktree that someone moved out of hq's folder is not seen from another clone.
+- **See:** [DESIGN.md](DESIGN.md#one-launch-at-a-time-and-a-failed-one-is-undone). Follows [2026-12-30 — One reading says which repo a checkout is](#2026-12-30--one-reading-says-which-repo-a-checkout-is-and-a-person-confirms-a-local-one-before-the-vault-uses-it).
+
 ## 2026-12-31 — Every reader of the scores index says whether it can be trusted, and only a current one decides
 - **By:** John, in the spec for #312
 - **What:**

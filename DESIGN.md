@@ -382,9 +382,9 @@ A checkout is one of three things:
   give it a URL, also an empty one or the word `origin`. A fetch rule alone makes no remote.
 - **hq looks at the files first.** git passes over a missing `include.path`, a `config.worktree` or a branch file that is a
   broken link, and waits for ever on a pipe. So `.git`, `HEAD`, the branch it names, `commondir`, a linked worktree's
-  `gitdir`, `config`, `config.worktree`, the files that the checkout's own config includes, the packed refs and the tables of
-  a reftable repo must be regular files that hq may read. hq starts no git on a pipe there, gives each git call 30 seconds,
-  and lets none fetch a missing object.
+  `gitdir` when present, `config`, `config.worktree`, the files that the checkout's own config includes, the packed refs and
+  the tables of a reftable repo must be regular files that hq may read. An absent `gitdir` is no fault. hq starts no git on
+  a pipe there, gives each git call 30 seconds, and lets none fetch a missing object.
 - **A branch's place is looked at even when its commit is packed.** git takes a broken link or a file in place of `refs`,
   `refs/heads` or a deeper folder for an absent one, and reads the packed commit. hq refuses that, and a folder in place of
   the branch file. An absent branch file is fine.
@@ -426,8 +426,7 @@ What this means for a new run of an issue:
 - **The start point.** Only git's clean "no such ref" makes hq start `jflow/N` from the next place. When git is slow or
   fails on that branch, here or on `origin`, or the branch is there but damaged, nothing starts, and the same command
   works once git can read it. hq asks every git version the same way.
-- **What a late refusal leaves.** The worktree, its `jflow/N` branch and the config hq wrote for jflow can stay. After
-  `hq wake`, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
+- **What a late refusal leaves.** The worktree and its `jflow/N` branch can stay. After `hq wake`, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
   conductor has not started. The same start refuses again until someone repairs the file in that worktree, or removes the
   worktree and starts from a repaired branch.
 - **A chat's Start run.** It sends only `conductor <issue URL>`, so neither `roster.yml` nor a pin reaches that run. Under an
@@ -469,6 +468,32 @@ No command writes to the HQ checkout, except that `hq vault confirm-local` leave
 [token](#local-checkouts) in an HQ that is not registered. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
 
+### One launch at a time, and a failed one is undone
+
+`hq conduct`, `hq wake`, which starts `hq conduct`, and hq web's Start run and Answer share these rules (#386).
+
+- **One lock per issue on a host.** A launch takes `~/.local/state/hq/jflow-locks/<owner>/<name>/<N>.lock`, an empty file,
+  with the repo's name in lower case. The lock is exclusive, and it is the same one for every clone, factory and spelling of
+  the repo. A second launch is refused within a third of a second and writes nothing; hq web answers 409. A lock that cannot
+  be taken refuses the launch too. Other issues and other repos run at the same time.
+- **The lock lasts as long as the run.** Conductor gets the lock's open file, and hq closes its own only after it has
+  recorded the exit. So the issue stays locked when hq dies and conductor goes on. Conductor's own child processes do not get
+  it. `hq worktrees prune` takes the same lock and skips an issue that runs from any clone. Cancel does not need it.
+- **A waiting run holds no lock, but keeps its worktree.** Another clone then finds that worktree under
+  `~/.local/state/hq/worktrees/`, whatever letters it spells the repo in, and refuses.
+- **A launch that fails is undone.** Until conductor starts, hq keeps a second name, a hard link, of each file it is about
+  to change: the run's record, configs, ceiling and conductor policy, its HQ context, earlier vault grants and the
+  confirmations of local checkouts. If anything fails, also the start itself, hq puts them all back before it lets the lock
+  go, removes the new grant, and records no exit, run or answer. A waiting run can be answered again. A new run leaves no
+  record, ceiling, policy or grant. When a file cannot be put back, the error says where its earlier content is.
+- **Once conductor has started, nothing is put back.** A run that fails later is an ordinary stop.
+- **Limits.** The lock and the undo cover one user, one state folder and one host. When hq itself is killed before conductor
+  starts, nothing is put back: new files, or backups named `.<file>.<id>.undo`, can stay. A power cut can keep the change to
+  one folder and lose another's. The state folder and the repo's git folder must allow hard links. A chat's Start run does not go
+  through `hq conduct`, so it takes no lock and can still overlap another launch of the same issue until #377. hq keeps no
+  list of who owns a run, so when someone moves a waiting worktree out of hq's folder, another clone does not see it and
+  can start a second one.
+
 ## Vaults
 
 The HQ, each factory and each connected repo can have a vault: credentials that a run's tool needs, such as a
@@ -489,8 +514,8 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   conflict stops before any lookup.
 - **Runs.** `hq conduct` and hq web's run launch write the run's names to a record in
   `~/.local/state/hq/vault/runs/`, outside the worktree, and give conductor only the record's id in
-  `$HQ_VAULT_RUN`. A launch replaces the worktree's earlier record, and the record goes when conductor exits.
-  The record also says how hq knows each checkout: its GitHub repo, or the id of its confirmation. The context and the
+  `$HQ_VAULT_RUN`. A launch replaces the worktree's earlier record, and the record goes when conductor exits. A
+  launch that [fails](#one-launch-at-a-time-and-a-failed-one-is-undone) brings the earlier one back. The record also says how hq knows each checkout: its GitHub repo, or the id of its confirmation. The context and the
   record are written together, after hq has worked both out again from the same checkouts. A change since the first check
   stops the launch, and leaves the earlier context and an unfinished run's worktree as they are.
 - **Use.** Inside the run, `hq vault names` lists the names with no lookup, and
@@ -530,9 +555,13 @@ stored under the worktree's own folder before #375 must be stored again.
 - **What ends it.** A move, a copy or a backup in its place, another kind of repo, another remote, another name under
   `paths:` or another HQ. An equal path, name or first commit proves nothing.
 - **A GitHub `origin` ends it for good, when it is used.** Looking and comparing change nothing. Once nothing else can refuse,
-  just before the first lookup, the store or the run's record, hq removes the confirmation, or stops when it cannot.
-  Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between. Only the
-  checkout itself can end its confirmation this way, never a copy of it.
+  just before the first lookup, the store or the start of conductor, hq removes the confirmation, or stops when it cannot.
+  Removing the `origin` later does not bring it back. hq does not notice an `origin` that came and went in between.
+- **A launch ends it only when conductor starts.** hq takes the row out, starts conductor, and only then removes the token's
+  file. No other confirmation can change in that moment, so when the start fails, the earlier rows come back and none is lost.
+- **Only the checkout itself can end its confirmation, never a copy of it.** A copy made with `cp -al` shares the token's very
+  file, so hq also compares the folder: the checkout's own, or its git folder. A plain folder that becomes a Git repo in place
+  is still the same folder, and its confirmation ends.
 - **A run** keeps its access only while the confirmation it started with is the current one: it ends when that confirmation
   ends or is replaced. A remote that is added during the run is seen at the next start, not in the run (#369).
 - **Limits.** hq cannot tell a restore that keeps every inode number, or a program of the same user that drives a terminal
