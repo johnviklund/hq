@@ -267,6 +267,52 @@ def test_a_failed_refresh_keeps_the_index_and_a_fixed_code(instance, monkeypatch
     assert index(instance) == 0 and state(instance) == "current"
 
 
+def move_mapped(root, repo):
+    repo.rename(repo.with_name("moved"))
+
+
+def map_another_repo(root, repo):
+    git(repo, "remote", "set-url", "origin", "https://github.com/else/where")
+
+
+def lock_out_a_sibling(root, repo):
+    """owner/absent's folder beside the instance, its git data damaged: it may hold runs."""
+    (root.parent / "absent" / ".git").mkdir(parents=True)
+    (root.parent / "absent" / ".git" / "HEAD").symlink_to("gone")
+    (root.parent / "absent" / ".git" / "config").symlink_to("gone")
+
+
+def dangling_sweeps(root, repo):
+    (root / "scores" / "sweeps.jsonl").symlink_to("gone.jsonl")
+
+
+def dangling_scores(root, repo):
+    (root / "scores").rename(root / "kept")
+    (root / "scores").symlink_to("gone")
+
+
+def dangling_spec(root, repo):
+    (repo / ".jflow" / "alpha" / "spec.md").symlink_to("gone.md")
+
+
+@pytest.mark.parametrize("fault, kept", [  # check-1 defects 1 and 3
+    (move_mapped, True), (map_another_repo, True), (lock_out_a_sibling, True), (dangling_sweeps, True),
+    (dangling_scores, True), (dangling_spec, False)])
+def test_a_refresh_never_passes_over_an_input_it_cannot_reach(instance, scores, capsys, fault, kept):  # noqa: F811 - the fixtures, by name; row 3
+    assert index(instance) == 0
+    db = files(instance)[0]
+    fault(instance, scores)
+    code, _, err = run(instance, capsys, "index")
+    assert code == (1 if kept else 0) and (files(instance)[0] == db) is kept, err
+    assert state(instance) == "outdated"
+    assert "| alpha |" in run(instance, capsys)[1]
+    if not kept:
+        assert views.quality(hq, instance)["index"]["problems"] == []  # it may be a hidden repo's file
+        assert "gone.md" in err or "spec.md" in err
+        (scores / ".jflow" / "alpha" / "spec.md").unlink()
+        assert index(instance) == 0 and state(instance) == "current"
+
+
 def test_a_named_subset_is_not_the_whole_factory(instance, capsys):  # noqa: F811 - the fixtures, by name
     assert run(instance, capsys, "index", "owner/good")[0] == 0 and state(instance) == "outdated"
     assert "read only the repos it was given" in run(instance, capsys)[1]
@@ -298,6 +344,11 @@ def test_hidden_sources_leave_no_name_and_no_count(instance, scores, monkeypatch
     assert code == 0 and quality["index"]["runs"] == 2 and quality["scorecard"]["skipped"] == 0
     assert not [n for n in ("project", "mapped", "alpha", "legacy") if n in out + err + json.dumps(quality)]
     assert "Skipped 0 runs" in out and quality["index"]["latest"] == "2026-11-27T10:00:00+00:00"
+    edit_meta(instance, "DELETE FROM meta WHERE key != 'skipped'")  # check-1 defect 2: only one total, of every source
+    assert scorecard(instance) == 0 and "Skipped" not in (instance / "docs" / "scorecard.md").read_text()
+    assert "Skipped" not in run(instance, capsys)[1] and views.quality(hq, instance)["scorecard"]["skipped"] is None
+    monkeypatch.setattr(hq, "gh", gh)
+    assert "Skipped 1 runs" in run(instance, capsys)[1]
     assert {p: p.read_bytes() for p in two.rglob("*") if p.is_file()} == other
 
 

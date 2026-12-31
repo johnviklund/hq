@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from types import ModuleType
+    from types import ModuleType, SimpleNamespace
 
 DB, STATUS, LOCK = "scores.db", "scores-status.json", "scores.lock"
 VERSION = 1  # of the coverage in `meta` and of the status file
@@ -42,6 +42,8 @@ PROBLEMS = {  # what makes coverage partial, singular and plural
     "malformed_judge_line": ("malformed judge score", "malformed judge scores"),
     "unreadable_judge_file": ("unreadable judge score file", "unreadable judge score files"),
     "malformed_sweep_line": ("malformed sweep line", "malformed sweep lines"),
+    # Never shown, since it may be a hidden repo's file; the refresh prints which one.
+    "unreadable_input": ("unreadable local input", "unreadable local inputs"),
 }
 FACTORY_PROBLEMS = ("malformed_judge_line", "unreadable_judge_file", "malformed_sweep_line")  # of no single source
 META_KEYS = ("health_version", "refresh_started_at", "refresh_finished_at", "partial", "partial_codes", "subset",
@@ -183,10 +185,10 @@ def moment(text) -> dt.datetime:
     return t
 
 
-def local_inputs(h: ModuleType, root: Path) -> tuple[str, bool]:
-    """(SHA-256 of the local files an index is built from, whether hq could read them all). prices.yml, the trial,
+def local_inputs(h: ModuleType, root: Path) -> tuple[str, list[Exception]]:
+    """(SHA-256 of the local files an index is built from, why hq could not read some of them). prices.yml, the trial,
     decision and proposal ledgers and the private sweep state are read live, so they are not in it."""
-    digest, readable = hashlib.sha256(), True
+    digest, faults = hashlib.sha256(), []
 
     def add(*parts) -> None:
         for part in parts:
@@ -194,11 +196,10 @@ def local_inputs(h: ModuleType, root: Path) -> tuple[str, bool]:
             digest.update(len(data).to_bytes(8, "big") + data)
 
     def attempt(read, *args):
-        nonlocal readable
         try:
             return read(*args)
-        except (OSError, h.HqError):
-            readable = False
+        except (OSError, h.HqError) as e:
+            faults.append(e)
             return None
 
     own = attempt(h.git_origin, root)
@@ -219,7 +220,7 @@ def local_inputs(h: ModuleType, root: Path) -> tuple[str, bool]:
     add("scores")
     for path in [*(attempt(h.judge_files, root) or []), root / h.SWEEP_STATE]:
         add(path.name, attempt(read_file, path))
-    return digest.hexdigest(), readable
+    return digest.hexdigest(), faults
 
 
 def new_source(kind: str) -> dict:
@@ -318,8 +319,8 @@ def health(h: ModuleType, root: Path, meta: dict | None, fault: str | None, now:
         return answer("outdated", "The last refresh could not read every record; it printed where.")
     if cover["subset"]:
         return answer("outdated", "The last refresh read only the repos it was given.")
-    inputs, readable = local_inputs(h, root)
-    if not readable:
+    inputs, faults = local_inputs(h, root)
+    if faults:
         return answer("unknown", "A local run, score or repo list cannot be read.")
     if inputs != cover["inputs_sha256"]:
         return answer("outdated", "Local runs, scores or the repo list changed since the refresh.")
@@ -331,10 +332,13 @@ def health(h: ModuleType, root: Path, meta: dict | None, fault: str | None, now:
     return answer("current", "Every source was read and no local input has changed since.")
 
 
-def skipped(meta: dict, repo_rows: list[dict]) -> int:
-    """The run folders without a run.jsonl in the repos of `repo_rows`; an index without coverage has only one total."""
-    cover, keys = coverage(meta), {r["key"] for r in repo_rows}
-    return sum(s["skipped"] for s in cover["sources"] if s["key"] in keys) if cover else meta["skipped"]
+def skipped(stored: SimpleNamespace, repo_rows: list[dict]) -> int | None:
+    """The run folders without a run.jsonl in the repos of `repo_rows`. An index without coverage has only one total, so
+    None when `repo_rows` leaves out a stored repo: the total would count its runs."""
+    cover, keys = coverage(stored.meta), {r["key"] for r in repo_rows}
+    if cover:
+        return sum(s["skipped"] for s in cover["sources"] if s["key"] in keys)
+    return stored.meta["skipped"] if keys >= {r["key"] for r in stored.repo_rows} else None
 
 
 def shown(found: dict, repo_rows: list[dict]) -> dict:

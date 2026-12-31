@@ -559,8 +559,10 @@ machine that can be rebuilt at any time.
   last write, and a second one exits 1 and changes nothing. The new index replaces the old one in one
   step, so a failed or killed refresh leaves the last good one, and a reader never waits.
   If GitHub answers HTTP 404 for one old run's diff, that run's Slop stays blank and the refresh goes
-  on. Every other read error stops it. A malformed record does not stop it. The terminal shows where
-  the record is.
+  on. Every other read error stops it. So does a checkout that should be there and cannot be used: one
+  `.hq/repos.yml` maps to a folder that is gone or another repo's, or a folder beside the instance with
+  the repo's name that hq cannot read. A malformed record does not stop it. The terminal shows where the
+  record is.
 - **Index health** is one answer, computed offline by `health` in `cli/hq_engine/score_index.py` for
   every CLI and web reader. The index's `meta` table records what a refresh covered: its times, each
   source's run count and latest record, what it could not read, and a SHA-256 of the local inputs.
@@ -577,7 +579,8 @@ machine that can be rebuilt at any time.
   judge scores and `scores/sweeps.jsonl`. GitHub sources are as of the refresh and are not checked
   live. An `outdated` index still shows its tables. One that cannot be read shows none, and `hq scores`
   exits 1. Coverage passes the same membership and visibility filter as the runs, so a hidden source
-  shows no name and no count.
+  shows no name and no count. An index from before coverage has one total of runs without `run.jsonl`,
+  shown only when every stored repo is visible.
 - **Automatic decisions need a `current` index.** `hq trials evaluate` and `hq trials sync` with an
   active trial exit 1 without one. When there is no index at all, as in the daily defect-sweep
   workflow, they read the repos live and refuse a partial read. `hq improve` skips lesson retirement,

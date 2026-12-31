@@ -129,7 +129,7 @@ def scorecard(h, root: Path, read: dict | None = None) -> dict:
         tables.append({"title": "Judge scores", "headers": judges[0], "rows": judges[1]})
     total = t["Repos"][1][-1]  # the Total row: name, scored runs, corrections, corrections per change
     indexed = read["index"]["refreshed_at"] or modified(root / ".hq" / "scores.db")
-    return {"tables": tables, "skipped": score_index.skipped(stored.meta, repo_rows), "indexed_at": indexed,
+    return {"tables": tables, "skipped": score_index.skipped(stored, repo_rows), "indexed_at": indexed,
             "median_sessions": t["footer"].split(": ", 1)[1] or None, "corrections_per_change": total[3],
             "health": health(rows, dt.date.fromisoformat(indexed[:10])),
             "runs": [{k: r.get(k) for k in RUN_FIELDS} for r in rows]}

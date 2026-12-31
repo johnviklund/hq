@@ -70,7 +70,7 @@ export type IndexHealth = {
 }
 export type Scorecard = Missing & {
   tables?: Table[]
-  skipped?: number
+  skipped?: number | null // null when only a total that counts hidden repos is known
   indexed_at?: string
   health?: { days: number; until: string; recent: Numbers; earlier: Numbers; all: Numbers }
   runs?: Run[]

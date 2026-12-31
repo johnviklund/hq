@@ -2453,7 +2453,8 @@ class NoCheckout(HqError):
 
 
 class BrokenCheckout(NoCheckout):
-    """`.hq/repos.yml` maps the repo to a checkout, and hq cannot tell whose it is."""
+    """There is a place for the repo's checkout, and hq cannot use what is there: `.hq/repos.yml` maps the repo to a
+    folder that is gone or another repo's, or the folder beside the instance with the repo's name cannot be read."""
 
 
 def find_checkout(root: Path, repo: str) -> Path:
@@ -2468,20 +2469,21 @@ def find_checkout(root: Path, repo: str) -> Path:
             if str(key).casefold() == repo.casefold():
                 path = base / settings.expand(value, f"{mapping} {key}")
                 if not os.path.exists(path / ".git"):
-                    raise NoCheckout(f"{mapping} maps {repo} to {path}, which is not a git checkout")
+                    raise BrokenCheckout(f"{mapping} maps {repo} to {path}, which is not a git checkout")
                 try:
                     origin = git_origin(resolved(path))
                 except identity.Broken as e:
                     raise BrokenCheckout(f"{mapping} maps {repo} to {path}, but {e}") from None
                 if origin is not None and origin != repo.casefold():
-                    raise NoCheckout(f"{mapping} maps {repo} to a checkout with a mismatched origin")
+                    raise BrokenCheckout(f"{mapping} maps {repo} to a checkout with a mismatched origin")
                 return resolved(path)
-    unreadable = []
+    unreadable, named = [], False
     for base in bases:
         for sibling in sorted(base.parent.iterdir()):
             if not os.path.isdir(sibling / ".git"):  # a linked worktree has a .git file; only main checkouts count
                 if os.path.isdir(sibling) and not os.access(sibling, os.X_OK):
                     unreadable.append(sibling.name)
+                    named |= sibling.name.casefold() == repo.split("/")[1].casefold()
                 continue
             try:
                 seen = identity.glance(sibling)
@@ -2489,11 +2491,13 @@ def find_checkout(root: Path, repo: str) -> Path:
                     return sibling
             except identity.Broken as e:
                 unreadable.append(f"{sibling.name}: {e.cause}")
+                named |= sibling.name.casefold() == repo.split("/")[1].casefold()
     home = bases[-1]
     unread = f" ({'; '.join(dict.fromkeys(unreadable))}: cannot be read, so hq did not look there)" if unreadable else ""
-    raise NoCheckout(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
-                  f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
-                  f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
+    fault = BrokenCheckout if named else NoCheckout
+    raise fault(f"no local checkout of {repo} beside {home}{unread}. Clone it with\n"
+                f"  git clone https://github.com/{repo}.git {home.parent / repo.split('/')[1]}\n"
+                f"or map an existing checkout in {home / '.hq' / 'repos.yml'}:\n  {repo}: /path/to/checkout")
 
 
 def find_instance(path: Path, explicit: str | None = None) -> dict:
@@ -3604,8 +3608,8 @@ def _filter_judge_tuples(root: Path, tuples: list[tuple], cache: dict, *, offlin
 
 
 def scores_repos(root: Path) -> list[str]:
-    """`.hq/scores-repos.txt`, else this repo and each hq.yml repo with its local checkout, when it has one. A list or a
-    mapped checkout hq cannot read is an error, not a shorter list."""
+    """`.hq/scores-repos.txt`, else this repo and each hq.yml repo with its local checkout, when it has one. A list hq
+    cannot read, or a checkout that should be there and cannot be used, is an error and not a shorter list."""
     path = root / ".hq" / "scores-repos.txt"
     try:
         listed = score_index.read_file(path)
@@ -3744,7 +3748,7 @@ def cmd_scores(a):
             if stored is None:
                 raise HqError(score_index.line(found) + " `hq scores --live` reads the repos without one.")
             rows, repo_rows, n_sources, n_runs = visible_scores(root, stored, cache)
-            scores_report(rows, repo_rows, score_index.skipped(stored.meta, repo_rows), a.since, load_prices(root),
+            scores_report(rows, repo_rows, score_index.skipped(stored, repo_rows), a.since, load_prices(root),
                           trial_states(read_trials(root)))
             if getattr(a, "anonymous_counts", False) and n_sources:
                 print(f"Anonymous counts: {n_sources} restricted source(s), {n_runs} run(s) excluded")
@@ -3795,11 +3799,15 @@ def refresh_index(root: Path, named: list[str]) -> int:
             score_index.write_status(folder, "running", started)
             try:
                 score_index.clear_leftovers(folder)
-                inputs, _ = score_index.local_inputs(h, root)  # first, so a change while the refresh reads counts
+                inputs, faults = score_index.local_inputs(h, root)  # first, so a change while the refresh reads counts
                 default = scores_repos(root)
                 permitted, n_restricted = _preflight_scores_targets(root, named or default, cache, check_membership=True)
                 swept = set(sweep_state(root, lambda code: score_index.note(codes, code)))
                 collected = scores_collect(permitted, None, strict=True, swept=swept, sources=sources)
+                if faults and not any(s["codes"] for s in sources):  # nothing that read the runs has named it yet
+                    for fault in faults:
+                        scores_warn("unreadable input", fault)
+                        score_index.note(codes, "unreadable_input")
                 scores_write(root, *collected, cache=cache, coverage=dict(
                     started=started, inputs=inputs, sources=sources, codes=codes,
                     subset=bool(named) and keys(named) != keys(default)))
@@ -3815,6 +3823,8 @@ def refresh_index(root: Path, named: list[str]) -> int:
         raise IndexStop(f"{e}; .hq/scores.db is unchanged") from e
     except sqlite3.Error as e:
         raise HqError(f"could not build .hq/scores.db: {e}; the last one is unchanged") from e
+    except OSError as e:
+        raise HqError(f"could not refresh .hq/scores.db: {e}") from e
     return n_restricted
 
 
@@ -4006,14 +4016,15 @@ def md_table(headers, rows) -> list[str]:
             *["| " + " | ".join(map(cell, row)) + " |" for row in rows]]
 
 
-def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int, since: dt.date | None, prices: dict,
+def scores_report(rows: list[dict], repo_rows: list[dict], skipped: int | None, since: dt.date | None, prices: dict,
                   trials: list[dict] = ()):
     t = scores_tables(rows, repo_rows, since, prices, trials)
     for title in ("Runs", "Seats"):
         print("\n".join([title, *md_table(*t[title]), t["footer"]]) + "\n")
     for title in ("Repos", "Retrieval", *(["Trials"] if t["Trials"][1] else [])):
         print("\n".join([title, *md_table(*t[title])]))
-    print(f"Skipped {skipped} runs with no run.jsonl")
+    if skipped is not None:
+        print(f"Skipped {skipped} runs with no run.jsonl")
 
 
 SCORECARD_NOTICE = ("<!-- Generated by `hq scores scorecard` from .hq/scores.db. Do not edit: "
@@ -4044,7 +4055,8 @@ def scorecard_page(root: Path, stored: SimpleNamespace, since: dt.date | None, *
         lines += [f"## {title}", "", *md_table(*t[title]), ""]
         if title not in ("Repos", "Retrieval"):
             lines += [t["footer"], ""]
-    lines += [f"Skipped {score_index.skipped(stored.meta, repo_rows)} runs with no run.jsonl.", ""]
+    skipped = score_index.skipped(stored, repo_rows)
+    lines += [f"Skipped {skipped} runs with no run.jsonl.", ""] if skipped is not None else []
     if anonymous_counts and n_sources:
         lines += [f"Anonymous counts: {n_sources} restricted source(s), {n_runs} run(s) excluded from wider scorecard.", ""]
     if t["Trials"][1]:
@@ -4770,12 +4782,14 @@ def parse_time(text) -> dt.datetime:
 
 
 def sweep_state(root: Path | None, note=lambda code: None) -> dict:
-    """scores/sweeps.jsonl as {(repo, slug): entry}; a bad line warns, is skipped and is given to `note`."""
-    path = root / SWEEP_STATE if root else None
-    if not path or not path.exists():
-        return {}
-    state = {}
-    for n, line in enumerate(path.read_bytes().splitlines(), 1):
+    """scores/sweeps.jsonl as {(repo, slug): entry}; a bad line warns, is skipped and is given to `note`.
+    A file hq cannot read is an error: without it, every swept run would look unswept."""
+    path, state = root / SWEEP_STATE if root else None, {}
+    try:
+        data = score_index.read_file(path) if path else None
+    except OSError as e:
+        raise HqError(f"{path}: cannot read the sweep state: {e}") from None
+    for n, line in enumerate((data or b"").splitlines(), 1):
         if not line.strip():
             continue
         try:
