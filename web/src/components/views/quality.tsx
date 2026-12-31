@@ -49,6 +49,25 @@ type Run = {
   active_minutes: number | null
   cost: number | null
 }
+/** `hq scores`' index report: whether .hq/scores.db can be trusted, and what it covers of the repos this factory may show. */
+export type IndexHealth = {
+  state: "current" | "outdated" | "unknown"
+  reason: string
+  recovery: string
+  readable: boolean
+  refreshed_at: string | null
+  github: boolean
+  sources: {
+    name: string
+    kind: "github" | "local"
+    runs: number
+    latest: string | null
+    without_slop: number
+    partial: boolean
+    problems: string[]
+  }[]
+  problems: string[]
+}
 export type Scorecard = Missing & {
   tables?: Table[]
   skipped?: number
@@ -71,7 +90,7 @@ type Arm = {
   reason: string | null
 }
 /** `hq trials status`' Trials table: each row a trial, newest first, its cells named by the headers. */
-export type Trials = Missing & { headers?: string[]; rows?: unknown[][]; indexed?: boolean }
+export type Trials = Missing & { headers?: string[]; rows?: unknown[][] }
 export type Benchmarks = Missing & {
   groups?: number
   incumbent?: { result: string; arm: string; stale: string | null }
@@ -99,9 +118,10 @@ function utcDay(iso: string | null | undefined): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "")
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
 }
+/** A stored UTC time in the reader's own time zone. */
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 const shift = (d: Date, days: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days)
-const day = (d: Date | null, year = false) =>
-  d ? d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(year && { year: "numeric" }) }) : "–"
+const day = (d: Date | null) => (d ? d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "–")
 /** Text from the server with `commands` in backticks, the commands set as code. */
 const withCode = (text: string) =>
   text.split(/`([^`]+)`/).map((part, i) =>
@@ -123,7 +143,9 @@ const NumHead = ({ className, ...props }: React.ComponentProps<typeof TableHead>
 )
 const Frame = ({ children }: { children: React.ReactNode }) => <div className="rounded-lg border">{children}</div>
 
-export function QualityView({ scorecard, benchmarks, trials }: { scorecard: Scorecard; benchmarks: Benchmarks; trials?: Trials }) {
+type QualityData = { index: IndexHealth; scorecard: Scorecard; benchmarks: Benchmarks; trials?: Trials }
+
+export function QualityView({ index, scorecard, benchmarks, trials }: QualityData) {
   const [repo, setRepo] = React.useState("all")
   const runsRef = React.useRef<HTMLDivElement>(null)
   const runs = scorecard.runs ?? []
@@ -138,18 +160,16 @@ export function QualityView({ scorecard, benchmarks, trials }: { scorecard: Scor
   return (
     <div className="space-y-10">
       {scorecard.tables && scorecard.health ? (
-        <Health card={scorecard} />
+        <Health card={scorecard} index={index} />
       ) : (
         <Section title="How we know it works">
-          {scorecard.error ? (
-            <Warnings title="Could not read the scores index" items={[scorecard.error]} />
-          ) : (
-            <Empty>{withCode(scorecard.missing ?? "No scores index.")}</Empty>
-          )}
+          <IndexStatus index={index} />
+          {/* Without a readable index the status has said why there are no numbers. */}
+          {index.readable && scorecard.error && <Warnings title="Could not show the scores index" items={[scorecard.error]} />}
         </Section>
       )}
       <Gate data={benchmarks} />
-      {trials && <TrialsSection data={trials} />}
+      {trials && <TrialsSection data={trials} index={index} />}
       {scorecard.tables && (
         <>
           <Seats table={scorecard.tables.find((t) => t.title === "Seats")} />
@@ -171,14 +191,67 @@ export function QualityView({ scorecard, benchmarks, trials }: { scorecard: Scor
   )
 }
 
+const STATE_TONE = {
+  current: "border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-400",
+  outdated: "border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-400",
+  unknown: "",
+}
+
+/** The index's state in one line, with the command that refreshes it. */
+function IndexLine({ index }: { index: IndexHealth }) {
+  return (
+    <p className="text-sm" data-testid="index-state">
+      <Badge variant="outline" className={cn("mr-2 capitalize", STATE_TONE[index.state])}>
+        {index.state}
+      </Badge>
+      {index.reason}{" "}
+      <span className="text-muted-foreground">{withCode(`Run \`${index.recovery}\` to refresh it.`)}</span>
+    </p>
+  )
+}
+
+/** Whether the scores index can be trusted, when it was refreshed and what it read of each repo. */
+function IndexStatus({ index }: { index: IndexHealth }) {
+  return (
+    <div className="space-y-2 rounded-lg border p-4" role="group" aria-label="Score index" data-testid="index-health">
+      <IndexLine index={index} />
+      {index.refreshed_at && (
+        <p className="text-sm text-muted-foreground">
+          Refreshed {when(index.refreshed_at)}.
+          {index.github && " GitHub sources are as of then and are not checked live."}
+        </p>
+      )}
+      {index.sources.length > 0 && (
+        <ul aria-label="Sources" className="space-y-1 text-sm">
+          {index.sources.map((s, i) => (
+            <li key={i} className="break-words">
+              <span className="font-medium">{s.name}</span>{" "}
+              <span className="text-muted-foreground">
+                {s.kind === "github" ? "GitHub" : "local"} · {s.runs} {s.runs === 1 ? "run" : "runs"} ·{" "}
+                {s.latest ? `latest record ${when(s.latest)}` : "no dated record"}
+                {s.without_slop > 0 && ` · ${s.without_slop} ${s.without_slop === 1 ? "run" : "runs"} without Slop`}
+              </span>
+              {s.problems.length > 0 && <span className="text-destructive"> · {s.problems.join(", ")}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {index.problems.length > 0 && (
+        <p className="text-sm text-destructive">Score files in scores/: {index.problems.join(", ")}</p>
+      )}
+    </div>
+  )
+}
+
 const TRIAL_MEASURES = ["Corrections per run", "Escaped-defect rate", "Whole-loop cost (USD)"]
 
 /** Builder challenger trials from scores/trials.jsonl: the active one's runs against its horizon, then each closed
  * trial's comparison numbers and verdict. Read-only; roster.yml seats.build.pool and `hq trials sync` drive them. */
-function TrialsSection({ data }: { data: Trials }) {
+function TrialsSection({ data, index }: { data: Trials; index: IndexHealth }) {
   if (data.error || data.missing || !data.headers || !data.rows?.length)
     return (
       <Section title="Trials">
+        <IndexLine index={index} />
         {data.error ? <Warnings title="Could not read the trials" items={[data.error]} /> : <Empty>{withCode(data.missing ?? "No trials yet.")}</Empty>}
       </Section>
     )
@@ -186,14 +259,10 @@ function TrialsSection({ data }: { data: Trials }) {
   const trials = data.rows.map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i]])) as Record<string, unknown>)
   return (
     <Section title="Trials">
+      <IndexLine index={index} />
       <p className="-mt-1 text-sm text-muted-foreground">
         A challenger from the build seat's pool takes one in three eligible jflow runs until it has 20 runs against the
         incumbent's 40. It wins only when quality holds within 2 standard errors and it is clearly better.
-        {!data.indexed && (
-          <>
-            {" "}Run counts need .hq/scores.db: run <code className="font-mono text-xs">hq scores index</code>.
-          </>
-        )}
       </p>
       <ul aria-label="Trials" className="space-y-3">
         {trials.map((t) => (
@@ -285,7 +354,7 @@ const MEASURES: {
 ]
 
 /** PRODUCT.md's measures for the last `days` days, the same span before, and all time. Lower is better for each. */
-function Health({ card }: { card: Scorecard }) {
+function Health({ card, index }: { card: Scorecard; index: IndexHealth }) {
   const h = card.health!
   const until = utcDay(h.until)!
   const recent = `${day(shift(until, 1 - h.days))} – ${day(until)}`
@@ -296,10 +365,9 @@ function Health({ card }: { card: Scorecard }) {
   const thin = `${few === 0 ? "No runs" : few === 1 ? "Only 1 run" : `Only ${few} runs`} in the ${span}: too few`
   return (
     <Section title="How we know it works">
-      <p className="-mt-1 text-sm text-muted-foreground" data-testid="indexed">
-        {h.all.runs} scored runs, from <code className="font-mono text-xs">.hq/scores.db</code> indexed{" "}
-        {day(utcDay(card.indexed_at), true)}. Run <code className="font-mono text-xs">hq scores index</code> to bring in
-        newer runs.
+      <IndexStatus index={index} />
+      <p className="text-sm text-muted-foreground" data-testid="indexed">
+        {h.all.runs} scored runs, from <code className="font-mono text-xs">.hq/scores.db</code>.
         {!!card.skipped &&
           ` ${card.skipped} ${card.skipped === 1 ? "run has" : "runs have"} no run.jsonl and ${card.skipped === 1 ? "is" : "are"} left out.`}
       </p>

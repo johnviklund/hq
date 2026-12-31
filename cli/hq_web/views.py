@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from statistics import median
 
-from hq_engine import identity
+from hq_engine import identity, score_index
 from hq_engine import settings as settings_files  # `settings` is a view here
 
 VIEWS = ("overview", "queue", "setup", "quality", "improvement", "settings")
@@ -88,26 +88,48 @@ def modified(path: Path) -> str:
 
 # ---------------------------------------------------------------- Quality
 
-def scorecard(h, root: Path) -> dict:
+def visible_index(h, root: Path) -> dict:
+    """.hq/scores.db read once for a whole view: `stored`, None without a readable index, its `rows` and `repo_rows` this
+    factory's audience may see, `error` when hq cannot tell who that is, and `index`, the health with only the sources
+    of those repos."""
+    stored, found = h.read_index(root)
+    out = {"stored": stored, "rows": [], "repo_rows": [], "cache": {}, "error": None}
+    if stored is not None:
+        try:
+            out["rows"], out["repo_rows"], _, _ = h.visible_scores(root, stored, out["cache"])
+        except h.HqError as e:
+            out["error"] = str(e)
+    return {**out, "index": score_index.shown(found, out["repo_rows"])}
+
+
+def no_index(index: dict) -> dict:
+    """A table's place without a readable index: the state's reason, and the command that builds one."""
+    text = f"{index['reason']} Run `{index['recovery']}` in this factory to build it."
+    return {"error" if index["reason"].startswith(".hq/scores.db") else "missing": text}
+
+
+def scorecard(h, root: Path, read: dict | None = None) -> dict:
     """The Seats, Repos, Retrieval, Runs and Judge scores tables `hq scores scorecard` writes, from .hq/scores.db
-    read-only."""
-    db = root / ".hq" / "scores.db"
-    if not db.is_file():
-        return {"missing": "No .hq/scores.db yet. Run `hq scores index` in this factory to build it."}
+    read-only, or from what visible_index `read` of it."""
+    read = read or visible_index(h, root)
+    stored, rows, repo_rows = read["stored"], read["rows"], read["repo_rows"]
+    if stored is None:
+        return no_index(read["index"])
+    if read["error"]:
+        return {"error": read["error"]}
     try:
-        rows, repo_rows, skipped = h.scores_read(db)
         prices = h.load_prices(root)  # read now, so an edited prices.yml shows without `hq scores index`
         t = h.scores_tables(rows, repo_rows, None, prices)
         rows = h.priced(rows, prices)
-        judges = h.judge_table(db, None)
+        judges = h.judge_table(root, stored.judged, None, cache=read["cache"])
     except h.HqError as e:
         return {"error": str(e)}
     tables = [{"title": title, "headers": t[title][0], "rows": t[title][1]} for title in ("Seats", "Repos", "Retrieval", "Runs")]
     if judges[1]:
         tables.append({"title": "Judge scores", "headers": judges[0], "rows": judges[1]})
     total = t["Repos"][1][-1]  # the Total row: name, scored runs, corrections, corrections per change
-    indexed = modified(db)
-    return {"tables": tables, "skipped": skipped, "indexed_at": indexed,
+    indexed = read["index"]["refreshed_at"] or modified(root / ".hq" / "scores.db")
+    return {"tables": tables, "skipped": score_index.skipped(stored.meta, repo_rows), "indexed_at": indexed,
             "median_sessions": t["footer"].split(": ", 1)[1] or None, "corrections_per_change": total[3],
             "health": health(rows, dt.date.fromisoformat(indexed[:10])),
             "runs": [{k: r.get(k) for k in RUN_FIELDS} for r in rows]}
@@ -179,24 +201,27 @@ def benchmarks(h, root: Path) -> dict:
             "margin": h.BENCH_MARGIN, "alarm_cap": h.BENCH_ALARM_CAP}
 
 
-def trials(h, root: Path) -> dict:
+def trials(h, root: Path, read: dict | None = None) -> dict:
     """scores/trials.jsonl read-only, newest trial first: an active trial's runs so far against its horizon, and each
-    closed trial's comparison numbers and verdict. Run counts come from .hq/scores.db when it is there."""
+    closed trial's comparison numbers and verdict. The runs come from .hq/scores.db, so without one there is no table."""
     lines = h.read_trials(root)
     if not lines:
         return {"missing": "No builder challenger trials yet. Add a model to the build seat's challenger pool in "
                            "Setup, or to roster.yml seats.build.pool, to start one."}
-    db, runs = root / ".hq" / "scores.db", []
-    try:
-        runs = h.scores_read(db)[0] if db.is_file() else []
-    except h.HqError as e:
-        return {"error": str(e)}
-    headers, rows = h.trials_table(h.trial_states(lines), runs, h.load_prices(root))
-    return {"headers": headers, "rows": rows, "indexed": db.is_file()}
+    read, states = read or visible_index(h, root), h.trial_states(lines)
+    if read["stored"] is None:
+        known = ", ".join(f"{t['trial_id']} is {t['status']}" for t in states)
+        return {"missing": f"{known}. Its runs cannot be counted without a readable index."}
+    if read["error"]:
+        return {"error": read["error"]}
+    headers, rows = h.trials_table(states, read["rows"], h.load_prices(root))
+    return {"headers": headers, "rows": rows}
 
 
 def quality(h, root: Path) -> dict:
-    return {"scorecard": scorecard(h, root), "benchmarks": benchmarks(h, root), "trials": trials(h, root)}
+    read = visible_index(h, root)
+    return {"index": read["index"], "scorecard": scorecard(h, root, read), "benchmarks": benchmarks(h, root),
+            "trials": trials(h, root, read)}
 
 
 # ---------------------------------------------------------------- Setup

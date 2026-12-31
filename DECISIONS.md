@@ -2,6 +2,20 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2026-12-31 — Every reader of the scores index says whether it can be trusted, and only a current one decides
+- **By:** John, in the spec for #312
+- **What:**
+  - **One answer:** `hq scores`, the scorecard, trials, `hq improve` and hq web Quality all show `current`, `outdated` or `unknown` from one offline function in `cli/hq_engine/score_index.py`.
+  - **One refresh at a time:** a lock covers the whole refresh. A failed or killed one keeps the last good index and leaves a record of the attempt.
+  - **Only `current` decides:** trial verdicts, lesson retirement and proposals from repeated failures or escaped defects wait for a current index. `hq scores scorecard --check` exits 2 when the page matches an index that is not current. `--parity-only` keeps the plain comparison.
+  - **Unknown use is not disuse:** no lesson is retired while a recent lookup names a lesson by an opaque ID, or does not say what it returned.
+  - **Own repos only:** a source that is neither the factory's own nor in `hq.yml` `repos` stops the refresh. `.hq/scores-repos.txt` and named repos no longer switch that check off.
+  - **A gone diff is not a fault:** HTTP 404 for one old run's diff leaves its Slop blank. Every other error still stops the refresh.
+- **Why:** an old, partial or failed index looked the same as a fresh one, and trials and lesson retirement acted on it. JFlow now logs lesson IDs instead of paths, so lessons in use looked unused. Two refreshes at once could damage the file or put older results over newer ones. One deleted commit stopped every refresh of hq.
+- **Rejected:** a daemon or a second database, since a lock and a status file are enough. Asking GitHub during a check, which must work offline. Resolving opaque IDs through JFlow's local map, which is a later step. A new list of who owns a repo, since #369 will replace the one membership test.
+- **Limit:** a GitHub source is only as fresh as the last refresh, and no reader says that it changed since. `hq scores` in a factory without an index now exits 1 and points to `hq scores index` or `hq scores --live`. An index from before this change reads `unknown` until the next refresh.
+- **See:** [DESIGN.md](DESIGN.md#scoreboard)
+
 ## 2026-12-30 — One reading says which repo a checkout is, and a person confirms a local one before the vault uses it
 - **By:** John, in the spec for #375
 - **What:**

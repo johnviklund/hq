@@ -320,10 +320,11 @@ def test_scores_list_overrides_hq_yml_repos_and_counts_repos_once(github, scores
     git(scores, "remote", "add", "origin", "https://github.com/owner/scores")
     (tmp_path / "routing.yml").write_text("{}")
     (tmp_path / "learnings").mkdir()
-    (tmp_path / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\nrepos: [owner/bad]\n")
+    (tmp_path / "hq.yml").write_text("schema_version: 1\nname: t\ngate_label: g\ngate_column: c\n"
+                                   "repos: [owner/bad, owner/good, owner/scores]\n")
     (tmp_path / ".hq").mkdir()
     (tmp_path / ".hq" / "scores-repos.txt").write_text(f"{scores}\nowner/good\n{scores}\nOwner/Good\n")
-    assert hq.main(["--root", str(tmp_path), "scores"]) == 0
+    assert hq.main(["--root", str(tmp_path), "scores", "--live"]) == 0
     runs = tables(capsys.readouterr().out)[0]
     assert sorted(row[1] for row in runs) == ["#7", "#9", "alpha", "beta", "delta", "gamma", "open"]
     assert github.calls.count("repos/owner/good/issues/comments") == 1
@@ -347,11 +348,11 @@ def test_scores_default_reads_instance_and_hq_yml_repos(github, tmp_path, capsys
         subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
         subprocess.run(["git", "-C", str(tmp_path / name), "remote", "add", "origin", origin], check=True)
     monkeypatch.chdir(root)
-    assert hq.main(["--root", ".", "scores"]) == 0
+    assert hq.main(["--root", ".", "scores", "--live"]) == 0
     output = capsys.readouterr()
     assert [row[:2] for row in tables(output.out)[0]] == [
         ("hq", "local"), ("good", "#7"), ("good", "#9"), ("good", "good")]
-    assert output.err.startswith("hint: ") and output.err.count("\n") == 1
+    assert output.err == ""
     assert "owner/demo" not in github.calls[0] and "demo" not in output.out
 
 
@@ -563,18 +564,18 @@ def index(root):
 def test_scores_index_matches_live_without_gh(instance, scores, monkeypatch, capsys):
     write_run(scores, "noat", [dict(step="spec", model="x", effort="high", at="2026-11-05"),
                                dict(step="build", model="y", effort="high"), DONE])
-    assert hq.main(["--root", str(instance), "scores"]) == 0
+    assert hq.main(["--root", str(instance), "scores"]) == 1
     first = capsys.readouterr()
-    assert "hint: " in first.err and "`hq scores index`" in first.err
-    assert not (instance / ".hq" / "scores.db").exists()
+    assert first.out == "" and "No .hq/scores.db yet. Run `hq scores index`" in first.err
+    assert sorted(p.name for p in (instance / ".hq").iterdir()) == ["repos.yml"]
     live = {args: (hq.main(["--root", str(instance), "scores", "--live", *args]), capsys.readouterr().out)[1]
             for args in ((), ("--since", "2026-11-02"))}
-    assert live[()] == first.out
     assert {"#7", "#9", "alpha", "open"} <= {row[1] for row in tables(live[()])[0]}
     assert "| noat | done | y high |" in live[("--since", "2026-11-02")]
     assert index(instance) == 0
     assert "indexed 8 runs from 4 repos and 2 judge scores" in capsys.readouterr().out
-    assert sorted(p.name for p in (instance / ".hq").iterdir()) == ["repos.yml", "scores.db"]
+    assert sorted(p.name for p in (instance / ".hq").iterdir()) == [
+        "repos.yml", "scores-status.json", "scores.db", "scores.lock"]
 
     def no_gh(*args, **kwargs):
         if len(args) >= 2 and args[0] == "api" and args[1].startswith("repos/") and args[1].count("/") == 2:
@@ -589,7 +590,7 @@ def test_scores_index_matches_live_without_gh(instance, scores, monkeypatch, cap
     for args, expected in live.items():
         assert hq.main(["--root", str(instance), "scores", *args]) == 0
         output = capsys.readouterr()
-        assert (output.out, output.err) == (expected, "")
+        assert output.out.split("\nScore index: ")[0] == expected and output.err == ""
 
 
 def test_scores_index_stores_runs_and_judges(instance, capsys):
@@ -622,7 +623,7 @@ def test_scores_index_rebuilds_and_survives_a_failed_build(instance, monkeypatch
     assert "gone" not in slugs and "alpha" in slugs
     before = db.read_bytes()
 
-    def broken(root):
+    def broken(root, note):
         yield from ()
         raise RuntimeError("disk full")
 
@@ -760,7 +761,8 @@ def test_scorecard_docs_and_tests_per_row(instance, scores, capsys):
     for slug, extra in [("rzero", dict(rows=0)), ("rnone", {}), ("tnull", dict(rows=5, tests=None)),
                         ("third", dict(rows=3))]:
         write_run(scores, slug, [step("build"), step("done", summary={**summary, **extra})])
-    assert hq.main(["--root", str(instance), "scores", "index", str(scores), str(REPO)]) == 0
+    shutil.copytree(REPO / ".jflow", instance / ".jflow")
+    assert hq.main(["--root", str(instance), "scores", "index"]) == 0
     con = sqlite3.connect(instance / ".hq" / "scores.db")
     assert con.execute("SELECT docs, rows FROM runs WHERE slug = 'rzero'").fetchone() == (4, 0)
     capsys.readouterr()

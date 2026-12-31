@@ -110,6 +110,8 @@ parsers:
       policy.read_run_ceiling: {json.loads: 1}
       vault.read_record: {json.loads: 1}
       checkouts.rows: {json.loads: 1}
+      score_index.read_status: {json.loads: 1}
+      score_index.coverage: {json.loads: 2}
       vault.start_run: {vault.read_record: 1}
       vault.current_run: {vault.read_record: 1}
       session_scope.GitResolver.hq_context_for_path: {json.loads: 1}

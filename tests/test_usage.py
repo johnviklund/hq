@@ -35,16 +35,16 @@ def done(**extra):
 
 @pytest.fixture
 def factory(tmp_path):
-    """An instance with prices.yml scoring one file-mode repo; `runs` writes that repo's runs and indexes them."""
-    root, repo = tmp_path / "inst", tmp_path / "repo"
+    """An instance with prices.yml scoring its own file-mode runs; `runs` writes and indexes them."""
+    root = tmp_path / "inst"
     (root / ".hq").mkdir(parents=True)
     (root / "hq.yml").write_text("schema_version: 1\nname: t\n")
-    (root / ".hq" / "scores-repos.txt").write_text(f"{repo}\n")
+    (root / ".hq" / "scores-repos.txt").write_text(f"{root}\n")
     (root / "prices.yml").write_text(yaml.safe_dump(PRICES))
 
     def runs(**by_slug):
         for slug, records in by_slug.items():
-            write_run(repo, slug, records)
+            write_run(root, slug, records)
         assert hq.main(["--root", str(root), "scores", "index"]) == 0
         return root
 
@@ -119,7 +119,7 @@ def test_old_index_without_step_usage_asks_for_a_rebuild(factory, capsys):
     with sqlite3.connect(root / ".hq" / "scores.db") as con:
         con.execute("DROP TABLE step_usage")
     assert hq.main(["--root", str(root), "scores"]) == 1
-    assert "no step_usage table; rebuild it with `hq scores index`" in capsys.readouterr().err
+    assert "has no step_usage table. Run `hq scores index`" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("change, fault", [

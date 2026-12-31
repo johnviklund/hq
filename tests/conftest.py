@@ -25,6 +25,21 @@ def copy_roster(src, dest):
     Path(dest).write_text(yaml.safe_dump(roster, sort_keys=False))
 
 
+def write_index(root, rows, repo_rows, skipped=0, **coverage):
+    """Write .hq/scores.db from ready-made rows, as a `hq scores index` that just read every source would leave it.
+    `coverage` overrides what it covers. Edit hq.yml or a local run after this and the index is outdated."""
+    import hq
+    from hq_engine import score_index
+
+    now = coverage.get("started") or hq.utc_now()
+    sources = [{**score_index.new_source("github"), "key": r["key"], "runs": sum(x["grp"] == r["key"] for x in rows)}
+               for r in repo_rows]
+    hq.scores_write(root, rows, repo_rows, skipped, coverage={
+        "started": now, "inputs": score_index.local_inputs(hq, root)[0], "sources": sources, "codes": {},
+        "subset": False, **coverage})
+    score_index.write_status(root / ".hq", "ok", now, now)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_conductor_git_hooks():
     """Keep outer conductor hooks and CI destination env out of disposable test repos (including module-scoped templates)."""

@@ -626,6 +626,17 @@ def repo_key_to_scope(h: ModuleType, key: str, cache: dict, root: Path | None = 
     return Scope(visibility="unknown")
 
 
+def is_member_key(h: ModuleType, root: Path | None, key: str) -> bool:
+    """is_member_repo for a scores.db `grp` or `repos.key`. A folder is a member by its origin, `root` by being itself."""
+    if root is None or not h.present(root / "hq.yml") or h.REPO_RE.fullmatch(str(key)):
+        return is_member_repo(h, root, str(key))
+    path = Path(str(key))
+    if path.resolve() == root.resolve():
+        return True
+    origin, _ = verify_checkout_origin(h, path)
+    return origin is not None and is_member_repo(h, root, origin)
+
+
 def filter_scores_for_destination(
     h: ModuleType,
     root: Path | None,
@@ -634,15 +645,21 @@ def filter_scores_for_destination(
     cache: dict,
     *,
     dest: Scope | None = None,
-    check_membership: bool = True,
+    offline: bool = False,
 ) -> tuple[list[dict], list[dict], int, int]:
-    """Filter scores runs and repo rows against membership and verified destination visibility/audience.
+    """Filter scores runs and repo rows against membership and verified destination visibility/audience, `offline`
+    against membership alone.
 
     Returns (allowed_rows, allowed_repo_rows, restricted_sources_count, restricted_runs_count).
     Fails closed with HqError when visibility or audience is unknown.
     """
     if not rows and not repo_rows:
         return [], [], 0, 0
+    keys = dict.fromkeys([*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)])
+    members = {key for key in keys if is_member_key(h, root, key)}
+    rows, repo_rows = [r for r in rows if r["grp"] in members], [r for r in repo_rows if r["key"] in members]
+    if offline:
+        return rows, repo_rows, 0, 0
     dest_scope = dest if dest is not None else resolve_destination_scope(h, root, cache)
     local_only_root = (dest is None and root is not None and dest_scope.repo is None
                        and not h.git_origin(root)
@@ -650,22 +667,16 @@ def filter_scores_for_destination(
                        and not os.environ.get("GITHUB_REPOSITORY"))
     if not local_only_root and (dest_scope.visibility == "unknown" or dest_scope.unknown_audience):
         raise h.HqError(FAIL_CLOSED_MSG)
-    keys = list(dict.fromkeys([*(r["key"] for r in repo_rows), *(r["grp"] for r in rows)]))
     verdicts: dict[str, str] = {}
-    removed: set[str] = set()
-    for key in keys:
+    for key in (k for k in keys if k in members):
         src = repo_key_to_scope(h, key, cache, root=root)
-        nwo = src.repo or (key if h.REPO_RE.fullmatch(str(key)) else None)
-        if check_membership and nwo and not is_member_repo(h, root, nwo):
-            removed.add(key)
-            continue
         effective_dest = Scope(visibility="public") if (local_only_root and src.repo is not None) else dest_scope
         verdict = classify_flow(h, src, effective_dest, cache)
         if verdict == "unknown":
             raise h.HqError(FAIL_CLOSED_MSG)
         verdicts[key] = verdict
-    allowed_repos = [r for r in repo_rows if r["key"] not in removed and verdicts.get(r["key"]) == "permitted"]
-    allowed_rows = [r for r in rows if r["grp"] not in removed and verdicts.get(r["grp"]) == "permitted"]
+    allowed_repos = [r for r in repo_rows if verdicts[r["key"]] == "permitted"]
+    allowed_rows = [r for r in rows if verdicts[r["grp"]] == "permitted"]
     restricted_keys = {k for k, v in verdicts.items() if v == "restricted"}
     restricted_runs = sum(1 for r in rows if r["grp"] in restricted_keys)
     return allowed_rows, allowed_repos, len(restricted_keys), restricted_runs

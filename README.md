@@ -167,6 +167,7 @@ hq queue [--person LOGIN | --all] [--json]           # what waits on you: escala
 hq route <type>                                      # look up maker, reviewer, rubrics, and evidence
 hq scores                                            # summarize finished jflow runs by seat and repo
 hq scores index && hq scores scorecard               # rebuild SQLite index and docs/scorecard.md
+hq scores scorecard --check [--parity-only]          # offline: 1 the page differs, 2 it matches an index that is not current
 hq sweep [--dry-run]                                 # log escaped defects 7 days after done
 hq brain search <query> [--layer L]                  # search the factory brain and repo memory
 hq brain read <ref>                                  # print the section a search hit points at

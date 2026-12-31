@@ -554,16 +554,50 @@ machine that can be rebuilt at any time.
 - **Code scores** are computed from the records when needed, so nothing extra is stored.
 - **Judge scores** cost money and vary between runs, so they are stored as JSON lines in hq under
   `scores/`, with the scorer's version and the judge model.
-- **`hq scores index`** builds `.hq/scores.db`. A later web UI reads that file.
+- **`hq scores index`** builds `.hq/scores.db`, which `hq scores`, the scorecard, trials, `hq improve`
+  and hq web read. One refresh runs at a time: it holds `.hq/scores.lock` from its first read to its
+  last write, and a second one exits 1 and changes nothing. The new index replaces the old one in one
+  step, so a failed or killed refresh leaves the last good one, and a reader never waits.
+  If GitHub answers HTTP 404 for one old run's diff, that run's Slop stays blank and the refresh goes
+  on. Every other read error stops it. A malformed record does not stop it. The terminal shows where
+  the record is.
+- **Index health** is one answer, computed offline by `health` in `cli/hq_engine/score_index.py` for
+  every CLI and web reader. The index's `meta` table records what a refresh covered: its times, each
+  source's run count and latest record, what it could not read, and a SHA-256 of the local inputs.
+  `.hq/scores-status.json` records the last attempt. Both hold fixed codes, never an error, a path or a
+  URL.
+
+  | State | When |
+  |---|---|
+  | `current` | The last refresh finished and read every source, no local input has changed, and it is at most 24 hours old. `--max-age HOURS` on `hq scores` sets another limit. |
+  | `outdated` | The last refresh failed, was killed, skipped a record or read only named repos, a refresh runs now, a local input changed, or the index is too old. |
+  | `unknown` | The index is missing, damaged, has other columns than this hq, or is from before coverage was recorded. Also when the status file is damaged or a local input cannot be read. |
+
+  Local inputs are the source list, `hq.yml` `repos`, the `.jflow/` run folders of each local source,
+  judge scores and `scores/sweeps.jsonl`. GitHub sources are as of the refresh and are not checked
+  live. An `outdated` index still shows its tables. One that cannot be read shows none, and `hq scores`
+  exits 1. Coverage passes the same membership and visibility filter as the runs, so a hidden source
+  shows no name and no count.
+- **Automatic decisions need a `current` index.** `hq trials evaluate` and `hq trials sync` with an
+  active trial exit 1 without one. When there is no index at all, as in the daily defect-sweep
+  workflow, they read the repos live and refuse a partial read. `hq improve` skips lesson retirement,
+  repeated failures and check-seat escaped defects, and still does the rest.
+- **An index holds only the factory's own repos.** Every source must be the factory's own checkout or
+  repo, or be listed in `hq.yml` `repos`. That covers named repos and `.hq/scores-repos.txt` too. A
+  refresh with any other source exits 1. `privacy.is_member_repo` is the only ownership test, and
+  readers apply it again to what is stored. `hq scores REPO` saves nothing, so it takes any repo.
 - **Cost is priced when read.** The index keeps each step's tokens and active seconds in
   `step_usage`; `prices.yml` at the instance root holds dated USD prices per million tokens, so a
   price change needs no re-index. A run's active minutes and cost cover every step after the spec
   and read `unknown` when any of them lacks usage or a price, never a partial figure or $0. A
   checker's medians are per check, since the builder's cost already carries the checks it caused.
-- **`hq scores scorecard`** writes `docs/scorecard.md` from `.hq/scores.db` alone, with no GitHub
-  call: the same Seats, Repos, Retrieval and Runs tables as `hq scores`, then judge scores, one row for each
-  scorer, scorer version and judge model. `--check` exits 1 when the page is missing or out of
-  date and writes nothing. `hq check all` does not run it, because the index is local to a machine.
+- **`hq scores scorecard`** writes `docs/scorecard.md` from `.hq/scores.db` alone, with GitHub asked
+  only who may see each repo: the same Seats, Repos, Retrieval and Runs tables as `hq scores`, then judge scores, one row for each
+  scorer, scorer version and judge model. The page says nothing about when the index was built, so the
+  same index always gives the same page. `--check` writes nothing and calls no GitHub. It exits 0 when
+  the page matches a `current` index, 1 when the page differs or is missing or there is no index to
+  read, and 2 when the page matches an index that is not `current`. `--check --parity-only` only warns
+  about the last case. `hq check all` does not run it, because the index is local to a machine.
 - **`hq sweep`** logs escaped defects. Seven days after a run's `done`, it reads the commits that
   reached the default branch in those days. A commit counts when it touches a file the run changed
   and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
@@ -607,7 +641,9 @@ machine that can be rebuilt at any time.
   - **brain upkeep** in the factory's own brain: retiring an active lesson with no factory-layer
     retrieval in `--max-unused-days` (30) after at least `--min-retrieval-runs` (10) `retrieval: on`
     runs since its `last-confirmed` date. Only `wiki/lessons/` may change, and `hq brain check` must
-    pass. An index built before `retrieval_entries` existed retires nothing;
+    pass. Nothing is retired while lesson use is unknown: when a lookup in those days names a factory
+    lesson by an opaque ID such as `lrev-…`, returned knowledge without listing it, or lists an entry
+    without its layer;
   - a **seat-pool update** in the instance: one builder added to `seats.build.pool`. A YAML diff of
     `roster.yml` refuses any other key, and `hq check all` must pass in the worktree.
 
@@ -1281,7 +1317,9 @@ waits for the access-control decision in `PRODUCT.md`:
     repos, the Retrieval table of `hq scores`, and a filterable runs table, from `.hq/scores.db`
     and `benchmarks/`. Retrieval splits finished runs by
     whether `jflow.py recall` returned knowledge, with each state's corrections per change, first
-    check clean share and median fix rounds.
+    check clean share and median fix rounds. The index's state, its reason and `hq scores index` show
+    at the top and again under Trials. The top also lists each visible repo's run count, latest
+    record and problems.
   - Improvement is one page with no tabs in action order: Proposals, Dreaming, Lessons, and Decisions.
     Proposals reads `scores/improvements.jsonl` read-only with live GitHub state (cached 60 seconds
     with Refresh), offering Mark ready when draft, Merge, and Reject with a required reason on open
