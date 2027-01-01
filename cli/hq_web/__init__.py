@@ -1263,8 +1263,9 @@ class Console:
         return t
 
     def forget(self, t: Timeline):
-        """Drop an idle thread whose run has no folder that its factory may see: it is hidden, or gone with its checkout."""
-        if t.proc is None and not t.starting:
+        """Drop an idle thread whose run its factory may no longer see."""
+        hidden = self.hidden(t.factory["root"], t.repo)
+        if t.proc is None and not t.starting and (hidden is True or t.number in hidden):
             with self.lock:
                 self.threads.pop(t.id, None)
             t._close_ext_fd()
@@ -1323,6 +1324,8 @@ class Console:
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
         for t in self.shown_threads():
+            if t.id not in seen and t.ext_holder is not None:
+                t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
             if t.id not in seen and t.has_run():
                 self.forget(t)
         return [t for t in self.shown_threads() if t.has_run()]
