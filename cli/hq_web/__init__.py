@@ -1179,8 +1179,8 @@ class Console:
         if hit is None or hit[0] != sig:
             run = self.h.org.read_run(self.h, root, number, me, runs)
             own = [d for d in dirs if not shared or d in {file.parent for file in run.records}]
-            hit = self._issue_dir_cache[root, repo, number, common] = (
-                sig, own if self.h.org.run_visible(self.h, run, me) else [], self.h.org.run_withheld(self.h, run, me))
+            visible, withheld = self.h.org.run_shown(self.h, run, me)
+            hit = self._issue_dir_cache[root, repo, number, common] = sig, own if visible else [], withheld
         return hit[1:]
 
     def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:

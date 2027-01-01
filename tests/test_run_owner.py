@@ -156,12 +156,13 @@ def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
     ({}, False, True), ({f"{LIVE}/notes.txt": ""}, False, False), ({f"{LIVE}/release-compatibility.json": "{}"}, True, False), ({f"{LIVE}/{LOG}": STOP}, True, False),
     ({f"{ARCHIVE}/{LOG}": STOP}, True, True), ({f"{LIVE}/{LOG}": STOP, f"worktrees/1/jflow/2/{ALONE}": {"factory": "acme/inst"}}, True, False),
     ({f"{ARCHIVE}/{LOG}": STOP.replace("0,", "2,")}, True, False), ({f"{ARCHIVE}/outbox.jsonl": "{}"}, True, False)])
-def test_a_run_without_a_record_is_unknown_and_only_finished_history_shows(world, tmp_path, files, started, visible):
+def test_a_run_without_a_record_is_unknown_and_only_finished_history_shows(world, tmp_path, monkeypatch, files, started, visible):
+    monkeypatch.setattr(hq, "read_jsonl", lambda path, read=hq.read_jsonl: pytest.fail("a live log was read") if "worktrees" in path.parts else read(path))
     put(tmp_path / ".git", {"HEAD": "", **files})
     for h, goes in (({}, True), ({"retired_scopes": []}, not started)):
         run = hq.org.read_run(hq, tmp_path, 1, me := hq.org.run_viewer(hq, world.d / "inst", None, h))
         assert (run.status, bool(run.started)) == ("unknown", started)
-        assert hq.org.run_visible(hq, run, me) is (visible or not h)
+        assert hq.org.run_shown(hq, run, me)[0] is (visible or not h)
         with contextlib.nullcontext() if goes else pytest.raises(hq.org.NotOurs):
             hq.org.enforce_run_owner(hq, tmp_path, 1, world.d / "inst", None, host=h)
 

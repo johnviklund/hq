@@ -438,17 +438,14 @@ def current_run(h: ModuleType, root: Path, repo: str, number: int, explicit: str
     return enforce_run_owner(h, checkout, number, root, resolve(h, root, explicit, need_hq), pins=pins)
 
 
-def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
-    """Whether hq web may show a run. On a host with registered HQs, one without a provable owner is finished history only."""
-    if run.status != UNKNOWN or not me["registered"]:
-        return run.status in (OWNED, UNKNOWN)
-    last = [([x for x in h.read_jsonl(f / "conductor.jsonl") if x.get("step") == "conductor"] or [{}])[-1] for f in run.folders]
-    return all((x.get("event"), x.get("exit")) == ("stop", 0) for x in last) and not any(f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
-
-
-def run_withheld(h: ModuleType, run: Run, me: dict) -> bool:
-    """Whether a run also keeps back the chats and files linked to its issue. Pins alone are a launch getting ready."""
-    return not run_visible(h, run, me) and (run.status != UNKNOWN or any(f.name not in PINS for f in run.started))
+def run_shown(h: ModuleType, run: Run, me: dict) -> tuple[bool, bool]:
+    """Whether hq web may show a run, and whether it also keeps back the chats and files linked to its issue."""
+    visible = run.status in (OWNED, UNKNOWN)
+    if run.status == UNKNOWN and me["registered"]:  # finished history only, so a run that its folder or lock rules out keeps its log unread
+        logs = ([x for x in h.read_jsonl(f / "conductor.jsonl") if x.get("step") == "conductor"] or [{}] for f in run.folders)
+        visible = not any(f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
+        visible = visible and all((log[-1].get("event"), log[-1].get("exit")) == ("stop", 0) for log in logs)
+    return visible, not visible and (run.status != UNKNOWN or any(f.name not in PINS for f in run.started))  # pins alone: a launch getting ready
 
 
 def write_context(h: ModuleType, root: Path, repo: str, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:
