@@ -536,9 +536,18 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
   run in the worktree it works in, or in its project's folder when that is a linked worktree. `Console.refuses` asks about
   both, and either one can hide the chat. Hidden means no list, page, transcript read, message, Cancel or Close.
   `Bridge.workspace_runs` in `cli/hq_web/t3.py` only names the worktree's runs: the `jflow/<N>` branch it is on now and each
-  numbered run folder in its own git folder. A worktree that is there but cannot be read hides the chat. One that is gone
-  from hq's own path, `~/.local/state/hq/worktrees/<owner>/<repo>/<N>`, still names run N, and the archived record says
-  whose it is. A main checkout names no run, so a chat there follows its linked issue alone.
+  numbered run folder in its own git folder. The git folder it shares with a known checkout says which repo it is, also
+  without a remote. Its GitHub remote counts only when no known checkout matches. A worktree that is gone from hq's own
+  path, `~/.local/state/hq/worktrees/<owner>/<repo>/<N>`, still names run N, and the archived record says whose it is.
+  A main checkout names no run, so a chat there follows its linked issue alone.
+- **What hq web cannot place, it hides, one chat at a time.** That is a chat whose worktree is there but cannot be read or
+  belongs to no repo hq can name, or a chat without a worktree while T3 Code does not list its project. hq web keeps
+  the thread's worktree path and project ID, and looks both up at each check, so the chat returns once they match again.
+- **One pass shares facts, never an answer.** hq web checks all chats in one pass, and `one_pass` reads each folder's
+  git layout, config, branch and run folders once in it. Each chat still gets its own decision, and the next pass reads anew.
+- **A changed link can go unnoticed.** hq web asks T3 Code for a thread's links again only when its list entry changes, such
+  as its time, title, status, pull request or worktree. When a link changes and the entry does not, the chat keeps following
+  the earlier issue. The check of its worktree does not depend on the link.
 - **What no check on this host closes.** A T3 Code call, a signal or a conductor start can already be under way when the
   record changes. The session lists can show a run for up to one poll, half a second. A transcript read that has begun
   finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before. A worktree that
