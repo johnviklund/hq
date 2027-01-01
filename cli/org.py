@@ -421,8 +421,12 @@ def enforce_run_owner(h: ModuleType, checkout: Path, number: int, root: Path, hq
     return run
 
 
-def current_run(h: ModuleType, root: Path, repo: str, number: int, explicit: str | None, at: Path | None = None, need_hq=True, pins=()) -> Run:
-    """enforce_run_owner for the checkout and HQ that count now, asked before hq touches a run and again, with `at` from before, after every wait."""
+def current_run(h: ModuleType, root: Path, repo: str, number: int, explicit: str | None, at: Path | None = None,
+                need_hq=True, pins=(), began=()) -> Run:
+    """enforce_run_owner for what counts now: before hq touches a run, and with the checkout `at` then after every wait.
+    `began`: the git folders that a run hq web still holds came from, wherever the repo is mapped to now."""
+    for common in began:
+        enforce_run_owner(h, common, number, root, resolve(h, root, explicit, need_hq))
     try:
         checkout = h.find_checkout(root, repo)
     except h.NoCheckout as e:
@@ -440,6 +444,11 @@ def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
         return run.status in (OWNED, UNKNOWN)
     last = [([x for x in h.read_jsonl(f / "conductor.jsonl") if x.get("step") == "conductor"] or [{}])[-1] for f in run.folders]
     return all((x.get("event"), x.get("exit")) == ("stop", 0) for x in last) and not any(f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
+
+
+def run_withheld(h: ModuleType, run: Run, me: dict) -> bool:
+    """Whether a run also keeps back the chats and files linked to its issue. Pins alone are a launch getting ready."""
+    return not run_visible(h, run, me) and (run.status != UNKNOWN or any(f.name not in PINS for f in run.started))
 
 
 def write_context(h: ModuleType, root: Path, repo: str, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:

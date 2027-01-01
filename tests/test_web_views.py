@@ -310,7 +310,7 @@ def test_expired_cache_waits_for_fresh_github_read(two, monkeypatch):
 
         monkeypatch.setattr(hq, "open_items", updated_open)
         with c.cache_lock:
-            for key in (("feed", "inst"), ("queue", "inst"), ("issues", "inst")):
+            for key in [k for k in c.cache if k[0] in ("feed", "queue", "issues")]:
                 c.cache[key] = (0.0, c.cache[key][1])
 
         for path in ("/api/factories/inst/queue", "/api/inbox?everyone=1", "/api/issues"):
@@ -365,7 +365,7 @@ def test_concurrent_expired_cache_reads_share_one_github_fetch(two, monkeypatch)
 
     monkeypatch.setattr(hq, "open_items", slow_open)
     with c.cache_lock:
-        c.cache[("feed", "inst")] = (0.0, c.cache[("feed", "inst")][1])
+        c.cache.update({k: (0.0, v[1]) for k, v in c.cache.items() if k[0] == "feed"})
 
     barrier = threading.Barrier(3)
     results: list[list[int]] = []

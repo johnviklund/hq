@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -289,12 +290,14 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path, monkeypa
     web.events("org/demo#1", finished(1) if status == "waiting" else lambda evs: "TOOL_CALL_START" in str(evs))
     [record] = web.checkout.glob(f".git/worktrees/*/jflow/1/{ALONE}")
     good, late, clone = record.read_text(), record.parent.parent / "2", second_clone(tmp_path, web.root)
+    empty = f"org/demo: {target_repo(tmp_path / 'empty/demo', 'org/demo')}\n"  # a clone without runs
+    remapped = lambda: put(web.root, {clone[0]: empty, record: THEIRS})  # noqa: E731 - the old checkout still has the child
     state = lambda: [(x.st_ino, x.st_size, x.st_mtime_ns) for x in map(os.stat, filter(os.path.exists, (record, record.parent, late.parent)))]  # noqa: E731 - read twice
     back = lambda: record.write_text(good)  # noqa: E731 - after four of the faults
     for fault, undo in ((lambda: put(record.parent, {ALONE: THEIRS}), back), (lambda: put(record.parent, {ALONE: "{"}), back),
                         (lambda: locked(record), back), (lambda: locked(record.parent.parent, 0o111), back),
                         (lambda: put(late, {ALONE: THEIRS}), lambda: shutil.rmtree(late)), (lambda: put(web.root, dict([clone])), clone[0].unlink),
-                        *([(record.unlink, back)] if status == "running" else [])):
+                        *([(record.unlink, back), (remapped, lambda: (back(), clone[0].unlink()))] if status == "running" else [])):
         with fault() or contextlib.nullcontext():
             before = state()
             wait_until(lambda: shown(web) == {})
@@ -304,22 +307,17 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path, monkeypa
             assert web.call("POST", *ACTIONS[1])[0] == 409 and state() == before
         undo()
         wait_until(lambda: shown(web) == {"org/demo#1": status})
-    assert web.call("POST", *action)[0] == 202
+    if status == "running":  # its own run shows and stops, wherever the repo is mapped to
+        put(web.root, {clone[0]: empty})
+        time.sleep(1)
+    assert shown(web) == {"org/demo#1": status} and web.call("POST", *action)[0] == 202
     wait_until(lambda: shown(web) == {"org/demo#1": end})
+    clone[0].unlink(missing_ok=True)
     files = kept(tmp_path)
     with meanwhile(tmp_path / "stub.py", "--help", *clone):  # after the look under the launch lock
         refusals(web, ("/api/threads", {"target": "org/demo#2"}))
         assert kept(tmp_path) == files
     assert web.call("POST", "/api/threads", {"target": "org/demo#2"})[0] == 202
-
-
-def test_a_registered_host_shows_only_finished_runs_without_an_owner(web):
-    host(web.root.parent.parent, retired_scopes=[])
-    put(web.checkout / ".git", {f"jflow/7/{LOG}": STOP, f"worktrees/8/jflow/8/{LOG}": STOP})
-    web.start()
-    assert shown(web) == {"org/demo#7": "finished"}
-    refusals(web, *(("/api/threads", {"target": f"org/demo#{n}"}) for n in (7, 8)))
-    assert web.call("POST", "/api/threads", {"target": "org/demo#9"})[0] == 202  # a new run
 
 
 def test_cancel_signals_only_the_one_holder_of_the_lock(web):
@@ -337,21 +335,23 @@ def test_cancel_signals_only_the_one_holder_of_the_lock(web):
         other.kill()
 
 
-def test_open_in_t3_binds_its_thread_to_the_owner(bridge, monkeypatch):
+def test_open_in_t3_binds_its_thread_to_the_owner(bridge, tmp_path, monkeypatch):
     stub, common, path = bridge.stub(), bridge.checkout / ".git", ("/api/threads/org/demo/1/t3", {})
     stub.seed_project(str(bridge.checkout), "demo", "p-demo")
     for name in ("Our org/demo#3", "Old org/demo#9", "New org/demo#7"):  # listed newest first, one a page, and only the first page loads a settled one
         stub.seed_thread("p-demo", name[:3], title=name, settled=name[:3] == "Old")
     monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)
     activity = lambda: json.dumps(bridge.call("GET", "/api/activity")[1])  # noqa: E731 - asked twice
-    put(common, {f"worktrees/9/jflow/9/{LOG}": STOP, f"jflow/7/{ALONE}": THEIRS})  # with registered HQs, an unrecorded run hides too
+    # with registered HQs, an unrecorded run hides too, until it is finished history
+    put(common, {f"worktrees/9/jflow/9/{LOG}": STOP, f"jflow/7/{ALONE}": THEIRS, f"jflow/6/{LOG}": STOP})
     host(bridge.root.parent.parent, retired_scopes=[], paths={"acme/inst": str(bridge.root)})
     chats = lambda: [c["title"] for c in bridge.call("GET", "/api/state")[1]["chats"]]  # noqa: E731 - polled below
     with locked(common / "worktrees/9/jflow", 0o111):  # hq cannot tell whose run a thread in the checkout is of
         bridge.start("--t3-url", stub.url)
         time.sleep(5 * test_web_t3.TEST_LIST_POLL)
         assert chats() == []
-    wait_until(lambda: chats() == ["Our org/demo#3"])
+    wait_until(lambda: chats() == ["Our org/demo#3"] and shown(bridge) == {"org/demo#6": "finished"})
+    refusals(bridge, *(("/api/threads", {"target": f"org/demo#{n}"}) for n in (6, 9)))
     assert not any(name in activity() for name in ("org/demo#7", "org/demo#9")) and bridge.call("GET", f"/api/chats/{test_web_t3.t3.chat_id('New')}")[0] == 404
     assert [shutil.rmtree(common / run) for run in ("jflow/7", "worktrees/9")]
     wait_until(lambda: len(chats()) == 2 and all(name in activity() for name in ("Old org/demo#9", "New org/demo#7")))
@@ -367,6 +367,12 @@ def test_open_in_t3_binds_its_thread_to_the_owner(bridge, monkeypatch):
     assert {name for name, _ in stub.calls[calls:]}.isdisjoint({"t3_thread_launch", "link_issue", "t3_thread_send"})
     shutil.rmtree(common / "worktrees/1")
     assert bridge.call("POST", *path)[1]["threadId"] == first[1]["threadId"]
+    git(bridge.checkout, "worktree", "add", "-q", "-b", "jflow/1", str(folder := tmp_path / "one"))
+    second = bridge.call("POST", *path)[1]  # a run's worktree gets a thread of its own, not the one at the repo's root
+    assert second["workspace"] == str(folder) == stub.threads[second["threadId"]]["worktreePath"]
+    bridge.checkout.rename(tmp_path / "gone")
+    code, out = bridge.call("POST", *path)
+    assert code == 400 and "clone" in out["error"]
 
 
 def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeypatch):
@@ -438,3 +444,80 @@ def test_setting_up_one_worktree_keeps_the_record_of_a_moved_one(ws):
     assert kept(ws).items() >= {f: v for f, v in before.items() if "/worktrees/1/" in f}.items()
     git(demo, "worktree", "repair", str(ws / "moved"))
     assert conduct(ws, inst, "org/demo#1").returncode == 0 and str(ws / "moved") in stub_calls(ws)[-1]["argv"]
+
+
+WAITING = STOP.replace("0,", '2, "reason": "The human decides: private words",')
+OPEN_T3, NEW_CHAT = ("POST", "/api/threads/org/demo/1/t3"), ("POST", "/api/chats", {"issue": "org/demo#1", "text": "go"})
+EFFECTS = ("t3_project_create", "t3_thread_launch", "link_issue", "t3_thread_send")
+
+
+@pytest.fixture
+def held(bridge, tmp_path, monkeypatch):
+    """hq web with a waiting run of org/demo#1 in its worktree, an issue list, and T3 Code. `theirs()` gives the run away."""
+    folder, stub = tmp_path / "state/hq/worktrees/org/demo/1", bridge.stub()
+    git(bridge.checkout, "worktree", "add", "-q", "-b", "jflow/1", str(folder))
+    host(tmp_path, paths={"acme/inst": str(bridge.root)})
+    mine, record = {"factory": "acme/inst"}, bridge.checkout / ".git/worktrees/1/jflow/1" / ALONE
+    put(record.parent, {ALONE: mine, LOG: WAITING})
+    monkeypatch.setattr(hq, "open_items", lambda repo: ([{"number": 1, "title": "one", "labels": []}], []))
+    monkeypatch.setattr(hq, "open_github_records", lambda *args, **kw: {})
+    give = lambda owner: lambda: put(record.parent, {ALONE: owner})  # noqa: E731 - used twice
+    return SimpleNamespace(web=bridge, stub=stub, folder=folder, record=record, theirs=give(THEIRS), ours=give(mine))
+
+
+@pytest.mark.parametrize("wait, ask", [
+    *((name, ask) for name in EFFECTS[:3] for ask in (OPEN_T3, NEW_CHAT)),
+    *(("open_items", ("GET", f"/api/{x}&refresh=1")) for x in ("activity?q=", "inbox?everyone=1", "factories/inst/queue?backlog=1"))])
+def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown_or_used(held, monkeypatch, wait, ask):
+    s, (owner, real) = held, (hq, hq.open_items) if wait == "open_items" else (held.stub, getattr(held.stub, wait))
+    s.web.start("--t3-url", s.stub.url)
+    with monkeypatch.context() as m:
+        m.setattr(owner, wait, lambda *args: (s.theirs(), real(*args))[1])
+        code, out = s.web.call(*ask)
+    assert code == (200 if ask[0] == "GET" else 409), out
+    assert not any(x in json.dumps(out) for x in ("private words", str(s.folder))), out
+    done = EFFECTS[:EFFECTS.index(wait) + 1] if wait in EFFECTS else ()
+    assert [x for x in s.stub.names() if x in EFFECTS] == list(done)
+    s.ours()
+    code, out = s.web.call(*ask)
+    assert code == 201 or (code == 200 and any(x in json.dumps(out) for x in ("private words", str(s.folder)))), out
+
+
+def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypatch):
+    s, web, stub, chat_id = held, held.web, held.stub, test_web_t3.t3.chat_id
+    monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)
+    stub.seed_project(str(web.checkout), "demo", "p-demo")
+    threads = ("old", "org/demo#1", None), ("open", "Unnamed", str(s.folder)), ("other", "org/demo#5", None), ("late", "Plain", None)
+    for tid, title, folder in threads:  # listed newest first, one a page
+        said = {"type": "assistant_message", "status": "completed", "itemId": tid, "text": "private words"}
+        stub.seed_thread("p-demo", tid, title=title, settled=tid == "old", worktree_path=folder, run=folder and "r1", items=[said])
+    web.start("--t3-url", stub.url)
+    queue = lambda: json.dumps(web.call("GET", "/api/factories/inst/queue?backlog=1")[1])  # noqa: E731 - asked often
+
+    def chats():
+        sessions = [s for item in web.call("GET", "/api/activity")[1]["items"] for s in item.get("sessions", [])]
+        return [s["id"] for s in sessions if s["kind"] == "chat"]
+
+    wait_until(lambda: sorted(chats()) == sorted(map(chat_id, ("old", "open", "other"))))
+    assert "private words" in queue() and shown(web) == {"org/demo#1": "waiting"}
+    reads = lambda tid: [a["threadId"] for a in stub.args("t3_thread_read")].count(tid)  # noqa: E731 - asked often
+    wait_until(lambda: reads("open"))  # its turn goes on in T3 Code
+    codes = lambda: [web.call("GET", f"/api/chats/{chat_id(x)}")[0] for x in ("old", "open", "late", "other")]  # noqa: E731 - polled
+    empty = target_repo(tmp_path / "far/demo", "org/demo")
+    put(s.folder, {".jflow/one/spec.md": "## Proof\n| 1 | secret claim |\n"})
+    for mapped in (None, empty):  # also once the repo is mapped to a clone without a run
+        s.theirs()
+        stub.threads["late"].update(title="org/demo#1", updatedAt="2027-01-01T00:00:00Z")  # this one names the issue only now
+        put(web.root, {".hq/repos.yml": f"org/demo: {mapped}\n"} if mapped else {})
+        assert "private words" not in queue() and chats() == [chat_id("other")]
+        wait_until(lambda: shown(web) == {} and codes() == [404, 404, 404, 200])
+        assert web.call("POST", f"/api/chats/{chat_id('open')}/messages", {"text": "go"})[0] == 404
+        before = reads("open")
+        time.sleep(5 * test_web_t3.TEST_POLL)
+        assert reads("open") == before and not reads("old") and "t3_thread_send" not in stub.names()
+    put(empty / ".git", {f"jflow/1/{ALONE}": {"factory": "acme/inst"}, f"jflow/1/{LOG}": WAITING})
+    # the factory's own run there shows, without a word from the other checkout's
+    wait_until(lambda: shown(web) == {"org/demo#1": "waiting"})
+    with urllib.request.urlopen(f"{web.url}/api/threads/org/demo/1/events", timeout=10) as r:
+        card = next(line for line in r if b"ACTIVITY_SNAPSHOT" in line)
+    assert b"private words" in card and b"secret" not in card and chats() == [chat_id("other")]
