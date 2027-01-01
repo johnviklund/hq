@@ -109,7 +109,7 @@ its repositories; and hq defines the factory as versioned code and keeps its sco
 repository is the engine and also its first instance, the factory that builds hq itself. How it is
 built is in <a href="#design">DESIGN.md</a>; what comes next is in hq's
 <a href="https://github.com/johnviklund/hq/issues" target="_blank" rel="noopener">open issues</a>.</p></div>
-    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>04926f5</code>, 2026-12-30.</span><span>The Markdown stays the source agents read.</span></div>
+    <div class="source"><span>Built from <a href="https://github.com/johnviklund/hq/tree/main" target="_blank" rel="noopener">PRODUCT.md and DESIGN.md</a> at <code>1f33a5c</code>, 2027-01-01.</span><span>The Markdown stays the source agents read.</span></div>
   </div>
 </header>
 
@@ -765,9 +765,9 @@ A checkout is one of three things:</p>
   give it a URL, also an empty one or the word <code>origin</code>. A fetch rule alone makes no remote.</li>
 <li><strong>hq looks at the files first.</strong> git passes over a missing <code>include.path</code>, a <code>config.worktree</code> or a branch file that is a
   broken link, and waits for ever on a pipe. So <code>.git</code>, <code>HEAD</code>, the branch it names, <code>commondir</code>, a linked worktree's
-  <code>gitdir</code>, <code>config</code>, <code>config.worktree</code>, the files that the checkout's own config includes, the packed refs and the tables of
-  a reftable repo must be regular files that hq may read. hq starts no git on a pipe there, gives each git call 30 seconds,
-  and lets none fetch a missing object.</li>
+  <code>gitdir</code> when present, <code>config</code>, <code>config.worktree</code>, the files that the checkout's own config includes, the packed refs and
+  the tables of a reftable repo must be regular files that hq may read. An absent <code>gitdir</code> is no fault. hq starts no git on
+  a pipe there, gives each git call 30 seconds, and lets none fetch a missing object.</li>
 <li><strong>A branch's place is looked at even when its commit is packed.</strong> git takes a broken link or a file in place of <code>refs</code>,
   <code>refs/heads</code> or a deeper folder for an absent one, and reads the packed commit. hq refuses that, and a folder in place of
   the branch file. An absent branch file is fine.</li>
@@ -808,8 +808,7 @@ refuses under an HQ that requires different vendors, and names the start that wo
 <li><strong>The start point.</strong> Only git's clean "no such ref" makes hq start <code>jflow/N</code> from the next place. When git is slow or
   fails on that branch, here or on <code>origin</code>, or the branch is there but damaged, nothing starts, and the same command
   works once git can read it. hq asks every git version the same way.</li>
-<li><strong>What a late refusal leaves.</strong> The worktree, its <code>jflow/N</code> branch and the config hq wrote for jflow can stay. After
-  <code>hq wake</code>, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
+<li><strong>What a late refusal leaves.</strong> The worktree and its <code>jflow/N</code> branch can stay. After <code>hq wake</code>, so can the lease, the labels and the follow-up. There is no new run record, ceiling or vault grant, and
   conductor has not started. The same start refuses again until someone repairs the file in that worktree, or removes the
   worktree and starts from a repaired branch.</li>
 <li><strong>A chat's Start run.</strong> It sends only <code>conductor &lt;issue URL&gt;</code>, so neither <code>roster.yml</code> nor a pin reaches that run. Under an
@@ -849,7 +848,33 @@ doc, and <code>--json</code> adds an <code>hq</code> object. <code>hq conduct</c
 A standalone factory's run gets <code>hq-standalone.json</code> there instead, which names the factory alone.
 No command writes to the HQ checkout, except that <code>hq vault confirm-local</code> leaves its
 <a href="#local-checkouts">token</a> in an HQ that is not registered. Passing the HQ's docs into headless step prompts is for
-conductor and j-skills to add.</p><h2 id="vaults">Vaults</h2><p>The HQ, each factory and each connected repo can have a vault: credentials that a run's tool needs, such as a
+conductor and j-skills to add.</p>
+<h3 id="one-launch-at-a-time-and-a-failed-one-is-undone">One launch at a time, and a failed one is undone</h3>
+<p><code>hq conduct</code>, <code>hq wake</code>, which starts <code>hq conduct</code>, and hq web's Start run and Answer share these rules (#386).</p>
+<ul>
+<li><strong>One lock per issue on a host.</strong> A launch takes <code>~/.local/state/hq/jflow-locks/&lt;owner&gt;/&lt;name&gt;/&lt;N&gt;.lock</code>, an empty file,
+  with the repo's name in lower case. The lock is exclusive, and it is the same one for every clone, factory and spelling of
+  the repo. A second launch is refused within a third of a second and writes nothing; hq web answers 409. A lock that cannot
+  be taken refuses the launch too. Other issues and other repos run at the same time.</li>
+<li><strong>The lock lasts as long as the run.</strong> Conductor gets the lock's open file, and hq closes its own only after it has
+  recorded the exit. So the issue stays locked when hq dies and conductor goes on. Conductor's own child processes do not get
+  it. <code>hq worktrees prune</code> takes the same lock and skips an issue that runs from any clone. Cancel does not need it.</li>
+<li><strong>A waiting run holds no lock, but keeps its worktree.</strong> Another clone then finds that worktree under
+  <code>~/.local/state/hq/worktrees/</code>, whatever letters it spells the repo in, and refuses. It also refuses when it cannot list
+  one of those folders.</li>
+<li><strong>A launch that fails is undone.</strong> Until conductor starts, hq keeps a second name, a hard link, of each file it is about
+  to change: the run's record, configs, ceiling and conductor policy, its HQ context, earlier vault grants and the
+  confirmations of local checkouts. If anything fails, also the start itself, hq puts them all back before it lets the lock
+  go, removes the new grant, and records no exit, run or answer. An earlier grant that hq cannot read stops the launch too. A waiting run can be answered again. A new run leaves no
+  record, ceiling, policy or grant. When a file cannot be put back, the error says where its earlier content is.</li>
+<li><strong>Once conductor has started, nothing is put back.</strong> A run that fails later is an ordinary stop.</li>
+<li><strong>Limits.</strong> The lock and the undo cover one user, one state folder and one host. When hq itself is killed before conductor
+  starts, nothing is put back: new files, or backups named <code>.&lt;file&gt;.&lt;id&gt;.undo</code>, can stay. A power cut can keep the change to
+  one folder and lose another's. The state folder and the repo's git folder must allow hard links. A chat's Start run does not go
+  through <code>hq conduct</code>, so it takes no lock and can still overlap another launch of the same issue until #377. hq keeps no
+  list of who owns a run, so when someone moves a waiting worktree out of hq's folder, another clone does not see it and
+  can start a second one.</li>
+</ul><h2 id="vaults">Vaults</h2><p>The HQ, each factory and each connected repo can have a vault: credentials that a run's tool needs, such as a
 deploy key. Config holds entry names only, and the values live in the Linux Secret Service.</p>
 <ul>
 <li><strong>Names.</strong> The HQ names its entries in <code>org.yml</code> <code>vault</code>. A factory names its own in <code>hq.yml</code> <code>vault</code>, and each
@@ -867,8 +892,8 @@ deploy key. Config holds entry names only, and the values live in the Linux Secr
   conflict stops before any lookup.</li>
 <li><strong>Runs.</strong> <code>hq conduct</code> and hq web's run launch write the run's names to a record in
   <code>~/.local/state/hq/vault/runs/</code>, outside the worktree, and give conductor only the record's id in
-  <code>$HQ_VAULT_RUN</code>. A launch replaces the worktree's earlier record, and the record goes when conductor exits.
-  The record also says how hq knows each checkout: its GitHub repo, or the id of its confirmation. The context and the
+  <code>$HQ_VAULT_RUN</code>. A launch replaces the worktree's earlier record, and the record goes when conductor exits. A
+  launch that <a href="#one-launch-at-a-time-and-a-failed-one-is-undone">fails</a> brings the earlier one back. The record also says how hq knows each checkout: its GitHub repo, or the id of its confirmation. The context and the
   record are written together, after hq has worked both out again from the same checkouts. A change since the first check
   stops the launch, and leaves the earlier context and an unfinished run's worktree as they are.</li>
 <li><strong>Use.</strong> Inside the run, <code>hq vault names</code> lists the names with no lookup, and
@@ -906,9 +931,15 @@ stored under the worktree's own folder before #375 must be stored again.</p>
 <li><strong>What ends it.</strong> A move, a copy or a backup in its place, another kind of repo, another remote, another name under
   <code>paths:</code> or another HQ. An equal path, name or first commit proves nothing.</li>
 <li><strong>A GitHub <code>origin</code> ends it for good, when it is used.</strong> Looking and comparing change nothing. Once nothing else can refuse,
-  just before the first lookup, the store or the run's record, hq removes the confirmation, or stops when it cannot.
-  Removing the <code>origin</code> later does not bring it back. hq does not notice an <code>origin</code> that came and went in between. Only the
-  checkout itself can end its confirmation this way, never a copy of it.</li>
+  just before the first lookup, the store or the start of conductor, hq removes the confirmation, or stops when it cannot.
+  Removing the <code>origin</code> later does not bring it back. hq does not notice an <code>origin</code> that came and went in between.</li>
+<li><strong>A launch ends it only when conductor starts.</strong> hq takes the row out, starts conductor, and only then removes the token's
+  file. From hq's first look at the rows until then, no confirmation can change, so when the start fails, the earlier rows
+  come back and none is lost. A launch of another issue from the same checkout, and a run that checks its confirmation,
+  wait for that and see the result.</li>
+<li><strong>Only the checkout itself can end its confirmation, never a copy of it.</strong> A copy made with <code>cp -al</code> shares the token's very
+  file, so hq also compares the folder: the checkout's own, or its git folder. A plain folder that becomes a Git repo in place
+  is still the same folder, and its confirmation ends.</li>
 <li><strong>A run</strong> keeps its access only while the confirmation it started with is the current one: it ends when that confirmation
   ends or is replaced. A remote that is added during the run is seen at the next start, not in the run (#369).</li>
 <li><strong>Limits.</strong> hq cannot tell a restore that keeps every inode number, or a program of the same user that drives a terminal
@@ -925,17 +956,84 @@ machine that can be rebuilt at any time.</p>
 <li><strong>Code scores</strong> are computed from the records when needed, so nothing extra is stored.</li>
 <li><strong>Judge scores</strong> cost money and vary between runs, so they are stored as JSON lines in hq under
   <code>scores/</code>, with the scorer's version and the judge model.</li>
-<li><strong><code>hq scores index</code></strong> builds <code>.hq/scores.db</code>. A later web UI reads that file.</li>
-<li><strong>Cost is priced when read.</strong> The index keeps each step's tokens and active seconds in
+<li><strong><code>hq scores index</code></strong> builds <code>.hq/scores.db</code>, which <code>hq scores</code>, the scorecard, trials, <code>hq improve</code>
+  and hq web read. One refresh runs at a time: it holds <code>.hq/scores.lock</code> from its first read to its
+  last write, and a second one exits 1 and changes nothing. The new index replaces the old one in one
+  step, the last of the refresh, so a failed or killed refresh leaves the last good one, and a reader
+  never waits.
+  If GitHub answers HTTP 404 for one old run's diff, that run's Slop stays blank and the refresh goes
+  on. Every other read error stops it. So does a checkout that should be there and cannot be used: one
+  <code>.hq/repos.yml</code> maps to a folder that is gone or another repo's, or one beside the instance under the
+  repo's name whose repo hq cannot tell. That is a broken link, damaged git data, a checkout without an
+  origin remote, or a folder that holds <code>.jflow/</code> runs and no git data. A checkout of another repo, a
+  linked worktree and any other plain folder are passed over. A malformed record does not stop it. The terminal shows where the
+  record is.</li>
+<li><strong>Index health</strong> is one answer, computed offline by <code>health</code> in <code>cli/hq_engine/score_index.py</code> for
+  every CLI and web reader. The index's <code>meta</code> table records what a refresh covered: its times, each
+  source's run count and latest record, what it could not read, and a SHA-256 of the local inputs.
+  <code>.hq/scores-status.json</code> records the last attempt. Both hold that attempt's ID, so an index counts
+  only with the status of the refresh that built it. Both hold fixed codes, never an error, a path or a
+  URL.</li>
+</ul>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>State</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>current</code></td>
+<td>The last refresh built this index and read every source it may, no local input has changed, and it is at most 24 hours old. <code>--max-age HOURS</code> on <code>hq scores</code> sets another limit.</td>
+</tr>
+<tr>
+<td><code>outdated</code></td>
+<td>The last refresh failed, was killed, skipped a record, left out one of the factory's sources or read one that nothing tracks, a refresh runs now, a local input changed, or the index is too old.</td>
+</tr>
+<tr>
+<td><code>unknown</code></td>
+<td>The index is missing, damaged, has other columns than this hq, or is from before coverage was recorded. Also when the status file is damaged or a local input cannot be read.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The factory's sources are its own repo, each repo in <code>hq.yml</code> <code>repos</code> and their local checkouts. Named
+  repos or a <code>.hq/scores-repos.txt</code> that leaves one out give an <code>outdated</code> index. So does a named
+  checkout that is in neither the factory's sources nor <code>.hq/scores-repos.txt</code>, because hq would not
+  notice a run added there. A refresh resolves every link once, before the membership check, and uses
+  that folder to the end.</p>
+<p>Local inputs are the factory's sources, <code>.hq/scores-repos.txt</code>, <code>hq.yml</code> <code>repos</code>, the <code>.jflow/</code> run
+  folders of each local source, judge scores and <code>scores/sweeps.jsonl</code>. GitHub sources are as of the
+  refresh and are not checked live. An <code>outdated</code> index still shows its tables. One that cannot be read shows none, and <code>hq scores</code>
+  exits 1. Coverage passes the same membership and visibility filter as the runs, so a hidden source
+  shows no name and no count. An index from before coverage has one total of runs without <code>run.jsonl</code>,
+  shown only when every stored repo is visible.
+- <strong>Automatic decisions need a <code>current</code> index.</strong> <code>hq trials evaluate</code> and <code>hq trials sync</code> with an
+  active trial exit 1 without one. When there is no index at all, as in the daily defect-sweep
+  workflow, they read the repos live and refuse a partial read, a shortened <code>.hq/scores-repos.txt</code> or a
+  <code>scores/</code> ledger they cannot reach. Without an active trial, <code>hq trials sync</code> reads no decisions and
+  can start a queued trial. <code>hq improve</code> skips lesson retirement, repeated failures and check-seat
+  escaped defects, and still does the rest.
+- <strong>An index holds only the factory's own repos.</strong> Every source must be the factory's own checkout or
+  repo, or be listed in <code>hq.yml</code> <code>repos</code>. That covers named repos and <code>.hq/scores-repos.txt</code> too. A
+  refresh with any other source exits 1. <code>privacy.is_member_repo</code> is the only ownership test, and
+  readers apply it again to what is stored. <code>hq scores REPO</code> saves nothing, so it takes any repo. The
+  name of one of the factory's repos always means that repo on GitHub, also where the working directory
+  holds a folder <code>owner/name</code>; <code>./owner/name</code> is the folder. A refresh, a report and a live trial read
+  all read the folder whose repo and visibility they checked, even when a link to it moves meanwhile.
+- <strong>Cost is priced when read.</strong> The index keeps each step's tokens and active seconds in
   <code>step_usage</code>; <code>prices.yml</code> at the instance root holds dated USD prices per million tokens, so a
   price change needs no re-index. A run's active minutes and cost cover every step after the spec
   and read <code>unknown</code> when any of them lacks usage or a price, never a partial figure or $0. A
-  checker's medians are per check, since the builder's cost already carries the checks it caused.</li>
-<li><strong><code>hq scores scorecard</code></strong> writes <code>docs/scorecard.md</code> from <code>.hq/scores.db</code> alone, with no GitHub
-  call: the same Seats, Repos, Retrieval and Runs tables as <code>hq scores</code>, then judge scores, one row for each
-  scorer, scorer version and judge model. <code>--check</code> exits 1 when the page is missing or out of
-  date and writes nothing. <code>hq check all</code> does not run it, because the index is local to a machine.</li>
-<li><strong><code>hq sweep</code></strong> logs escaped defects. Seven days after a run's <code>done</code>, it reads the commits that
+  checker's medians are per check, since the builder's cost already carries the checks it caused.
+- <strong><code>hq scores scorecard</code></strong> writes <code>docs/scorecard.md</code> from <code>.hq/scores.db</code> alone, with GitHub asked
+  only who may see each repo: the same Seats, Repos, Retrieval and Runs tables as <code>hq scores</code>, then judge scores, one row for each
+  scorer, scorer version and judge model. The page says nothing about when the index was built, so the
+  same index always gives the same page. <code>--check</code> writes nothing and calls no GitHub. It exits 0 when
+  the page matches a <code>current</code> index, 1 when the page differs or is missing or there is no index to
+  read, and 2 when the page matches an index that is not <code>current</code>. <code>--check --parity-only</code> only warns
+  about the last case. <code>hq check all</code> does not run it, because the index is local to a machine.
+- <strong><code>hq sweep</code></strong> logs escaped defects. Seven days after a run's <code>done</code>, it reads the commits that
   reached the default branch in those days. A commit counts when it touches a file the run changed
   and carries a fix signal: a fix word such as fix, bug, revert, hotfix or regression in its subject,
   or the run's <code>#N</code> or slug anywhere in its message. A commit is dated by when it reached the default
@@ -953,9 +1051,8 @@ machine that can be rebuilt at any time.</p>
   with the <code>HQ_SWEEP_TOKEN</code> secret, skips when the secret is missing, and commits the state file and
   any <code>run.jsonl</code> it appended to. It checks out with <code>HQ_SWEEP_TOKEN</code>, so the push reaches the
   protected <code>main</code>, and runs <code>git pull --rebase</code> before <code>git push</code> in case <code>main</code> moved meanwhile. <code>hq scores</code> and <code>docs/scorecard.md</code> show each finished run's
-  Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.</li>
-<li>
-<p><strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
+  Escaped count and its Sweep status: <code>swept</code>, <code>open</code> while the seven days run, or <code>due</code> after them.
+- <strong><code>scores/decisions.jsonl</code></strong> records each human decision with its reason, so the dream pass can
   learn how a person decides. One JSON line per decision holds <code>v</code>, <code>id</code>, <code>at</code>, <code>repo</code>, <code>target</code>,
   <code>kind</code>, <code>decision</code>, <code>reason</code>, <code>actor</code>, <code>context</code> and <code>source</code>. Every string is redacted before
   it is written, and <code>hq check all</code> rejects a line that holds a secret or is malformed. <code>hq gate</code>
@@ -965,11 +1062,9 @@ machine that can be rebuilt at any time.</p>
   <code>hq decisions sync</code> collects the owner's applied <code>/approve</code> and <code>/reject</code> comments, plus jflow's
   <code>Yes:</code>, <code>Checks allowed:</code> and Accepted lines, from GitHub and <code>.jflow/</code> files. It skips ids it
   already holds, and the defect-sweep workflow runs it daily. <code>hq scores</code> ignores the file.</p>
-</li>
-<li>
-<p><strong><code>retrieval_entries</code></strong> in <code>.hq/scores.db</code> holds one row per knowledge entry a <code>jflow.py recall</code>
-  lookup returned: <code>ref</code>, <code>kind</code>, <code>layer</code>, <code>at</code>, <code>repo</code> and <code>slug</code>. It is how hq counts a lesson's use.</p>
-</li>
+<ul>
+<li><strong><code>retrieval_entries</code></strong> in <code>.hq/scores.db</code> holds one row per knowledge entry a <code>jflow.py recall</code>
+  lookup returned: <code>ref</code>, <code>kind</code>, <code>layer</code>, <code>at</code>, <code>repo</code> and <code>slug</code>. It is how hq counts a lesson's use.</li>
 <li><strong><code>hq improve</code></strong> turns these signals into at most one draft pull request and one Backlog issue per
   run, at factory scope. It reads <code>.hq/scores.db</code>, <code>scores/decisions.jsonl</code>, <code>scores/trials.jsonl</code>,
   <code>scores/improvements.jsonl</code>, <code>hq learn report</code>, the factory brain's lessons and research, and the
@@ -981,7 +1076,10 @@ machine that can be rebuilt at any time.</p>
 <li><strong>brain upkeep</strong> in the factory's own brain: retiring an active lesson with no factory-layer
     retrieval in <code>--max-unused-days</code> (30) after at least <code>--min-retrieval-runs</code> (10) <code>retrieval: on</code>
     runs since its <code>last-confirmed</code> date. Only <code>wiki/lessons/</code> may change, and <code>hq brain check</code> must
-    pass. An index built before <code>retrieval_entries</code> existed retires nothing;</li>
+    pass. Nothing is retired while lesson use is unknown: when a lookup in those days names a factory
+    lesson by an opaque ID such as <code>lrev-…</code>, returned knowledge without listing it, or lists an entry
+    without its layer. A run with no scored step yet counts here too. Nor is any retired when the refresh
+    had to leave out a source the factory's audience may not see. The reason then names no source;</li>
 <li>a <strong>seat-pool update</strong> in the instance: one builder added to <code>seats.build.pool</code>. A YAML diff of
     <code>roster.yml</code> refuses any other key, and <code>hq check all</code> must pass in the worktree.</li>
 </ul>
@@ -1828,7 +1926,9 @@ waits for the access-control decision in <code>PRODUCT.md</code>:</p>
     repos, the Retrieval table of <code>hq scores</code>, and a filterable runs table, from <code>.hq/scores.db</code>
     and <code>benchmarks/</code>. Retrieval splits finished runs by
     whether <code>jflow.py recall</code> returned knowledge, with each state's corrections per change, first
-    check clean share and median fix rounds.</li>
+    check clean share and median fix rounds. The index's state, its reason and <code>hq scores index</code> show
+    at the top and again under Trials. The top also lists each visible repo's run count, latest
+    record and problems.</li>
 <li>Improvement is one page with no tabs in action order: Proposals, Dreaming, Lessons, and Decisions.
     Proposals reads <code>scores/improvements.jsonl</code> read-only with live GitHub state (cached 60 seconds
     with Refresh), offering Mark ready when draft, Merge, and Reject with a required reason on open
