@@ -320,7 +320,7 @@ def _archive_runs(h: ModuleType, root: Path, cand: dict, git_dir: Path, dry_run:
     """Keep the log and, as it is, the owner record of every run in the worktree beside the repo's other finished ones: all of
     them or none. A run that is not this factory's, or still goes on, stops it. Returns each archived log's lines."""
     common, number, logs = cand["common_dir"], cand["item"]["number"], {}
-    runs = {n: h.org.enforce_run_owner(h, cand["checkout"], int(n), root, cand["hq"])
+    runs = {n: h.org.enforce_run_owner(h, cand["checkout"], int(n), root, h.org.resolve(h, root, cand["explicit_hq"], False))
             for n in {str(number), *filter(str.isdigit, h.org.folder_names(git_dir / "jflow"))}}
     if any(busy(git_dir, common, int(n)) for n in runs for busy in (_has_live_conductor_lock, _has_unsynced_outbox)):
         raise HqError(f"a run in {git_dir} still goes on or has unsynced writes")
@@ -617,7 +617,7 @@ def prune_worktrees(
             candidates.append({
                 "repo": nwo,
                 "checkout": checkout,
-                "hq": h.org.resolve(h, root, explicit_hq, need_checkout=False),
+                "explicit_hq": explicit_hq,
                 "common_dir": common_dir,
                 "wt_git_dir": wt_git_dir,
                 "item": item,

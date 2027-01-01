@@ -138,6 +138,8 @@ FAULTS = {
     "linked folder": lambda c: ((c / LIVE).rename(c / "aside"), (c / LIVE).symlink_to(c / "aside")),
     "both files": lambda c: put(c, {f"{LIVE}/{ALONE}": {"factory": "acme/inst"}}),
     "live and archive disagree": lambda c: put(c, {f"{ARCHIVE}/{HQ_RECORD}": OTHER}),
+    "live and archive name two folders": lambda c: put(c, {f"{ARCHIVE}/{HQ_RECORD}": {"factory": "acme/inst", **GITHUB, "path": "/b"}}),
+    "standalone with an HQ": lambda c: (c / LIVE / HQ_RECORD).rename(c / LIVE / ALONE),
     "another run in its worktree": lambda c: put(c, {f"worktrees/1/jflow/2/{HQ_RECORD}": OTHER}),
 }
 
@@ -145,12 +147,13 @@ FAULTS = {
 @pytest.mark.parametrize("name", FAULTS)
 def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
     common, me = tmp_path / ".git", viewer(world, repo="acme/hq")
-    put(common, {f"{LIVE}/{HQ_RECORD}": rec(world, **GITHUB), f"{LIVE}/{LOG}": STOP, f"{ARCHIVE}/{LOG}": STOP})
-    status = lambda: hq.org.run_owner_status(hq, tmp_path, 1, world.d / "inst", me, host={})  # noqa: E731 - asked twice
-    assert status() == "owned"
+    put(common, {f"{LIVE}/{HQ_RECORD}": rec(world, **GITHUB), f"{LIVE}/{LOG}": STOP, f"{ARCHIVE}/{LOG}": STOP,
+                 f"worktrees/1/jflow/3/{HQ_RECORD}": rec(world, repo="acme/hq", path="/before")})
+    status = lambda me=me: hq.org.run_owner_status(hq, tmp_path, 1, world.d / "inst", me, host={})  # noqa: E731 - asked often
+    assert status() == "owned"  # also beside a run from when the HQ was in another folder
     fault = FAULTS[name](common)
     with fault if hasattr(fault, "__enter__") else contextlib.nullcontext():
-        assert status() == "unreadable"
+        assert status() == "unreadable" and status(None) in ("unreadable", "foreign")
         with pytest.raises(hq.org.NotOurs):
             hq.org.enforce_run_owner(hq, tmp_path, 1, world.d / "inst", me, host={})
 
@@ -158,6 +161,7 @@ def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
 @pytest.mark.parametrize("files, started, visible", [
     ({}, False, True), ({f"{LIVE}/notes.txt": ""}, False, False), ({f"{LIVE}/release-compatibility.json": "{}"}, True, False),
     ({f"{LIVE}/{LOG}": STOP}, True, False), ({f"{ARCHIVE}/{LOG}": STOP}, True, True),
+    ({f"{LIVE}/{LOG}": STOP, f"worktrees/1/jflow/2/{ALONE}": {"factory": "acme/inst"}}, True, False),
     ({f"{ARCHIVE}/{LOG}": STOP.replace("0,", "2,")}, True, False), ({f"{ARCHIVE}/outbox.jsonl": "{}"}, True, False)])
 def test_a_run_without_a_record_is_unknown_and_only_finished_history_shows(world, tmp_path, files, started, visible):
     (tmp_path / ".git").mkdir()
@@ -229,15 +233,17 @@ def test_hq_conduct_refuses_a_run_of_another_owner(single):
     assert len(stub_calls(s.box)) == 1
 
 
+@pytest.mark.parametrize("change", ["record", "HQ"])
 @pytest.mark.parametrize("owner, name", [(hq.worktrees, "hold_conduct_lock"), (hq.checkouts, "retiring")])
-def test_a_record_that_changes_during_a_wait_stops_the_launch(single, monkeypatch, owner, name):
-    s, real = single, getattr(owner, name)
+def test_an_owner_that_changes_during_a_wait_stops_the_launch(single, monkeypatch, owner, name, change):
+    s, real, theirs = single, getattr(owner, name), json.dumps(OTHER)
     assert s.launch().returncode == 2
-    theirs = json.dumps(OTHER)
+    b = org_at(s.box, "hq-b", ["org/app"], jev=True, hosted_agents=True, vault=[])
+    left, swap = (theirs, lambda: s.record().write_text(theirs)) if change == "record" else (s.record().read_text(), lambda: host(s.box, hq=str(b)))
     with monkeypatch.context() as m:
-        m.setattr(owner, name, lambda *args, **kw: (s.record().write_text(theirs), real(*args, **kw))[1])
+        m.setattr(owner, name, lambda *args, **kw: (swap(), real(*args, **kw))[1])
         stops(s.launch(), "jflow/1")
-    assert s.record().read_text() == theirs and len(stub_calls(s.box)) == 1
+    assert s.record().read_text() == left and s.status() == "foreign" and len(stub_calls(s.box)) == 1
 
 
 @pytest.mark.parametrize("bad", [OTHER, "{"])
@@ -295,11 +301,8 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path):
     def state():
         return [(s.st_ino, s.st_size, s.st_mtime_ns) for s in map(os.stat, (record, record.parent, record.parent.parent))]
 
-    def second():
-        put(late, {ALONE: {"factory": "secret-org/studio"}})
-
-    def remap():
-        put(web.root, {".hq/repos.yml": f"org/demo: {clone}\n"})
+    second = lambda: put(late, {ALONE: {"factory": "secret-org/studio"}})  # noqa: E731 - a key below
+    remap = lambda: put(web.root, {".hq/repos.yml": f"org/demo: {clone}\n"})  # noqa: E731 - as second
     undo = {second: lambda: shutil.rmtree(late), remap: lambda: (web.root / ".hq/repos.yml").unlink()}
     for fault in (lambda: put(record.parent, {ALONE: {"factory": "secret-org/studio"}}), lambda: put(record.parent, {ALONE: "{"}),
                   lambda: locked(record), lambda: locked(record.parent.parent, 0o111), second, remap):

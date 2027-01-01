@@ -517,12 +517,12 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
 |---|---|---|
 | `owned` | the record names this factory, by its GitHub name, and this HQ | goes on |
 | `foreign` | it names another factory or HQ, or a run under an HQ is now looked at from a standalone factory | refuses |
-| `unreadable` | a file or folder is denied, damaged or a link, or two records disagree | refuses |
+| `unreadable` | a file or folder is denied, damaged or a link, or two records of the run disagree on any owner field | refuses |
 | `unknown` | no record proves an owner | goes on only when the host has no `hqs:` or `retired_scopes:` |
 
 - **Where it is checked.** `hq conduct`, `hq wake` before it claims or reclaims a lease, `hq worktrees prune`, and in hq web
   Start run, Answer, Cancel, Open in T3 Code and a chat's Start run. Each one checks again after it has waited for GitHub, a
-  lock or T3 Code. A refusal changes no file. Wake can always renew and release its own lease.
+  lock or T3 Code, each time against the HQ the host names then. A refusal changes no file. Wake can always renew and release its own lease.
 - **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
   terminal, and hides the run from every page.
 - **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with

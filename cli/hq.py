@@ -2821,7 +2821,7 @@ def cmd_conduct(a):
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
     with worktrees.hold_conduct_lock(h, repo, number) as lock_fd, hosts.undoing(f"start {repo}#{number}") as undo:
-        run = org.enforce_run_owner(h, checkout, number, root, hq)  # again after GitHub and the lock
+        run = org.enforce_run_owner(h, checkout, number, root, org.resolve(h, root, a.hq))  # again after GitHub and the lock
         launch = compat.prepare_launch(
             h, root, repo, number, checkout, undo,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
@@ -2863,7 +2863,7 @@ def cmd_conduct(a):
         try:
             code = _run_conductor_events(
                 lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: org.write_context(
-                    h, root, clog.parent, granted["hq"], run, undo), args, bufsize=1, env=child_env),
+                    h, root, clog.parent, granted["hq"], a.hq, run, undo), args, bufsize=1, env=child_env),
                 clog.parent / CONDUCTOR_EVENTS)
         finally:
             if undo.over:  # conductor started

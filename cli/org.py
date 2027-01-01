@@ -351,8 +351,8 @@ def run_viewer(h: ModuleType, root: Path, hq: dict | None, host: dict | None = N
 
 def _judge(data: dict, alone: bool, me: dict) -> str:
     """Whose one record is, `alone` for a standalone factory's. Another factory or HQ wins over what hq cannot tell."""
-    factory, repo, path, known = (data.get(k) or "" for k in SAYS_WHO[:4])
-    if not all(isinstance(x, str) for x in (factory, repo, path, known)) or not (factory if alone else path):
+    factory, repo, path, known = said = [data.get(k) or "" for k in SAYS_WHO[:4]]
+    if {*map(type, said)} != {str} or (not factory or any(said[1:]) if alone else not path):  # a standalone one names no HQ
         raise ValueError("a damaged owner record")
     factory, repo, hq = factory.casefold(), repo.casefold(), me["hq"]
     if alone != (hq is None) or factory not in ("", me["factory"], me["folder"]) or (repo and repo != hq["repo"]):
@@ -405,22 +405,23 @@ def read_run(h: ModuleType, checkout: Path, number: int, me: dict, found: dict |
                 said[at / name] = _judge(data, name == STANDALONE_FILE, me), name, *(str(data.get(k)) for k in SAYS_WHO)
             if at / CONTEXT_FILE in said and at / STANDALONE_FILE in said:
                 raise ValueError("two owner records")
-            started |= at in folders and not RUN_FILES.isdisjoint(held)
+            started |= at in folders and not {CONTEXT_FILE, STANDALONE_FILE, *RUN_FILES}.isdisjoint(held)
             if "conductor.jsonl" in held:
                 (at / "conductor.jsonl").open("rb").close()
     except (OSError, ValueError, AttributeError, RecursionError, identity.Broken) as e:
         why = h.denied(e) if isinstance(e, OSError) else f"{at} has a damaged owner record, two of them or a broken checkout"
         return Run(UNREADABLE, folders, records, True, f"cannot be read: {why}", checkout)
-    where = " and ".join(str(f.parent) for f in said) or ", ".join(map(str, folders))
-    kinds = {status for status, *_ in said.values()} or {UNKNOWN}
-    if len(kinds) > 1 or (kinds != {OWNED} and len(set(said.values())) > 1):
+    own = {who for file, who in said.items() if file.parent in folders}  # a run beside it can refuse this one, never prove it
+    kinds = {who[0] for who in said.values() if who in own or who[0] != OWNED} or {UNKNOWN}
+    where = " and ".join(str(f.parent) for f, who in said.items() if f.parent in folders or who[0] in kinds) or ", ".join(map(str, folders))
+    if len(kinds) > 1 or len(own) > 1:
         return Run(UNREADABLE, folders, records, True, f"has owner records that disagree, in {where}", checkout)
     why = f"has no owner that hq can verify, in {where}"
     if FOREIGN in kinds:
-        _, name, factory, repo, path, *_ = next(iter(said.values()))
+        _, name, factory, repo, path, *_ = next(who for who in said.values() if who[0] == FOREIGN)
         owner = "no HQ" if name == STANDALONE_FILE else f"HQ {path if repo == 'None' else repo}"
         why = f"belongs to factory {factory} of {owner}, as {where} says"
-    return Run(kinds.pop(), folders, records, started or bool(records), why, checkout)
+    return Run(kinds.pop(), folders, records, started, why, checkout)
 
 
 def run_owner_status(h: ModuleType, checkout: Path, number: int, root: Path, hq: dict | None, *, host: dict | None = None) -> str:
@@ -448,20 +449,21 @@ def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
         f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
 
 
-def write_context(h: ModuleType, root: Path, run_dir: Path, hq: dict | None, seen: Run, undo) -> None:
-    """Record whose run it is in its <git-dir>/jflow/<N>/, the last step before it starts. `seen` is enforce_run_owner's answer
+def write_context(h: ModuleType, root: Path, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:
+    """Record whose run it is, the last step before it starts under `hq`, still the factory's. `seen` is enforce_run_owner's answer
     before the launch wrote anything. The owner never changes: a run without a provable one keeps its record or gets one saying so."""
-    now = read_run(h, seen.checkout, int(run_dir.name), run_viewer(h, root, hq))
-    if (now.status, now.records) != (seen.status, seen.records):
-        raise NotOurs(f"the owner record of the run in {run_dir} changed while hq got it ready, so nothing was started")
+    me = run_viewer(h, root, hq)
+    now = read_run(h, seen.checkout, int(run_dir.name), me)
+    if (now.status, now.records) != (seen.status, seen.records) or me != run_viewer(h, root, resolve(h, root, explicit)):
+        raise NotOurs(f"the owner of the run in {run_dir}, or this factory's HQ, changed while hq got it ready, so nothing was started")
     file = run_dir / (CONTEXT_FILE if hq else STANDALONE_FILE)
-    old = seen.records.get(file) or next(iter(seen.records.values()), None)
+    old = seen.records.get(file) or next((text for f, text in seen.records.items() if f.parent in seen.folders), None)
     if seen.status == UNKNOWN and file in seen.records:
         return
     if seen.status == OWNED or not old:
-        said = json.loads(old) if old else {"origin_unknown": True} if seen.started else {}
         data = context(h, hq) if hq else {"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}
-        old = json.dumps({**data, **{k: said[k] for k in SAYS_WHO if k in said}}, indent=2) + "\n"
+        said = json.loads(old) if old else {**data, "origin_unknown": True} if seen.started else data
+        old = json.dumps({**said, **{k: v for k, v in data.items() if k not in SAYS_WHO}}, indent=2) + "\n"
     undo.keep(file)
     h.hosts.write_text(file, old, 0o666)
 

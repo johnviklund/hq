@@ -2865,7 +2865,7 @@ class Console:
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
             t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: h.org.write_context(
-                h, root, clog.parent, granted["hq"], run, undo), args, **popen),
+                h, root, clog.parent, granted["hq"], explicit, run, undo), args, **popen),
                      lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)
 

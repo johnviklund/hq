@@ -2163,8 +2163,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                         continue
                     try:
                         checkout = h.find_checkout(root, cand["repo"])
-                        hq = h.org.resolve(h, root, getattr(a, "hq", None))
-                        h.org.enforce_run_owner(h, checkout, cand["number"], root, hq)
+                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))
                         h.compat.preflight_wake(
                             h, checkout, cand["repo"], cand["number"],
                             explicit_conductor=getattr(a, "conductor", None),
@@ -2176,7 +2175,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                         )
                         # hq conduct would refuse an unconfirmed checkout after the claim
                         h.vault.plan(h, root, h.org.enforce(h, root, getattr(a, "hq", None)), cand["repo"], getattr(a, "hq", None))
-                        h.org.enforce_run_owner(h, checkout, cand["number"], root, hq)  # again after the probes
+                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))  # again
                     except h.org.NotOurs as exc:
                         _add_refusal(refused, refused_seen, cand["repo"], cand["number"], "issue", "run_owner", str(exc))
                         continue
