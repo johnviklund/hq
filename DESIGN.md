@@ -19,7 +19,7 @@ Three parts, each with one job, configured as versioned, deterministic code:
   instance, `hq context <repo>#<N>` finds a connected repo's checkout and steering docs, and
   `hq conduct <repo>#<N>` runs conductor in an isolated `jflow/<N>` worktree, so one session
   reaches every connected repo (#117). `hq worktrees prune` archives each finished worktree's
-  `conductor.jsonl` into `<common-git-dir>/jflow/<N>/conductor.jsonl`, removes clean merged
+  `conductor.jsonl` and [owner record](#every-run-keeps-its-owner) into `<common-git-dir>/jflow/<N>/`, removes clean merged
   `jflow/<N>` worktrees, and deletes their local branch refs while skipping dirty, unpushed,
   locked, unsynced-outbox, or open T3 Code thread worktrees; `hq conduct` and `hq wake` run it
   automatically as a best-effort pass (#257).
@@ -462,8 +462,9 @@ before they start anything, and name each broken rule. A factory that declares `
 no HQ checkout passes `hq check all` on syntax alone. `hq context` and `hq conduct` stop there and
 say how to point at the HQ. `hq context` prints `hq: <path>` and an `hq <doc>: <path>` line for each
 doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch write the resolved HQ to
-`<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
-A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone.
+`<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `hq_id`, `HEAD`, policy, owners, docs and vault names.
+A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone. Either file is the run's
+[owner record](#every-run-keeps-its-owner).
 No command writes to the HQ checkout, except that `hq vault confirm-local` leaves its
 [token](#local-checkouts) in an HQ that is not registered. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
@@ -491,9 +492,51 @@ conductor and j-skills to add.
 - **Limits.** The lock and the undo cover one user, one state folder and one host. When hq itself is killed before conductor
   starts, nothing is put back: new files, or backups named `.<file>.<id>.undo`, can stay. A power cut can keep the change to
   one folder and lose another's. The state folder and the repo's git folder must allow hard links. A chat's Start run does not go
-  through `hq conduct`, so it takes no lock and can still overlap another launch of the same issue until #377. hq keeps no
-  list of who owns a run, so when someone moves a waiting worktree out of hq's folder, another clone does not see it and
-  can start a second one.
+  through `hq conduct`, so it takes no lock and can still overlap another launch of the same issue until #377. An owner record
+  is in one clone's git folder, so when someone moves a waiting worktree out of hq's folder, another clone does not see it
+  and can start a second one.
+
+### Every run keeps its owner
+
+The owner record of a run says which factory and HQ started it. No later launch, prune or host setting changes that (#393).
+`cli/org.py` holds the one reader, `run_owner_status`. It works offline, reads files alone and never guesses from `hq.yml`
+`repos`. It looks at the run's live folder, its archived one and every other numbered folder in the issue's worktree.
+
+`hq_id` identifies the HQ in the record:
+
+| HQ | `hq_id` | A run is the HQ's when |
+|---|---|---|
+| With a GitHub remote | its id under `hqs:`, else null | the record's `repo` is the same |
+| Registered, no GitHub remote | its id under `hqs:` | the id is the same, or the run is from before the registration, at the same path and root commit |
+| Not registered, no GitHub remote | an id from its root commit | the id and the `path` are both the same |
+| The same, without a commit or in a shallow clone | null | never, so its runs are `unknown` |
+
+The reader gives one of four answers, and one check, `enforce_run_owner`, acts on it:
+
+| Answer | Meaning | What hq does |
+|---|---|---|
+| `owned` | the record names this factory, by its GitHub name, and this HQ | goes on |
+| `foreign` | it names another factory or HQ, or a run under an HQ is now looked at from a standalone factory | refuses |
+| `unreadable` | a file or folder is denied, damaged or a link, or two records disagree | refuses |
+| `unknown` | no record proves an owner | goes on only when the host has no `hqs:` or `retired_scopes:` |
+
+- **Where it is checked.** `hq conduct`, `hq wake` before it claims or reclaims a lease, `hq worktrees prune`, and in hq web
+  Start run, Answer, Cancel, Open in T3 Code and a chat's Start run. Each one checks again after it has waited for GitHub, a
+  lock or T3 Code. A refusal changes no file. Wake can always renew and release its own lease.
+- **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
+  terminal, and hides the run from every page.
+- **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
+  `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
+  GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.
+- **Unrecorded history.** On a host with registered HQs, hq web still shows an unknown run, to read only, when it is archived
+  and finished. Nothing there can start, answer or cancel it.
+- **Pruning keeps the record.** `hq worktrees prune` writes the log and the record of every numbered folder in the worktree to
+  `<common-git-dir>/jflow/<N>/`, synced to disk, before it removes the worktree. It copies an unknown record as it is and
+  makes none for a run without one. On an error or a conflict it keeps both copies and the worktree, and names both folders.
+- **A missing worktree folder stops the launch.** Setting up a worktree no longer runs `git worktree prune`, which also
+  removed the records of other issues whose folder was moved. hq names the folder and the `git worktree repair` command.
+- **It says who, and allows nothing.** `hq_id` and the root commit never open a vault scope or a credential. Those follow the
+  registered `vault_scope` and the [confirmation of a local checkout](#local-checkouts) alone.
 
 ## Vaults
 

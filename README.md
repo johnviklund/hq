@@ -159,7 +159,7 @@ hq vault names [--repo R]                            # list the vault entry name
 hq vault set NAME [--repo R] < value                 # store or replace an entry's value from stdin
 hq vault confirm-local [DIR]                         # confirm, once and in a terminal, a checkout without a GitHub origin
 hq vault run NAME [NAME ...] -- TOOL [ARGS ...]      # start TOOL with only those entries in its environment
-hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
+hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and owner records, then prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
 hq feed [--all] [--repo R] [--json]                  # active issues, pull requests and jflow runs, by column

@@ -433,7 +433,7 @@ class Chat:
             self._changed()
         threading.Thread(target=self.turn, args=(text,), daemon=True).start()
 
-    def start_run(self, card_id: str, enforce_launch):
+    def start_run(self, card_id: str, enforce_launch, refuse_other_run):
         """The human's Start run on a waiting Start run card: settle the card and continue conductor in this chat,
         as its next turn. Busy, the card still waiting, while a turn runs; Busy for a card already started."""
         def waiting():
@@ -450,6 +450,7 @@ class Chat:
         enforce_launch(self.factory["root"], repo, int(number))
         with self.cond:
             c = waiting()
+            refuse_other_run(self.factory["root"], repo, int(number))  # the last look, after every wait
             self.send(f"conductor https://github.com/{repo}/issues/{number}")
             c["state"] = "started"
             self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs

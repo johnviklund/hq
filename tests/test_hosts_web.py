@@ -273,7 +273,7 @@ def test_reads_stop_while_ownership_cannot_be_read(hosted):  # check-1 defect 1
 def test_a_standalone_factory_keeps_its_runs_in_a_shared_repo(hosted):  # check-1 defect 2
     web = hosted
     data = yaml.safe_load(hq.factories_file().read_text())
-    hq.factories_file().write_text(yaml.safe_dump({"hqs": data["hqs"]}))
+    hq.factories_file().write_text(yaml.safe_dump({"hqs": data["hqs"], "paths": data["paths"]}))  # the name its runs record
     cfg = yaml.safe_load((web.root / "hq.yml").read_text())
     (web.root / "hq.yml").write_text(yaml.safe_dump({k: v for k, v in cfg.items() if k != "hq"}))
     web.start()

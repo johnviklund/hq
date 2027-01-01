@@ -1225,7 +1225,7 @@ def scan_repo(h: ModuleType, root: Path, nwo: str, gate_label: str, gate_column:
 
 def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: dict,
                            gate_label: str, trust: TrustCache, now: dt.datetime,
-                           dry_run: bool) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+                           dry_run: bool, explicit_hq: str | None = None) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     """Reclaim or escalate expired leases. Returns (active, reclaimed, escalated, skipped)."""
     max_reclaims = int(cfg["max_reclaims"])
     active: list[dict] = []
@@ -1241,6 +1241,18 @@ def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: d
         if lease["locked"]:
             skipped.append({"repo": nwo, "number": num, "action": "reclaim", "reason": "conductor_lock_active"})
             active.append(lease)
+            continue
+
+        def ours(lease: dict = lease) -> bool:
+            """Whether the lease's run is this factory's to touch. Without a checkout here there is no run here."""
+            try:
+                h.org.enforce_run_owner(h, h.find_checkout(root, lease["repo"]), lease["number"], root, h.org.resolve(h, root, explicit_hq, False))
+            except h.HqError as exc:
+                if not isinstance(exc, h.NoCheckout) or isinstance(exc, h.BrokenCheckout):
+                    skipped.append({"repo": lease["repo"], "number": lease["number"], "action": "reclaim", "reason": "run_owner", "detail": str(exc)})
+                    return False
+            return True
+        if not ours():
             continue
         if dry_run:
             new_reclaims = lease["reclaims"] + 1
@@ -1286,6 +1298,8 @@ def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: d
             except ValueError:
                 pass
 
+        if not ours():  # again after GitHub
+            continue
         new_reclaims = int(live_payload.get("reclaims") or 0) + 1
         updated = dict(live_payload)
         updated["v"] = 1
@@ -1897,7 +1911,7 @@ def cmd_wake(h: ModuleType, a) -> None:
 
         # Step 1: Reclaim / escalate expired leases.
         active_leases, reclaimed, escalated, skipped = reclaim_expired_leases(
-            h, root, all_leases, cfg, gate_label, trust, now, dry_run,
+            h, root, all_leases, cfg, gate_label, trust, now, dry_run, getattr(a, "hq", None),
         )
 
         # Step 2: Cancel invalid follow-ups (closed / needs-human) and find due follow-ups.
@@ -2087,6 +2101,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                     policy_ev = None
                     try:
                         checkout = h.find_checkout(root, cand["repo"])
+                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))
                         existing_wt = h.compat._existing_worktree(h, checkout, cand["number"])
                         pinned_cfg = h.policy.pinned_jflow_config_for_worktree(h, existing_wt, cand["number"])
                         policy_ev = h.policy.evaluate_launch(
@@ -2148,6 +2163,8 @@ def cmd_wake(h: ModuleType, a) -> None:
                         continue
                     try:
                         checkout = h.find_checkout(root, cand["repo"])
+                        hq = h.org.resolve(h, root, getattr(a, "hq", None))
+                        h.org.enforce_run_owner(h, checkout, cand["number"], root, hq)
                         h.compat.preflight_wake(
                             h, checkout, cand["repo"], cand["number"],
                             explicit_conductor=getattr(a, "conductor", None),
@@ -2159,6 +2176,10 @@ def cmd_wake(h: ModuleType, a) -> None:
                         )
                         # hq conduct would refuse an unconfirmed checkout after the claim
                         h.vault.plan(h, root, h.org.enforce(h, root, getattr(a, "hq", None)), cand["repo"], getattr(a, "hq", None))
+                        h.org.enforce_run_owner(h, checkout, cand["number"], root, hq)  # again after the probes
+                    except h.org.NotOurs as exc:
+                        _add_refusal(refused, refused_seen, cand["repo"], cand["number"], "issue", "run_owner", str(exc))
+                        continue
                     except h.policy.PolicyDenied as exc:
                         conduct_failed = True
                         _add_refusal(
@@ -2204,7 +2225,7 @@ def cmd_wake(h: ModuleType, a) -> None:
         import worktrees
 
         exclude = {(claimed["repo"], claimed["number"])} if claimed else None
-        worktrees.prune_best_effort(h, root, chosen, exclude=exclude, prefix="hq wake")
+        worktrees.prune_best_effort(h, root, chosen, exclude=exclude, prefix="hq wake", explicit_hq=getattr(a, "hq", None))
 
     # Step 6: Update local .hq/wake-state.json and GitHub heartbeat issue (unless --dry-run).
     clean = not errors and not conduct_failed and not paused_before

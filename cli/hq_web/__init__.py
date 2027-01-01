@@ -170,7 +170,7 @@ def _parse_ts(raw: str | None) -> float:
 def _stat_sig(path: Path | str) -> tuple | None:
     try:
         st = os.stat(path)
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)  # ctime: a chmod counts too
     except OSError:
         return None
 
@@ -406,7 +406,7 @@ class Timeline:
         self.viewers = 0  # pages streaming the thread's events now
         self.on_change = None  # optional callback notified when summary-visible state changes
         self.redact_data = None  # optional redactor applied to live conductor events
-        self._last_probe_sigs: tuple | None = None  # last (dir, jsonl_sig, lock_sig) applied cleanly with no live lock
+        self._last_probe_sigs: tuple | None = None  # last signature of its run folders applied cleanly with no live lock
         self._ext_events_fd: int | None = None  # open read-only fd on conductor-events.jsonl to survive unlink on exit
         self._ext_events_key: tuple[str, int, int] | None = None  # (path, dev, ino) of _ext_events_fd
         self._ext_events_pid: int | None = None  # conductor pid matching _ext_events_fd
@@ -971,7 +971,7 @@ class Console:
         self.built_from: dict[object, dict[str, int]] = {}
         self.cache_gen = 0
         self.issue_titles: dict[str, str] = {}  # cached GitHub issue titles populated on demand (never by /api/state)
-        self.common_dirs: dict[tuple[Path, str], Path] = {}
+        self.common_dirs: dict[tuple, Path] = {}
         self.log_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.inflight: dict[object, threading.Event] = {}
         self.active = next(f for f in factories if f["active"])
@@ -987,7 +987,7 @@ class Console:
         self._snapshot_bytes = b""
         self._snapshot_data: dict | None = None
         self._factory_cache: dict[Path, tuple[tuple, dict]] = {}
-        self._issue_dir_cache: dict[Path, tuple[tuple, dict[int, list[tuple[Path, str, str, str]]], list[str]]] = {}
+        self._issue_dir_cache: dict[tuple, tuple[tuple, list[Path]]] = {}
 
     def bump_state(self):
         with self._state_lock:
@@ -1098,7 +1098,7 @@ class Console:
 
     def common_dir(self, root: Path, repo: str) -> Path | None:
         """The repo checkout's common git dir, cached once found so polling runs no git subprocesses."""
-        key = (root, repo)
+        key = (root, repo, *(_stat_sig(base / ".hq" / "repos.yml") for base in (root, self.h.main_checkout(root))))
         with self.cache_lock:
             hit = self.common_dirs.get(key)
         if hit is not None and hit.is_dir():
@@ -1115,89 +1115,46 @@ class Console:
             self.common_dirs[key] = common
         return common
 
-    def _issue_dir_entries(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
-        """The factory's run directories by issue: in a shared repo, only the runs that name this factory."""
-        found = self._scan_issue_dirs(root, repo)
-        if not self.serving.is_shared(repo):
-            return found
-        own = {n: [e for e in entries if self.serving.owns_run(root, repo, e[0])] for n, entries in found.items()}
-        return {n: entries for n, entries in own.items() if entries}
+    def refuse_other_run(self, root: Path, repo: str, number: int, folder: Path | None = None):
+        """The guard before hq web touches a run, and again after each wait, in the checkout `folder` that the action began in."""
+        h, checkout = self.h, self.h.find_checkout(root, repo)
+        if folder not in (None, checkout):
+            raise Busy(f"{repo} moved to another checkout meanwhile; try again")
+        return h.org.enforce_run_owner(h, checkout, number, root, h.org.resolve(h, root, getattr(self.a, "hq", None)))
 
-    def refuse_other_run(self, root: Path, repo: str, number: int):
-        """Stop before touching the jflow/N worktree of a run that another factory started in a shared repo."""
-        if self.serving.is_shared(repo) and any(
-                self.serving.run_factory(e[0]) not in (None, self.serving.names[root])
-                for e in self._scan_issue_dirs(root, repo).get(number, [])):
-            raise Busy(f"{repo}#{number} has a run in another factory")
-
-    def _scan_issue_dirs(self, root: Path, repo: str) -> dict[int, list[tuple[Path, str, str, str]]]:
-        """Cached per-issue (Path, dir_str, jsonl_str, lock_str) entries; rescans only when jflow/ or worktrees/
-        changes on disk, plus any worktree that did not yet have a jflow/<N> folder."""
+    def _scan_issue_dirs(self, root: Path, repo: str) -> dict[int, tuple[list[Path], list[Path]]] | None:
+        """org.run_folders, None when hq cannot list them all: then no run shows."""
         common = self.common_dir(root, repo)
-        if common is None:
-            return {}
-        jflow_base = os.path.join(common, "jflow")
-        wt_base = os.path.join(common, "worktrees")
-        dir_sig = (_stat_sig(jflow_base), _stat_sig(wt_base))
-        with self.cache_lock:
-            hit = self._issue_dir_cache.get(common)
-        if hit is not None and hit[0] == dir_sig:
-            cached_dirs, pending_wts = hit[1], hit[2]
-            if not pending_wts:
-                return cached_dirs
-            found_new = False
-            for wt_jflow in pending_wts:
-                if os.path.isdir(wt_jflow):
-                    found_new = True
-                    break
-            if not found_new:
-                return cached_dirs
-
-        dirs: dict[int, list[tuple[Path, str, str, str]]] = collections.defaultdict(list)
-        pending_wts: list[str] = []
-
-        def scan_jflow(base: str) -> bool:
-            added = False
-            try:
-                with os.scandir(base) as it:
-                    for entry in it:
-                        if entry.name.isdigit() and entry.is_dir():
-                            d_str = entry.path
-                            dirs[int(entry.name)].append((
-                                Path(d_str), d_str,
-                                os.path.join(d_str, "conductor.jsonl"),
-                                os.path.join(d_str, "conductor.lock"),
-                            ))
-                            added = True
-            except OSError:
-                pass
-            return added
-
-        scan_jflow(jflow_base)
         try:
-            with os.scandir(wt_base) as it:
-                for wt in it:
-                    if wt.is_dir():
-                        wt_jflow = os.path.join(wt.path, "jflow")
-                        if not scan_jflow(wt_jflow):
-                            pending_wts.append(wt_jflow)
-        except OSError:
-            pass
-        for items in dirs.values():
-            if len(items) > 1:
-                items.sort(key=lambda x: x[1])
-        frozen = dict(dirs)
-        with self.cache_lock:
-            self._issue_dir_cache[common] = (dir_sig, frozen, pending_wts)
-        return frozen
+            return self.h.org.run_folders(common) if common else {}
+        except (OSError, ValueError):
+            return None
 
-    def issue_dirs(self, root: Path, repo: str) -> dict[int, list[Path]]:
-        """Each issue's jflow/<N> state directories in the repo checkout and its linked worktrees."""
-        return {num: [x[0] for x in items] for num, items in self._issue_dir_entries(root, repo).items()}
+    def issue_dirs(self, root: Path, repo: str, scan: dict | None = None) -> dict[int, list[Path]]:
+        """Each issue's jflow/<N> folders that the factory may see; in a shared repo, those with an owner record of their own."""
+        scan = self._scan_issue_dirs(root, repo) if scan is None else scan
+        me, shared, out = self.serving.viewer(root), self.serving.is_shared(repo), {}
+        for number, (dirs, beside) in (scan or {}).items() if me else ():
+            sig = me, shared, dirs, [_stat_sig(f"{d}/{name}") for d in (*dirs, *beside) for name in (
+                "", self.h.org.CONTEXT_FILE, self.h.org.STANDALONE_FILE, "conductor.jsonl", "conductor.lock")]
+            hit = self._issue_dir_cache.get((root, repo, number))
+            if hit is None or hit[0] != sig:
+                run = self.h.org.read_run(self.h, root, number, me, scan)
+                own = {file.parent for file in run.records} if shared else dirs
+                hit = self._issue_dir_cache[root, repo, number] = sig, [
+                    d for d in dirs if d in own] if self.h.org.run_visible(self.h, run, me) else []
+            if hit[1]:
+                out[number] = hit[1]
+        return out
+
+    def hidden(self, root: Path, repo: str) -> bool | set[int]:
+        """The issues whose local run this factory may not see, or True when that may be any of them."""
+        scan = self._scan_issue_dirs(root, repo)
+        return True if scan is None or self.serving.is_shared(repo) else scan.keys() - self.issue_dirs(root, repo, scan).keys()
 
     def repo_worktrees(self, root: Path, repo: str) -> dict[int, str]:
         """Live map of issue number -> worktree path on disk for real jflow/<N> linked worktrees of repo."""
-        common = self.common_dir(root, repo)
+        common, hidden, dirs = self.common_dir(root, repo), self.hidden(root, repo), self.issue_dirs(root, repo)
         if common is None:
             return {}
         wt_base = common / "worktrees"
@@ -1227,16 +1184,11 @@ class Console:
                         gd = (Path(entry.path) / gd).resolve()
                     wt_dir = gd.parent
                     if wt_dir.is_dir() and gd.exists() and \
-                            self.serving.owns_run(root, repo, Path(entry.path) / "jflow" / num_str):
+                            (int(num_str) in dirs if hidden is True else int(num_str) not in hidden):
                         out[int(num_str)] = str(wt_dir)
         except OSError:
             pass
         return out
-
-    @staticmethod
-    def _probe_entries(entries: list[tuple[Path, str, str, str]]) -> tuple:
-        """Fast stat-only signature of each dir's conductor.jsonl and conductor.lock (zero open/flock syscalls)."""
-        return tuple((d_str, _stat_sig(jsonl_str), _stat_sig(lock_str)) for _, d_str, jsonl_str, lock_str in entries)
 
     def _read_conductor_log(self, path: Path) -> tuple[list[dict], int, tuple[str, int, int] | None]:
         """Conductor lines, mtime_ns and (dir, dev, ino) from one conductor.jsonl, cached by stat sig."""
@@ -1304,8 +1256,19 @@ class Console:
 
     def sync_issue(self, factory: dict, repo: str, number: int) -> Timeline:
         t = self.thread(factory, repo, number)
+        if t.has_run() and number not in self.issue_dirs(t.factory["root"], repo):
+            self.forget(t)
+            t = self.thread(factory, repo, number)
         t.sync(lambda: self.read_issue_state(t.factory["root"], repo, number), wait=True)
         return t
+
+    def forget(self, t: Timeline):
+        """Drop an idle thread whose run has no folder that its factory may see: it is hidden, or gone with its checkout."""
+        if t.proc is None and not t.starting:
+            with self.lock:
+                self.threads.pop(t.id, None)
+            t._close_ext_fd()
+            self.bump_state()
 
     def worktree(self, root: Path, repo: str, number: int) -> Path | None:
         """The issue's jflow/N worktree when it exists, for its local `.jflow/` files."""
@@ -1324,7 +1287,8 @@ class Console:
             f_root = f["root"]
             repos = self._factory_meta(f)[1]["repos"]
             for repo in repos:
-                for number, entries in self._issue_dir_entries(f_root, repo).items():
+                for number, dirs in self.issue_dirs(f_root, repo).items():
+                    probe_sigs = self._issue_dir_cache.get((f_root, repo, number), (None,))[0]
                     key = f"{repo}#{number}"
                     if key in seen:
                         continue
@@ -1332,7 +1296,6 @@ class Console:
                     existing = known_threads.get(key)
                     if existing is not None:
                         if existing.factory["root"] == f_root:
-                            probe_sigs = self._probe_entries(entries)
                             # Fast lock-free check for already-idle threads whose jsonl and lock stats did not move.
                             if (
                                 existing.proc is None
@@ -1342,7 +1305,6 @@ class Console:
                                 and existing._last_probe_sigs == probe_sigs
                             ):
                                 continue
-                            dirs = [x[0] for x in entries]
                             existing.sync(
                                 lambda r=f_root, rp=repo, n=number, ds=dirs: self.read_issue_state(r, rp, n, ds),
                                 initial=initial, wait=wait, probe_sigs=probe_sigs,
@@ -1353,8 +1315,6 @@ class Console:
                                 initial=initial, wait=wait,
                             )
                         continue
-                    dirs = [x[0] for x in entries]
-                    probe_sigs = self._probe_entries(entries)
                     chunks, holder, log_mtime_ns, live_path, live_pid = self.read_issue_state(f_root, repo, number, dirs)
                     if not any(more for _, more in chunks) and holder is None:
                         continue
@@ -1363,8 +1323,8 @@ class Console:
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
         for t in self.shown_threads():
-            if t.id not in seen and t.ext_holder is not None:
-                t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
+            if t.id not in seen and t.has_run():
+                self.forget(t)
         return [t for t in self.shown_threads() if t.has_run()]
 
     def start_poller(self):
@@ -2259,7 +2219,7 @@ class Console:
                                    open_fn=lambda r: self.open_items(r, refresh=force, times=times, deps=deps,
                                                                      stale_deps=stale_deps),
                                    writer_fn=lambda r, who, lost: self.is_writer(r, who, lost, refresh=force),
-                                   shared=self.serving.is_shared)
+                                   shared=lambda repo: self.hidden(root, repo))
                 return _Stamped(min(times) if times else time.time(), full, deps)
 
             ts, full = self.cached_entry(("feed", fid), refresh,
@@ -2665,6 +2625,7 @@ class Console:
         backend = "t3" if isinstance(live, t3.T3Chat) else "acp"
 
         def check_start(root: Path, repo: str, number: int):
+            self.refuse_other_run(root, repo, number)
             hq = self.enforce_launch(root, repo, number)
             self.h.vault.plan(self.h, root, hq, repo, getattr(self.a, "hq", None))
             try:
@@ -2707,7 +2668,7 @@ class Console:
                                                  "pass that check yet. Use the ordinary Start run button of "
                                                  f"{repo}#{number} in Queue, under the factory {name}")
 
-        live.start_run(card_id, check_start)
+        live.start_run(card_id, check_start, self.refuse_other_run)
 
     def chat(self, cid: str) -> chat.Chat:
         with self.lock:
@@ -2746,13 +2707,12 @@ class Console:
         with self.lock:
             existing = self.threads.get(key)
         root = (existing.factory if existing and existing.factory and existing.has_run() else factory)["root"]
-        self.refuse_other_run(root, repo, number)
+        folder = self.refuse_other_run(root, repo, number).checkout
         worktree = self.worktree(root, repo, number)
         worktree = worktree if worktree and worktree.is_dir() else None  # the path a run would use, until one does
-        folder = self.h.find_checkout(root, repo)
         seat = chat.spec_seat(self.h, root, repo)
         self.enforce_chat_policy(root, repo, backend="t3", seat=seat)
-        return self.t3.open_issue(key, folder, seat, worktree,
+        return self.t3.open_issue(key, folder, seat, worktree, root, lambda: self.refuse_other_run(root, repo, number, folder),
                                   f"https://github.com/{repo}/issues/{number}",
                                   find=not self.serving.is_shared(repo))
 
@@ -2800,7 +2760,6 @@ class Console:
                 raise h.HqError("the answer is blank")
             if answer.strip().lower() not in h.YES_ANSWERS and not reason.strip():
                 raise h.HqError(f"'{answer.strip()}' needs a reason: any answer but yes is recorded with why")
-        self.refuse_other_run(factory["root"], repo, number)
         t = self.sync_issue(factory, repo, number)
         with t.cond:
             # The thread stays held from here until conductor runs, so two requests in two factories can neither
@@ -2819,6 +2778,7 @@ class Console:
                 raise Busy(f"{t.id} is not stopped for an answer")
             t.starting = True
         try:
+            self.refuse_other_run(factory["root"], repo, number)
             if self.issue_holder(t.factory["root"], repo, number) is not None:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             self.launch(t, t.factory["root"], repo, number, answer, reason)
@@ -2833,15 +2793,18 @@ class Console:
         """Stop a running conductor: hq web's own child, or an external holder's PID alone (never its group)."""
         factory, repo, number = self.locate(target, fid)
         t = self.sync_issue(factory, repo, number)
+        run = self.refuse_other_run(factory["root"], repo, number)
         if t.proc is not None:
             t.cancel()
             return t
-        holder = self.issue_holder(t.factory["root"], repo, number)
-        if holder is None:
+        holders = [x for x in (read_lock(d / "conductor.lock") for d in run.folders) if x]
+        if not holders:
             raise Busy(f"{t.id} is not running")
-        pid = holder.get("pid")
+        pid = holders[0].get("pid")
         if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
             raise Busy(f"{t.id} has no live conductor pid in its lock")
+        if len(holders) > 1 or holder_key(read_lock(holders[0]["path"])) != holder_key(holders[0]):
+            raise Busy(f"the conductor of {t.id} changed meanwhile, so nothing was stopped; try again")
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -2859,13 +2822,13 @@ class Console:
 
     def launch(self, t: Timeline, root: Path, repo: str, number: int, answer: str | None, reason: str):
         h = self.h
-        checkout = h.find_checkout(root, repo)
         hq, explicit = self.enforce_launch(root, repo, number), getattr(self.a, "hq", None)
         planned = h.vault.plan(h, root, hq, repo, explicit)
         roster = h.load_valid_roster(root)
         with h.worktrees.hold_conduct_lock(h, repo, number) as lock_fd, h.hosts.undoing(f"start {t.id}") as undo:
+            run = self.refuse_other_run(root, repo, number)  # again after GitHub and the lock
             launch = h.compat.prepare_launch(
-                h, root, repo, number, checkout, undo,
+                h, root, repo, number, run.checkout, undo,
                 explicit_conductor=self.a.conductor, explicit_jflow=self.a.jflow, explicit_config=self.a.config,
                 explicit_hq=getattr(self.a, "hq", None),
                 roster=roster, hq=hq, answer=answer,
@@ -2897,9 +2860,9 @@ class Console:
                     h.vault.end_run(h, env)
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
-            h.org.write_context(h, root, clog.parent, h.org.context(h, granted["hq"]))
             env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
-            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, args, **popen),
+            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: h.org.write_context(
+                h, root, clog.parent, granted["hq"], run, undo), args, **popen),
                      lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)
 
@@ -3133,6 +3096,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": c.h.redact(str(e))})
         except c.h.policy.PolicyDenied as e:
             return self.reply(403, {"error": c.h.compat.redact_text(c.h, str(e)), "capability": e.capability})
+        except c.h.org.NotOurs as e:  # the page learns nothing about the owner; the terminal does
+            c.serving.say(str(e))
+            return self.reply(409, {"error": "this issue has a run in another factory, or one whose owner hq cannot tell"})
         except (BadRequest, c.h.HqError) as e:
             extra = getattr(e, "extra", None) or {}
             return self.reply(400, {"error": c.h.compat.redact_text(c.h, str(e)), **extra})

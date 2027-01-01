@@ -2615,8 +2615,6 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
     adds one from the local or origin jflow/N branch, or a new branch from the default branch.
     Never switches or touches the main checkout."""
     branch = f"jflow/{number}"
-    if create:
-        git("-C", str(checkout), "worktree", "prune")
     entries = [dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
                for block in git("-C", str(checkout), "worktree", "list", "--porcelain").strip().split("\n\n")]
     for i, entry in enumerate(entries):
@@ -2625,6 +2623,9 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
                 raise HqError(f"{branch} is checked out in the main checkout {entry['worktree']}; "
                               "switch that checkout to another branch so hq can run it in a worktree")
             wt = Path(entry["worktree"])
+            if create and not os.path.isdir(wt):  # git still holds its run's history, so hq drops nothing
+                raise HqError(f"the {branch} worktree {wt} is missing or cannot be read. Put it back, or when it moved run "
+                              f"`git -C {checkout} worktree repair <its new folder>`")
             if create:
                 _link_web_node_modules(checkout, wt)
             return wt, False
@@ -2790,6 +2791,7 @@ def cmd_conduct(a):
     checkout = find_checkout(root, repo)
     h = sys.modules[__name__]
     hq = org.enforce(h, root, a.hq, a.zero_human_merge)  # before anything starts
+    org.enforce_run_owner(h, checkout, number, root, hq)
     roster = load_valid_roster(root)
     if getattr(a, "dry_run", False):
         existing_wt = compat._existing_worktree(h, checkout, number)
@@ -2819,6 +2821,7 @@ def cmd_conduct(a):
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
     with worktrees.hold_conduct_lock(h, repo, number) as lock_fd, hosts.undoing(f"start {repo}#{number}") as undo:
+        run = org.enforce_run_owner(h, checkout, number, root, hq)  # again after GitHub and the lock
         launch = compat.prepare_launch(
             h, root, repo, number, checkout, undo,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
@@ -2830,7 +2833,7 @@ def cmd_conduct(a):
         pin, extra, env = launch["pin"], launch["extra"], launch["env"]
         for warn in launch.get("policy_warnings") or []:
             print(f"hq: warning: {warn}", file=sys.stderr)
-        worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq")
+        worktrees.prune_best_effort(h, root, [repo], exclude={(repo, number)}, prefix="hq", explicit_hq=a.hq)
         clog = conductor_log(worktree, number)
         seen = len(read_jsonl(clog)) if clog.is_file() else 0
         print(f"hq: {'created' if created else 'reusing'} worktree {worktree} on jflow/{number}", file=sys.stderr)
@@ -2853,14 +2856,14 @@ def cmd_conduct(a):
             print(f"hq: brain indexes not warmed, so recall reads them as they are: {error}", file=sys.stderr)
         # The run's vault names, read from trusted config now; conductor gets only the record's id (#284).
         granted = vault.grant(h, root, repo, worktree, planned, a.hq, a.zero_human_merge)
-        org.write_context(h, root, clog.parent, org.context(h, granted["hq"]))
         env = {**env, **vault.start_run(h, worktree, granted, undo)}
         child_env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}  # None: conductor gets no such name
         sys.stdout.flush()
         code = 1
         try:
             code = _run_conductor_events(
-                lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, args, bufsize=1, env=child_env),
+                lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: org.write_context(
+                    h, root, clog.parent, granted["hq"], run, undo), args, bufsize=1, env=child_env),
                 clog.parent / CONDUCTOR_EVENTS)
         finally:
             if undo.over:  # conductor started
@@ -4613,13 +4616,15 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
     item with its open jflow run, and the checkout's open .jflow/ runs. A `shared` repo's checkout is not read: its
     local runs may be another organization's (#357)."""
     def local_runs():
-        if shared and shared(nwo):
+        hidden = shared(nwo) if shared else ()  # or the issues whose log alone stays out (#393)
+        if hidden is True:
             return None, {}, {}
         try:
             checkout = find_checkout(root, nwo)
         except NoCheckout:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        return checkout, *checkout_runs(checkout)
+        files, logs = checkout_runs(checkout)
+        return checkout, files, {n: log for n, log in logs.items() if n not in hidden}
 
     fetch_open = open_fn or open_items
     if with_runs:

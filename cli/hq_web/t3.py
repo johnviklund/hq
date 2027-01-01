@@ -436,7 +436,7 @@ class Bridge:
         self.logins: dict[str, t3_auth.Login] = {}  # Settings sign-ins waiting for the browser, by state
         self.env: str | None = cfg["environment_id"]
         self.projects: dict[str, str] = {}
-        self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId cache; falls back to t3_thread_list
+        self.issue_threads: dict[tuple, str] = {}  # owner/repo#N, factory and workspace to threadId cache; falls back to t3_thread_list
         self.lock = threading.Lock()
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
         self.opening_threads = threading.Lock()  # dedup concurrent on-demand thread opens
@@ -549,7 +549,7 @@ class Bridge:
                 repos = []
             workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
             for repo in repos:
-                if console.serving.is_shared(repo):
+                if console.hidden(f["root"], repo) is True:
                     continue
                 try:
                     checkout = console.h.find_checkout(f["root"], repo)
@@ -914,7 +914,7 @@ class Bridge:
                 self.projects[key] = str(pid)
         return str(pid)
 
-    def _find_issue_thread(self, folder: Path, title: str) -> str | None:
+    def _find_issue_thread(self, folder: Path, title: str, worktree: Path | None) -> str | None:
         """Newest non-subagent thread with exact title in folder's T3 project, open or settled."""
         pid = self._find_project(folder)
         if not pid:
@@ -930,7 +930,7 @@ class Bridge:
                     continue
                 if item.get("projectId") and str(item["projectId"]) != pid:
                     continue
-                if str(item.get("title") or "").strip() == title:
+                if str(item.get("title") or "").strip() == title and item.get("worktreePath") in (None, "", str(worktree)):
                     return str(item["threadId"])
             nxt = found.get("nextCursor")
             if nxt is None or nxt == "" or nxt in seen:
@@ -963,22 +963,25 @@ class Bridge:
             raise T3Error("t3_thread_launch gave no threadId")
         return str(tid)
 
-    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "",
-                   find: bool = True) -> dict:
+    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, root: Path, still,
+                   issue_url: str = "", find: bool = True) -> dict:
         """The issue run's T3 thread and its link: launched once, then reused before and after restarts. Without `find`,
         an older thread of the same title is not reused, since in a shared repo it may be another factory's."""
+        bound = key, root, folder, worktree
         with self.opening:
-            tid = self.issue_threads.get(key)
+            still()  # raises when the run is no longer the factory's, now that the wait is over
+            tid = self.issue_threads.get(bound)
             reused = tid is not None
             if not tid:
                 number = key.rsplit("#", 1)[1]
                 title = f"jflow/{number} {key}"
-                tid = self._find_issue_thread(folder, title) if find else None
+                tid = self._find_issue_thread(folder, title, worktree) if find else None
+                still()
                 if tid:
                     reused = True
-                    self.issue_threads[key] = tid
+                    self.issue_threads[bound] = tid
                 else:
-                    tid = self.issue_threads[key] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
+                    tid = self.issue_threads[bound] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
                     if issue_url:
                         with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
                             self.call("link_issue", {"threadId": tid, "url": issue_url})

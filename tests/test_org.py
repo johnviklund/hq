@@ -155,7 +155,7 @@ def test_a_factory_loads_its_hq_read_only_on_every_run(ws, org):  # row 1
     worktree = Path(call["argv"][call["argv"].index("--repo") + 1])
     record = json.loads((Path(git(worktree, "rev-parse", "--absolute-git-dir").strip()) / "jflow" / "42" /
                          hq.org.CONTEXT_FILE).read_text())
-    assert record == {"repo": "acme/hq", "path": str(hq_dir), "source": f"{hq.factories_file()} hq",
+    assert record == {"repo": "acme/hq", "path": str(hq_dir), "hq_id": None, "source": f"{hq.factories_file()} hq",
                       "head": git(hq_dir, "rev-parse", "HEAD").strip(), "name": "acme", "factory": "acme/inst",
                       "policy": {"jev": False, "hosted_agents": False, "different_vendors": True,
                                  "zero_human_merge": False},
@@ -391,7 +391,7 @@ def test_permitted_work_still_starts(ws, org, monkeypatch):  # #291 row 6
     (hq_dir / "org.yml").write_text(yaml.safe_dump({**data, "zero_human_merge": True}))
     assert conduct(ws, inst, "acme/demo#6").returncode == 0  # a permissive HQ
     host(ws, chat_permissions="ask")  # no HQ: a standalone factory
-    assert conduct(ws, inst, "acme/demo#6").returncode == 0
+    assert conduct(ws, inst, "acme/demo#8").returncode == 0  # not #6, a run under an HQ
     assert len(stub_calls(ws)) == 3 and len(gh_calls(ws)) == 1  # neither looked the labels up
     host(ws, hq=str(hq_dir))
     (hq_dir / "org.yml").write_text(yaml.safe_dump(data))

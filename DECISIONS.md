@@ -2,6 +2,18 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2027-01-01 — A run keeps the owner it started with
+- **By:** John, in the spec for #393
+- **What:**
+  - **One record, one reader:** a run's own record says which factory and HQ started it, also after pruning. The new field `hq_id` identifies an HQ without a GitHub remote. Every command and hq web ask the same function.
+  - **Never changed:** a later launch keeps the recorded owner. A run that another factory or HQ started, or whose record cannot be read, is refused and left as it is.
+  - **Unknown stays unknown:** a run without a provable owner may go on where no HQ is registered, and is never turned into an owned one. On a host with registered HQs it is refused, and its finished history can only be read.
+  - **No repository-wide prune:** setting up a worktree no longer runs `git worktree prune`.
+- **Why:** a launch overwrote the record of whoever started the run, pruning deleted it, and setting up one issue could delete another's. #385 needs to know whose a finished run was.
+- **Rejected:** taking over an unknown run, or guessing its owner from `hq.yml` `repos`. Using `hq_id` to open a vault.
+- **Limit:** a standalone factory without a GitHub remote is known by its folder alone, so its runs are always unknown, and a host with registered HQs refuses to continue them. Which factory a repo belongs to stays with #369.
+- **See:** [DESIGN.md](DESIGN.md#every-run-keeps-its-owner). Follows [2026-12-31 — One launch of an issue runs at a time](#2026-12-31--one-launch-of-an-issue-runs-at-a-time-on-a-host-and-a-failed-launch-is-undone).
+
 ## 2026-12-31 — One launch of an issue runs at a time on a host, and a failed launch is undone
 - **By:** John, in the spec for #386
 - **What:**

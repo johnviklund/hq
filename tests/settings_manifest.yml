@@ -106,7 +106,8 @@ parsers:
       hq_web.read_lock: {json.loads: 1}
       hq_web.Timeline._read_ext_fd: {json.loads: 1}
       hq_web.Timeline.pump: {json.loads: 1}
-      serving.Serving.run_factory: {json.loads: 1}
+      org.read_run: {json.loads: 1}
+      org.write_context: {json.loads: 1}
       policy.read_run_ceiling: {json.loads: 1}
       vault.read_record: {json.loads: 1}
       checkouts.rows: {json.loads: 1}
