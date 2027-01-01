@@ -326,9 +326,8 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
 
 OWNED, FOREIGN, UNKNOWN, UNREADABLE = "owned", "foreign", "unknown", "unreadable"
 SAYS_WHO = ("factory", "repo", "path", "hq_id", "origin_unknown")  # what no later launch changes in an owner record
-# Any of these says that a run was started in a folder, also when no record says by whom.
 RUN_FILES = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "release-compatibility.json", "outbox.jsonl",
-             "vendor-rule-config.json", "trial.json", "trial-config.json", "roster-config.json"}
+             "vendor-rule-config.json", "trial.json", "trial-config.json", "roster-config.json"}  # any one: a run was started
 # An issue's run, as its folders say. `records` has each owner record's text by file, and no run was `started` in a new one.
 Run = namedtuple("Run", "status folders records started why checkout")
 
@@ -375,23 +374,21 @@ def folder_names(folder: Path | str) -> list[str]:
 
 
 def run_folders(common: Path) -> dict[int, tuple[list[Path], list[Path]]]:
-    """A repo's run folders by issue, the archived one first and then each worktree's. Beside them are the other numbered
-    folders in a worktree on the issue's branch, which must not be another factory's either."""
+    """By issue: its run folders, the archived one first, and beside them the other numbered ones in a worktree on its branch."""
     found: dict[int, tuple[list[Path], list[Path]]] = {}
     for base in (f"{common}", *(f"{common}/worktrees/{name}" for name in folder_names(f"{common}/worktrees"))):
-        runs = [Path(f"{base}/jflow/{n}") for n in folder_names(f"{base}/jflow") if n.isascii() and n.isdigit()]
-        for run in runs:
-            found.setdefault(int(run.name), ([], []))[0].append(run)
-        with contextlib.suppress(FileNotFoundError), open(f"{base}/HEAD", "rb") as head:
+        runs = [(int(n), Path(f"{base}/jflow/{n}")) for n in folder_names(f"{base}/jflow") if n.isascii() and n.isdigit()]
+        for number, run in runs:
+            found.setdefault(number, ([], []))[0].append(run)
+        with contextlib.suppress(FileNotFoundError), open(f"{base}/HEAD", "rb", buffering=0) as head:
             on = runs and base != f"{common}" and re.match(rb"ref: refs/heads/jflow/(\d+)\s*$", head.read())
             if on:
-                found.setdefault(int(on[1]), ([], []))[1].extend(r for r in runs if int(r.name) != int(on[1]))
+                found.setdefault(int(on[1]), ([], []))[1].extend(run for number, run in runs if number != int(on[1]))
     return found
 
 
 def read_run(h: ModuleType, checkout: Path, number: int, me: dict, found: dict | None = None) -> Run:
-    """Whose an issue's run is, from every folder it has in this repo, or those in `found`, run_folders' answer. It reads files
-    alone, and whatever is wrong with them makes the run unreadable."""
+    """Whose an issue's run is, from all its folders, or `found`, run_folders' answer. Whatever is wrong there makes it unreadable."""
     folders, records, said, started, at = [], {}, {}, False, checkout
     try:
         found = run_folders((identity.layout(checkout) or (checkout,))[-1]) if found is None else found

@@ -987,7 +987,7 @@ class Console:
         self._snapshot_bytes = b""
         self._snapshot_data: dict | None = None
         self._factory_cache: dict[Path, tuple[tuple, dict]] = {}
-        self._issue_dir_cache: dict[tuple, tuple[tuple, list[Path]]] = {}
+        self._issue_dir_cache: dict[tuple, tuple] = {}  # scans by common dir, and visible folders by issue
 
     def bump_state(self):
         with self._state_lock:
@@ -1125,8 +1125,15 @@ class Console:
     def _scan_issue_dirs(self, root: Path, repo: str) -> dict[int, tuple[list[Path], list[Path]]] | None:
         """org.run_folders, None when hq cannot list them all: then no run shows."""
         common = self.common_dir(root, repo)
+        if common is None:
+            return {}
         try:
-            return self.h.org.run_folders(common) if common else {}
+            at = [f"{common}/jflow", *(f"{common}/worktrees/{name}/{x}" for name in self.h.org.folder_names(f"{common}/worktrees")
+                                       for x in ("jflow", "HEAD"))]
+            sig, hit = (at, [*map(_stat_sig, at)]), self._issue_dir_cache.get((common,))
+            if hit is None or hit[0] != sig:  # the signature is from before the read, so a change during it is read next time
+                hit = self._issue_dir_cache[common,] = sig, self.h.org.run_folders(common)
+            return hit[1]
         except (OSError, ValueError):
             return None
 
@@ -1135,14 +1142,13 @@ class Console:
         scan = self._scan_issue_dirs(root, repo) if scan is None else scan
         me, shared, out = self.serving.viewer(root), self.serving.is_shared(repo), {}
         for number, (dirs, beside) in (scan or {}).items() if me else ():
-            sig = me, shared, dirs, [_stat_sig(f"{d}/{name}") for d in (*dirs, *beside) for name in (
+            sig = me, shared, (at := [*map(str, (*dirs, *beside))]), [_stat_sig(f"{d}/{name}") for d in at for name in (
                 "", self.h.org.CONTEXT_FILE, self.h.org.STANDALONE_FILE, "conductor.jsonl", "conductor.lock")]
             hit = self._issue_dir_cache.get((root, repo, number))
             if hit is None or hit[0] != sig:
                 run = self.h.org.read_run(self.h, root, number, me, scan)
-                own = {file.parent for file in run.records} if shared else dirs
-                hit = self._issue_dir_cache[root, repo, number] = sig, [
-                    d for d in dirs if d in own] if self.h.org.run_visible(self.h, run, me) else []
+                hit = self._issue_dir_cache[root, repo, number] = sig, [d for d in dirs if not shared or d in {
+                    file.parent for file in run.records}] if self.h.org.run_visible(self.h, run, me) else []
             if hit[1]:
                 out[number] = hit[1]
         return out

@@ -1242,7 +1242,6 @@ def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: d
             skipped.append({"repo": nwo, "number": num, "action": "reclaim", "reason": "conductor_lock_active"})
             active.append(lease)
             continue
-
         def ours(lease: dict = lease) -> bool:
             """Whether the lease's run is this factory's to touch. Without a checkout here there is no run here."""
             try:
