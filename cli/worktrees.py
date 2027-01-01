@@ -304,8 +304,7 @@ def archive_conductor_log(logs: list[Path], dst: Path) -> int:
 
 
 def _archive_runs(h: ModuleType, root: Path, cand: dict, item: dict, hq: str | None, git_dir: Path, skipped: list, errors: list, dry_run=False) -> dict | None:
-    """Keep the log and, as it is, the owner record of every run in the worktree beside the repo's other finished ones, all of them or none.
-    Returns each log's lines, or None once it is listed why the worktree stays. Its last trace of a run that was started stays too."""
+    """Archive the log and the unchanged owner record of every run in the worktree, or none of them: each log's lines, or None once it is listed why."""
     common, logs, keep = cand["common_dir"], {}, ("conductor.jsonl", h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)
     try:
         with h.hosts.undoing(f"archive {git_dir / 'jflow'} in {common / 'jflow'}") as undo:
@@ -705,8 +704,7 @@ def prune_worktrees(
                     continue
 
             # Recompute conductor.jsonl presence under the lock so newly written logs are always archived.
-            archived = _archive_runs(h, root, cand, item, explicit_hq, fresh_git_dir, skipped, errors)
-            if archived is None:
+            if (archived := _archive_runs(h, root, cand, item, explicit_hq, fresh_git_dir, skipped, errors)) is None:
                 continue
 
             rm_proc = _git(checkout, "worktree", "remove", str(wt))

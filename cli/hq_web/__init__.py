@@ -987,7 +987,8 @@ class Console:
         self._snapshot_bytes = b""
         self._snapshot_data: dict | None = None
         self._factory_cache: dict[Path, tuple[tuple, dict]] = {}
-        self._issue_dir_cache: dict[tuple, tuple] = {}  # scans by common dir, and visible folders by issue
+        self._issue_dir_cache: dict[tuple, tuple] = {}  # scans by common dir; by issue its visible folders, and if its run is refused
+        self.refused: set[tuple[str, str]] = set()  # (factory id, owner/repo#N, or owner/repo for all its issues), from load_threads
 
     def bump_state(self):
         with self._state_lock:
@@ -1048,16 +1049,21 @@ class Console:
             c.stop()
 
     def shows(self, t: Timeline | chat.Chat) -> bool:
-        """Whether an open event stream may go on: its factory is served, and its thread was not dropped."""
-        return self.serving.serves(t.factory) and (not isinstance(t, Timeline) or self.threads.get(t.id) is t)
+        """Whether a page or an open event stream may have it. A T3 Code thread may be of another factory's run; any other chat began here."""
+        issue = t.id if isinstance(t, Timeline) else isinstance(t, t3.T3Chat) and t.issue and "{}#{}".format(*t.issue)
+        return self.serving.serves(t.factory) and not self.refuses(t.factory["id"], issue) and self.threads.get(t.id, not isinstance(t, Timeline) and t) is t
+
+    def refuses(self, fid: str, issue: str | None) -> bool:
+        """Whether the last poll found a run of the issue that this factory may not see. Pins alone are a launch that gets ready."""
+        return bool(issue) and not self.refused.isdisjoint({(fid, issue), (fid, issue.split("#")[0])})
 
     def shown_threads(self) -> list[Timeline]:
         with self.lock:
-            return [t for t in self.threads.values() if self.serving.serves(t.factory)]
+            return [t for t in self.threads.values() if self.shows(t)]
 
     def shown_chats(self) -> list[chat.Chat]:
         with self.lock:
-            return [c for c in self.chats.values() if self.serving.serves(c.factory)]
+            return [c for c in self.chats.values() if self.shows(c)]
 
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.factory(None)["root"])
@@ -1136,7 +1142,7 @@ class Console:
     def issue_dirs(self, root: Path, repo: str, scan: dict | None = None) -> dict[int, list[Path]]:
         """Each issue's jflow/<N> folders that the factory may see; in a shared repo, those with an owner record of their own."""
         scan = self._scan_issue_dirs(root, repo) if scan is None else scan
-        me, shared, out = self.serving.viewer(root), self.serving.is_shared(repo), {}
+        me, shared, out = self.serving.viewers.get(root), self.serving.is_shared(repo), {}
         for number, (dirs, beside) in (scan or {}).items() if me else ():
             sig = me, shared, (at := [*map(str, (*dirs, *beside))]), [_stat_sig(f"{d}/{name}") for d in at for name in (
                 "", self.h.org.CONTEXT_FILE, self.h.org.STANDALONE_FILE, "conductor.jsonl", "conductor.lock")]
@@ -1144,7 +1150,7 @@ class Console:
             if hit is None or hit[0] != sig:
                 run = self.h.org.read_run(self.h, root, number, me, scan)
                 hit = self._issue_dir_cache[root, repo, number] = sig, [d for d in dirs if not shared or d in {
-                    file.parent for file in run.records}] if self.h.org.run_visible(self.h, run, me) else []
+                    file.parent for file in run.records}] if (visible := self.h.org.run_visible(self.h, run, me)) else [], not visible and (run.status != "unknown" or any(x.name not in self.h.org.PINS for x in run.started))
             if hit[1]:
                 out[number] = hit[1]
         return out
@@ -1258,19 +1264,15 @@ class Console:
 
     def sync_issue(self, factory: dict, repo: str, number: int) -> Timeline:
         t = self.thread(factory, repo, number)
-        t = self.thread(factory, repo, number) if self.forget(t) else t
+        if self.withheld(t):  # a page gets an empty thread, and an action its refusal; a run that goes on stays in `threads`
+            t, t.factory = Timeline(repo, number), factory
         t.sync(lambda: self.read_issue_state(t.factory["root"], repo, number), wait=True)
         return t
 
-    def forget(self, t: Timeline):
-        """Drop an idle thread whose run its factory may no longer see, and say whether it did."""
-        root, idle = t.factory["root"], t.has_run() and t.proc is None and not t.starting
-        if idle and t.number not in self.issue_dirs(root, t.repo) and ((hidden := self.hidden(root, t.repo)) is True or t.number in hidden):
-            with self.lock:
-                self.threads.pop(t.id, None)
-            t._close_ext_fd()
-            self.bump_state()
-            return True
+    def withheld(self, t: Timeline) -> bool:
+        """Whether the thread has a run that its factory may no longer see, looked up right now."""
+        hidden = t.has_run() and self.hidden(t.factory["root"], t.repo)
+        return t.number in hidden if isinstance(hidden, set) else hidden and t.number not in self.issue_dirs(t.factory["root"], t.repo)
 
     def worktree(self, root: Path, repo: str, number: int) -> Path | None:
         """The issue's jflow/N worktree when it exists, for its local `.jflow/` files."""
@@ -1283,13 +1285,14 @@ class Console:
         """Every factory's conductor runs from its repos' logs and locks, synced live. An issue logged in two
         factories' checkouts shows under the first factory, as `locate` picks it."""
         seen: set[str] = set()
+        refused: set[tuple[str, str]] = set()
         with self.lock:
             known_threads = dict(self.threads)
         for f in self.factories:
             f_root = f["root"]
             repos = self._factory_meta(f)[1]["repos"]
             for repo in repos:
-                for number, dirs in self.issue_dirs(f_root, repo).items():
+                for number, dirs in self.issue_dirs(f_root, repo, scan := self._scan_issue_dirs(f_root, repo)).items():
                     probe_sigs = self._issue_dir_cache.get((f_root, repo, number), (None,))[0]
                     key = f"{repo}#{number}"
                     if key in seen:
@@ -1324,11 +1327,20 @@ class Console:
                     known_threads[key] = t
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
-        for t in self.shown_threads():
+                refused |= {(f["id"], repo)} if scan is None or f_root not in self.serving.viewers else {
+                    (f["id"], f"{repo}#{n}") for n in scan if self._issue_dir_cache.get((f_root, repo, n), (0, 0, True))[2]}
+        for t in [t for t in known_threads.values() if self.serving.serves(t.factory)]:
             if t.id not in seen and t.ext_holder is not None:
                 t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
-            if t.id not in seen:
-                self.forget(t)
+            if t.id not in seen and self.withheld(t):
+                refused.add((t.factory["id"], t.id))  # also a folder without a sign of a run, on a host with registered HQs
+                if t.proc is None and not t.starting:
+                    with self.lock:
+                        self.threads.pop(t.id, None)
+                    t._close_ext_fd()
+        if refused != self.refused:
+            self.refused = refused
+            self.bump_state()
         return [t for t in self.shown_threads() if t.has_run()]
 
     def start_poller(self):
@@ -1460,7 +1472,7 @@ class Console:
             chats.extend(
                 self.h.redact_data(archived)
                 for archived in self.t3.archived_summaries()
-                if archived["id"] not in chat_ids
+                if archived["id"] not in chat_ids and not self.refuses(archived["factory"], archived["issue"])
             )
         return runs, chats
 
@@ -2675,13 +2687,13 @@ class Console:
     def chat(self, cid: str) -> chat.Chat:
         with self.lock:
             existing = self.chats.get(cid)
-        if existing is not None and self.serving.serves(existing.factory):
+        if existing is not None and self.shows(existing):
             return existing
         if self.t3 is not None and existing is None:
             tid = t3.thread_id_from_chat(cid)
             if tid:
                 found = self.t3.open_thread(self, tid)
-                if found is not None:
+                if found is not None and self.shows(found):
                     return found
             raise NotFound(f"no chat {cid}")
         raise NotFound(f"no chat {cid}; chats live until hq web stops")
@@ -2774,14 +2786,13 @@ class Console:
                 t.factory = factory
                 t.details_for = lambda: cards.details(repo, number, self.worktree(factory["root"], repo, number))
                 self.bump_state()
+            self.refuse_other_run(factory["root"], repo, number)  # a hidden run stops for that, whatever its state
             if busy:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             if answer is not None and t.status != "waiting":
-                self.refuse_other_run(factory["root"], repo, number)  # one that hq web hides stops for that
                 raise Busy(f"{t.id} is not stopped for an answer")
             t.starting = True
         try:
-            self.refuse_other_run(factory["root"], repo, number)
             if self.issue_holder(t.factory["root"], repo, number) is not None:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             self.launch(t, t.factory["root"], repo, number, answer, reason)
@@ -2865,8 +2876,7 @@ class Console:
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
-            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: h.org.write_context(
-                h, root, repo, clog.parent, granted["hq"], explicit, run, undo), args, **popen),
+            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, (root, repo, clog.parent, granted["hq"], explicit, run), args, **popen),
                      lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)
 

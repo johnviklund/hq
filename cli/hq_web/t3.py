@@ -967,10 +967,9 @@ class Bridge:
                    find: bool = True, *, root: Path, still) -> dict:
         """The issue run's T3 thread and its link: launched once, then reused before and after restarts. Without `find`,
         an older thread of the same title is not reused, since in a shared repo it may be another factory's."""
-        bound = key, root, folder, worktree
         with self.opening:
             still()  # raises when the run is no longer the factory's, now that the wait is over
-            tid = self.issue_threads.get(bound)
+            tid = self.issue_threads.get((key, root, folder, worktree))
             reused = tid is not None
             if not tid:
                 number = key.rsplit("#", 1)[1]
@@ -979,9 +978,9 @@ class Bridge:
                 still()
                 if tid:
                     reused = True
-                    self.issue_threads[bound] = tid
+                    self.issue_threads[key, root, folder, worktree] = tid
                 else:
-                    tid = self.issue_threads[bound] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
+                    tid = self.issue_threads[key, root, folder, worktree] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
                     if issue_url:
                         with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
                             self.call("link_issue", {"threadId": tid, "url": issue_url})

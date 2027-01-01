@@ -30,7 +30,7 @@ web, chats, bridge, _bridge_template = test_web_chat.web, test_web_chat.chats, t
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
 HQ_RECORD, ALONE, LOG = "hq-context.json", "hq-standalone.json", "conductor.jsonl"
 LIVE, ARCHIVE, THEIRS = "worktrees/1/jflow/1", "jflow/1", {"factory": "secret-org/studio"}
-OTHER = {"factory": "secret-org/studio", "repo": "secret-org/hq", "path": "/secret/hq"}
+OTHER, LEGACY, GITHUB = {**THEIRS, "repo": "secret-org/hq", "path": "/secret/hq"}, {"hq_id": None}, {"repo": "acme/hq", "hq_id": None}
 STOP = json.dumps({"step": "conductor", "event": "stop", "exit": 0, "at": "2026-12-06T09:20:00+00:00"}) + "\n"
 
 
@@ -43,23 +43,20 @@ def put(common, files):
             head.write_text(f"ref: refs/heads/jflow/{head.parent.name}\n")
 
 
-def piped(file):
-    """A pipe in the file's place, whose writer says nothing."""
+def piped(file):  # a pipe in its place, whose writer says nothing
     file.unlink()
     os.mkfifo(file)
     return open(os.open(file, os.O_RDWR | os.O_NONBLOCK), "rb", buffering=0)
 
 
-def second_clone(box, root):
-    """The map that leads `root` to another clone of org/demo, where another factory has runs of the same numbers."""
+def second_clone(box, root):  # the map that leads `root` to another clone of org/demo, where another factory has runs of the same numbers
     clone = target_repo(box / "far/demo", "org/demo")
     put(clone / ".git", {f"worktrees/{n}/jflow/{n}/{HQ_RECORD}": OTHER for n in (1, 2, 7)})
     return root / ".hq/repos.yml", f"org/demo: {clone}\n"
 
 
 @contextlib.contextmanager
-def meanwhile(tool, when, file, text):
-    """`file` appears once hq calls `tool` with the argument `when`."""
+def meanwhile(tool, when, file, text):  # `file` appears once hq calls `tool` with the argument `when`
     words, write = tool.read_text(), f"os.makedirs({str(file.parent)!r}, exist_ok=True); open({str(file)!r}, 'w').write({text!r})"
     tool.write_text(words.replace("\n", f"\nimport os, sys\nif {when!r} in sys.argv: {write}\n", 1))
     yield
@@ -79,8 +76,7 @@ def world(tmp_path_factory):
     git(d, "clone", "-q", "--depth", "1", f"file://{d}/a", "shallow")
     git(d / "inst", "remote", "add", "origin", "https://github.com/Acme/Inst.git")
     (d / "plain").mkdir()
-    root = {name: hq.hosts.root_commit(d / name) for name in ("a", "b")}
-    return SimpleNamespace(d=d, root=root, id={name: hq.hosts.org_id(None, root[name], d / name) for name in root})
+    return SimpleNamespace(d=d, root=(root := {name: hq.hosts.root_commit(d / name) for name in ("a", "b")}), id={name: hq.hosts.org_id(None, root[name], d / name) for name in root})
 
 
 def viewer(w, folder="a", repo=None, id=None):
@@ -91,7 +87,6 @@ def rec(w, path="a", **over):
     return {"factory": "acme/inst", "repo": None, "path": str(w.d / path), "hq_id": w.id["a"], **over}
 
 
-LEGACY, GITHUB = {"hq_id": None}, {"repo": "acme/hq", "hq_id": None}
 CASES = {  # the record, or the record for a standalone factory, who looks, and whose the run then is
     "GitHub HQ": (GITHUB, {"repo": "acme/hq"}, "owned"), "GitHub HQ, moved": (GITHUB, {"repo": "acme/hq", "folder": "copy"}, "owned"),
     "another GitHub HQ": (GITHUB, {"repo": "acme/other"}, "foreign"), "another factory": ({**GITHUB, "factory": "acme/studio"}, {"repo": "acme/hq"}, "foreign"),
@@ -157,15 +152,13 @@ def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
 
 
 @pytest.mark.parametrize("files, started, visible", [
-    ({}, False, True), ({f"{LIVE}/notes.txt": ""}, False, False), ({f"{LIVE}/release-compatibility.json": "{}"}, True, False),
-    ({f"{LIVE}/{LOG}": STOP}, True, False), ({f"{ARCHIVE}/{LOG}": STOP}, True, True),
-    ({f"{LIVE}/{LOG}": STOP, f"worktrees/1/jflow/2/{ALONE}": {"factory": "acme/inst"}}, True, False),
+    ({}, False, True), ({f"{LIVE}/notes.txt": ""}, False, False), ({f"{LIVE}/release-compatibility.json": "{}"}, True, False), ({f"{LIVE}/{LOG}": STOP}, True, False),
+    ({f"{ARCHIVE}/{LOG}": STOP}, True, True), ({f"{LIVE}/{LOG}": STOP, f"worktrees/1/jflow/2/{ALONE}": {"factory": "acme/inst"}}, True, False),
     ({f"{ARCHIVE}/{LOG}": STOP.replace("0,", "2,")}, True, False), ({f"{ARCHIVE}/outbox.jsonl": "{}"}, True, False)])
 def test_a_run_without_a_record_is_unknown_and_only_finished_history_shows(world, tmp_path, files, started, visible):
     put(tmp_path / ".git", {"HEAD": "", **files})
     for h, goes in (({}, True), ({"retired_scopes": []}, not started)):
-        me = hq.org.run_viewer(hq, world.d / "inst", None, h)
-        run = hq.org.read_run(hq, tmp_path, 1, me)
+        run = hq.org.read_run(hq, tmp_path, 1, me := hq.org.run_viewer(hq, world.d / "inst", None, h))
         assert (run.status, bool(run.started)) == ("unknown", started)
         assert hq.org.run_visible(hq, run, me) is (visible or not h)
         with contextlib.nullcontext() if goes else pytest.raises(hq.org.NotOurs):
@@ -204,8 +197,7 @@ def test_only_its_owner_goes_on_with_a_run_and_the_record_stays(single):
     edit(s.hq / "org.yml", owners=["bob"])
     assert s.launch().returncode == 2
     assert json.loads(s.record().read_text()) == {**first, "owners": ["bob"]}
-    old = json.dumps({k: v for k, v in first.items() if k != "hq_id"})
-    s.record().write_text(old)
+    s.record().write_text(old := json.dumps({k: v for k, v in first.items() if k != "hq_id"}))
     assert s.launch().returncode == 2 and s.record().read_text() == old and s.status() == "unknown"
     s.record().unlink()
     with pytest.MonkeyPatch.context() as m, no_process(m):
@@ -277,42 +269,43 @@ def test_wake_leaves_another_owners_run_and_its_lease(tmp_path):
     assert github() == now and [x["number"] for x in wake()["reclaimed"]] == [2]
 
 
-def refusals(web, *paths, said="cannot be read"):
-    """Each action answers 409 and names nothing of the run's owner."""
+def refusals(web, *paths, said="cannot be read"):  # each action answers 409 and names nothing of the run's owner
     for path, body in paths:
         code, out = web.call("POST", path, body)
         assert code == 409 and said in out["error"] and "secret" not in json.dumps(out), (path, out)
 
 
-def shown(web):
-    return {t["id"]: t["status"] for t in web.call("GET", "/api/state")[1]["threads"]}
-
-
+shown = lambda web: {t["id"]: t["status"] for t in web.call("GET", "/api/state")[1]["threads"]}  # noqa: E731 - polled
 ACTIONS = [("/api/threads", {"target": "org/demo#1"}), *((f"/api/threads/org/demo/1/{x}", {"answer": "yes", "reason": ""}) for x in ("answer", "cancel"))]
 
 
-def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path):
+@pytest.mark.parametrize("status, action, end", [("waiting", ACTIONS[1], "finished"), ("running", ACTIONS[2], "cancelled")])
+def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path, monkeypatch, status, action, end):
+    if status == "running":  # until Cancel, on a host with registered HQs, where a run needs its record
+        monkeypatch.setenv("STUB_SLOW", "1")
+        host(web.root.parent.parent, retired_scopes=[], paths={"acme/inst": str(web.root)})
     web.start()
     assert web.call("POST", *ACTIONS[0])[0] == 202
-    web.events("org/demo#1", finished(1))
-    assert shown(web) == {"org/demo#1": "waiting"}
+    web.events("org/demo#1", finished(1) if status == "waiting" else lambda evs: "TOOL_CALL_START" in str(evs))
     [record] = web.checkout.glob(f".git/worktrees/*/jflow/1/{ALONE}")
     good, late, clone = record.read_text(), record.parent.parent / "2", second_clone(tmp_path, web.root)
-    state = lambda: [(x.st_ino, x.st_size, x.st_mtime_ns) for x in map(os.stat, (record, record.parent, record.parent.parent))]  # noqa: E731 - read twice
+    state = lambda: [(x.st_ino, x.st_size, x.st_mtime_ns) for x in map(os.stat, filter(os.path.exists, (record, record.parent, late.parent)))]  # noqa: E731 - read twice
     back = lambda: record.write_text(good)  # noqa: E731 - after four of the faults
     for fault, undo in ((lambda: put(record.parent, {ALONE: THEIRS}), back), (lambda: put(record.parent, {ALONE: "{"}), back),
                         (lambda: locked(record), back), (lambda: locked(record.parent.parent, 0o111), back),
-                        (lambda: put(late, {ALONE: THEIRS}), lambda: shutil.rmtree(late)), (lambda: put(web.root, dict([clone])), clone[0].unlink)):
+                        (lambda: put(late, {ALONE: THEIRS}), lambda: shutil.rmtree(late)), (lambda: put(web.root, dict([clone])), clone[0].unlink),
+                        *([(record.unlink, back)] if status == "running" else [])):
         with fault() or contextlib.nullcontext():
             before = state()
             wait_until(lambda: shown(web) == {})
             assert "org/demo#1" not in json.dumps(web.call("GET", "/api/inbox?everyone=1")[1])
+            assert web.call("GET", "/api/threads/org/demo/1")[1]["status"] == "new"  # as for an issue without a run
             refusals(web, ACTIONS[0], ACTIONS[2])
             assert web.call("POST", *ACTIONS[1])[0] == 409 and state() == before
         undo()
-        wait_until(lambda: shown(web) == {"org/demo#1": "waiting"})
-    assert web.call("POST", *ACTIONS[1])[0] == 202
-    web.events("org/demo#1", finished(2))
+        wait_until(lambda: shown(web) == {"org/demo#1": status})
+    assert web.call("POST", *action)[0] == 202
+    wait_until(lambda: shown(web) == {"org/demo#1": end})
     files = kept(tmp_path)
     with meanwhile(tmp_path / "stub.py", "--help", *clone):  # after the look under the launch lock
         refusals(web, ("/api/threads", {"target": "org/demo#2"}))
@@ -346,20 +339,27 @@ def test_cancel_signals_only_the_one_holder_of_the_lock(web):
 
 def test_open_in_t3_binds_its_thread_to_the_owner(bridge, monkeypatch):
     stub, common, path = bridge.stub(), bridge.checkout / ".git", ("/api/threads/org/demo/1/t3", {})
-    stub.seed_thread(stub.seed_project(str(bridge.checkout), "demo", "p-demo"), "t-demo", title="demo thread")
-    put(common, {f"worktrees/9/jflow/9/{LOG}": STOP})
+    stub.seed_project(str(bridge.checkout), "demo", "p-demo")
+    for name in ("Our org/demo#3", "Old org/demo#9", "New org/demo#7"):  # listed newest first, one a page, and only the first page loads a settled one
+        stub.seed_thread("p-demo", name[:3], title=name, settled=name[:3] == "Old")
+    monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)
+    activity = lambda: json.dumps(bridge.call("GET", "/api/activity")[1])  # noqa: E731 - asked twice
+    put(common, {f"worktrees/9/jflow/9/{LOG}": STOP, f"jflow/7/{ALONE}": THEIRS})  # with registered HQs, an unrecorded run hides too
+    host(bridge.root.parent.parent, retired_scopes=[], paths={"acme/inst": str(bridge.root)})
     chats = lambda: [c["title"] for c in bridge.call("GET", "/api/state")[1]["chats"]]  # noqa: E731 - polled below
     with locked(common / "worktrees/9/jflow", 0o111):  # hq cannot tell whose run a thread in the checkout is of
         bridge.start("--t3-url", stub.url)
         time.sleep(5 * test_web_t3.TEST_LIST_POLL)
         assert chats() == []
-    wait_until(lambda: chats() == ["demo thread"])
+    wait_until(lambda: chats() == ["Our org/demo#3"])
+    assert not any(name in activity() for name in ("org/demo#7", "org/demo#9")) and bridge.call("GET", f"/api/chats/{test_web_t3.t3.chat_id('New')}")[0] == 404
+    assert [shutil.rmtree(common / run) for run in ("jflow/7", "worktrees/9")]
+    wait_until(lambda: len(chats()) == 2 and all(name in activity() for name in ("Old org/demo#9", "New org/demo#7")))
     first = bridge.call("POST", *path)
     assert first[0] == 200 and bridge.call("POST", *path)[1]["threadId"] == first[1]["threadId"]
     calls, real = len(stub.calls), hq.org.enforce_run_owner
-    theirs = {f"{LIVE}/{ALONE}": THEIRS, f"{LIVE}/{LOG}": STOP}
     with monkeypatch.context() as m:  # the first look passes, and the one under the `opening` lock must not
-        m.setattr(hq.org, "enforce_run_owner", lambda *args, **kw: (real(*args, **kw), put(common, theirs))[0])
+        m.setattr(hq.org, "enforce_run_owner", lambda *args, **kw: (real(*args, **kw), put(common, {f"{LIVE}/{ALONE}": THEIRS, f"{LIVE}/{LOG}": STOP}))[0])
         refusals(bridge, path)
     refusals(bridge, path)
     with locked(common / "worktrees/1/jflow", 0o111):

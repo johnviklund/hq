@@ -313,24 +313,20 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
     org = hq["org"]
     head = subprocess.run(["git", "-C", str(hq["path"]), "rev-parse", "--verify", "--quiet", "HEAD"],
                           capture_output=True, text=True).stdout.strip() or None
-    root = None if hq.get("id") or hq["repo"] else h.hosts.root_commit(hq["path"])
     return {"repo": hq["repo"], "path": str(hq["path"]), "source": hq["source"], "head": head, "name": org["name"],
             "factory": hq["factory"],
-            "hq_id": hq.get("id") or (h.hosts.org_id(None, root, hq["path"]) if root else None),  # for `_judge` alone
+            "hq_id": hq.get("id") or (h.hosts.org_id(None, root, hq["path"]) if not hq["repo"] and (root := h.hosts.root_commit(hq["path"])) else None),
             "policy": {key: org[key] for key in (*DATA_RULES, *PRINCIPLES)},
             "owners": [str(o) for o in org.get("owners") or []],
             "docs": {entry: str(hq["path"] / entry) for entry in org.get("docs") or []},
             "vault": list(org.get("vault") or [])}
 
 
-# ---------------------------------------------------------------- whose run it is (#393), which opens no vault scope
-
 OWNED, FOREIGN, UNKNOWN, UNREADABLE = "owned", "foreign", "unknown", "unreadable"
 SAYS_WHO = ("factory", "repo", "path", "hq_id", "origin_unknown")  # what no later launch changes in an owner record
 PINS = ("release-compatibility.json", "vendor-rule-config.json", "trial.json", "trial-config.json", "roster-config.json")  # from getting it ready
 RUN_FILES = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "outbox.jsonl", *PINS}  # any one: a run was started
-# An issue's run, as its folders say. `records` has each owner record's text by file, and `started` every file that shows a run.
-Run = namedtuple("Run", "status folders records started why checkout")
+Run = namedtuple("Run", "status folders records started why checkout")  # `records`: each owner record's text by file, `started`: files that show a run
 
 
 class NotOurs(settings.HqError):
@@ -387,8 +383,7 @@ def read_run(h: ModuleType, checkout: Path, number: int, me: dict, found: dict |
     """Whose an issue's run is, from all its folders, or `found`, run_folders' answer. Whatever is wrong there makes it unreadable."""
     folders, records, said, started, at = [], {}, {}, set(), checkout
     try:
-        found = run_folders((identity.layout(checkout) or (checkout,))[-1]) if found is None else found
-        folders, beside = found.get(number, ([], []))
+        folders, beside = (run_folders((identity.layout(checkout) or (checkout,))[-1]) if found is None else found).get(number, ([], []))
         for at in (*folders, *beside):
             held = folder_names(at)
             for name in {CONTEXT_FILE, STANDALONE_FILE, "conductor.jsonl"}.intersection(held):
@@ -420,16 +415,14 @@ def run_owner_status(h: ModuleType, checkout: Path, number: int, root: Path, hq:
 
 def enforce_run_owner(h: ModuleType, checkout: Path, number: int, root: Path, hq: dict | None, *, host: dict | None = None, pins=()) -> Run:
     """The issue's run, once this factory may go on with it or start the first one, else NotOurs. `pins`: files of the caller's own launch."""
-    me = run_viewer(h, root, hq, host)
-    run = read_run(h, checkout, number, me, pins=pins)
+    run = read_run(h, checkout, number, me := run_viewer(h, root, hq, host), pins=pins)
     if run.status in (FOREIGN, UNREADABLE) or (run.status == UNKNOWN and run.started and me["registered"]):  # without a registry, a run nobody can prove goes on
         raise NotOurs(f"the jflow/{number} run in {checkout} {run.why}, so hq leaves it as it is")
     return run
 
 
 def current_run(h: ModuleType, root: Path, repo: str, number: int, explicit: str | None, at: Path | None = None, need_hq=True, pins=()) -> Run:
-    """enforce_run_owner for the checkout and HQ that count now. Ask before hq touches a run, and again after every wait with the
-    checkout `at` from before it: another one now stops too. A repo without a checkout here has no run here."""
+    """enforce_run_owner for the checkout and HQ that count now, asked before hq touches a run and again, with `at` from before, after every wait."""
     try:
         checkout = h.find_checkout(root, repo)
     except h.NoCheckout as e:
@@ -450,12 +443,10 @@ def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
 
 
 def write_context(h: ModuleType, root: Path, repo: str, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:
-    """Record whose run it is, the last step before it starts under `hq`, still the factory's. `seen` is enforce_run_owner's answer
-    before the launch wrote anything. The owner never changes: a run without a provable one keeps its record or gets one saying so."""
-    pins = () if seen.started else [run_dir / name for name in PINS]
-    now = current_run(h, root, repo, int(run_dir.name), explicit, seen.checkout, pins=pins)
-    was, me = (seen.status, seen.records, not seen.started), run_viewer(h, root, resolve(h, root, explicit))
-    if (now.status, now.records, not now.started) != was or run_viewer(h, root, hq) != me:
+    """Record whose run it is, last of all before it starts, unless that changed since `seen`, from before the launch wrote. It never changes an owner."""
+    now = current_run(h, root, repo, int(run_dir.name), explicit, seen.checkout, pins=() if seen.started else [run_dir / name for name in PINS])
+    if (now.status, now.records, not now.started) != (seen.status, seen.records, not seen.started) or (
+            run_viewer(h, root, hq) != run_viewer(h, root, resolve(h, root, explicit))):
         raise NotOurs(f"the owner of the run in {run_dir}, or this factory's HQ, changed while hq got it ready, so nothing was started")
     file = run_dir / (CONTEXT_FILE if hq else STANDALONE_FILE)
     old = seen.records.get(file) or next((text for f, text in seen.records.items() if f.parent in seen.folders), None)

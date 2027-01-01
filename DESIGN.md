@@ -525,7 +525,8 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
   lock or T3 Code, each time against the HQ the host names then and the checkout the repo is mapped to then. A launch checks
   for the last time right before conductor starts. A changed checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
 - **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
-  terminal, and hides the run from every page.
+  terminal, and hides the run from every page, also while it goes on. It keeps running, and shows again once its record does.
+  A T3 Code thread is hidden too when the issue it names has a started run that hq web hides.
 - **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
   `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
   GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.

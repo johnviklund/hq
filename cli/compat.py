@@ -509,12 +509,12 @@ def _keep_run(h: ModuleType, undo: hosts.Undo, checkout: Path, repo: str, number
               *(folder / name for name in h.org.PINS))
 
 
-def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, record, args: list[str], **popen) -> subprocess.Popen:
+def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, run: tuple, args: list[str], **popen) -> subprocess.Popen:
     """Start conductor: the last step of a launch, after which nothing is put back. Conductor holds the issue's launch lock
     too, so the issue stays locked while it runs, also when hq dies."""
     with h.checkouts.retiring(h, refs):
         try:
-            record()  # whose run it is: checked again, now that no wait is left, and written
+            h.org.write_context(h, *run, undo)  # whose run it is: checked again, now that no wait is left, and written
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, pass_fds=(lock_fd,), **popen)
         except (OSError, ValueError) as e:  # ValueError: an answer that no argument can hold
             raise h.HqError(f"cannot start conductor: {getattr(e, 'strerror', None) or e}") from None

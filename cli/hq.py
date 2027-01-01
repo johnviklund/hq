@@ -2866,8 +2866,7 @@ def cmd_conduct(a):
         code = 1
         try:
             code = _run_conductor_events(
-                lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: org.write_context(
-                    h, root, repo, clog.parent, granted["hq"], a.hq, run, undo), args, bufsize=1, env=child_env),
+                lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, (root, repo, clog.parent, granted["hq"], a.hq, run), args, bufsize=1, env=child_env),
                 clog.parent / CONDUCTOR_EVENTS)
         finally:
             if undo.over:  # conductor started
