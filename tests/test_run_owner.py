@@ -484,20 +484,15 @@ def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown_or_used(held, 
 
 
 def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypatch):
-    s, web, stub, chat_id = held, held.web, held.stub, test_web_t3.t3.chat_id
+    s, web, stub, chat_id, logs = held, held.web, held.stub, test_web_t3.t3.chat_id, []
     monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)
     stub.seed_project(str(web.checkout), "demo", "p-demo")
-    threads = ("old", "org/demo#1", None), ("open", "Unnamed", str(s.folder)), ("other", "org/demo#5", None), ("late", "Plain", None)
-    for tid, title, folder in threads:  # listed newest first, one a page
+    for tid, title, folder in ("old", "org/demo#1", None), ("open", "Unnamed", str(s.folder)), ("other", "org/demo#5", None), ("late", "Plain", None):  # listed newest first, one a page
         said = {"type": "assistant_message", "status": "completed", "itemId": tid, "text": "private words"}
         stub.seed_thread("p-demo", tid, title=title, settled=tid == "old", worktree_path=folder, run=folder and "r1", items=[said])
     web.start("--t3-url", stub.url)
     queue = lambda: json.dumps(web.call("GET", "/api/factories/inst/queue?backlog=1")[1])  # noqa: E731 - asked often
-
-    def chats():
-        sessions = [s for item in web.call("GET", "/api/activity")[1]["items"] for s in item.get("sessions", [])]
-        return [s["id"] for s in sessions if s["kind"] == "chat"]
-
+    chats = lambda: [x["id"] for item in web.call("GET", "/api/activity")[1]["items"] for x in item.get("sessions", []) if x["kind"] == "chat"]  # noqa: E731 - as queue
     wait_until(lambda: sorted(chats()) == sorted(map(chat_id, ("old", "open", "other"))))
     assert "private words" in queue() and shown(web) == {"org/demo#1": "waiting"}
     reads = lambda tid: [a["threadId"] for a in stub.args("t3_thread_read")].count(tid)  # noqa: E731 - asked often
@@ -505,7 +500,14 @@ def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypa
     codes = lambda: [web.call("GET", f"/api/chats/{chat_id(x)}")[0] for x in ("old", "open", "late", "other")]  # noqa: E731 - polled
     empty = target_repo(tmp_path / "far/demo", "org/demo")
     put(s.folder, {".jflow/one/spec.md": "## Proof\n| 1 | secret claim |\n"})
+    monkeypatch.setattr(hq, "read_jsonl", lambda path, read=hq.read_jsonl: (logs.append(path), read(path))[1])
+    s.theirs()
+    wait_until(lambda: shown(web) == {})
+    logs.clear()
+    assert "private words" not in queue() and logs.count(s.record.parent / LOG) == 0
     for mapped in (None, empty):  # also once the repo is mapped to a clone without a run
+        s.ours()
+        assert "private words" in queue()
         s.theirs()
         stub.threads["late"].update(title="org/demo#1", updatedAt="2027-01-01T00:00:00Z")  # this one names the issue only now
         put(web.root, {".hq/repos.yml": f"org/demo: {mapped}\n"} if mapped else {})
@@ -516,8 +518,7 @@ def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypa
         time.sleep(5 * test_web_t3.TEST_POLL)
         assert reads("open") == before and not reads("old") and "t3_thread_send" not in stub.names()
     put(empty / ".git", {f"jflow/1/{ALONE}": {"factory": "acme/inst"}, f"jflow/1/{LOG}": WAITING})
-    # the factory's own run there shows, without a word from the other checkout's
-    wait_until(lambda: shown(web) == {"org/demo#1": "waiting"})
+    wait_until(lambda: shown(web) == {"org/demo#1": "waiting"})  # the factory's own run there, without a word from the other checkout's
     with urllib.request.urlopen(f"{web.url}/api/threads/org/demo/1/events", timeout=10) as r:
         card = next(line for line in r if b"ACTIVITY_SNAPSHOT" in line)
     assert b"private words" in card and b"secret" not in card and chats() == [chat_id("other")]

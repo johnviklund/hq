@@ -4562,7 +4562,7 @@ def read_jsonl(path: Path) -> list[dict]:
     return [r for n, line in enumerate(lines, 1) if line.strip() for r in parse_record(line, f"{path}:{n}", scores_warn)]
 
 
-def checkout_runs(checkout: Path | None) -> tuple[dict, dict]:
+def checkout_runs(checkout: Path | None, hidden=()) -> tuple[dict, dict]:
     """A local checkout's .jflow/<slug> records by slug, and its conductor.jsonl records by issue number, from the
     git dirs of the checkout and of its linked worktrees."""
     if checkout is None:
@@ -4574,7 +4574,7 @@ def checkout_runs(checkout: Path | None) -> tuple[dict, dict]:
     logs = defaultdict(list)
     for path in sorted([*Path(common).glob("jflow/*/conductor.jsonl"),
                         *Path(common).glob("worktrees/*/jflow/*/conductor.jsonl")]) if common else []:
-        if path.parent.name.isdigit():
+        if path.parent.name.isdigit() and int(path.parent.name) not in hidden:  # those stay unread (#393)
             logs[int(path.parent.name)] += read_jsonl(path)
     return files, logs
 
@@ -4626,8 +4626,7 @@ def feed_repo(root: Path, nwo: str, gate_label: str, gate_column: str, open_fn=N
             checkout = find_checkout(root, nwo)
         except NoCheckout:
             return None, {}, {}  # an uncloned repo still has its GitHub state
-        files, logs = checkout_runs(checkout)
-        return checkout, files, {n: log for n, log in logs.items() if n not in hidden}
+        return checkout, *checkout_runs(checkout, hidden)
 
     fetch_open = open_fn or open_items
     if with_runs:
