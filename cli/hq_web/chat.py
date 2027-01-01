@@ -447,10 +447,10 @@ class Chat:
         with self.cond:
             repo, number = waiting()["target"].rsplit("#", 1)
         # Leave the chat responsive during GitHub I/O. A concurrent click may settle the card meanwhile.
-        enforce_launch(self.factory["root"], repo, int(number))
+        folder = enforce_launch(self.factory["root"], repo, int(number))
         with self.cond:
             c = waiting()
-            refuse_other_run(self.factory["root"], repo, int(number))  # the last look, after every wait
+            refuse_other_run(self.factory["root"], repo, int(number), folder)  # the last look, after every wait
             self.send(f"conductor https://github.com/{repo}/issues/{number}")
             c["state"] = "started"
             self.show(c)  # after RUN_STARTED: the page's AG-UI client refuses events between runs

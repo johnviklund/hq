@@ -2624,8 +2624,7 @@ def jflow_worktree(checkout: Path, repo: str, number: int, create: bool = True) 
                               "switch that checkout to another branch so hq can run it in a worktree")
             wt = Path(entry["worktree"])
             if create and not os.path.isdir(wt):  # git still holds its run's history, so hq drops nothing
-                raise HqError(f"the {branch} worktree {wt} is missing or cannot be read. Put it back, or when it moved run "
-                              f"`git -C {checkout} worktree repair <its new folder>`")
+                raise HqError(f"the {branch} worktree {wt} is missing or cannot be read; put it back, or run `git -C {checkout} worktree repair <its new folder>`")
             if create:
                 _link_web_node_modules(checkout, wt)
             return wt, False
@@ -2791,7 +2790,12 @@ def cmd_conduct(a):
     checkout = find_checkout(root, repo)
     h = sys.modules[__name__]
     hq = org.enforce(h, root, a.hq, a.zero_human_merge)  # before anything starts
-    org.enforce_run_owner(h, checkout, number, root, hq)
+    try:
+        org.current_run(h, root, repo, number, a.hq, checkout)
+    except org.NotOurs as e:
+        if getattr(a, "dry_run", False) and getattr(a, "json", False):
+            print(json.dumps({"allowed": False, "denials": [{"capability": "run_owner", "reason": redact(str(e)), "seat": None}]}))
+        raise
     roster = load_valid_roster(root)
     if getattr(a, "dry_run", False):
         existing_wt = compat._existing_worktree(h, checkout, number)
@@ -2821,7 +2825,7 @@ def cmd_conduct(a):
         if privacy.classify_flow(h, src, dest, cache) == "unknown":
             raise HqError(privacy.FAIL_CLOSED_MSG)
     with worktrees.hold_conduct_lock(h, repo, number) as lock_fd, hosts.undoing(f"start {repo}#{number}") as undo:
-        run = org.enforce_run_owner(h, checkout, number, root, org.resolve(h, root, a.hq))  # again after GitHub and the lock
+        run = org.current_run(h, root, repo, number, a.hq, checkout)  # again after GitHub and the lock
         launch = compat.prepare_launch(
             h, root, repo, number, checkout, undo,
             explicit_conductor=a.conductor, explicit_jflow=a.jflow, explicit_config=a.config,
@@ -2863,7 +2867,7 @@ def cmd_conduct(a):
         try:
             code = _run_conductor_events(
                 lambda: compat.spawn(h, undo, granted["checkouts"], lock_fd, lambda: org.write_context(
-                    h, root, clog.parent, granted["hq"], a.hq, run, undo), args, bufsize=1, env=child_env),
+                    h, root, repo, clog.parent, granted["hq"], a.hq, run, undo), args, bufsize=1, env=child_env),
                 clog.parent / CONDUCTOR_EVENTS)
         finally:
             if undo.over:  # conductor started

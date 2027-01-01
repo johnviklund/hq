@@ -963,8 +963,8 @@ class Bridge:
             raise T3Error("t3_thread_launch gave no threadId")
         return str(tid)
 
-    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, root: Path, still,
-                   issue_url: str = "", find: bool = True) -> dict:
+    def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "",
+                   find: bool = True, *, root: Path, still) -> dict:
         """The issue run's T3 thread and its link: launched once, then reused before and after restarts. Without `find`,
         an older thread of the same title is not reused, since in a shared repo it may be another factory's."""
         bound = key, root, folder, worktree

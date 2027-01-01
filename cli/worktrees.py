@@ -174,18 +174,7 @@ def _is_conduct_lock_held(h: ModuleType, repo: str, number: int) -> bool:
 
 
 def _has_live_conductor_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
-    candidates = [common_dir / "jflow" / str(number) / "conductor.lock"]
-    if wt_git_dir is not None:
-        candidates.insert(0, wt_git_dir / "jflow" / str(number) / "conductor.lock")
-    seen: set[Path] = set()
-    for path in candidates:
-        resolved = path.resolve() if path.exists() else path
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if wake._is_flock_held(path):
-            return True
-    return False
+    return any(wake._is_flock_held(folder / "jflow" / str(number) / "conductor.lock") for folder in (wt_git_dir, common_dir) if folder)
 
 
 def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
@@ -193,7 +182,7 @@ def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int)
     if wt_git_dir is not None:
         candidates.insert(0, wt_git_dir / "jflow" / str(number) / "outbox.jsonl")
     for path in candidates:
-        if not path.is_file():
+        if not os.path.isfile(path):
             continue
         try:
             if path.read_bytes().strip():
@@ -291,14 +280,12 @@ def _log_entry(raw_line: str) -> tuple[object, float | None, str]:
     return key, ts, text
 
 
-def archive_conductor_log(src: Path, dst: Path) -> int:
-    """Merge `src` into `dst` chronologically without losing or duplicating lines, writing atomically."""
+def archive_conductor_log(logs: list[Path], dst: Path) -> int:
+    """Merge `logs` into `dst` chronologically without losing or duplicating lines, writing atomically."""
     combined: list[tuple[float | None, int, str]] = []
     seen: set[object] = set()
     seq = 0
-    for path in (dst, src):
-        if not os.path.lexists(path):  # _archive_runs has read its folder
-            continue
+    for path in logs:
         for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not raw.strip():
                 continue
@@ -316,24 +303,32 @@ def archive_conductor_log(src: Path, dst: Path) -> int:
     return len(combined)
 
 
-def _archive_runs(h: ModuleType, root: Path, cand: dict, git_dir: Path, dry_run: bool = False) -> dict[Path, int]:
-    """Keep the log and, as it is, the owner record of every run in the worktree beside the repo's other finished ones: all of
-    them or none. A run that is not this factory's, or still goes on, stops it. Returns each archived log's lines."""
-    common, number, logs = cand["common_dir"], cand["item"]["number"], {}
-    runs = {n: h.org.enforce_run_owner(h, cand["checkout"], int(n), root, h.org.resolve(h, root, cand["explicit_hq"], False))
-            for n in {str(number), *filter(str.isdigit, h.org.folder_names(git_dir / "jflow"))}}
-    if any(busy(git_dir, common, int(n)) for n in runs for busy in (_has_live_conductor_lock, _has_unsynced_outbox)):
-        raise HqError(f"a run in {git_dir} still goes on or has unsynced writes")
-    with h.hosts.undoing(f"archive {git_dir / 'jflow'} in {common / 'jflow'}") as undo:
-        for n, run in runs.items() if not dry_run else ():
-            src, dst = git_dir / "jflow" / n, common / "jflow" / n
-            undo.keep(*(dst / name for name in ("conductor.jsonl", h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)))
-            if os.path.lexists(src / "conductor.jsonl"):
-                logs[dst / "conductor.jsonl"] = archive_conductor_log(src / "conductor.jsonl", dst / "conductor.jsonl")
-            for file, text in run.records.items():
-                if file.parent == src and dst / file.name not in run.records:
-                    hosts.write_text(dst / file.name, text)
-    return logs
+def _archive_runs(h: ModuleType, root: Path, cand: dict, item: dict, hq: str | None, git_dir: Path, skipped: list, errors: list, dry_run=False) -> dict | None:
+    """Keep the log and, as it is, the owner record of every run in the worktree beside the repo's other finished ones, all of them or none.
+    Returns each log's lines, or None once it is listed why the worktree stays. Its last trace of a run that was started stays too."""
+    common, logs, keep = cand["common_dir"], {}, ("conductor.jsonl", h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)
+    try:
+        with h.hosts.undoing(f"archive {git_dir / 'jflow'} in {common / 'jflow'}") as undo:
+            runs = {n: h.org.current_run(h, root, cand["repo"], int(n), hq, cand["checkout"], need_hq=False)
+                    for n in {str(item["number"]), *filter(str.isdigit, h.org.folder_names(git_dir / "jflow"))}}
+            if any(busy(git_dir, common, int(n)) for n in runs for busy in (_has_live_conductor_lock, _has_unsynced_outbox)):
+                raise HqError(f"a run in {git_dir} still goes on or has unsynced writes")
+            for n, run in runs.items():
+                src, log = git_dir / "jflow" / n, common / "jflow" / n / "conductor.jsonl"
+                if run.started and all(file.parent == src and file.name not in keep for file in run.started):
+                    raise h.org.NotOurs(f"only {src} shows that the jflow/{n} run was started, and it has no log or owner record to keep")
+                if not dry_run:
+                    undo.keep(*(log.with_name(name) for name in keep))
+                if src / log.name in run.started:
+                    logs[log] = 0 if dry_run else archive_conductor_log([f for f in (log, src / log.name) if f in run.started], log)
+                for file, text in run.records.items() if not dry_run else ():
+                    if file.parent == src and log.with_name(file.name) not in run.records:
+                        hosts.write_text(log.with_name(file.name), text)
+        return logs
+    except h.org.NotOurs as exc:
+        skipped.append(_skip_record(cand["repo"], item, "run_owner", str(exc)))
+    except HqError as exc:
+        errors.append(_error_record(cand["repo"], item, "archive_failed", h.redact(str(exc))))
 
 
 # ---------------------------------------------------------------- T3 Code protection
@@ -617,7 +612,6 @@ def prune_worktrees(
             candidates.append({
                 "repo": nwo,
                 "checkout": checkout,
-                "explicit_hq": explicit_hq,
                 "common_dir": common_dir,
                 "wt_git_dir": wt_git_dir,
                 "item": item,
@@ -667,10 +661,7 @@ def prune_worktrees(
         dst_log = common_dir / "jflow" / str(number) / "conductor.jsonl"
 
         if dry_run:
-            try:
-                _archive_runs(h, root, cand, wt_git_dir, dry_run=True)
-            except HqError as exc:
-                skipped.append(_skip_record(nwo, item, "run_owner", str(exc)))
+            if _archive_runs(h, root, cand, item, explicit_hq, wt_git_dir, skipped, errors, dry_run) is None:
                 continue
             src_log = (wt_git_dir / "jflow" / str(number) / "conductor.jsonl") if wt_git_dir is not None else None
             planned.append({
@@ -714,13 +705,8 @@ def prune_worktrees(
                     continue
 
             # Recompute conductor.jsonl presence under the lock so newly written logs are always archived.
-            try:
-                archived = _archive_runs(h, root, cand, fresh_git_dir)
-            except h.org.NotOurs as exc:
-                skipped.append(_skip_record(nwo, item, "run_owner", str(exc)))
-                continue
-            except (HqError, OSError) as exc:
-                errors.append(_error_record(nwo, item, "archive_failed", h.redact(f"failed to archive conductor.jsonl: {exc}")))
+            archived = _archive_runs(h, root, cand, item, explicit_hq, fresh_git_dir, skipped, errors)
+            if archived is None:
                 continue
 
             rm_proc = _git(checkout, "worktree", "remove", str(wt))

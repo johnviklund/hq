@@ -1,10 +1,12 @@
 """Every run keeps its owner (#393): whose a run is, and that nothing else touches, shows or loses it."""
 import contextlib
+import errno
 import json
 import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import hq
@@ -15,6 +17,7 @@ import test_wake
 import test_web_chat
 import test_web_t3
 import test_worktrees
+from test_checkouts import fails
 from test_conduct import STUB, conduct, instance, stub_calls, target_repo
 from test_hosts import org_at, studio
 from test_launch_undo import kept, no_process
@@ -22,12 +25,11 @@ from test_org import git, host
 from test_strict_reads import edit, locked, stops
 from test_web import finished, wait_until
 
-ws, box, cli = test_checkouts.ws, test_checkouts.box, test_strict_reads.cli
-web, chats, factory = test_web_chat.web, test_web_chat.chats, test_worktrees.factory
-bridge, _bridge_template = test_web_t3.bridge, test_web_t3._bridge_template
+ws, box, cli, factory = test_checkouts.ws, test_checkouts.box, test_strict_reads.cli, test_worktrees.factory
+web, chats, bridge, _bridge_template = test_web_chat.web, test_web_chat.chats, test_web_t3.bridge, test_web_t3._bridge_template
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
 HQ_RECORD, ALONE, LOG = "hq-context.json", "hq-standalone.json", "conductor.jsonl"
-LIVE, ARCHIVE = "worktrees/1/jflow/1", "jflow/1"
+LIVE, ARCHIVE, THEIRS = "worktrees/1/jflow/1", "jflow/1", {"factory": "secret-org/studio"}
 OTHER = {"factory": "secret-org/studio", "repo": "secret-org/hq", "path": "/secret/hq"}
 STOP = json.dumps({"step": "conductor", "event": "stop", "exit": 0, "at": "2026-12-06T09:20:00+00:00"}) + "\n"
 
@@ -36,17 +38,38 @@ def put(common, files):
     for name, data in files.items():
         (common / name).parent.mkdir(parents=True, exist_ok=True)
         (common / name).write_text(data if isinstance(data, str) else json.dumps(data))
-    for head in {name.split("/")[1] for name in files if name.startswith("worktrees/")}:
-        if not (common / "worktrees" / head / "HEAD").exists():
-            (common / "worktrees" / head / "HEAD").write_text(f"ref: refs/heads/jflow/{head}\n")
+        head = common.joinpath(*Path(name).parts[:2], "HEAD")
+        if head.parent.parent == common / "worktrees" and not head.exists():
+            head.write_text(f"ref: refs/heads/jflow/{head.parent.name}\n")
 
 
-# ---------------------------------------------------------------- the one reader and its rule (row 1)
+def piped(file):
+    """A pipe in the file's place, whose writer says nothing."""
+    file.unlink()
+    os.mkfifo(file)
+    return open(os.open(file, os.O_RDWR | os.O_NONBLOCK), "rb", buffering=0)
+
+
+def second_clone(box, root):
+    """The map that leads `root` to another clone of org/demo, where another factory has runs of the same numbers."""
+    clone = target_repo(box / "far/demo", "org/demo")
+    put(clone / ".git", {f"worktrees/{n}/jflow/{n}/{HQ_RECORD}": OTHER for n in (1, 2, 7)})
+    return root / ".hq/repos.yml", f"org/demo: {clone}\n"
+
+
+@contextlib.contextmanager
+def meanwhile(tool, when, file, text):
+    """`file` appears once hq calls `tool` with the argument `when`."""
+    words, write = tool.read_text(), f"os.makedirs({str(file.parent)!r}, exist_ok=True); open({str(file)!r}, 'w').write({text!r})"
+    tool.write_text(words.replace("\n", f"\nimport os, sys\nif {when!r} in sys.argv: {write}\n", 1))
+    yield
+    tool.write_text(words)
+    file.unlink()
+
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
-    """HQ `a` with a commit, a copy of it, another HQ, one without a commit and a shallow clone, and two factories: `inst`
-    with a GitHub origin and the folder `plain` without one."""
+    """HQ `a`, a copy of it, another HQ, one without a commit, a shallow clone, and the factories `inst`, on GitHub, and `plain`."""
     d = tmp_path_factory.mktemp("world")
     for name in ("a", "b", "empty", "inst"):
         git(d, "init", "-q", "-b", "main", name)
@@ -61,40 +84,27 @@ def world(tmp_path_factory):
 
 
 def viewer(w, folder="a", repo=None, id=None):
-    return {"id": id, "repo": repo, "path": w.d / folder, "factory": "acme/inst"}
+    return {"id": w.id["a"] if id == "default" else id, "repo": repo, "path": w.d / folder, "factory": "acme/inst"}
 
 
-def rec(w, **over):
-    return {"factory": "acme/inst", "repo": None, "path": str(w.d / "a"), "hq_id": w.id["a"], **over}
+def rec(w, path="a", **over):
+    return {"factory": "acme/inst", "repo": None, "path": str(w.d / path), "hq_id": w.id["a"], **over}
 
 
-LEGACY = {"hq_id": None}
-GITHUB = {"repo": "acme/hq", "hq_id": None}
+LEGACY, GITHUB = {"hq_id": None}, {"repo": "acme/hq", "hq_id": None}
 CASES = {  # the record, or the record for a standalone factory, who looks, and whose the run then is
-    "GitHub HQ": (GITHUB, {"repo": "acme/hq"}, "owned"),
-    "GitHub HQ, moved": (GITHUB, {"repo": "acme/hq", "folder": "copy"}, "owned"),
-    "another GitHub HQ": (GITHUB, {"repo": "acme/other"}, "foreign"),
-    "another factory": ({**GITHUB, "factory": "acme/studio"}, {"repo": "acme/hq"}, "foreign"),
-    "registered HQ": ({"hq_id": "org-mine"}, {"id": "org-mine"}, "owned"),
-    "another registered HQ": ({"hq_id": "org-theirs"}, {"id": "org-mine"}, "foreign"),
-    "registered later, default id": ({}, {"id": "default"}, "owned"),
-    "registered later, custom id": ({}, {"id": "org-mine"}, "owned"),
-    "registered later, moved": ({}, {"id": "org-mine", "folder": "copy"}, "unknown"),
-    "path-only HQ": ({}, {}, "owned"),
-    "path-only HQ, moved or copied": ({}, {"folder": "copy"}, "unknown"),
-    "reused folder": ({"hq_id": "org-of-before"}, {}, "foreign"),
-    "HQ without a commit": ({"path": "empty", **LEGACY}, {"folder": "empty"}, "unknown"),
-    "shallow HQ": ({"path": "shallow", **LEGACY}, {"folder": "shallow"}, "unknown"),
-    "older record without hq_id": (LEGACY, {}, "unknown"),
-    "another factory's older record": ({**LEGACY, "factory": "acme/studio"}, {}, "foreign"),
-    "origin unknown": ({**GITHUB, "origin_unknown": True}, {"repo": "acme/hq"}, "unknown"),
-    "another factory's, origin unknown": ({"factory": "acme/studio", "origin_unknown": True}, {}, "foreign"),
-    "HQ run, standalone now": (GITHUB, "inst", "foreign"),
-    "standalone run, HQ now": ("acme/inst", {"repo": "acme/hq"}, "foreign"),
-    "standalone": ("acme/inst", "inst", "owned"),
-    "another standalone": ("acme/studio", "inst", "foreign"),
-    "standalone folder": ("plain", "plain", "unknown"),
-    "another standalone folder": ("inst", "plain", "foreign"),
+    "GitHub HQ": (GITHUB, {"repo": "acme/hq"}, "owned"), "GitHub HQ, moved": (GITHUB, {"repo": "acme/hq", "folder": "copy"}, "owned"),
+    "another GitHub HQ": (GITHUB, {"repo": "acme/other"}, "foreign"), "another factory": ({**GITHUB, "factory": "acme/studio"}, {"repo": "acme/hq"}, "foreign"),
+    "registered HQ": ({"hq_id": "org-mine"}, {"id": "org-mine"}, "owned"), "another registered HQ": ({"hq_id": "org-theirs"}, {"id": "org-mine"}, "foreign"),
+    "registered later, default id": ({}, {"id": "default"}, "owned"), "registered later, custom id": ({}, {"id": "org-mine"}, "owned"),
+    "registered later, moved": ({}, {"id": "org-mine", "folder": "copy"}, "unknown"), "path-only HQ": ({}, {}, "owned"),
+    "path-only HQ, moved or copied": ({}, {"folder": "copy"}, "unknown"), "reused folder": ({"hq_id": "org-of-before"}, {}, "foreign"),
+    "HQ without a commit": ({"path": "empty", **LEGACY}, {"folder": "empty"}, "unknown"), "shallow HQ": ({"path": "shallow", **LEGACY}, {"folder": "shallow"}, "unknown"),
+    "nulls": ({"origin_unknown": None}, {}, "owned"), "older record without hq_id": (LEGACY, {}, "unknown"),
+    "another factory's older record": ({**LEGACY, "factory": "acme/studio"}, {}, "foreign"), "origin unknown": ({**GITHUB, "origin_unknown": True}, {"repo": "acme/hq"}, "unknown"),
+    "another factory's, origin unknown": ({"factory": "acme/studio", "origin_unknown": True}, {}, "foreign"), "HQ run, standalone now": (GITHUB, "inst", "foreign"),
+    "standalone run, HQ now": ("acme/inst", {"repo": "acme/hq"}, "foreign"), "standalone": ("acme/inst", "inst", "owned"), "another standalone": ("acme/studio", "inst", "foreign"),
+    "standalone folder": ("plain", "plain", "unknown"), "another standalone folder": ("inst", "plain", "foreign"),
 }
 
 
@@ -103,23 +113,14 @@ CASES = {  # the record, or the record for a standalone factory, who looks, and 
 def test_whose_a_run_is(world, tmp_path, monkeypatch, name, where):
     record, who, status = CASES[name]
     monkeypatch.setattr(hq, "gh", lambda *a, **kw: pytest.fail("a GitHub call"))
-    if isinstance(record, str):
-        file, record = ALONE, {"factory": record if "/" in record else str(world.d / record).casefold()}
-    else:
-        file, record = HQ_RECORD, rec(world, **record)
-        record["path"] = str(world.d / record["path"])
+    file, record = (HQ_RECORD, rec(world, **record)) if isinstance(record, dict) else (
+        ALONE, {"factory": record if "/" in record else str(world.d / record).casefold()})
     root, me = (world.d / who, None) if isinstance(who, str) else (world.d / "inst", viewer(world, **who))
-    registry = {"retired_scopes": []}
-    if me and me["id"]:
-        me["id"] = world.id["a"] if me["id"] == "default" else me["id"]
-        registry = {"hqs": [{"id": me["id"], "root_commit": world.root["a"]}]}
     put(tmp_path / ".git", {f"{folder}/{file}": record for folder in where})
     before = [(tmp_path / ".git" / folder / file).read_bytes() for folder in where]
-    for registered, h in ((False, {}), (True, registry)):
-        if not registered and me and me["id"]:
-            continue
+    for h in [{"hqs": [{"id": me["id"], "root_commit": world.root["a"]}]}] if me and me["id"] else [{}, {"retired_scopes": []}]:
         assert hq.org.run_owner_status(hq, tmp_path, 1, root, me, host=h) == status
-        goes = status == "owned" or (status == "unknown" and not registered)
+        goes = status == "owned" or (status == "unknown" and not h)
         with contextlib.nullcontext() if goes else pytest.raises(hq.org.NotOurs, match="jflow/1 run in") as e:
             hq.org.enforce_run_owner(hq, tmp_path, 1, root, me, host=h)
         assert goes or str(tmp_path / ".git" / where[0]) in str(e.value)
@@ -127,20 +128,16 @@ def test_whose_a_run_is(world, tmp_path, monkeypatch, name, where):
 
 
 FAULTS = {
-    "mode 000": lambda c: locked(c / LIVE / HQ_RECORD),
-    "0111 parent": lambda c: locked(c / LIVE / "..", 0o111),
-    "log mode 000": lambda c: locked(c / LIVE / LOG),
-    "archive folder mode 000": lambda c: locked(c / ARCHIVE),
-    "corrupt": lambda c: put(c, {f"{LIVE}/{HQ_RECORD}": "{"}),
-    "no object": lambda c: put(c, {f"{LIVE}/{HQ_RECORD}": "[]"}),
-    "wrong type": lambda c: put(c, {f"{LIVE}/{HQ_RECORD}": {"factory": 7, "path": "/x"}}),
+    "mode 000": lambda c: locked(c / LIVE / HQ_RECORD), "0111 parent": lambda c: locked(c / LIVE / "..", 0o111), "log mode 000": lambda c: locked(c / LIVE / LOG),
+    "archive folder mode 000": lambda c: locked(c / ARCHIVE), "corrupt": lambda c: put(c, {f"{LIVE}/{HQ_RECORD}": "{"}), "no object": lambda c: put(c, {f"{LIVE}/{HQ_RECORD}": "[]"}),
+    **{f"{key}: {bad}": lambda c, key=key, bad=bad: put(c, {f"{LIVE}/{HQ_RECORD}": {**json.loads((c / LIVE / HQ_RECORD).read_text()), key: bad}})
+    for key, bad in (("factory", 7), ("repo", False), ("hq_id", []), ("origin_unknown", {}), ("origin_unknown", 0))},
+    "pipe": lambda c: piped(c / LIVE / HQ_RECORD), "log pipe": lambda c: piped(c / LIVE / LOG),
     "link": lambda c: ((c / LIVE / HQ_RECORD).rename(c / "aside"), (c / LIVE / HQ_RECORD).symlink_to(c / "aside")),
-    "linked folder": lambda c: ((c / LIVE).rename(c / "aside"), (c / LIVE).symlink_to(c / "aside")),
-    "both files": lambda c: put(c, {f"{LIVE}/{ALONE}": {"factory": "acme/inst"}}),
+    "linked folder": lambda c: ((c / LIVE).rename(c / "aside"), (c / LIVE).symlink_to(c / "aside")), "both files": lambda c: put(c, {f"{LIVE}/{ALONE}": {"factory": "acme/inst"}}),
     "live and archive disagree": lambda c: put(c, {f"{ARCHIVE}/{HQ_RECORD}": OTHER}),
     "live and archive name two folders": lambda c: put(c, {f"{ARCHIVE}/{HQ_RECORD}": {"factory": "acme/inst", **GITHUB, "path": "/b"}}),
-    "standalone with an HQ": lambda c: (c / LIVE / HQ_RECORD).rename(c / LIVE / ALONE),
-    "another run in its worktree": lambda c: put(c, {f"worktrees/1/jflow/2/{HQ_RECORD}": OTHER}),
+    "standalone with an HQ": lambda c: (c / LIVE / HQ_RECORD).rename(c / LIVE / ALONE), "another run in its worktree": lambda c: put(c, {f"worktrees/1/jflow/2/{HQ_RECORD}": OTHER}),
 }
 
 
@@ -148,9 +145,10 @@ FAULTS = {
 def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
     common, me = tmp_path / ".git", viewer(world, repo="acme/hq")
     put(common, {f"{LIVE}/{HQ_RECORD}": rec(world, **GITHUB), f"{LIVE}/{LOG}": STOP, f"{ARCHIVE}/{LOG}": STOP,
-                 f"worktrees/1/jflow/3/{HQ_RECORD}": rec(world, repo="acme/hq", path="/before")})
+                 f"worktrees/1/jflow/3/{HQ_RECORD}": rec(world, repo="acme/hq", path="/before"), "worktrees/9/HEAD": ""})
     status = lambda me=me: hq.org.run_owner_status(hq, tmp_path, 1, world.d / "inst", me, host={})  # noqa: E731 - asked often
-    assert status() == "owned"  # also beside a run from when the HQ was in another folder
+    with locked(common / "worktrees/9/HEAD"):  # a worktree without a run says nothing about this one
+        assert status() == "owned"  # also beside a run from when the HQ was in another folder
     fault = FAULTS[name](common)
     with fault if hasattr(fault, "__enter__") else contextlib.nullcontext():
         assert status() == "unreadable" and status(None) in ("unreadable", "foreign")
@@ -164,38 +162,44 @@ def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
     ({f"{LIVE}/{LOG}": STOP, f"worktrees/1/jflow/2/{ALONE}": {"factory": "acme/inst"}}, True, False),
     ({f"{ARCHIVE}/{LOG}": STOP.replace("0,", "2,")}, True, False), ({f"{ARCHIVE}/outbox.jsonl": "{}"}, True, False)])
 def test_a_run_without_a_record_is_unknown_and_only_finished_history_shows(world, tmp_path, files, started, visible):
-    (tmp_path / ".git").mkdir()
-    put(tmp_path / ".git", files)
+    put(tmp_path / ".git", {"HEAD": "", **files})
     for h, goes in (({}, True), ({"retired_scopes": []}, not started)):
         me = hq.org.run_viewer(hq, world.d / "inst", None, h)
         run = hq.org.read_run(hq, tmp_path, 1, me)
-        assert (run.status, run.started) == ("unknown", started)
+        assert (run.status, bool(run.started)) == ("unknown", started)
         assert hq.org.run_visible(hq, run, me) is (visible or not h)
         with contextlib.nullcontext() if goes else pytest.raises(hq.org.NotOurs):
             hq.org.enforce_run_owner(hq, tmp_path, 1, world.d / "inst", None, host=h)
 
-
-# ---------------------------------------------------------------- hq conduct and hq wake (row 2)
 
 @pytest.fixture
 def single(box, cli, monkeypatch):
     """Factory org/app under `hq:`, a path-only HQ, over org/demo, whose runs wait for an answer."""
     a = org_at(box, "hq-a", ["org/app"], jev=True, hosted_agents=True, vault=[])
     app = studio(box, "app", "org/app", repos=["org/demo"], jev=True, hosted_agents=True)
-    demo = target_repo(box / "work/demo", "org/demo")
+    demo, clone = target_repo(box / "work/demo", "org/demo"), second_clone(box, app)
     host(box, hq=str(a))
     (box / "stub.py").write_text(STUB)
     monkeypatch.setenv("STUB_EXIT", "2")
     status = lambda n=1: hq.org.run_owner_status(hq, demo, n, app, hq.org.resolve(hq, app))  # noqa: E731 - a short name
     record = lambda n=1: next(demo.glob(f".git/worktrees/*/jflow/{n}/{HQ_RECORD}"))  # noqa: E731 - as status
-    return SimpleNamespace(box=box, hq=a, app=app, demo=demo, status=status, record=record, launch=lambda n=1: cli(
+    return SimpleNamespace(box=box, hq=a, app=app, demo=demo, clone=clone, status=status, record=record, launch=lambda n=1: cli(
         app, "conduct", f"org/demo#{n}", "--conductor", str(box / "stub.py")))
 
 
-def test_a_run_goes_on_and_its_owner_stays_as_recorded(single):
+def test_only_its_owner_goes_on_with_a_run_and_the_record_stays(single):
     s, root = single, hq.hosts.root_commit(single.hq)
     assert s.launch().returncode == 2 and s.status() == "owned"
-    first = json.loads(s.record().read_text())
+    good, folder = s.record().read_text(), str(s.record().parent)
+    for record, words in ((OTHER, ("secret-org/studio", "secret-org/hq", folder)), ("{", (folder,))):
+        put(s.record().parent, {HQ_RECORD: record})
+        before = kept(s.box)
+        stops(s.launch(), "hq leaves it as it is", *words)
+        assert kept(s.box) == before
+    s.record().write_text(good)
+    with locked(s.record()):
+        stops(s.launch(), HQ_RECORD, "Permission denied")
+    first = json.loads(good)
     assert first["hq_id"] == hq.hosts.org_id(None, root, s.hq) and "origin_unknown" not in first
     edit(s.hq / "org.yml", owners=["bob"])
     assert s.launch().returncode == 2
@@ -213,67 +217,67 @@ def test_a_run_goes_on_and_its_owner_stays_as_recorded(single):
     assert len(stub_calls(s.box)) == 5
 
 
-def test_hq_conduct_refuses_a_run_of_another_owner(single):
-    s = single
-    assert s.launch().returncode == 2
-    good, folder = s.record().read_text(), str(s.record().parent)
-    for record, words in (({**json.loads(good), **OTHER}, ("secret-org/studio", "secret-org/hq", folder)),
-                          ({**json.loads(good), "hq_id": "org-of-before"}, ("belongs to", str(s.hq), folder)), ("{", (folder,))):
-        put(s.record().parent, {HQ_RECORD: record})
-        before = kept(s.box)
-        stops(s.launch(), "hq leaves it as it is", *words)
-        assert kept(s.box) == before
-    s.record().write_text(good)
-    with locked(s.record()):
-        stops(s.launch(), HQ_RECORD, "Permission denied")
-    host(s.box, hqs=[])  # a registry, and so a standalone factory
-    stops(s.launch(), "belongs to")
-    s.record().unlink()
-    stops(s.launch(), "has no owner that hq can verify", folder)
-    assert len(stub_calls(s.box)) == 1
+WAITS = {"record": lambda s: put(s.record().parent, {HQ_RECORD: OTHER}), "HQ": lambda s: host(s.box, hq=str(s.box / "work/hq-b")),
+         "registry": lambda s: host(s.box, hq=str(s.hq), retired_scopes=[]), "clone": lambda s: put(s.app, dict([s.clone]))}
 
 
-@pytest.mark.parametrize("change", ["record", "HQ"])
+@pytest.mark.parametrize("change", WAITS)
 @pytest.mark.parametrize("owner, name", [(hq.worktrees, "hold_conduct_lock"), (hq.checkouts, "retiring")])
-def test_an_owner_that_changes_during_a_wait_stops_the_launch(single, monkeypatch, owner, name, change):
-    s, real, theirs = single, getattr(owner, name), json.dumps(OTHER)
+def test_what_changes_during_a_wait_stops_the_launch(single, monkeypatch, owner, name, change):
+    s, real, left = single, getattr(owner, name), []
+    records = lambda: {f: f.read_text() for f in s.box.rglob(HQ_RECORD)}  # noqa: E731 - read twice
+    org_at(s.box, "hq-b", ["org/app"], jev=True, hosted_agents=True, vault=[])
     assert s.launch().returncode == 2
-    b = org_at(s.box, "hq-b", ["org/app"], jev=True, hosted_agents=True, vault=[])
-    left, swap = (theirs, lambda: s.record().write_text(theirs)) if change == "record" else (s.record().read_text(), lambda: host(s.box, hq=str(b)))
+    if change == "registry":  # which an unrecorded run may not go on with
+        s.record().unlink()
     with monkeypatch.context() as m:
-        m.setattr(owner, name, lambda *args, **kw: (swap(), real(*args, **kw))[1])
+        m.setattr(owner, name, lambda *args, **kw: (WAITS[change](s), left.append(records()), real(*args, **kw))[2])
         stops(s.launch(), "jflow/1")
-    assert s.record().read_text() == left and s.status() == "foreign" and len(stub_calls(s.box)) == 1
+    assert records() == left[-1] and len(stub_calls(s.box)) == 1
 
 
-@pytest.mark.parametrize("bad", [OTHER, "{"])
-def test_wake_leaves_another_owners_run_and_its_lease(tmp_path, bad):
+@pytest.mark.parametrize("registry", [{}, {"retired_scopes": []}])
+def test_a_first_launch_tells_its_own_pins_from_a_log_that_appears(single, monkeypatch, registry):
+    s, real = single, hq.checkouts.retiring
+    host(s.box, hq=str(s.hq), **registry)
+    with monkeypatch.context() as m:
+        m.setattr(hq.checkouts, "retiring", lambda *args: (put(s.demo / ".git", {f"jflow/2/{LOG}": STOP}), real(*args))[1])
+        stops(s.launch(2), "jflow/2")
+    assert s.status(2) == "unknown" and (s.demo / f".git/jflow/2/{LOG}").read_text() == STOP and not list(s.demo.rglob("*.json"))
+    assert (s.launch(2).returncode == 2) is not bool(registry) and s.status(2) == "unknown"
+    assert s.launch(3).returncode == 2 and s.status(3) == "owned" and "origin_unknown" not in s.record(3).read_text()
+
+
+def test_wake_leaves_another_owners_run_and_its_lease(tmp_path):
     w = test_wake.WakeEnv(tmp_path, ["org/demo"], {"enabled": True})
-    now = hq.wake.dt.datetime.now(hq.wake.dt.timezone.utc)
-    lease = hq.wake.format_lease_comment({"v": 1, "state": "active", "reclaims": 0,
-                                          "expires_at": (now - hq.wake.dt.timedelta(minutes=5)).isoformat()})
+    lease = hq.wake.format_lease_comment({"v": 1, "state": "active", "reclaims": 0, "expires_at": "2026-12-06T09:20:00+00:00"})
     state = w.read_gh_state()
     state["repos"]["org/demo"].update(
         issues=[test_wake.make_issue(1, "Go", ["ready-for-agent"]), test_wake.make_issue(2, "Expired", ["in-progress"])],
         comments=[*test_wake.make_spec_comments(20, "org/demo", 1), test_wake.make_comment(40, "org/demo", 2, lease)])
     w.write_gh_state(state)
-    common = w.checkouts["org/demo"] / ".git"
-    put(common, {f"jflow/{n}/{HQ_RECORD}": bad for n in (1, 2)})
-    shown = lambda: [c for c in w.read_gh_state()["repos"]["org/demo"]["comments"] if c["id"] <= 40]  # noqa: E731 - asked often
-    for args in (("--dry-run",), ()):
-        out = json.loads(w.run("wake", "--json", *args).stdout)
+    github = lambda: [x for key in ("issues", "comments") for x in w.read_gh_state()["repos"]["org/demo"][key]  # noqa: E731 - asked often
+                      if x.get("issue_url", f"/{x.get('number')}")[-2:] in ("/1", "/2")]
+    before, common, clone = github(), w.checkouts["org/demo"] / ".git", second_clone(tmp_path, w.inst)
+    wake = lambda *args, **env: json.loads(w.run("wake", "--json", *args, extra_env=env).stdout)  # noqa: E731 - asked often
+    put(common, {f"jflow/1/{HQ_RECORD}": OTHER, f"jflow/2/{HQ_RECORD}": "{"})
+    for out in (wake("--dry-run"), wake()):
         assert out["reclaimed"] == [] and "run_owner" in json.dumps(out["skipped"]) and "jflow/1" in json.dumps(out["refused"])
-        assert shown() == state["repos"]["org/demo"]["comments"] and w.conductor_calls() == []
-    shutil.rmtree(common / "jflow")
-    out = json.loads(w.run("wake", "--json", extra_env={"HQ_WAKE_RENEW_SECONDS": "0.1"}).stdout)
-    assert [x["number"] for x in out["reclaimed"]] == [2] and len(w.conductor_calls()) == 1
-    leases = [hq.wake.parse_lease_comment(c["body"]) for c in w.read_gh_state()["repos"]["org/demo"]["comments"] if "jflow:lease" in c["body"]]
-    assert "active" not in [x["state"] for x in leases if x]
+    shutil.rmtree(common / "jflow/1")
+    with meanwhile(w.conductor, "--help", *clone):  # the repo is mapped to another clone during the preflight
+        assert f"was {common.parent}" in json.dumps(wake()["refused"])
+    assert github() == before and w.conductor_calls() == []
+    assert wake(HQ_WAKE_RENEW_SECONDS="0.1", STUB_CONDUCTOR_SLEEP="1")["reclaimed"] == [] and len(w.conductor_calls()) == 1
+    now = github()
+    [mine] = filter(None, (hq.wake.parse_marker_comment(c.get("body"), "lease") for c in now if c.get("issue_url", "").endswith("/1")))
+    assert mine["state"] == "released" and mine["renewals"] >= 1 and [c["body"] for c in now if c.get("id") == 40] == [lease]
+    shutil.rmtree(common / "jflow/2")
+    with meanwhile(w.bin_dir / "gh", "repos/org/demo/issues/2", *clone):  # and while GitHub answers about the lease
+        assert f"was {common.parent}" in json.dumps(wake()["skipped"])
+    assert github() == now and [x["number"] for x in wake()["reclaimed"]] == [2]
 
 
-# ---------------------------------------------------------------- hq web (row 3)
-
-def refusals(web, *paths, said="whose owner hq cannot tell"):
+def refusals(web, *paths, said="cannot be read"):
     """Each action answers 409 and names nothing of the run's owner."""
     for path, body in paths:
         code, out = web.call("POST", path, body)
@@ -284,8 +288,7 @@ def shown(web):
     return {t["id"]: t["status"] for t in web.call("GET", "/api/state")[1]["threads"]}
 
 
-RUN = "/api/threads/org/demo/1"
-ACTIONS = [("/api/threads", {"target": "org/demo#1"}), (f"{RUN}/answer", {"answer": "yes", "reason": ""}), (f"{RUN}/cancel", {})]
+ACTIONS = [("/api/threads", {"target": "org/demo#1"}), *((f"/api/threads/org/demo/1/{x}", {"answer": "yes", "reason": ""}) for x in ("answer", "cancel"))]
 
 
 def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path):
@@ -294,28 +297,27 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path):
     web.events("org/demo#1", finished(1))
     assert shown(web) == {"org/demo#1": "waiting"}
     [record] = web.checkout.glob(f".git/worktrees/*/jflow/1/{ALONE}")
-    good, late = record.read_text(), record.parent.parent / "2"  # a second run folder in the same worktree
-    clone = target_repo(tmp_path / "far/demo", "org/demo")
-    put(clone / ".git", {f"{LIVE}/{ALONE}": {"factory": "secret-org/studio"}, f"{LIVE}/{LOG}": STOP})
-
-    def state():
-        return [(s.st_ino, s.st_size, s.st_mtime_ns) for s in map(os.stat, (record, record.parent, record.parent.parent))]
-
-    second = lambda: put(late, {ALONE: {"factory": "secret-org/studio"}})  # noqa: E731 - a key below
-    remap = lambda: put(web.root, {".hq/repos.yml": f"org/demo: {clone}\n"})  # noqa: E731 - as second
-    undo = {second: lambda: shutil.rmtree(late), remap: lambda: (web.root / ".hq/repos.yml").unlink()}
-    for fault in (lambda: put(record.parent, {ALONE: {"factory": "secret-org/studio"}}), lambda: put(record.parent, {ALONE: "{"}),
-                  lambda: locked(record), lambda: locked(record.parent.parent, 0o111), second, remap):
+    good, late, clone = record.read_text(), record.parent.parent / "2", second_clone(tmp_path, web.root)
+    state = lambda: [(x.st_ino, x.st_size, x.st_mtime_ns) for x in map(os.stat, (record, record.parent, record.parent.parent))]  # noqa: E731 - read twice
+    back = lambda: record.write_text(good)  # noqa: E731 - after four of the faults
+    for fault, undo in ((lambda: put(record.parent, {ALONE: THEIRS}), back), (lambda: put(record.parent, {ALONE: "{"}), back),
+                        (lambda: locked(record), back), (lambda: locked(record.parent.parent, 0o111), back),
+                        (lambda: put(late, {ALONE: THEIRS}), lambda: shutil.rmtree(late)), (lambda: put(web.root, dict([clone])), clone[0].unlink)):
         with fault() or contextlib.nullcontext():
             before = state()
             wait_until(lambda: shown(web) == {})
             assert "org/demo#1" not in json.dumps(web.call("GET", "/api/inbox?everyone=1")[1])
             refusals(web, ACTIONS[0], ACTIONS[2])
             assert web.call("POST", *ACTIONS[1])[0] == 409 and state() == before
-        undo.get(fault, lambda: record.write_text(good))()
+        undo()
         wait_until(lambda: shown(web) == {"org/demo#1": "waiting"})
     assert web.call("POST", *ACTIONS[1])[0] == 202
     web.events("org/demo#1", finished(2))
+    files = kept(tmp_path)
+    with meanwhile(tmp_path / "stub.py", "--help", *clone):  # after the look under the launch lock
+        refusals(web, ("/api/threads", {"target": "org/demo#2"}))
+        assert kept(tmp_path) == files
+    assert web.call("POST", "/api/threads", {"target": "org/demo#2"})[0] == 202
 
 
 def test_a_registered_host_shows_only_finished_runs_without_an_owner(web):
@@ -329,23 +331,17 @@ def test_a_registered_host_shows_only_finished_runs_without_an_owner(web):
 
 def test_cancel_signals_only_the_one_holder_of_the_lock(web):
     web.start()
-    common, files = web.checkout / ".git", [f"{LIVE}/conductor.lock", "worktrees/x/jflow/1/conductor.lock"]
-    held = [subprocess.Popen(["sleep", "60"]) for _ in files]
-    try:
-        put(common, {name: {"pid": p.pid, "started_at": "x"} for name, p in zip(files, held)})
-        put(common, {f"{LIVE}/{LOG}": STOP})
-        fds = [open(common / name) for name in files]  # noqa: SIM115 - closed one by one below
-        for fd in fds:
-            hq.hosts.fcntl.flock(fd, hq.hosts.fcntl.LOCK_EX)
-        refusals(web, ACTIONS[2], said="changed meanwhile")
-        fds[1].close()
-        assert web.call("POST", *ACTIONS[2])[0] == 202
-        assert held[0].wait(5) == -15 and held[1].poll() is None
-        fds[0].close()
-    finally:
-        for p in held:
-            p.kill()
-            p.wait()
+    locks, sleep = [web.checkout / f".git/worktrees/{x}/jflow/1/conductor.lock" for x in (1, "x")], ["sleep", "20"]
+    with subprocess.Popen(sleep) as holder, subprocess.Popen(sleep) as other:
+        for lock, process in zip(locks, (holder, other)):
+            put(lock.parent, {lock.name: {"pid": process.pid, "started_at": "x"}, LOG: STOP})
+        with open(locks[0]) as one:
+            hq.hosts.fcntl.flock(one, hq.hosts.fcntl.LOCK_EX)
+            with open(locks[1]) as two:
+                hq.hosts.fcntl.flock(two, hq.hosts.fcntl.LOCK_EX)
+                refusals(web, ACTIONS[2], said="changed meanwhile")
+            assert web.call("POST", *ACTIONS[2])[0] == 202 and holder.wait(5) == -15 and other.poll() is None
+        other.kill()
 
 
 def test_open_in_t3_binds_its_thread_to_the_owner(bridge, monkeypatch):
@@ -361,14 +357,9 @@ def test_open_in_t3_binds_its_thread_to_the_owner(bridge, monkeypatch):
     first = bridge.call("POST", *path)
     assert first[0] == 200 and bridge.call("POST", *path)[1]["threadId"] == first[1]["threadId"]
     calls, real = len(stub.calls), hq.org.enforce_run_owner
-    theirs = {f"{LIVE}/{ALONE}": {"factory": "secret-org/studio"}, f"{LIVE}/{LOG}": STOP}
-
-    def swapped_during_the_wait(*args, **kw):  # the first look passes, and the one under the `opening` lock must not
-        run = real(*args, **kw)
-        put(common, theirs)
-        return run
-    with monkeypatch.context() as m:
-        m.setattr(hq.org, "enforce_run_owner", swapped_during_the_wait)
+    theirs = {f"{LIVE}/{ALONE}": THEIRS, f"{LIVE}/{LOG}": STOP}
+    with monkeypatch.context() as m:  # the first look passes, and the one under the `opening` lock must not
+        m.setattr(hq.org, "enforce_run_owner", lambda *args, **kw: (real(*args, **kw), put(common, theirs))[0])
         refusals(bridge, path)
     refusals(bridge, path)
     with locked(common / "worktrees/1/jflow", 0o111):
@@ -385,50 +376,56 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     chats.start()
     cid = chats.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]
     [card] = test_web_chat.snapshots(chats.chat_events(cid, finished(1)))
-    start, theirs = (f"/api/chats/{cid}/start", {"card": card}), {f"jflow/7/{HQ_RECORD}": OTHER}
-    put(chats.checkout / ".git", theirs)
-    refusals(chats, start)
-    shutil.rmtree(chats.checkout / ".git/jflow")
-    gh = tmp_path / "bin/gh"  # from here on the other factory's run starts while gh answers
-    gh.write_text(gh.read_text().replace("issues = ", f"folder = {str(chats.checkout / '.git/jflow/7')!r}\nos.makedirs(folder)\n"
-                                         f"open(folder + '/{HQ_RECORD}', 'w').write({json.dumps(OTHER)!r})\nissues = ", 1))
-    refusals(chats, start)
+    start, theirs = (f"/api/chats/{cid}/start", {"card": card}), chats.checkout / ".git/jflow/7" / HQ_RECORD
+    for file, text, code in ((chats.root / ".hq/repos.yml", "org/demo: /nowhere\n", 400), (theirs, json.dumps(OTHER), 409)):
+        put(file.parent, {file.name: text})  # a broken map is no missing checkout
+        assert chats.call("POST", *start)[0] == code
+        file.unlink()
+    with meanwhile(tmp_path / "bin/gh", "labels", theirs, json.dumps(OTHER)):
+        refusals(chats, start)
     evs = chats.chat_events(cid, finished(1))
     assert test_web_chat.snapshots(evs)[card]["state"] == "waiting" and "conductor https" not in json.dumps(evs)
 
 
-# ---------------------------------------------------------------- hq worktrees prune and worktree setup (row 4)
-
-def test_prune_keeps_each_record_as_it_is_or_the_worktree(factory):
-    inst, demo = factory["inst"], factory["demo"]
+def test_prune_keeps_each_record_as_it_is_or_the_worktree(factory, cli, monkeypatch):
+    inst, demo, lock = factory["inst"], factory["demo"], hq.worktrees.hold_conduct_lock
+    prune = lambda *args: json.loads(cli(inst, "worktrees", "prune", "--json", *args).stdout)  # noqa: E731 - asked often
     git(inst, "init", "-q")
     git(inst, "remote", "add", "origin", "https://github.com/acme/inst.git")
     common, mine, old = demo / ".git", {"factory": "acme/inst"}, {"factory": "acme/inst", "origin_unknown": True}
-    runs = {1: {ALONE: mine, LOG: STOP}, 2: {ALONE: mine}, 3: {ALONE: old, LOG: STOP}, 4: {LOG: STOP}, 5: {ALONE: mine, LOG: STOP},
-            6: {ALONE: mine, LOG: STOP}, 7: {ALONE: mine, LOG: STOP}, 8: {ALONE: {"factory": "secret-org/studio"}, LOG: STOP},
-            9: {ALONE: mine, LOG: STOP, f"../10/{ALONE}": mine, f"../10/{LOG}": STOP}}
-    for n, files in runs.items():
+    runs = {**{n: {ALONE: mine, LOG: STOP} for n in (1, 5, 6, 7, 12, 13)}, 2: {ALONE: mine}, 3: {ALONE: old, LOG: STOP}, 4: {LOG: STOP},
+            8: {ALONE: THEIRS, LOG: STOP}, 9: {ALONE: mine, LOG: STOP, f"../10/{ALONE}": mine, f"../10/{LOG}": STOP},
+            11: {"release-compatibility.json": "{}"}}
+    for n, files in sorted(runs.items()):
         _, folder, _ = test_worktrees._add_jflow_worktree(demo, factory["state_home"], "org/demo", n, commit_file=f"{n}.txt",
                                                           merge_to_origin=True)
         put(folder, files)
-    put(common, {f"jflow/5/{ALONE}": {"factory": "acme/studio"}, f"jflow/6/{LOG}": STOP, f"jflow/7/{LOG}": STOP})
-
-    def status(n):
-        return hq.org.run_owner_status(hq, demo, n, inst, None)
-    with locked(common / "jflow/6/conductor.jsonl"), locked(common / "jflow/7", 0o500):
-        before = {f: f.read_bytes() for n in (5, 7, 8) for f in common.glob(f"**/jflow/{n}/*")}
-        planned = json.loads(test_worktrees._run_hq(inst, "worktrees", "prune", "--dry-run", "--json").stdout)
-        out = json.loads(test_worktrees._run_hq(inst, "worktrees", "prune", "--json").stdout)
+    put(common, {f"jflow/5/{ALONE}": {"factory": "acme/studio"}, f"jflow/6/{LOG}": STOP, f"jflow/7/{LOG}": STOP, f"jflow/13/{LOG}": STOP})
+    with locked(common / "jflow/6/conductor.jsonl"), locked(common / "jflow/7", 0o500), monkeypatch.context() as m:
+        fails(m, Path, "read_text", errno.EIO, lambda path, *_: path in (common / "worktrees/12/jflow/12" / LOG, common / "jflow/13" / LOG))
+        before = {f: f.read_bytes() for n in (5, 7, 8, 11, 12, 13) for f in common.glob(f"**/jflow/{n}/*")}
+        planned, out = prune("--dry-run"), prune()
         assert {f: f.read_bytes() for f in before} == before
-    assert [x["number"] for x in planned["planned"]] == [1, 2, 3, 4, 7, 9]
-    assert [x["number"] for x in out["pruned"]] == [1, 2, 3, 4, 9] and [x["number"] for x in out["errors"]] == [7]
+    assert [x["number"] for x in planned["planned"]] == [1, 2, 3, 4, 7, 9, 12, 13]
+    assert [x["number"] for x in out["pruned"]] == [1, 2, 3, 4, 9] and [x["number"] for x in out["errors"]] == [7, 12, 13]
+    assert all(str(common / f"worktrees/{x['number']}/jflow") in x["error"] and str(common / "jflow") in x["error"] for x in out["errors"])
     why = {x["number"]: x for x in out["skipped"]}
-    assert {n: x["reason"] for n, x in why.items()} == dict.fromkeys((5, 6, 8), "run_owner")
+    assert {n: x["reason"] for n, x in why.items()} == {x["number"]: x["reason"] for x in planned["skipped"]} == dict.fromkeys((5, 6, 8, 11), "run_owner")
     assert str(common / "jflow/5") in json.dumps(why[5]) and str(common / "worktrees/5/jflow/5") in json.dumps(why[5])
-    assert {n: status(n) for n in (1, 2, 3, 4, 5, 7, 9, 10)} == {
-        1: "owned", 2: "owned", 3: "unknown", 4: "unknown", 5: "unreadable", 7: "owned", 9: "owned", 10: "owned"}
+    assert {n: hq.org.run_owner_status(hq, demo, n, inst, None) for n in (1, 2, 3, 4, 5, 7, 9, 10, 11)} == {
+        1: "owned", 2: "owned", 3: "unknown", 4: "unknown", 5: "unreadable", 7: "owned", 9: "owned", 10: "owned", 11: "unknown"}
     assert json.loads((common / "jflow/3" / ALONE).read_text()) == old and not (common / "jflow/4" / ALONE).exists()
     assert (common / "jflow/10" / LOG).read_text() == STOP and not list(common.glob("jflow/*/.*"))
+    for mode in (0o111, 0):
+        with locked(common / "worktrees/7/jflow", mode):
+            out = prune("--dry-run")
+            assert out["planned"] == [] and len(out["skipped"]) + len(out["errors"]) == 7
+    (file, text), ours = second_clone(inst.parent, inst), (inst / ".hq/repos.yml").read_text()
+    with monkeypatch.context() as m:
+        m.setattr(hq.worktrees, "hold_conduct_lock", lambda *args: (file.write_text(text), lock(*args))[1])
+        assert prune()["pruned"] == [] and (common / "worktrees/7/jflow/7" / LOG).exists()
+    file.write_text(ours)
+    assert [x["number"] for x in prune()["pruned"]] == [6, 7, 12, 13]
 
 
 def test_setting_up_one_worktree_keeps_the_record_of_a_moved_one(ws):
@@ -438,7 +435,6 @@ def test_setting_up_one_worktree_keeps_the_record_of_a_moved_one(ws):
     place.rename(ws / "moved")
     assert conduct(ws, inst, "org/demo#2").returncode == 0
     stops(conduct(ws, inst, "org/demo#1"), str(place), "worktree repair")
-    now = kept(ws)
-    assert {f: now.get(f) for f in before if "/worktrees/1/" in f} == {f: v for f, v in before.items() if "/worktrees/1/" in f}
+    assert kept(ws).items() >= {f: v for f, v in before.items() if "/worktrees/1/" in f}.items()
     git(demo, "worktree", "repair", str(ws / "moved"))
     assert conduct(ws, inst, "org/demo#1").returncode == 0 and str(ws / "moved") in stub_calls(ws)[-1]["argv"]

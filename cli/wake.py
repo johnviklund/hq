@@ -805,7 +805,7 @@ def wake_admission_lock(root: Path):
 # ---------------------------------------------------------------- local lock & state
 
 def _is_flock_held(path: Path) -> bool:
-    if fcntl is None or not path.is_file():
+    if fcntl is None or not os.path.isfile(path):
         return False
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
@@ -1242,16 +1242,10 @@ def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: d
             skipped.append({"repo": nwo, "number": num, "action": "reclaim", "reason": "conductor_lock_active"})
             active.append(lease)
             continue
-        def ours(lease: dict = lease) -> bool:
-            """Whether the lease's run is this factory's to touch. Without a checkout here there is no run here."""
-            try:
-                h.org.enforce_run_owner(h, h.find_checkout(root, lease["repo"]), lease["number"], root, h.org.resolve(h, root, explicit_hq, False))
-            except h.HqError as exc:
-                if not isinstance(exc, h.NoCheckout) or isinstance(exc, h.BrokenCheckout):
-                    skipped.append({"repo": lease["repo"], "number": lease["number"], "action": "reclaim", "reason": "run_owner", "detail": str(exc)})
-                    return False
-            return True
-        if not ours():
+        try:
+            at = h.org.current_run(h, root, nwo, num, explicit_hq, need_hq=False).checkout
+        except h.HqError as exc:
+            skipped.append({"repo": nwo, "number": num, "action": "reclaim", "reason": "run_owner", "detail": str(exc)})
             continue
         if dry_run:
             new_reclaims = lease["reclaims"] + 1
@@ -1297,7 +1291,10 @@ def reclaim_expired_leases(h: ModuleType, root: Path, leases: list[dict], cfg: d
             except ValueError:
                 pass
 
-        if not ours():  # again after GitHub
+        try:  # again after GitHub
+            h.org.current_run(h, root, nwo, num, explicit_hq, at, need_hq=False)
+        except h.HqError as exc:
+            skipped.append({"repo": nwo, "number": num, "action": "reclaim", "reason": "run_owner", "detail": str(exc)})
             continue
         new_reclaims = int(live_payload.get("reclaims") or 0) + 1
         updated = dict(live_payload)
@@ -2100,7 +2097,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                     policy_ev = None
                     try:
                         checkout = h.find_checkout(root, cand["repo"])
-                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))
+                        h.org.current_run(h, root, cand["repo"], cand["number"], getattr(a, "hq", None), checkout)
                         existing_wt = h.compat._existing_worktree(h, checkout, cand["number"])
                         pinned_cfg = h.policy.pinned_jflow_config_for_worktree(h, existing_wt, cand["number"])
                         policy_ev = h.policy.evaluate_launch(
@@ -2162,7 +2159,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                         continue
                     try:
                         checkout = h.find_checkout(root, cand["repo"])
-                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))
+                        h.org.current_run(h, root, cand["repo"], cand["number"], getattr(a, "hq", None), checkout)
                         h.compat.preflight_wake(
                             h, checkout, cand["repo"], cand["number"],
                             explicit_conductor=getattr(a, "conductor", None),
@@ -2174,7 +2171,7 @@ def cmd_wake(h: ModuleType, a) -> None:
                         )
                         # hq conduct would refuse an unconfirmed checkout after the claim
                         h.vault.plan(h, root, h.org.enforce(h, root, getattr(a, "hq", None)), cand["repo"], getattr(a, "hq", None))
-                        h.org.enforce_run_owner(h, checkout, cand["number"], root, h.org.resolve(h, root, getattr(a, "hq", None)))  # again
+                        h.org.current_run(h, root, cand["repo"], cand["number"], getattr(a, "hq", None), checkout)  # again
                     except h.org.NotOurs as exc:
                         _add_refusal(refused, refused_seen, cand["repo"], cand["number"], "issue", "run_owner", str(exc))
                         continue

@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from collections import namedtuple
@@ -326,9 +327,9 @@ def context(h: ModuleType, hq: dict | None) -> dict | None:
 
 OWNED, FOREIGN, UNKNOWN, UNREADABLE = "owned", "foreign", "unknown", "unreadable"
 SAYS_WHO = ("factory", "repo", "path", "hq_id", "origin_unknown")  # what no later launch changes in an owner record
-RUN_FILES = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "release-compatibility.json", "outbox.jsonl",
-             "vendor-rule-config.json", "trial.json", "trial-config.json", "roster-config.json"}  # any one: a run was started
-# An issue's run, as its folders say. `records` has each owner record's text by file, and no run was `started` in a new one.
+PINS = ("release-compatibility.json", "vendor-rule-config.json", "trial.json", "trial-config.json", "roster-config.json")  # from getting it ready
+RUN_FILES = {"conductor.jsonl", "conductor.lock", "conductor-events.jsonl", "outbox.jsonl", *PINS}  # any one: a run was started
+# An issue's run, as its folders say. `records` has each owner record's text by file, and `started` every file that shows a run.
 Run = namedtuple("Run", "status folders records started why checkout")
 
 
@@ -338,39 +339,34 @@ class NotOurs(settings.HqError):
 
 def run_viewer(h: ModuleType, root: Path, hq: dict | None, host: dict | None = None) -> dict:
     """What owner records are held against: the factory at `root` and its HQ, org.resolve's answer. Plain data, to keep."""
-    host, main = read_host(h) if host is None else host, h.main_checkout(root)
-    me = {"factory": (hq and hq["factory"]) or factory_name(h, root, factory_repo(h, root, host)),
-          "folder": str(main).casefold(), "registered": h.hosts.registered(host), "hq": None}
-    if hq:
-        first = next((e["root_commit"] for e in host.get("hqs") or [] if e["id"] == hq["id"]), None) or h.hosts.root_commit(hq["path"])
-        me["hq"] = {"repo": hq["repo"], "path": str(hq["path"]), "id": hq["id"],
-                    "root": h.hosts.org_id(None, first, hq["path"]) if first else None}
-    return me
+    host = read_host(h) if host is None else host
+    first = hq and (next((e["root_commit"] for e in host.get("hqs") or [] if e["id"] == hq["id"]), None) or h.hosts.root_commit(hq["path"]))
+    return {"factory": (hq and hq["factory"]) or factory_name(h, root, factory_repo(h, root, host)), "registered": h.hosts.registered(host),
+            "folder": str(h.main_checkout(root)).casefold(),
+            "hq": hq and {"repo": hq["repo"], "path": str(hq["path"]), "id": hq["id"], "root": first and h.hosts.org_id(None, first, hq["path"])}}
 
 
 def _judge(data: dict, alone: bool, me: dict) -> str:
     """Whose one record is, `alone` for a standalone factory's. Another factory or HQ wins over what hq cannot tell."""
-    factory, repo, path, known = said = [data.get(k) or "" for k in SAYS_WHO[:4]]
-    if {*map(type, said)} != {str} or (not factory or any(said[1:]) if alone else not path):  # a standalone one names no HQ
+    factory, repo, path, known, lost = said = [data.get(k) for k in SAYS_WHO]
+    if not {*map(type, said[:4])} <= {str, type(None)} or type(lost) not in (bool, type(None)) or (
+            not factory or repo or path or known if alone else not path):  # a standalone one names no HQ
         raise ValueError("a damaged owner record")
-    factory, repo, hq = factory.casefold(), repo.casefold(), me["hq"]
-    if alone != (hq is None) or factory not in ("", me["factory"], me["folder"]) or (repo and repo != hq["repo"]):
+    factory, repo, hq = (factory or "").casefold(), (repo or "").casefold(), me["hq"]
+    if alone != (hq is None) or factory not in ("", me["factory"], me["folder"]) or (repo and repo != hq["repo"]) or (
+            not repo and known and hq["root"] and known not in (hq["id"], hq["root"])):  # with no root commit hq cannot say that
         return FOREIGN
-    if not alone and not repo and known and hq["root"] and known not in (hq["id"], hq["root"]):
-        return FOREIGN  # with no root commit to compare with, hq cannot say that
     same = alone or repo or (known and not hq["repo"] and (known == hq["id"] or (known, path) == (hq["root"], hq["path"])))
-    named = factory == me["factory"] and re.fullmatch(r"[\w.-]+/[\w.-]+", factory)
-    return OWNED if same and named and not data.get("origin_unknown") else UNKNOWN
+    return OWNED if same and not lost and factory == me["factory"] and re.fullmatch(r"[\w.-]+/[\w.-]+", factory) else UNKNOWN
 
 
 def folder_names(folder: Path | str) -> list[str]:
     """What a folder holds. Only one that is not there is empty: a link in its place, or one hq cannot list, raises."""
     if os.path.islink(folder):
         raise OSError(0, "it is a link", str(folder))
-    try:
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
         return sorted(os.listdir(folder))
-    except (FileNotFoundError, NotADirectoryError):
-        return []
+    return []
 
 
 def run_folders(common: Path) -> dict[int, tuple[list[Path], list[Path]]]:
@@ -380,61 +376,69 @@ def run_folders(common: Path) -> dict[int, tuple[list[Path], list[Path]]]:
         runs = [(int(n), Path(f"{base}/jflow/{n}")) for n in folder_names(f"{base}/jflow") if n.isascii() and n.isdigit()]
         for number, run in runs:
             found.setdefault(number, ([], []))[0].append(run)
-        with contextlib.suppress(FileNotFoundError), open(f"{base}/HEAD", "rb", buffering=0) as head:
-            on = runs and base != f"{common}" and re.match(rb"ref: refs/heads/jflow/(\d+)\s*$", head.read())
-            if on:
-                found.setdefault(int(on[1]), ([], []))[1].extend(run for number, run in runs if number != int(on[1]))
+        asked = f"{base}/HEAD" if runs and base != f"{common}" else os.devnull  # no run there: its branch does not matter
+        with contextlib.suppress(FileNotFoundError), open(asked, "rb", buffering=0) as head:
+            for on in re.findall(rb"\Aref: refs/heads/jflow/(\d+)\s*\Z", head.read()):
+                found.setdefault(int(on), ([], []))[1].extend(run for number, run in runs if number != int(on))
     return found
 
 
-def read_run(h: ModuleType, checkout: Path, number: int, me: dict, found: dict | None = None) -> Run:
+def read_run(h: ModuleType, checkout: Path, number: int, me: dict, found: dict | None = None, pins=()) -> Run:
     """Whose an issue's run is, from all its folders, or `found`, run_folders' answer. Whatever is wrong there makes it unreadable."""
-    folders, records, said, started, at = [], {}, {}, False, checkout
+    folders, records, said, started, at = [], {}, {}, set(), checkout
     try:
         found = run_folders((identity.layout(checkout) or (checkout,))[-1]) if found is None else found
         folders, beside = found.get(number, ([], []))
         for at in (*folders, *beside):
             held = folder_names(at)
-            for name in {CONTEXT_FILE, STANDALONE_FILE}.intersection(held):
-                fd = os.open(at / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-                with open(fd, encoding="utf-8", newline="") as f:
-                    data = json.loads(records.setdefault(at / name, f.read()))
-                said[at / name] = _judge(data, name == STANDALONE_FILE, me), name, *(str(data.get(k)) for k in SAYS_WHO)
-            if at / CONTEXT_FILE in said and at / STANDALONE_FILE in said:
-                raise ValueError("two owner records")
-            started |= at in folders and not {CONTEXT_FILE, STANDALONE_FILE, *RUN_FILES}.isdisjoint(held)
-            if "conductor.jsonl" in held:
-                (at / "conductor.jsonl").open("rb").close()
+            for name in {CONTEXT_FILE, STANDALONE_FILE, "conductor.jsonl"}.intersection(held):
+                with open(at / name, encoding="utf-8", newline="", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        raise OSError(0, "it is not a regular file", str(at / name))
+                    if name != "conductor.jsonl":
+                        data = json.loads(records.setdefault(at / name, f.read()))
+                        said[at / name] = _judge(data, name == STANDALONE_FILE, me), name, *(str(data.get(k)) for k in SAYS_WHO)
+            started.update({at / name for name in held if at in folders and name in {CONTEXT_FILE, STANDALONE_FILE, *RUN_FILES}}.difference(pins))
     except (OSError, ValueError, AttributeError, RecursionError, identity.Broken) as e:
-        why = h.denied(e) if isinstance(e, OSError) else f"{at} has a damaged owner record, two of them or a broken checkout"
-        return Run(UNREADABLE, folders, records, True, f"cannot be read: {why}", checkout)
+        why = h.denied(e) if isinstance(e, OSError) else f"{at} has a damaged owner record or a broken checkout"
+        return Run(UNREADABLE, folders, records, started, f"cannot be read: {why}. Its folders: {', '.join(map(str, folders))}", checkout)
     own = {who for file, who in said.items() if file.parent in folders}  # a run beside it can refuse this one, never prove it
     kinds = {who[0] for who in said.values() if who in own or who[0] != OWNED} or {UNKNOWN}
     where = " and ".join(str(f.parent) for f, who in said.items() if f.parent in folders or who[0] in kinds) or ", ".join(map(str, folders))
     if len(kinds) > 1 or len(own) > 1:
-        return Run(UNREADABLE, folders, records, True, f"has owner records that disagree, in {where}", checkout)
+        return Run(UNREADABLE, folders, records, started, f"has owner records that disagree, in {where}", checkout)
     why = f"has no owner that hq can verify, in {where}"
-    if FOREIGN in kinds:
-        _, name, factory, repo, path, *_ = next(who for who in said.values() if who[0] == FOREIGN)
-        owner = "no HQ" if name == STANDALONE_FILE else f"HQ {path if repo == 'None' else repo}"
-        why = f"belongs to factory {factory} of {owner}, as {where} says"
+    for _, name, factory, repo, path, *_ in (who for who in said.values() if who[0] == FOREIGN):
+        why = f"belongs to factory {factory} of {'no HQ' if name == STANDALONE_FILE else f'HQ {path}' if repo == 'None' else f'HQ {repo}'}, as {where} says"
     return Run(kinds.pop(), folders, records, started, why, checkout)
 
 
 def run_owner_status(h: ModuleType, checkout: Path, number: int, root: Path, hq: dict | None, *, host: dict | None = None) -> str:
-    """Whose the run of an issue is, live, pruned or without a log: "owned" by the factory at `root` under `hq`, "foreign",
-    "unknown" when no record proves it, or "unreadable". Offline and read-only, and never a guess from hq.yml `repos`."""
+    """Whose an issue's run is, live, pruned or without a log: one of the four above. Offline, and never a guess from hq.yml `repos`."""
     return read_run(h, checkout, number, run_viewer(h, root, hq, host)).status
 
 
-def enforce_run_owner(h: ModuleType, checkout: Path, number: int, root: Path, hq: dict | None, *, host: dict | None = None) -> Run:
-    """The issue's run, once this factory may go on with it or start the first one, else NotOurs. Ask again after every
-    wait. A run without a provable owner goes on only on a host that registers no HQ."""
+def enforce_run_owner(h: ModuleType, checkout: Path, number: int, root: Path, hq: dict | None, *, host: dict | None = None, pins=()) -> Run:
+    """The issue's run, once this factory may go on with it or start the first one, else NotOurs. `pins`: files of the caller's own launch."""
     me = run_viewer(h, root, hq, host)
-    run = read_run(h, checkout, number, me)
-    if run.status in (FOREIGN, UNREADABLE) or (run.status == UNKNOWN and run.started and me["registered"]):
+    run = read_run(h, checkout, number, me, pins=pins)
+    if run.status in (FOREIGN, UNREADABLE) or (run.status == UNKNOWN and run.started and me["registered"]):  # without a registry, a run nobody can prove goes on
         raise NotOurs(f"the jflow/{number} run in {checkout} {run.why}, so hq leaves it as it is")
     return run
+
+
+def current_run(h: ModuleType, root: Path, repo: str, number: int, explicit: str | None, at: Path | None = None, need_hq=True, pins=()) -> Run:
+    """enforce_run_owner for the checkout and HQ that count now. Ask before hq touches a run, and again after every wait with the
+    checkout `at` from before it: another one now stops too. A repo without a checkout here has no run here."""
+    try:
+        checkout = h.find_checkout(root, repo)
+    except h.NoCheckout as e:
+        if at or isinstance(e, h.BrokenCheckout):
+            raise
+        return Run(UNKNOWN, [], {}, set(), "has no checkout here", None)
+    if at and settings.resolved(at) != settings.resolved(checkout):
+        raise NotOurs(f"the checkout of {repo} is {checkout} now and was {at} before, so hq leaves the jflow/{number} run as it is")
+    return enforce_run_owner(h, checkout, number, root, resolve(h, root, explicit, need_hq), pins=pins)
 
 
 def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
@@ -442,27 +446,26 @@ def run_visible(h: ModuleType, run: Run, me: dict) -> bool:
     if run.status != UNKNOWN or not me["registered"]:
         return run.status in (OWNED, UNKNOWN)
     last = [([x for x in h.read_jsonl(f / "conductor.jsonl") if x.get("step") == "conductor"] or [{}])[-1] for f in run.folders]
-    return all((x.get("event"), x.get("exit")) == ("stop", 0) for x in last) and not any(
-        f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
+    return all((x.get("event"), x.get("exit")) == ("stop", 0) for x in last) and not any(f.parents[2].name == "worktrees" or h.wake._is_flock_held(f / "conductor.lock") for f in run.folders)
 
 
-def write_context(h: ModuleType, root: Path, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:
+def write_context(h: ModuleType, root: Path, repo: str, run_dir: Path, hq: dict | None, explicit: str | None, seen: Run, undo) -> None:
     """Record whose run it is, the last step before it starts under `hq`, still the factory's. `seen` is enforce_run_owner's answer
     before the launch wrote anything. The owner never changes: a run without a provable one keeps its record or gets one saying so."""
-    me = run_viewer(h, root, hq)
-    now = read_run(h, seen.checkout, int(run_dir.name), me)
-    if (now.status, now.records) != (seen.status, seen.records) or me != run_viewer(h, root, resolve(h, root, explicit)):
+    pins = () if seen.started else [run_dir / name for name in PINS]
+    now = current_run(h, root, repo, int(run_dir.name), explicit, seen.checkout, pins=pins)
+    was, me = (seen.status, seen.records, not seen.started), run_viewer(h, root, resolve(h, root, explicit))
+    if (now.status, now.records, not now.started) != was or run_viewer(h, root, hq) != me:
         raise NotOurs(f"the owner of the run in {run_dir}, or this factory's HQ, changed while hq got it ready, so nothing was started")
     file = run_dir / (CONTEXT_FILE if hq else STANDALONE_FILE)
     old = seen.records.get(file) or next((text for f, text in seen.records.items() if f.parent in seen.folders), None)
-    if seen.status == UNKNOWN and file in seen.records:
-        return
     if seen.status == OWNED or not old:
         data = context(h, hq) if hq else {"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}
         said = json.loads(old) if old else {**data, "origin_unknown": True} if seen.started else data
         old = json.dumps({**said, **{k: v for k, v in data.items() if k not in SAYS_WHO}}, indent=2) + "\n"
-    undo.keep(file)
-    h.hosts.write_text(file, old, 0o666)
+    if old != seen.records.get(file):
+        undo.keep(file)
+        h.hosts.write_text(file, old, 0o666)
 
 
 def cmd_org(h: ModuleType, a) -> None:

@@ -506,7 +506,7 @@ def _keep_run(h: ModuleType, undo: hosts.Undo, checkout: Path, repo: str, number
     folder = h.run_dir(worktree, number)
     undo.keep(*(find(h, checkout, repo, number, worktree=worktree, create=False)
                 for find in (h.policy.run_ceiling_path, h.policy.conductor_policy_path)),
-              *(folder / name for name in (RECORD_FILE, RULE_CONFIG, h.ROSTER_CONFIG, h.TRIAL_PIN, h.TRIAL_CONFIG)))
+              *(folder / name for name in h.org.PINS))
 
 
 def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, record, args: list[str], **popen) -> subprocess.Popen:
