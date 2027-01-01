@@ -407,7 +407,7 @@ class Timeline:
         self.replaying = False
         self.viewers = 0  # pages streaming the thread's events now
         self.places: set[Path] = set()  # the git folders its runs are in, also once the repo is mapped to another clone
-        self.hidden = False  # what Console.shows said last
+        self.hidden = False  # what Console.shows said last: the poller asks every POLL seconds, load_threads now
         self.on_change = None  # optional callback notified when summary-visible state changes
         self.redact_data = None  # optional redactor applied to live conductor events
         self._last_probe_sigs: tuple | None = None  # last (dir, jsonl_sig, lock_sig) applied cleanly with no live lock
@@ -1067,7 +1067,6 @@ class Console:
         return not hidden and self.threads.get(t.id, not isinstance(t, Timeline) and t) is t
 
     def shown_threads(self) -> list[Timeline]:
-        """What showed at the last look, which the poller takes every POLL seconds and load_threads now."""
         with self.lock:
             return [t for t in self.threads.values() if not t.hidden and self.serving.serves(t.factory)]
 
@@ -1191,8 +1190,7 @@ class Console:
     def hidden(self, root: Path, repo: str) -> bool | frozenset[int]:
         """The issues whose local run this factory may not see, or True when that may be any of them."""
         runs = self.scan(self.common_dir(root, repo))
-        unsure = runs is None or self.serving.is_shared(repo)
-        return True if unsure else frozenset(runs.keys() - self.issue_dirs(root, repo).keys())
+        return runs is None or self.serving.is_shared(repo) or frozenset(runs.keys() - self.issue_dirs(root, repo).keys())
 
     def repo_worktrees(self, root: Path, repo: str) -> dict[int, str]:
         """Live map of issue number -> worktree path on disk for real jflow/<N> linked worktrees of repo."""
@@ -1491,8 +1489,7 @@ class Console:
             self.bump_state()
 
     def _collect_sessions(self) -> tuple[list[dict], list[dict]]:
-        """Redacted summaries of every conductor run and every live, T3, or archived T3 chat that may show now.
-        Ask after any GitHub wait."""
+        """Redacted summaries of every conductor run and T3, live or archived chat that may show now: ask after any GitHub wait."""
         all_threads, all_chats, scan = self.load_threads(), self.shown_chats(), functools.cache(self.scan)
         chat_ids = {c.id for c in all_chats}
         runs = [self.h.redact_data(t.summary()) for t in all_threads]
@@ -2145,7 +2142,7 @@ class Console:
         """What waits on the human: every factory's waiting conductor runs, and each factory's `hq queue` items for
         the logged-in GitHub user, or for everyone. A repo GitHub fails on is an error beside the rest."""
         h = self.h
-        workers = min(8, len(self.factories) + 1)
+        workers = min(8, len(self.factories) + (2 if not everyone else 1))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             queue_fs = [pool.submit(self.cached_entry, ("queue", f["id"]), refresh,
                                     lambda sd=None, f=f: self._stamped_factory_queue(f, force=False, stale_deps=sd),
@@ -2767,8 +2764,7 @@ class Console:
         with self.lock:
             existing = self.threads.get(key)
         root = (existing.factory if existing and existing.factory and existing.has_run() else factory)["root"]
-        run = self.refuse_other_run(root, repo, number)
-        folder = run.checkout or self.h.find_checkout(root, repo)  # which says to clone it
+        folder = self.refuse_other_run(root, repo, number).checkout or self.h.find_checkout(root, repo)  # which says to clone it
         worktree = self.worktree(root, repo, number)
         seat = chat.spec_seat(self.h, root, repo)
         self.enforce_chat_policy(root, repo, backend="t3", seat=seat)

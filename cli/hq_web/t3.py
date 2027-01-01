@@ -956,8 +956,7 @@ class Bridge:
                     continue
                 if item.get("projectId") and str(item["projectId"]) != pid:
                     continue
-                works_in = item.get("worktreePath") or None
-                if str(item.get("title") or "").strip() == title and works_in == (worktree and str(worktree)):
+                if str(item.get("title") or "").strip() == title and (item.get("worktreePath") or None) == (worktree and str(worktree)):
                     return str(item["threadId"])
             nxt = found.get("nextCursor")
             if nxt is None or nxt == "" or nxt in seen:
