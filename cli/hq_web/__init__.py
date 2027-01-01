@@ -2700,6 +2700,7 @@ class Console:
                 live.seat = seat
                 live.route_env = route_env
                 live.local_endpoint = local_endpoint
+            self.refuse_other_run(root, repo, number, checkout)  # after GitHub, and before its pins and log are read
             existing_wt = self.h.compat._existing_worktree(self.h, checkout, number) if checkout else None
             self.h.compat.active_run(self.h, existing_wt, number)  # the tools may be missing below, a changed pin may not
             pinned_cfg = self.h.policy.pinned_jflow_config_for_worktree(self.h, existing_wt, number)
