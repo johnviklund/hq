@@ -397,6 +397,7 @@ class Timeline:
         self.run_id, self.steps, self.tools = None, [], []
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
+        self.withheld = lambda: False  # whether the run's files may not be read now, as the console says
         self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
         self.factory: dict | None = None  # the local factory whose root runs and logs this issue
         self.starting = False  # a start request holds the thread from binding its factory until conductor runs
@@ -702,6 +703,9 @@ class Timeline:
                 seen_keys = set(self._seen_line_keys)
                 watched = self.viewers > 0
             chunks, holder, log_mtime_ns, live_path, live_pid = read_fn()
+            if (live_path or self._ext_events_fd is not None) and self.withheld():
+                self._close_ext_fd()  # what it wrote since the last look stays unread
+                live_path = None
             new: list[dict] = []
             next_seen = dict(seen_files)
             for fkey, file_lines in chunks:
@@ -1288,6 +1292,7 @@ class Console:
                 t.factory = factory
                 t.on_change = self.bump_state
                 t.redact_data = self.h.redact_data
+                t.withheld = lambda: self.refuses(t.factory["root"], key, t.places)
                 t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
                 self.threads[key] = t
             return self.threads[key]
