@@ -36,3 +36,5 @@
 - [hq-wake-status-todo-counts-as-ready](memory/hq-wake-status-todo-counts-as-ready.md) — Keep status:todo separate from explicit launch approval. · occurrences 1 · 2026-12-26
 - [hq-probes-outside-tests-need-isolated-home](memory/hq-probes-outside-tests-need-isolated-home.md) — An external test probe overwrote the real factories.yml and caused the nightly Dream job to fail. · occurrences 1 · 2026-12-30
 - [pin-jflow-policy-outside-agent-worktree](memory/pin-jflow-policy-outside-agent-worktree.md) — HQ must supply a trusted policy copy when the effective JFLOW_CONFIG resolves inside the run worktree. · occurrences 1 · 2026-12-30
+- [isolate-hq-commands-from-real-settings](memory/isolate-hq-commands-from-real-settings.md) — An earlier test run overwrote real HQ settings, prompting explicit environment isolation and before-and-after checks. · occurrences 1 · 2027-01-01
+- [hq-confirmations-lock-before-first-read](memory/hq-confirmations-lock-before-first-read.md) — An unlocked preliminary read let one launch observe another launch's temporary retirement and skip its own retirement. · occurrences 1 · 2027-01-01
