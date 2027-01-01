@@ -8,6 +8,7 @@ Newest first. Decisions about one business go in that business's repo. Change a 
   - **One record, one reader:** a run's own record says which factory and HQ started it, also after pruning. The new field `hq_id` identifies an HQ without a GitHub remote. Every command and hq web ask the same function.
   - **Never changed:** a later launch keeps the recorded owner. A run that another factory or HQ started, or whose record cannot be read, is refused and left as it is.
   - **Unknown stays unknown:** a run without a provable owner may go on where no HQ is registered, and is never turned into an owned one. On a host with registered HQs it is refused, and its finished history can only be read.
+  - **One live decision in hq web:** one function says whether a run may be shown or used. It reads the record at that moment, also in the checkout the run began in when the repo is mapped to another clone since.
   - **No repository-wide prune:** setting up a worktree no longer runs `git worktree prune`.
 - **Why:** a launch overwrote the record of whoever started the run, pruning deleted it, and setting up one issue could delete another's. #385 needs to know whose a finished run was.
 - **Rejected:** taking over an unknown run, or guessing its owner from `hq.yml` `repos`. Using `hq_id` to open a vault.

@@ -521,12 +521,20 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
 | `unknown` | no record proves an owner | goes on only when the host has no `hqs:` or `retired_scopes:` |
 
 - **Where it is checked.** `hq conduct`, `hq wake` before it claims or reclaims a lease, `hq worktrees prune`, and in hq web
-  Start run, Answer, Cancel, Open in T3 Code and a chat's Start run. Each one checks again after it has waited for GitHub, a
-  lock or T3 Code, each time against the HQ the host names then and the checkout the repo is mapped to then. A launch checks
-  for the last time right before conductor starts. A changed checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
+  Start run, Answer, Cancel, Open in T3 Code, a new chat for an issue, a message to a T3 Code chat with its Cancel and Close,
+  and a chat's Start run. Each one checks again after it has waited for GitHub, a lock or T3 Code, each time against the HQ
+  the host names then and the checkout the repo is mapped to then. hq web also checks every earlier checkout that a run it
+  still holds came from, so mapping the repo to another clone frees no run. A launch checks for the last time right before
+  conductor starts, and Open in T3 Code right before it creates a project, launches a thread or links an issue. A changed
+  checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
 - **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
   terminal, and hides the run from every page, also while it goes on. It keeps running, and shows again once its record does.
-  A T3 Code thread is hidden too when the issue it names has a started run that hq web hides.
+  The T3 Code chats of its issue, its place in Queue, Activity and Inbox, its card details and its review state hide with
+  it, also after the repo is mapped to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It
+  reads the files at that moment, in the mapped checkout and in each one the run or the chat came from.
+- **What no check on this host closes.** A T3 Code call, a signal or a conductor start can already be under way when the
+  record changes. The session lists can show a run for up to one poll, half a second. A transcript read that has begun
+  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before.
 - **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
   `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
   GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.
@@ -1557,7 +1565,8 @@ waits for the access-control decision in `PRODUCT.md`:
   replay until a new message or T3 turn reopens them; subagents and unrelated host projects return
   HTTP 404. For each discovered thread, `hq web` picks the first factory-repo entry from cached
   `list_thread_issues` so later Backlog spillovers do not hijack the thread, falling back to a
-  linked pull request's `jflow/<N>` branch and then an issue reference in the thread title. Discovery
+  linked pull request's `jflow/<N>` branch, then the `jflow/<N>` branch of the worktree the thread works
+  in, and then an issue reference in the thread title. Discovery
   starts cleanly while signed out or when T3 Code is unreachable and populates factory threads
   without a restart once OAuth sign-in succeeds.
 - A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
@@ -1591,7 +1600,8 @@ waits for the access-control decision in `PRODUCT.md`:
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn. On later clicks and after an `hq web` restart, it
   reuses the newest non-subagent thread titled `jflow/<N> <owner/repo>#<N>`, open or settled, in the
-  repo checkout's T3 project via `t3_thread_list`, with no local mapping file. A link
+  repo checkout's T3 project via `t3_thread_list`, with no local mapping file. It reuses only a thread
+  in the same workspace, so a thread at the repo root is not taken for the worktree's. A link
   opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
   `t3-thread://v2/` in the desktop app. Settings shows the
   backend, the endpoint host and the open mode, and a chat's composer bar names the backend with
