@@ -534,7 +534,10 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
   reads the files at that moment, in the mapped checkout and in each one the run or the chat came from.
 - **What no check on this host closes.** A T3 Code call, a signal or a conductor start can already be under way when the
   record changes. The session lists can show a run for up to one poll, half a second. A transcript read that has begun
-  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before.
+  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before. When the record
+  of a run that hq web started itself changes, hq web still reads that run's log and pins once: before a launch that it then
+  refuses, or when its conductor exits. It shows nothing of them. It needs them to mark the run finished, and to log whether
+  conductor took the answer.
 - **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
   `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
   GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.
