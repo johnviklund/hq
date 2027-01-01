@@ -653,7 +653,7 @@ def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
     orig_list = stub.t3_thread_list
 
     def mutate_during_t3(args):
-        with hq.worktrees.hold_conduct_lock(demo, 13):
+        with hq.worktrees.hold_conduct_lock(hq, "org/demo", 13):
             res = _run_hq(inst, "conduct", "demo#12", "--conductor", str(conductor))
             assert res.returncode == 0, res.stderr
             jdir13.mkdir(parents=True, exist_ok=True)
@@ -679,6 +679,18 @@ def test_prune_revalidates_head_outbox_and_log_under_lock_after_t3(factory):
         assert [json.loads(line) for line in archived13.read_text(encoding="utf-8").splitlines() if line.strip()] == [new_log_line]
     finally:
         stub.close()
+
+
+def test_prune_skips_an_issue_that_runs_from_another_clone(factory):  # #386 row 2
+    """The other clone's launch leaves nothing in this one but the host's lock, whatever letters it spells the repo in."""
+    inst, demo = factory["inst"], factory["demo"]
+    wt, _, _ = _add_jflow_worktree(demo, factory["state_home"], "org/demo", 41, commit_file="f41.txt", merge_to_origin=True)
+    with hq.worktrees.hold_conduct_lock(hq, "Org/Demo", 41), hq.worktrees.hold_conduct_lock(hq, "org/side", 41):
+        for dry_run in (True, False):
+            res = hq.worktrees.prune_worktrees(hq, inst, ["org/demo"], skip_t3=True, dry_run=dry_run)
+            assert [(s["number"], s["reason"]) for s in res["skipped"]] == [(41, "conductor_lock_active")] and wt.is_dir()
+    res = hq.worktrees.prune_worktrees(hq, inst, ["org/demo"], skip_t3=True)
+    assert [p["number"] for p in res["pruned"]] == [41] and not wt.exists()
 
 
 def test_prune_removes_merged_worktree_with_symlinked_web_node_modules(factory):

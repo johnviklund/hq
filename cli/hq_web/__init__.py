@@ -873,31 +873,24 @@ class Timeline:
                 out["t3_thread_id"] = self._ext_t3_thread_id
             return out
 
-    def launch(self, args: list[str], log, done, answer: str | None, env: dict | None = None,
-               log_path: Path | None = None):
-        """Run conductor and stream it into the thread. `log()` reads conductor's log lines; `done(lines it added,
-        exit code)` runs once it exits. `env` adds to the server's environment, as a trial's or roster's JFLOW_CONFIG does."""
+    def launch(self, start, log, done, answer: str | None, env: dict, lock_fd: int, log_path: Path | None = None):
+        """Run conductor and stream it into the thread. `start(**popen)` starts it or raises, and only then does the thread
+        show a run. `log()` reads conductor's log lines; `done(lines it added, exit code)` runs once it exits. `env` adds to
+        the server's environment, as a trial's or roster's JFLOW_CONFIG does. The launch lock stays held until `done` ends."""
         with self.cond:
             if self.proc is not None:
                 raise Busy(f"{self.id} is already running", extra={"id": self.id})
             seen = len(log())
+            self.proc = start(stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True,
+                              env={k: v for k, v in {**os.environ, **env}.items() if v is not None})
             self.start_run(f"run-{uuid.uuid4().hex[:12]}")
             if answer is not None:
                 self.message("user", answer)
-            child_env = None
-            if env is not None:
-                child_env = {**os.environ, **{k: v for k, v in env.items() if v is not None}}
-                for k, v in env.items():
-                    if v is None:
-                        child_env.pop(k, None)
-            self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, text=True, start_new_session=True,
-                                         env=child_env)
             self._last_probe_sigs = None
             self._changed()
-        threading.Thread(target=self.pump, args=(self.proc, log, seen, done, log_path), daemon=True).start()
+        threading.Thread(target=self.pump, args=(self.proc, log, seen, done, os.dup(lock_fd), log_path), daemon=True).start()
 
-    def pump(self, proc: subprocess.Popen, log, seen: int, done, log_path: Path | None = None):
+    def pump(self, proc: subprocess.Popen, log, seen: int, done, lock_fd: int, log_path: Path | None = None):
         tail = collections.deque(maxlen=40)
         drain = threading.Thread(target=lambda: tail.extend(proc.stderr), daemon=True)
         drain.start()
@@ -920,6 +913,7 @@ class Timeline:
             done(new, code)
         except Exception as e:  # noqa: BLE001 - a failed decision log must still end the run on the page
             reason += f"\nhq web could not log the answer: {e}"
+        os.close(lock_fd)
         # The Proof rows are read before the card goes out: once RUN_FINISHED is sent, AG-UI allows no more events.
         details = self.details_for() if self.details_for and code in (0, 2) else None
         fkey = None
@@ -2828,6 +2822,8 @@ class Console:
             if self.issue_holder(t.factory["root"], repo, number) is not None:
                 raise Busy(f"{t.id} is already running", extra={"id": t.id})
             self.launch(t, t.factory["root"], repo, number, answer, reason)
+        except self.h.worktrees.LaunchHeld as e:
+            raise Busy(str(e), extra={"id": t.id}) from None
         finally:
             with t.cond:
                 t.starting = False
@@ -2867,11 +2863,9 @@ class Console:
         hq, explicit = self.enforce_launch(root, repo, number), getattr(self.a, "hq", None)
         planned = h.vault.plan(h, root, hq, repo, explicit)
         roster = h.load_valid_roster(root)
-        lock_fd = h.worktrees.acquire_conduct_lock(checkout, number)
-        env: dict = {}
-        try:
+        with h.worktrees.hold_conduct_lock(h, repo, number) as lock_fd, h.hosts.undoing(f"start {t.id}") as undo:
             launch = h.compat.prepare_launch(
-                h, root, repo, number, checkout,
+                h, root, repo, number, checkout, undo,
                 explicit_conductor=self.a.conductor, explicit_jflow=self.a.jflow, explicit_config=self.a.config,
                 explicit_hq=getattr(self.a, "hq", None),
                 roster=roster, hq=hq, answer=answer,
@@ -2901,17 +2895,13 @@ class Console:
                         h.log_answer(root, repo, number, answer.strip(), reason.strip(), new, code, "hq web")
                 finally:
                     h.vault.end_run(h, env)
-                    h.worktrees.release_conduct_lock(lock_fd)
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             h.org.write_context(h, root, clog.parent, h.org.context(h, granted["hq"]))
-            env = {**env, **h.vault.start_run(h, worktree, granted)}
-            t.launch(args, lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env,
+            env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
+            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, args, **popen),
+                     lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)
-        except BaseException:
-            h.vault.end_run(h, env)
-            h.worktrees.release_conduct_lock(lock_fd)
-            raise
 
     def stop_all(self):
         self.stopping.set()

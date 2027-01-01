@@ -103,6 +103,62 @@ def replacing(file: Path, data: bytes, mode: int = 0o600):
             tmp.unlink()
 
 
+def write_text(file: Path, text: str, mode: int = 0o600) -> Path:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with replacing(file, text.encode(), mode):
+        pass
+    return file
+
+
+class Undo:
+    """What a step's files were before it. A file it keeps may then only be replaced or unlinked, never written in place,
+    since the backup is a second name of the same file. Nothing is undone when hq itself is killed."""
+
+    def __init__(self):
+        self.kept, self.over = [], False
+
+    def keep(self, *files: Path) -> None:
+        for file in files:
+            backup = file.with_name(f".{file.name}.{uuid.uuid4().hex[:8]}.undo")
+            try:
+                os.link(file, backup, follow_symlinks=False)
+            except FileNotFoundError:
+                backup = None
+            self.kept.append((file, backup))
+
+    def done(self) -> None:
+        """The step has worked: from here nothing is put back."""
+        self.over = True
+        for _, backup in self.kept:
+            with contextlib.suppress(OSError):
+                backup and backup.unlink()
+
+
+@contextlib.contextmanager
+def undoing(what: str):
+    """An Undo for the body. When the body fails before `done`, its files come back and an OSError becomes one line."""
+    undo = Undo()
+    try:
+        yield undo
+    except BaseException as e:
+        if undo.over:
+            raise
+        left = []
+        for file, backup in reversed(undo.kept):
+            try:
+                if backup:
+                    os.replace(backup, file)
+                (backup or file).unlink(missing_ok=True)  # rename leaves both names when they are still the same file
+            except OSError as why:  # noqa: PERF203 - a file that stays is named, and the others still come back
+                left.append(f"{file} ({why.strerror}{f', its earlier content is in {backup}' if backup else ''})")
+        plain = isinstance(e, OSError) and not isinstance(e, settings.Unreadable)
+        if not left and not plain:
+            raise
+        raise settings.HqError((f"cannot {what}: {settings.denied(e)}" if plain else str(e)) + "; hq "
+                               + (f"could not put back {', '.join(left)}" if left else "kept the earlier state")) from None
+    undo.done()
+
+
 def write_host(h: ModuleType, data: dict) -> None:
     """Replace factories.yml in one step, under `host_lock`. YAML comments are lost."""
     text = h.yaml.safe_dump(data, sort_keys=False, allow_unicode=True)

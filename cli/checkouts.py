@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import errno
 import hashlib
 import json
 import os
@@ -82,13 +81,10 @@ def state_file(h: ModuleType) -> Path:
 
 @contextlib.contextmanager
 def lock(h: ModuleType):
-    """One writer of the rows at a time, across processes."""
+    """One writer of the rows at a time, across processes. A reader who takes it too sees no launch's undecided rows."""
     folder = state_file(h).parent
     try:
         fd = h.hosts.lock_folder(folder, 0o700)
-        if not os.access(folder, os.W_OK | os.X_OK):
-            os.close(fd)
-            raise PermissionError(errno.EACCES, "you may not write in it")
     except OSError as e:
         raise h.HqError(f"cannot use hq's state folder {folder}: {e.strerror}") from None
     try:
@@ -129,12 +125,8 @@ def rows(h: ModuleType) -> list[dict]:
 
 
 def save(h: ModuleType, kept: list[dict]) -> None:
-    file = state_file(h)
-    try:
-        with h.hosts.replacing(file, (json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n").encode()):
-            pass
-    except OSError as e:
-        raise h.HqError(f"cannot write {file}: {e.strerror}, so no confirmation was changed") from None
+    """Under `lock` and an Undo that keeps the state file, which gives the earlier rows back when this or a later step fails."""
+    h.hosts.write_text(state_file(h), json.dumps({"schema_version": 1, "checkouts": kept}, indent=2) + "\n")
 
 
 def digest(*parts: str) -> str:
@@ -159,9 +151,11 @@ def place(main: Path) -> tuple[Path, tuple[str, int] | None, list[int]]:
     return file, token(file), [os.stat(main).st_ino, os.stat(file.parent).st_ino]
 
 
-def holds(row: dict, have: tuple[str, int] | None) -> bool:
-    """Whether the row is about this very token file. A copy has the token too, but another inode."""
-    return bool(have) and [row["token"], *row["inodes"][2:]] == [digest(have[0]), have[1]]
+def holds(row: dict, have: tuple[str, int] | None, folders: list[int]) -> bool:
+    """Whether the row is about this very token file, in the checkout's own folder or Git folder. A copy has the token too,
+    but another inode, and a hard-linked copy has the same file in other folders."""
+    return bool(have) and [row["token"], *row["inodes"][2:]] == [digest(have[0]), have[1]] and any(
+        a == b for a, b in zip(row["inodes"], folders))
 
 
 def facts(sub: Subject, secret: str) -> dict:
@@ -192,46 +186,58 @@ def confirmation(h: ModuleType, sub: Subject) -> tuple[dict | None, str]:
 def remember(h: ModuleType, sub: Subject) -> dict:
     """Confirm the checkout as it is now, under `lock`. Its earlier confirmation ends."""
     (file, old, folders), secret = place(sub.found.main), secrets.token_hex(32)
-    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not holds(r, old)]
-    try:
+    kept = [r for r in rows(h) if r["path"] != str(sub.found.main) and not holds(r, old, folders)]
+    with h.hosts.undoing(f"confirm {sub.found.main}") as undo:
+        undo.keep(state_file(h), file)
         with h.hosts.replacing(file, f"{secret}\n".encode()) as inode:
             row = {"id": secrets.token_hex(8), "token": digest(secret), **facts(sub, secret), "inodes": [*folders, inode],
                    "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             save(h, [*kept, row])
-    except OSError as e:
-        raise h.HqError(f"cannot write {file}: {e.strerror}, so nothing was confirmed") from None
     return row
 
 
-def retire(h: ModuleType, refs: list[dict]) -> None:
-    """End any confirmation that a checkout with a GitHub origin had without one, for good, or stop. `refs` is `verified`'s
-    answer. This is the last step before a value is read or stored or a grant is recorded, once nothing else can refuse it."""
+@contextlib.contextmanager
+def retiring(h: ModuleType, refs: list[dict]):
+    """End any confirmation that a checkout with a GitHub origin had without one, for good once the body has worked, or stop.
+    When the body fails, the confirmation is as it was. `refs` is `verified`'s answer. This is the last step before a value
+    is read or stored or a run starts, once nothing else can refuse it. No row can change from the first look to the end."""
     mains = {Path(r["path"]): r["repo"] for r in refs if r.get("repo")}
-    files = [f for main in mains for f in (place(main)[0], main / f".{MARKER}")]  # it may have been a plain folder then
-    folders = [[str(main), os.stat(main).st_ino] for main in mains]
+    places = {main: place(main) for main in mains}
+    files = {f: both for main, (file, _, both) in places.items() for f in (file, main / f".{MARKER}")}  # the second from when it was a plain folder
+    folders = [[str(main), both[0]] for main, (_, _, both) in places.items()]
 
     def ends(known: list[dict]) -> list[dict]:
         """The rows of these very folders and token files, never those of a folder that one is a copy of."""
-        tokens = [token(f) for f in files]
-        return [r for r in known if [r["path"], *r["inodes"][:1]] in folders or any(holds(r, t) for t in tokens)]
+        tokens = [(token(f), both) for f, both in files.items()]
+        return [r for r in known if [r["path"], *r["inodes"][:1]] in folders or any(holds(r, *t) for t in tokens)]
 
-    try:
-        if not ends(rows(h)):
+    with contextlib.ExitStack() as held:
+        gone = []
+        try:
+            if mains:
+                held.enter_context(lock(h))
+                gone = ends(rows(h))
+        except h.HqError:
+            if any(os.path.lexists(f) for f in files):
+                raise  # else none of them ever was a confirmed checkout, so another one's trouble is not theirs
+        if not gone:
+            yield
             return
-    except h.HqError:
-        if any(os.path.lexists(f) for f in files):
-            raise
-        return  # none of them ever was a confirmed checkout, so another one's trouble is not theirs
-    with lock(h):
         for main, repo in mains.items():
             if identity.inspect(main).repo != repo:
                 raise h.HqError(f"the origin of {main} changed while hq looked at it; run the command again")
-        known = rows(h)
-        gone = ends(known)
-        save(h, [r for r in known if r not in gone])
+        with h.hosts.undoing("end an earlier confirmation") as undo:
+            undo.keep(state_file(h))
+            save(h, [r for r in rows(h) if r not in gone])
+            yield
         for file in files:
             with contextlib.suppress(OSError):  # its row is gone, so the file alone confirms nothing
                 file.unlink()
+
+
+def retire(h: ModuleType, refs: list[dict]) -> None:
+    with retiring(h, refs):
+        pass
 
 
 # ---------------------------------------------------------------- what the vault asks
@@ -276,19 +282,25 @@ def still(h: ModuleType, refs: object) -> list[dict]:
     if not isinstance(refs, list) or not all(isinstance(r, dict) for r in refs):
         raise h.HqError("this run's vault record does not say which checkouts it was given for; start the run again")
     bound = [r for r in refs if r.get("binding")]
-    known = rows(h) if bound else []
+    if bound:
+        with lock(h):  # a launch that is about to end one, or to give it back, has decided by then
+            _current(h, bound)
+    return []
+
+
+def _current(h: ModuleType, bound: list[dict]) -> None:
+    known = rows(h)
     for r in bound:
         row = next((x for x in known if x["id"] == r["binding"] and x["path"] == r.get("path")), None)
         main = Path(str(r.get("path")))
         try:
             _, have, folders = place(main)
-            ok = bool(row) and holds(row, have) and row["inodes"][:2] == folders
+            ok = bool(row) and holds(row, have, folders) and row["inodes"][:2] == folders
         except (OSError, identity.Broken):
             ok = False
         if not ok:
             raise h.HqError(f"the confirmation of the local checkout at {main}, which this run started with, has ended or was "
                             "replaced, so the run's vault access has ended; start the run again")
-    return []
 
 
 # ---------------------------------------------------------------- hq vault confirm-local
@@ -340,6 +352,8 @@ def confirm_local(h: ModuleType, a) -> None:
         raise h.HqError("hq vault confirm-local needs a person at a terminal, so it takes no piped answer")
     with lock(h):
         rows(h)  # whatever stops the confirmation stops it before the person types
+        if not os.access(state_file(h).parent, os.W_OK | os.X_OK):
+            raise h.HqError(f"cannot use hq's state folder {state_file(h).parent}: you may not write in it")
     phrase = f"confirm {printable(main.name)}"
     print("hq keeps this checkout's vault entries under its folder, since no GitHub origin says which repo it is.\n"
           + "".join(f"  {k}: {v}\n" for k, v in shown.items())

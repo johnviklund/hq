@@ -260,25 +260,6 @@ def conductor_policy_path(
     return base / f"policy-{_run_key(checkout, repo, number)}.json"
 
 
-def _write_json_atomic(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False,
-    ) as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            with contextlib.suppress(OSError):
-                os.chmod(tmp_path, 0o600)
-            tmp.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        except BaseException:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
-            raise
-    os.replace(tmp_path, path)
-
-
 def read_run_ceiling(h: ModuleType, checkout: Path, repo: str, number: int, *, worktree: Path | None = None) -> dict | None:
     """Read a saved host-only run ceiling. Fails closed if the file exists but is corrupt."""
     path = run_ceiling_path(h, checkout, repo, number, worktree=worktree, create=False)
@@ -311,8 +292,7 @@ def write_run_ceiling(
         "schema_version": SCHEMA_VERSION,
         "permissions": {k: bool(effective[k]) for k in DATA_RULES},
     }
-    _write_json_atomic(path, payload)
-    return path
+    return h.hosts.write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def clear_run_ceiling(h: ModuleType, checkout: Path, repo: str, number: int, *, worktree: Path | None = None) -> None:
@@ -347,8 +327,7 @@ def write_conductor_policy(
 ) -> Path:
     """Write the versioned Conductor `--policy` JSON file outside the repo and `.git`."""
     path = conductor_policy_path(h, checkout, repo, number, worktree=worktree, create=True)
-    _write_json_atomic(path, build_conductor_policy(effective))
-    return path
+    return h.hosts.write_text(path, json.dumps(build_conductor_policy(effective), indent=2, sort_keys=True) + "\n")
 
 
 # ---------------------------------------------------------------- effective rule resolution

@@ -339,7 +339,7 @@ def test_only_the_selected_entries_reach_only_the_tool(vault_ws, monkeypatch):  
     ws = f1.parent.parent
     provision(f1, f2)
     (f1 / "hq.yml").write_text((f1 / "hq.yml").read_text().replace("- F_KEY", "- F_KEY\n- HQ_KEY\n- UNSET_KEY"))
-    run = hq.vault.start_run(hq, ws / "work" / "app", hq.vault.plan(hq, f1, hq.org.enforce(hq, f1), "acme/app"))
+    run = hq.vault.start_run(hq, ws / "work" / "app", hq.vault.plan(hq, f1, hq.org.enforce(hq, f1), "acme/app"), hq.hosts.Undo())
     app = ws / "work" / "app"
     names = hq_cmd("vault", "names", "--json", cwd=app, env=run)
     assert names.returncode == 0 and [e["name"] for e in json.loads(names.stdout)["entries"]] == \

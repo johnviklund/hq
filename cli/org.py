@@ -322,14 +322,12 @@ def write_context(h: ModuleType, root: Path, run_dir: Path, ctx: dict | None) ->
     """Record the run's HQ in its <git-dir>/jflow/<N>/, or, for a standalone factory, the factory alone. An earlier
     run's other record goes."""
     path, alone = run_dir / CONTEXT_FILE, run_dir / STANDALONE_FILE
-    run_dir.mkdir(parents=True, exist_ok=True)
     if ctx is None:
+        h.hosts.write_text(alone, json.dumps({"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}) + "\n", 0o666)
         path.unlink(missing_ok=True)
-        alone.write_text(json.dumps({"factory": factory_name(h, root, factory_repo(h, root, read_host(h)))}) + "\n",
-                         encoding="utf-8")
         return None
+    h.hosts.write_text(path, json.dumps(ctx, indent=2) + "\n", 0o666)
     alone.unlink(missing_ok=True)
-    path.write_text(json.dumps(ctx, indent=2) + "\n", encoding="utf-8")
     return path
 
 

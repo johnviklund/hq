@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import hosts
 from hq_engine import settings
 
 if TYPE_CHECKING:
@@ -301,20 +302,7 @@ def record_path(folder: Path) -> Path:
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False,
-    ) as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            tmp.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        except BaseException:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
-            raise
-    os.replace(tmp_path, path)
+    hosts.write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def read_record(h: ModuleType, folder: Path) -> dict | None:
@@ -513,12 +501,34 @@ def _rule_env(h: ModuleType, worktree: Path, number: int, config: dict) -> dict[
     return {"JFLOW_CONFIG": str(h.write_runtime_config(h.run_dir(worktree, number) / RULE_CONFIG, config))} if config else {}
 
 
+def _keep_run(h: ModuleType, undo: hosts.Undo, checkout: Path, repo: str, number: int, worktree: Path) -> None:
+    """Keep each file of the run that a launch may write: its pins, configs, ceiling, conductor policy and HQ record."""
+    folder = h.run_dir(worktree, number)
+    undo.keep(*(find(h, checkout, repo, number, worktree=worktree, create=False)
+                for find in (h.policy.run_ceiling_path, h.policy.conductor_policy_path)),
+              *(folder / name for name in (RECORD_FILE, RULE_CONFIG, h.ROSTER_CONFIG, h.TRIAL_PIN, h.TRIAL_CONFIG,
+                                           h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)))
+
+
+def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, args: list[str], **popen) -> subprocess.Popen:
+    """Start conductor: the last step of a launch, after which nothing is put back. Conductor holds the issue's launch lock
+    too, so the issue stays locked while it runs, also when hq dies."""
+    with h.checkouts.retiring(h, refs):
+        try:
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, pass_fds=(lock_fd,), **popen)
+        except (OSError, ValueError) as e:  # ValueError: an answer that no argument can hold
+            raise h.HqError(f"cannot start conductor: {getattr(e, 'strerror', None) or e}") from None
+        undo.done()
+    return proc
+
+
 def prepare_launch(
     h: ModuleType,
     root: Path,
     repo: str,
     number: int,
     checkout: Path,
+    undo: hosts.Undo,
     *,
     explicit_conductor: str | None = None,
     explicit_jflow: str | None = None,
@@ -538,12 +548,14 @@ def prepare_launch(
     - Fresh runs probe Conductor and JFlow and enforce effective policy before creating a worktree, then write
       the redacted JSON compatibility record in `<git-dir>/jflow/<N>/release-compatibility.json` and the
       host-only Conductor `--policy` file outside the repo and `.git`.
+    - `undo` keeps every file written here, for a launch that fails later. A new worktree stays for the next try.
     """
     existing_wt = _existing_worktree(h, checkout, number)
     run = active_run(h, existing_wt, number, answer=answer)
     if run is not None:
         existing_rec, conductor_path, jflow_path, pinned_cfg = run
         worktree, created = existing_wt, False
+        _keep_run(h, undo, checkout, repo, number, worktree)
         pin, extra, env = h.conduct_launch(
             root, repo, number, worktree, lane, zero_human_merge,
             roster=roster, preserve_runtime_config=True, pinned_config=pinned_cfg,
@@ -611,6 +623,7 @@ def prepare_launch(
 
     worktree, created = h.jflow_worktree(checkout, repo, number)
     h.policy.check_worktree_config(h, worktree)  # its branch may hold another file than the checkout's
+    _keep_run(h, undo, checkout, repo, number, worktree)
     pin, extra, env = h.conduct_launch(root, repo, number, worktree, lane, zero_human_merge, roster=roster)
     extra_f = _extra_flags(extra)
     if any(f not in BASE_CONDUCTOR_FLAGS for f in extra_f):

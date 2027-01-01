@@ -1,9 +1,12 @@
 """Never guess which repo a checkout belongs to (#375): one reading of a checkout's git data for every choice hq makes from
 it, and a person's one confirmation of a checkout that no GitHub origin names, before the vault uses its folder's keys."""
+import contextlib
+import errno
 import json
 import os
 import pty
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -58,6 +61,18 @@ def held(box):
     """Every confirmation as it is on disk: the rows, and each checkout's token with its file's inode."""
     files = [hq.checkouts.state_file(hq), *box.rglob("*hq-local-checkout")]
     return {f: (f.read_bytes(), f.stat().st_ino) for f in files if f.exists()}
+
+
+def fails(m, owner, name, code, when=lambda *args: True):
+    """`owner.name` raises the OSError `code` for each call that `when` picks, and still works for the others."""
+    real = getattr(owner, name)
+
+    def call(*args, **kw):
+        if when(*args):
+            raise OSError(code, os.strerror(code))
+        return real(*args, **kw)
+    m.setattr(owner, name, call)
+    return contextlib.nullcontext()
 
 
 @pytest.fixture
@@ -403,7 +418,8 @@ def test_only_a_value_or_grant_by_github_origin_ends_the_confirmation(local, cli
     assert vault_calls(box) == [] and held(box) == confirmed
     git(app, "remote", "add", "origin", URL)
     assert cli(app, "vault", "set", "F_KEY", stdin="by origin").returncode == 0
-    assert used(box, cli, app) and hq.checkouts.rows(hq) == [] and not marker.exists()
+    assert hq.checkouts.rows(hq) == [] and not marker.exists()  # before a lookup, which ends it as well
+    assert used(box, cli, app)
     git(app, "remote", "remove", "origin")
     marker.write_bytes(confirmed[marker][0])
     marker.chmod(0o600)
@@ -421,6 +437,51 @@ def test_a_copy_with_a_github_origin_leaves_the_original_confirmed(local, cli): 
     shutil.rmtree(app)
     (box / "aside").rename(app)
     assert used(box, cli, app) and confirmed.items() <= held(box).items()
+
+
+def test_a_hard_linked_copy_ends_only_its_own_confirmation(local, cli):  # #386 row 4
+    """`cp -al` gives the copy the original's very token file. Neither an origin nor a confirmation there ends the original's."""
+    box, _, app = local
+    copy, confirmed = box / "work" / "linked-copy", held(box)
+    subprocess.run(["cp", "-al", str(app), str(copy)], check=True)
+    (copy / ".git/config").unlink()  # git replaces this file, never writes through the link
+    shutil.copy(app / ".git/config", copy / ".git/config")
+    confirm_local(copy)
+    assert {r["path"] for r in hq.checkouts.rows(hq)} == {str(app), str(copy)} and used(box, cli, app)
+    (copy / ".git/hq-local-checkout").unlink()
+    os.link(app / ".git/hq-local-checkout", copy / ".git/hq-local-checkout")
+    git(copy, "remote", "add", "origin", URL)
+    assert cli(copy, "vault", "set", "F_KEY2", stdin="by a copy").returncode == 0
+    [row] = hq.checkouts.rows(hq)
+    marker = app / ".git/hq-local-checkout"
+    assert row["path"] == str(app) and held(box)[marker] == confirmed[marker] and used(box, cli, app)
+
+
+def test_a_plain_folder_that_becomes_a_github_repo_ends_its_own(local, cli):  # #386 row 4
+    box, _, app = local
+    (app / ".git").rename(box / "aside")
+    confirm_local(app)
+    marker = app / ".hq-local-checkout"
+    assert marker.exists()
+    (box / "aside").rename(app / ".git")
+    git(app, "remote", "add", "origin", URL)
+    assert cli(app, "vault", "set", "F_KEY", stdin="by origin").returncode == 0
+    assert hq.checkouts.rows(hq) == [] and not marker.exists()
+
+
+def test_a_folder_that_does_not_sync_changes_no_confirmation(local, cli, monkeypatch):  # #386 row 4
+    """The new state file is in place when its folder's fsync fails, so hq says no change only once it put the old one back."""
+    box, _, app = local
+    confirmed, store = held(box), (box / "store.json").read_bytes()
+    with monkeypatch.context() as m, fails(m, os, "fsync", errno.EIO, lambda fd: stat.S_ISDIR(os.fstat(fd).st_mode)):
+        with pytest.raises(hq.HqError, match="Input/output error; hq kept the earlier state"):
+            confirm_local(app)
+        assert held(box) == confirmed and used(box, cli, app)
+        git(app, "remote", "add", "origin", URL)
+        for r in (cli(app, "vault", "set", "F_KEY", stdin="x"), cli(app, *RUN_KEY)):
+            stops(r, "cannot end an earlier confirmation", "Input/output error; hq kept the earlier state")
+        assert held(box) == confirmed and (box / "store.json").read_bytes() == store and vault_calls(box) == []
+    assert used(box, cli, app) and hq.checkouts.rows(hq) == []
 
 
 @pytest.mark.parametrize("make", [lambda f: f.write_text("{"), lambda f: f.write_text('{"checkouts": [{}]}'), dangling,
@@ -581,7 +642,7 @@ def test_a_run_uses_only_what_it_was_given_until_its_confirmation_ends(local, mo
     out, _ = launch(box, app, tool("F_KEY"))
     assert out["results"][0]["code"] == 0, out
     assert tool_got(box) == {"F_KEY": sha("value of F_KEY")}
-    run = hq.vault.start_run(hq, demo, hq.vault.plan(hq, app, hq.org.enforce(hq, app), "org/demo"))
+    run = hq.vault.start_run(hq, demo, hq.vault.plan(hq, app, hq.org.enforce(hq, app), "org/demo"), hq.hosts.Undo())
     [record] = [json.loads(p.read_text()) for p in hq.vault.runs_dir(hq).glob("*.json")]
     assert [(r["role"], r["kind"], r.get("repo")) for r in record["checkouts"]] == [("hq", "origin", "org/hq"),
                                                                                     ("factory", "no_origin", None)]
