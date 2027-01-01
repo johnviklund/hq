@@ -532,9 +532,17 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
   The T3 Code chats of its issue, its place in Queue, Activity and Inbox, its card details and its review state hide with
   it, also after the repo is mapped to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It
   reads the files at that moment, in the mapped checkout and in each one the run or the chat came from.
+- **A T3 Code chat answers to two runs.** One is the run of its linked issue, which also groups the chat. The other is the
+  run in the worktree it works in, or in its project's folder when that is a linked worktree. `Console.refuses` asks about
+  both, and either one can hide the chat. Hidden means no list, page, transcript read, message, Cancel or Close.
+  `Bridge.workspace_runs` in `cli/hq_web/t3.py` only names the worktree's runs: the `jflow/<N>` branch it is on now and each
+  numbered run folder in its own git folder. A worktree that is there but cannot be read hides the chat. One that is gone
+  from hq's own path, `~/.local/state/hq/worktrees/<owner>/<repo>/<N>`, still names run N, and the archived record says
+  whose it is. A main checkout names no run, so a chat there follows its linked issue alone.
 - **What no check on this host closes.** A T3 Code call, a signal or a conductor start can already be under way when the
   record changes. The session lists can show a run for up to one poll, half a second. A transcript read that has begun
-  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before. When the record
+  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before. A worktree that
+  is gone from any other path names no run, so only the linked issue decides about a T3 Code chat that worked there. When the record
   of a run that hq web started itself changes, hq web still reads that run's log and pins once: before a launch that it then
   refuses, or when its conductor exits. It shows nothing of them. It needs them to mark the run finished, and to log whether
   conductor took the answer.
@@ -1569,7 +1577,9 @@ waits for the access-control decision in `PRODUCT.md`:
   HTTP 404. For each discovered thread, `hq web` picks the first factory-repo entry from cached
   `list_thread_issues` so later Backlog spillovers do not hijack the thread, falling back to a
   linked pull request's `jflow/<N>` branch, then the `jflow/<N>` branch of the worktree the thread works
-  in, and then an issue reference in the thread title. Discovery
+  in, and then an issue reference in the thread title. It looks again when the thread's entry changes, such as its worktree or
+  pull request, and keeps the last linked issue while T3 Code does not answer. The run in the worktree can
+  [hide the thread too](#every-run-keeps-its-owner). Discovery
   starts cleanly while signed out or when T3 Code is unreachable and populates factory threads
   without a restart once OAuth sign-in succeeds.
 - A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
