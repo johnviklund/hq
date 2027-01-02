@@ -284,7 +284,7 @@ export function LiveChat({
   const t3ThreadId = effective?.t3?.threadId ?? null
   const matchedLiveRun = React.useMemo(() => {
     if (effective?.backend !== "t3") return null
-    const all = (threads ?? []).filter((t) => t.factory === effective.factory)
+    const all = threads ?? []
     if (t3ThreadId) {
       const byThread = all.find((t) => t.active && t.t3_thread_id === t3ThreadId)
       if (byThread) return byThread
@@ -295,7 +295,7 @@ export function LiveChat({
     }
     if (fetched?.conductor_run?.active) return fetched.conductor_run
     return null
-  }, [effective?.backend, effective?.issue, effective?.factory, t3ThreadId, threads, fetched?.conductor_run])
+  }, [effective?.backend, effective?.issue, t3ThreadId, threads, fetched?.conductor_run])
   const [pinnedRunId, setPinnedRunId] = React.useState<string | null>(null)
   React.useEffect(() => {
     if (matchedLiveRun?.id) setPinnedRunId(matchedLiveRun.id)

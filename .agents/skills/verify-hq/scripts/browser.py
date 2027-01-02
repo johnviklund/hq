@@ -800,76 +800,7 @@ def t3(s: Scenario):
             s.jsonl("logs/t3.jsonl") + s.jsonl("logs/acp.jsonl"))
 
 
-def shared(s: Scenario):
-    """Two served factories on one repo (#393): each keeps its own sessions, Close, header switches and Activity rows."""
-    page, file = s.page, s.scratch / "work/factory-two/hq.yml"
-    file.write_text(file.read_text().replace("- org/two\n", "- org/two\n- org/demo\n", 1))
-    s.wait_until(lambda: "org/demo" in s.api("GET", "/api/state")[1]["factories"][1]["repos"])
-
-    def opened(factory: str, number: int, text: str, status: str) -> str:
-        cid = s.api("POST", "/api/chats", {"factory": factory, "issue": f"org/demo#{number}", "text": text, "permissions": "ask"})[1]["id"]
-        s.wait_until(lambda: s.chat_summary(cid).get("status") == status)
-        return cid
-
-    def run(number: int, status: str, path: str = "", **body):
-        s.api("POST", f"/api/threads{path}", {"target": f"org/demo#{number}", "factory": "two", **body})
-        s.wait_until(lambda: s.thread(f"org/demo#{number}").get("status") == status)
-
-    def switch(route: str, to: str | None):
-        s.go("new")
-        detail = re.compile(rf"/api/{'chats' if route.startswith('chat/') else 'threads'}/{re.escape(route.removeprefix('chat/'))}(\?|$)")
-        with page.expect_response(detail):  # its linked sessions, which the button comes from too
-            s.go(route)
-        time.sleep(0.3)
-        button = page.get_by_test_id("switch-session")
-        expect(button).to_have_count(1 if to else 0)
-        if to:
-            button.click()
-            page.wait_for_url(re.compile(rf"#{re.escape(to)}$"))
-
-    idle7 = opened("inst", 7, "hello", "idle")
-    run(7, "waiting")
-    asks8, idle8 = opened("inst", 8, "needs permission", "waiting"), opened("two", 8, "hello", "idle")
-    s.go("new")
-    active = page.get_by_test_id("active-sessions").get_by_role("listitem")
-    row = lambda number, factory: active.filter(has_text=f"#{number}").filter(has_text=factory)  # noqa: E731 - asked often
-    s.attempt("the sidebar has one row per factory and issue", lambda: (
-        expect(active).to_have_count(4), *(expect(row(n, f)).to_have_count(1) for n in (7, 8) for f in ("inst", "two"))) and True)
-    for number, factory, route in ((7, "inst", f"chat/{idle7}"), (7, "two", "org/demo/7"), (8, "inst", f"chat/{asks8}"), (8, "two", f"chat/{idle8}")):
-        s.attempt(f"{factory}'s row of #{number} opens its own session", lambda n=number, f=factory, to=route: (
-            row(n, f).get_by_role("button").first.click(), page.wait_for_url(re.compile(rf"#{to}$")),
-            expect(page.locator('[data-testid="active-sessions"] [data-active="true"]')).to_have_count(1)) and True)
-        s.attempt(f"and {factory}'s session on #{number} offers no switch to the other factory", lambda to=route: switch(to, None))
-    s.capture("four-sessions")
-    run(8, "waiting")
-    run(8, "finished", "/org/demo/8/answer", answer="yes")
-    s.attempt("two's run of #8 switches to two's idle chat, not to the one that waits in inst", lambda: switch("org/demo/8", f"chat/{idle8}"))
-    s.attempt("two's chat on #8 switches to two's run", lambda: switch(f"chat/{idle8}", "org/demo/8"))
-    s.attempt("inst's chat on #8 still offers no switch", lambda: switch(f"chat/{asks8}", None))
-    s.capture("no-switch")
-
-    # a first page of three rows ends between the two rows of #7
-    page.route("**/api/activity?*", lambda r: r.continue_(url=re.sub(r"limit=\d+", "limit=3", r.request.url)))
-    rows, seven = page.get_by_test_id("activity-item"), page.locator('[data-issue="org/demo#7"]')
-    s.go("activity")
-    s.attempt("the first page ends between the two rows of #7", lambda: (expect(rows).to_have_count(3), expect(seven).to_have_count(1)) and True)
-    s.attempt("Load more adds the other one", lambda: (
-        page.get_by_test_id("activity-load-more").click(), expect(rows).to_have_count(4), expect(seven).to_have_count(2)) and True)
-    s.capture("activity")
-    s.attempt("Close on inst's row of #7 leaves two's run", lambda: (
-        row(7, "inst").hover(), row(7, "inst").get_by_test_id("close-session").click(),
-        expect(row(7, "inst")).to_have_count(0), expect(row(7, "two")).to_have_count(1)) and True)
-    s.attempt("and after the page refreshed itself both rows are there once", lambda: (
-        expect(seven.filter(has_text="Closed")).to_have_count(1), expect(rows).to_have_count(4), expect(seven).to_have_count(2)) and True)
-    page.unroute("**/api/activity?*")
-    for factory, route in (("inst", f"chat/{idle7}"), ("two", "org/demo/7")):
-        s.go("new")
-        s.go("activity")
-        s.attempt(f"{factory}'s Activity row of #7 opens its own session", lambda f=factory, to=route: (
-            expect(rows).to_have_count(4), seven.filter(has_text=f"· {f}").get_by_test_id("activity-primary").click(), page.wait_for_url(re.compile(rf"#{to}$"))) and True)
-
-
-SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "hosts": hosts, "shared": shared, "t3": t3}
+SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "hosts": hosts, "t3": t3}
 
 
 def ui(pw, job: dict) -> dict:

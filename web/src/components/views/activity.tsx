@@ -1,4 +1,4 @@
-// Activity: unified timeline across every factory with one row per factory and issue (collapsing runs and linked
+// Activity: unified timeline across every factory with one row per issue (collapsing conductor runs and linked
 // live/T3 sessions) plus unlinked chats, ordered newest movement first and grouped by day, with cached GitHub
 // titles and PR states, Refresh, server-side search, factory and stage filters, and paging over GET /api/activity.
 import * as React from "react"
@@ -70,14 +70,12 @@ function activityUrl(
   return `/api/activity?${params.toString()}`
 }
 
-const rowKey = (x: ActivityItem) => `${x.factory}:${x.id}` // two factories may each have a row for one issue
-
 function mergeUnique(prev: ActivityItem[], next: ActivityItem[]): ActivityItem[] {
-  const seen = new Set(prev.map(rowKey))
+  const seen = new Set(prev.map((x) => x.id))
   const out = [...prev]
   for (const item of next) {
-    if (!seen.has(rowKey(item))) {
-      seen.add(rowKey(item))
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
       out.push(item)
     }
   }
@@ -389,7 +387,7 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                   const worktree = isIssue ? item.worktree : null
                   const hasLinks = otherSessions.length > 0 || !!pr || !!worktree
                   return (
-                    <li key={rowKey(item)} data-testid="activity-item" data-issue={isIssue ? item.id : undefined}>
+                    <li key={item.id} data-testid="activity-item" data-issue={isIssue ? item.id : undefined}>
                       <Item size="sm" className="items-start py-2.5 hover:bg-muted/50">
                         <ItemMedia variant="icon" className={cn("mt-0.5", item.status !== "waiting" && "text-muted-foreground")}>
                           <StatusIcon status={item.status as Status} />
@@ -424,12 +422,12 @@ export function Activity({ state, onOpen }: { state: State; onOpen: (id: string)
                                   factory={item.factory}
                                   worktree={worktree}
                                   backend={state.chat_backend}
-                                  onError={(message) => setRowError({ id: rowKey(item), message })}
+                                  onError={(message) => setRowError({ id: item.id, message })}
                                 />
                               )}
                             </div>
                           )}
-                          {rowError?.id === rowKey(item) && (
+                          {rowError?.id === item.id && (
                             <p role="alert" className="text-xs text-destructive">
                               {rowError.message}
                             </p>

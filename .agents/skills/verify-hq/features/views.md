@@ -11,7 +11,7 @@ which edit `hq.yml` and `roster.yml`.
   `Review`; the pane beside it answers a session in place (its timeline and `Your answer`), or offers `Spec in
   session`, `Start run` and GitHub on an issue. `J`/`K` move; after an answer, `Next` (test id `inbox-next`)
   opens the next item. At 390 px the list comes first and an item opens with a back button.
-- `views-activity` every session in every factory as a timeline, one row for each factory and issue: newest movement first, grouped by day, with a search, factory and status filters and a count.
+- `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
 - `views-settings` one page in grouped rows: Sessions (default permissions, the backend, and with T3 Code configured why it is off),
   Factories (each with its folder, source and a link to its Settings), HQ (the seeded HQ `acme/hq` read-only: its
   checkout, its factories with their checkouts, its policy, owners, `BRAND.md` and the `STRIPE_KEY` vault name),
@@ -54,9 +54,6 @@ Preconditions: baseline, plus a waiting run: start `demo#7` (see [runs.md](runs.
   tab and at each width, it moves `globex`'s factory away: the page keeps only `hq web has stopped` and the reason, with no
   count in the title, no notification and no control, and fills again once the factory is back. It answers `demo#7` last.
   The `Unavailable` and `Conflict` rows of Settings cannot show while either one stops hq web (until #365).
-- **Two factories on one repo.** `control ui shared --out DIR` lets `two` connect `org/demo` as well, then opens chats and runs
-  of both factories on #7 and #8. Each factory keeps its own `active-sessions` row, Close, header switch and Activity row, also
-  when a page of Activity ends between the two rows of one issue.
 
 ## Gotchas
 - At 390 px the sidebar is a sheet behind `Toggle Sidebar`; routes reach every view without it.
