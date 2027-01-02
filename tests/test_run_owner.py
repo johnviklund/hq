@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -397,6 +398,8 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     for tool, when, action in ((gh, "labels", start), (gh, "labels", fresh), (gh, "labels", answer), (tmp_path / "stub.py", "--help", fresh)):
         with meanwhile(tool, when, *both):
             stopped(*chats.call("POST", *action))
+    with meanwhile(gh, "state=open", *both):
+        stopped(*chats.call("GET", queue := "/api/factories/inst/queue?refresh=1"))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         with hq.checkouts.lock(hq):
             late = pool.submit(chats.call, "POST", *fresh)
@@ -410,7 +413,7 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     assert len(chats.acp()) == turns and chats.call("POST", *start)[0] == 202  # allowed again, the same card starts it
     evs = chats.chat_events(cid, finished(2))
     assert test_web_chat.snapshots(evs)[card]["state"] == "started" and "conductor https" in json.dumps(evs)
-    assert [chats.call("POST", *action)[0] for action in (fresh, answer)] == [202, 202]
+    assert [chats.call("POST", *action)[0] for action in (fresh, answer)] == [202, 202] and chats.call("GET", queue)[0] == 200
 
 
 def test_prune_keeps_each_record_as_it_is_or_the_worktree(factory, cli, monkeypatch):
@@ -483,10 +486,12 @@ def held(bridge, tmp_path, monkeypatch):
     return SimpleNamespace(web=bridge, folder=folder, record=record, theirs=give(THEIRS), ours=give(mine))
 
 
-@pytest.mark.parametrize("page", ["activity?q=", "inbox?everyone=1", "factories/inst/queue?backlog=1"])
-def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown(held, monkeypatch, page):
-    s, real = held, hq.open_items
+@pytest.mark.parametrize("page, leaves", [("activity?q=", False), ("inbox?everyone=1", False), *(("factories/inst/queue?backlog=1", x) for x in (False, True))])
+def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown(held, monkeypatch, page, leaves):
+    s, real, yml = held, hq.open_items, (held.web.root / "hq.yml").read_text()
     s.web.start()
+    if leaves:  # the run keeps its owner, and the factory no longer connects the repo
+        s.theirs, s.ours = (lambda text=text: put(s.web.root, {"hq.yml": text}) for text in (yml.replace("org/demo", "org/spare"), yml))
     with monkeypatch.context() as m:
         m.setattr(hq, "open_items", lambda *args: (s.theirs(), real(*args))[1])
         code, out = s.web.call("GET", f"/api/{page}&refresh=1")
@@ -497,16 +502,35 @@ def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown(held, monkeypa
 
 
 def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypatch):
-    s, web, logs = held, held.web, []
+    s, web, logs, threads = held, held.web, [], []
     web.start()
     queue = lambda: json.dumps(web.call("GET", "/api/factories/inst/queue?backlog=1")[1])  # noqa: E731 - asked often
     assert "private words" in queue() and shown(web) == {"org/demo#1": "waiting"}
     roster, sync = (web.root / "roster.yml").read_text(), hq_web.Console.sync_issue
     with monkeypatch.context() as m:  # hq web stops between Cancel's two reads
-        m.setattr(hq_web.Console, "sync_issue", lambda *args: (sync(*args), put(web.root, {"roster.yml": "{"}))[0])
+        m.setattr(hq_web.Console, "sync_issue", lambda *args: (threads.append(sync(*args)), put(web.root, {"roster.yml": "{"}), threads[0])[2])
         assert web.call("POST", *ACTIONS[2])[0] == 503
     put(web.root, {"roster.yml": roster})
     refusals(web, ACTIONS[2], said="is not running")
+
+    class Late(threading.Condition):  # the lock of a thread, and `change` comes once Cancel has it
+        def __enter__(self):
+            return super().__enter__(), change[0].write_text(change[1])
+
+    def late(self, cancel=hq_web.Timeline.cancel):
+        with pytest.MonkeyPatch.context() as lock:
+            lock.setattr(self, "cond", Late())
+            return cancel(self)
+
+    with subprocess.Popen(["sleep", "20"]) as child, monkeypatch.context() as m:
+        m.setattr(threads[0], "proc", child)
+        m.setattr(hq_web.Timeline, "cancel", late)
+        moved = (yml := web.root / "hq.yml").read_text().replace("org/demo", "org/spare")
+        for change, code in (((s.record, json.dumps(THEIRS)), 409), ((yml, moved), 409), ((file := web.root / "roster.yml", "{"), 503), ((file, roster), 202)):
+            before = change[0].read_text()
+            assert web.call("POST", *ACTIONS[2])[0] == code and (code == 202 or child.poll() is None), change
+            change[0].write_text(before)
+        assert child.wait(5) == -15
     empty = target_repo(tmp_path / "far/demo", "org/demo")
     put(s.folder, {".jflow/one/spec.md": "## Proof\n| 1 | secret claim |\n"})
     monkeypatch.setattr(hq, "read_jsonl", lambda path, read=hq.read_jsonl: (logs.append(path), read(path))[1])

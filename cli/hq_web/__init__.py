@@ -399,6 +399,7 @@ class Timeline:
         self.status, self.question, self.wait_point = "new", None, False
         self.card: dict | None = None  # the newest stop's card; past cards are settled and never change again
         self.withheld = lambda: False  # whether the run's files may not be read now, as the console says
+        self.still_ours = lambda: None  # raises once the run is no longer the factory's, as the console says
         self.details_for = None  # a callable that returns the Proof rows and newest verdicts for a card, or None
         self.factory: dict | None = None  # the local factory whose root runs and logs this issue
         self.starting = False  # a start request holds the thread from binding its factory until conductor runs
@@ -945,7 +946,8 @@ class Timeline:
             proc = self.proc
             if proc is None:
                 raise Busy(f"{self.id} is not running")
-        proc.send_signal(signal.SIGTERM)
+            self.still_ours()  # again after the wait for the lock, right before the signal
+            proc.send_signal(signal.SIGTERM)
         threading.Thread(target=reap, args=(proc,), daemon=True).start()
 
 
@@ -1303,6 +1305,7 @@ class Console:
                 t.on_change = self.bump_state
                 t.redact_data = self.h.redact_data
                 t.withheld = lambda: self.refuses(t.factory["root"], key, t.places)
+                t.still_ours = lambda: self.refuse_other_run(t.factory["root"], repo, number)
                 t.details_for = lambda: cards.details(repo, number, self.worktree(root, repo, number))
                 self.threads[key] = t
             return self.threads[key]
@@ -2075,11 +2078,13 @@ class Console:
     def cached_runs(self, f: dict, key: tuple, refresh: bool, read, read_refresh=None):
         """cached_entry for an answer with facts of the factory's local runs. It is good only while the same checkouts
         are mapped and the same runs may show, also once it has waited for GitHub."""
-        root, repos, looked = f["root"], self._factory_meta(f)[1]["repos"], None
+        root, looked = f["root"], None
         while looked != (now := tuple(
                 (r, self.common_dir(root, r), hid := self.hidden(root, r), hid is True and (*self.issue_dirs(root, r),))
-                for r in repos)):
+                for r in self._factory_meta(f)[1]["repos"])):
             looked, hit = now, self.cached_entry((*key, now), refresh, read, read_refresh)
+        if not self.serving.serves_now(root):
+            raise NotFound(f"hq web does not serve factory {f['id']} now")
         return hit
 
     def cached(self, key, refresh: bool, read, read_refresh=None):
@@ -3080,7 +3085,7 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as e:
             return self.reply(400, {"error": c.h.redact(str(e))})
         except (c.h.HqError, NotFound) as e:
-            return self.reply(404, {"error": c.h.redact(str(e))})
+            return None if self.stopped() else self.reply(404, {"error": c.h.redact(str(e))})
         except t3.T3Error as e:
             return self.reply(502, {"error": c.h.redact(str(e))})
         if path.startswith("/api/"):
