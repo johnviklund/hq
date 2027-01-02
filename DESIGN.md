@@ -1365,7 +1365,8 @@ waits for the access-control decision in `PRODUCT.md`:
   - **A run or a chat on an issue shows as one only while its factory connects the repo.** `Console.connects` answers this
     for both. When the repo moves to another factory, the run is withheld from every page, goes on, and keeps its owner. It
     shows again once the repo is back. The new factory gets an empty issue and HTTP 409 for any action on it. The chat
-    stays in its own factory, without the issue.
+    stays in its own factory, without the issue. Its Start run card answers HTTP 409 until the repo is back. Every start in
+    hq web asks again after each wait for GitHub, the launch lock or the tools, so a repo that moves meanwhile stops it.
 
   The [README](README.md#when-a-repo-is-in-two-factories-or-has-moved) has the recovery steps. A start request holds the
   issue until conductor runs, so two requests at once start one process and the second gets HTTP 409.
