@@ -368,10 +368,17 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     turns = len(chats.acp())
     refusals(chats, ("/api/chats", {"issue": "org/demo#7"}))  # nor does a new chat start about it
     assert len(chats.acp()) == turns
-    with meanwhile(tmp_path / "bin/gh", "labels", theirs, json.dumps(OTHER)):
+    theirs.unlink()  # the issue is free again, so Start gets as far as GitHub
+    asked = lambda: (tmp_path / "gh.jsonl").read_text().count('"labels"')  # noqa: E731 - asked often
+    before = asked()
+    with meanwhile(tmp_path / "bin/gh", "labels", theirs, json.dumps(OTHER)):  # the label request itself changes the owner
         refusals(chats, start)
+        assert asked() == before + 1 and theirs.exists()
     evs = chats.chat_events(cid, finished(1))
     assert test_web_chat.snapshots(evs)[card]["state"] == "waiting" and "conductor https" not in json.dumps(evs)
+    assert len(chats.acp()) == turns and chats.call("POST", *start)[0] == 202  # allowed again, the same card starts it
+    evs = chats.chat_events(cid, finished(2))
+    assert test_web_chat.snapshots(evs)[card]["state"] == "started" and "conductor https" in json.dumps(evs)
 
 
 def test_prune_keeps_each_record_as_it_is_or_the_worktree(factory, cli, monkeypatch):
