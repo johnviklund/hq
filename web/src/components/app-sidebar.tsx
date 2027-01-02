@@ -114,25 +114,23 @@ export function AppSidebar({ threads, chats, factories, issueTitles, inboxCount,
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Your message']")?.focus())
   }
   const name = (id: string | null) => factories.find((f) => f.id === id)?.name ?? id ?? ""
-  // Active sessions: collapse active runs and open linked chats for the same owner/repo#N into one row using
+  // Active sessions: collapse active runs and open linked chats for the same factory and owner/repo#N into one row using
   // the same click priority (waiting > running with run over chat > newest). Unlinked chats stay separate, and
-  // Close stays available when an idle chat is the issue's sole active session.
-  const byIssue = new Map<string, { factory: string | null; sessions: IssueSession[] }>()
+  // Close stays available when an idle chat is the factory's sole active session on the issue.
+  const groups = new Map<string, { factory: string | null; issue: string; sessions: IssueSession[] }>()
+  const add = (factory: string | null, issue: string, session: IssueSession) => {
+    const key = `${factory}:${issue}`
+    groups.set(key, { factory, issue, sessions: [...(groups.get(key)?.sessions ?? []), session] })
+  }
   const unlinked: ActiveRow[] = []
   for (const t of threads) {
     if (!t.active && t.status !== "waiting") continue
-    const group = byIssue.get(t.id) ?? { factory: t.factory, sessions: [] }
-    if (!group.factory && t.factory) group.factory = t.factory
-    group.sessions.push(threadToSession(t))
-    byIssue.set(t.id, group)
+    add(t.factory, t.id, threadToSession(t))
   }
   for (const c of chats) {
     if (c.status === "cancelled" || c.status === "failed" || c.status === "closed") continue
     if (c.issue) {
-      const group = byIssue.get(c.issue) ?? { factory: c.factory, sessions: [] }
-      if (!group.factory && c.factory) group.factory = c.factory
-      group.sessions.push(chatToSession(c))
-      byIssue.set(c.issue, group)
+      add(c.factory, c.issue, chatToSession(c))
     } else {
       unlinked.push({
         key: c.id,
@@ -148,8 +146,8 @@ export function AppSidebar({ threads, chats, factories, issueTitles, inboxCount,
     }
   }
   const active: ActiveRow[] = [...unlinked]
-  for (const [issueKey, group] of byIssue.entries()) {
-    const ordered = sortIssueSessions(group.sessions)
+  for (const [key, { factory, issue: issueKey, sessions }] of groups) {
+    const ordered = sortIssueSessions(sessions)
     const primary = ordered[0]
     const knownTitle = issueTitles?.[issueKey]
     const title = knownTitle || (ordered.length === 1 && primary.kind === "chat" ? primary.title : issueKey)
@@ -159,13 +157,13 @@ export function AppSidebar({ threads, chats, factories, issueTitles, inboxCount,
       null,
     )
     active.push({
-      key: issueKey,
+      key,
       id: primary.id,
       sessionIds: ordered.map((s) => s.id),
       title,
       subtitle,
       status: primary.status,
-      factory: group.factory,
+      factory,
       canClose: ordered.length === 1 && primary.kind === "chat" && primary.status === "idle",
       updatedAt: newestAt,
     })

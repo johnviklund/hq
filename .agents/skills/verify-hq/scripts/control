@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
 import release_check as rc  # noqa: E402 - after the bytecode switch and path above
 
-SCENARIOS = ("runs", "cards", "chat", "views", "hosts", "t3")
+SCENARIOS = ("runs", "cards", "chat", "views", "hosts", "shared", "t3")
 BROWSER_PY = hv.SCRIPTS / "browser.py"
 
 ROOT_HELP = """examples:
@@ -51,6 +51,7 @@ UI_HELP = """examples:
   control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating and continuing, permission cards
   control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
   control ui hosts --out /tmp/ev      Settings with two HQs, then a missing factory that stops hq web until it is back, at both widths
+  control ui shared --out /tmp/ev     two factories on one repo, each with its own sessions, switches and Activity rows
   control ui t3 --out /tmp/ev         T3 Code configured but its conversations off (#397), and a run that still works
   control ui all --out /tmp/ev        every scenario in one invocation
   control ui all --dry-run            what would run, starting nothing"""

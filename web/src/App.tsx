@@ -45,7 +45,7 @@ function Thread({
   summary,
   factory,
   backend,
-  existingChat,
+  chats,
   onStatus,
   onStart,
   onSpec,
@@ -55,7 +55,7 @@ function Thread({
   summary?: ThreadSummary
   factory?: string | null
   backend?: ChatBackend
-  existingChat?: ChatSummary
+  chats: ChatSummary[]
   onStatus: () => void
   onStart: (target: string, factory?: string) => Promise<void>
   onSpec?: (target: string, factory?: string) => Promise<void>
@@ -80,14 +80,16 @@ function Thread({
       .catch(() => {})
     return () => abort.abort()
   }, [path, timeline.status, timeline.notFound])
+  const owner = summary?.factory ?? fetched?.factory // no other factory's chat is offered, and none until this is known
+  const existingChat = sortIssueSessions(chats.filter((c) => c.factory === owner).map(chatToSession))[0]
   const linkedChat: IssueSession | undefined = React.useMemo(() => {
     const byId = new Map<string, IssueSession>()
-    for (const s of fetched?.linked_sessions ?? []) {
+    for (const s of (fetched?.factory === owner && fetched?.linked_sessions) || []) {
       if (s.kind === "chat") byId.set(s.id, s)
     }
-    if (existingChat) byId.set(existingChat.id, chatToSession(existingChat))
+    if (existingChat) byId.set(existingChat.id, existingChat)
     return sortIssueSessions([...byId.values()])[0]
-  }, [existingChat, fetched?.linked_sessions])
+  }, [existingChat, fetched, owner])
   const effectiveFactory = summary?.factory ?? fetched?.factory ?? factory
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<"start" | "spec" | null>(null)
@@ -401,12 +403,8 @@ function Pages({
   const [, viewFactory, viewName] = selected?.startsWith("f:") ? selected.split(":") : []
   const factory = state.factories.find((f) => f.id === viewFactory)
   const selectedIssue = selected && selected.includes("#") ? selected : null
-  const issueChats = selectedIssue
-    ? sortIssueSessions(state.chats.filter((c) => c.issue === selectedIssue).map(chatToSession))
-    : []
-  const primaryIssueChat = issueChats[0] ? state.chats.find((c) => c.id === issueChats[0].id) : undefined
   const selectedThread = selectedIssue ? state.threads.find((t) => t.id === selectedIssue) : undefined
-  const linkedChatRun = chat?.issue ? state.threads.find((t) => t.id === chat.issue) : undefined
+  const linkedChatRun = chat?.issue ? state.threads.find((t) => t.id === chat.issue && t.factory === chat.factory) : undefined
   const issueFactory = selectedIssue
     ? (selectedThread?.factory ??
         state.factories.find((f) => f.repos.includes(selectedIssue.split("#")[0]))?.id)
@@ -477,7 +475,7 @@ function Pages({
               summary={selectedThread}
               factory={issueFactory}
               backend={state.chat_backend}
-              existingChat={primaryIssueChat}
+              chats={state.chats.filter((c) => c.issue === selected)}
               onStatus={load}
               onStart={startIn}
               onSpec={onSpec}
