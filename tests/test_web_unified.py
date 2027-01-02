@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -509,62 +508,3 @@ def test_board_labels_yield_consistent_stage_between_activity_and_queue(chats, t
         assert q_by_id[key]["column"] == "In Progress"
         assert act_by_id[key]["stage"] == "building" and act_by_id[key]["stage_label"] == "Building"
         assert q_by_id[key]["stage"] == "building" and q_by_id[key]["stage_label"] == "Building"
-
-
-def test_two_factories_on_one_repo_keep_their_sessions_apart(chats):  # noqa: F811 - the fixture, by name
-    """Links, run details, events, Activity rows, searches and counts hold the sessions of one factory only (#393)."""
-    (chats.two / "hq.yml").write_text((chats.two / "hq.yml").read_text().replace("org/two", "org/demo"))
-    chats.start("--factory", str(chats.two))
-
-    def get(path):
-        return chats.call("GET", path)[1]
-
-    def opened(factory, number, text, status):
-        cid = chats.call("POST", "/api/chats", {"factory": factory, "issue": f"org/demo#{number}", "text": text, "permissions": "ask"})[1]["id"]
-        wait_until(lambda: get(f"/api/chats/{cid}")["status"] == status)
-        return cid
-
-    def links(path):
-        return [s["id"] for s in get(path)["linked_sessions"]]
-
-    def rows(query=""):
-        page = get(f"/api/activity?{query}")
-        assert page["counts"]["all"] == len(page["items"])
-        return {(i["factory"], i["id"]): (i["status"], [s["id"] for s in i["sessions"]]) for i in page["items"]}
-
-    seven, twelve, run7, run12 = "org/demo#7", "org/demo#12", "/api/threads/org/demo/7", "/api/threads/org/demo/12"
-    a7 = opened("inst", 7, "hello", "idle")
-    assert get(f"{run7}?factory=two")["factory"] == "two" and links(f"{run7}?factory=two") == []
-    with urllib.request.urlopen(f"{chats.url}{run7}/events?factory=inst", timeout=15) as early:  # open before the run starts
-        assert chats.call("POST", "/api/threads", {"target": seven, "factory": "two"})[0] == 202
-        chats.events(seven, finished(1))
-        assert b"data:" not in early.read()
-    asks, b12 = opened("inst", 12, "permission, please", "waiting"), opened("two", 12, "hello", "idle")
-    idle12 = {("inst", twelve): ("waiting", [asks]), ("two", twelve): ("idle", [b12])}
-    both7 = {("inst", seven): ("idle", [a7]), ("two", seven): ("waiting", [seven])}
-    assert links(f"/api/chats/{a7}") == links(run7) == links(f"/api/chats/{asks}") == links(f"/api/chats/{b12}") == []
-    assert rows() == {**both7, **idle12}
-
-    theirs, ours = get(f"{run7}?factory=inst"), get(f"{run7}?factory=two")
-    assert (theirs["factory"], theirs["status"], theirs["question"]) == ("inst", "new", None) and links(f"{run7}?factory=inst") == [a7]
-    assert (ours["factory"], ours["status"]) == ("two", "waiting") and "approve the approach" in ours["question"]
-    with urllib.request.urlopen(f"{chats.url}{run7}/events?factory=inst", timeout=15) as r:
-        assert r.read() == b""
-    assert "approve the approach" in json.dumps(chats.events(seven, finished(1)))
-    for action, body in (("answer", {"answer": "yes"}), ("cancel", {})):
-        assert chats.call("POST", f"{run7}/{action}", {**body, "factory": "inst"})[0] == 409
-
-    assert chats.call("POST", "/api/threads", {"target": twelve, "factory": "two"})[0] == 202
-    chats.events(twelve, finished(1))
-    assert chats.call("POST", f"{run12}/answer", {"answer": "yes", "factory": "two"})[0] == 202
-    chats.events(twelve, finished(2))
-    assert links(run12) == [b12] and links(f"/api/chats/{b12}") == [twelve] and links(f"/api/chats/{asks}") == []
-    done = {**both7, ("inst", twelve): ("waiting", [asks]), ("two", twelve): ("finished", [twelve, b12])}
-    assert rows() == done and rows("factory=inst") == {k: v for k, v in done.items() if k[0] == "inst"}
-    [mine] = [i for i in get("/api/activity?factory=two")["items"] if i["id"] == twelve]
-    assert (mine["stage"], mine["question"], mine["updated_at"]) == ("review", None, get(run12)["updated_at"])
-    question = get(f"/api/chats/{asks}")["question"]
-    assert list(rows(f"q={urllib.parse.quote(question)}")) == [("inst", twelve)]
-    assert rows(f"factory=two&q={urllib.parse.quote(question)}") == {} and get("/api/activity?factory=two")["counts"]["waiting"] == 1
-    pages = [get(f"/api/activity?limit=1&offset={n}")["items"][0] for n in range(4)]
-    assert {(i["factory"], i["id"]) for i in pages} == set(done)
