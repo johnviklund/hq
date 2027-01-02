@@ -7130,9 +7130,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="default permission mode for live conductor chats: ask, auto-read or auto "
                          "(default: ~/.config/hq/factories.yml chat_permissions, else auto; Settings changes it)")
     sp.add_argument("--t3-url", metavar="URL",
-                    help="T3 Code's HTTP MCP endpoint: live chats run as T3 Code threads and runs open in T3 Code "
-                         "(default: $HQ_T3_URL, else factories.yml t3.url, else direct ACP). The token comes from "
-                         "$HQ_T3_TOKEN or the variable t3.token_env names, else from `hq t3 login`")
+                    help="T3 Code's HTTP MCP endpoint (default: $HQ_T3_URL, else factories.yml t3.url). T3 Code "
+                         "conversations are temporarily off in hq web (#397): while a URL is set, hq web starts no "
+                         "chats. Without one, chats run as direct ACP sessions")
     sp.add_argument("--conductor", help="path to conductor.py (default: $HQ_CONDUCTOR, else the installed conductor skill)")
     sp.add_argument("--config", help="passed to conductor")
     sp.add_argument("--jflow", help="passed to conductor")

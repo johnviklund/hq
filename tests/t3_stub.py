@@ -34,9 +34,11 @@ import time
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 ENV = "env-1"
+T3_ON = Path(__file__).with_name("t3_on.py")  # in place of hq.py, hq web as a process with T3 Code conversations on
 
 
 def _now_iso() -> str:

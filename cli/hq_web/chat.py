@@ -360,8 +360,6 @@ class Chat:
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
         self.on_change = None  # optional callback notified when summary-visible state changes
         self.console = None  # the Console that shows the chat, for `held`
-        self.places: set[Path] = set()  # the git folder that a T3 Code thread works in, for Console.refuses
-        self.hidden = False  # what Console.shows said last
         self.route_env: dict[str, str] = {}
         self.local_endpoint: str | None = None
 
@@ -520,8 +518,8 @@ class Chat:
 
     def held(self) -> bool:
         """Whether reads for the chat wait: hq web does not serve its factory now, such as while ownership cannot be
-        read (#357), or the run of its issue is not the factory's (#393)."""
-        return self.console is not None and not self.console.shows(self)
+        read (#357)."""
+        return self.console is not None and not self.console.serving.serves(self.factory)
 
     def finish(self, cancelled: bool, error: str | None, check_ready: bool = True):
         found: list[tuple[str, int]] = []

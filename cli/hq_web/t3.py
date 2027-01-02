@@ -31,13 +31,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from hq_engine import identity
 from hq_engine.settings import T3_TOKEN_ENV as TOKEN_ENV
 from hq_engine.settings import check_t3, factories_file, http_url
 
 from . import chat, t3_auth
 
 URL_ENV = "HQ_T3_URL"
+# Off until #397 (decided 2027-01-02). The code it holds back does not check whose run a conversation is about, because T3
+# Code's thread list does not say which worktree a thread works in. Never turn it on before #397 adds reliable ownership.
+CONVERSATIONS = False
+OFF = ("T3 Code conversations are temporarily off in hq web (#397). They are still in T3 Code. "
+       "To use direct chats here instead, remove the T3 Code setting and restart hq web.")
 TEMPLATE = "/threads/{environmentId}/{threadId}"
 RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
 RUNTIME_INV = {v: k for k, v in RUNTIME.items()}
@@ -437,12 +441,12 @@ class Bridge:
         self.logins: dict[str, t3_auth.Login] = {}  # Settings sign-ins waiting for the browser, by state
         self.env: str | None = cfg["environment_id"]
         self.projects: dict[str, str] = {}
-        self.issue_threads: dict[tuple, str] = {}  # owner/repo#N, factory and workspace to threadId cache; falls back to t3_thread_list
+        self.issue_threads: dict[str, str] = {}  # owner/repo#N to threadId cache; falls back to t3_thread_list
         self.lock = threading.Lock()
         self.opening = threading.Lock()  # one issue launch at a time, so a double click launches one thread
         self.opening_threads = threading.Lock()  # dedup concurrent on-demand thread opens
         self.tracked: dict[str, T3Chat] = {}  # every chat's thread, by threadId, for the list poller
-        self.archived: dict[str, tuple] = {}  # page 2+ settled threads: cid to (pid, entry, summary, root, places)
+        self.archived: dict[str, tuple[str, tuple, dict]] = {}  # page 2+ settled threads for /api/activity: cid -> (pid, sig, summary)
         self.console = None
         self.lister: threading.Thread | None = None
         self.halt = threading.Event()
@@ -550,7 +554,7 @@ class Bridge:
                 repos = []
             workspaces.setdefault(str(f["root"].resolve()), (f, list(repos)))
             for repo in repos:
-                if console.hidden(f["root"], repo) is True:
+                if console.serving.is_shared(repo):
                     continue
                 try:
                     checkout = console.h.find_checkout(f["root"], repo)
@@ -599,7 +603,7 @@ class Bridge:
 
     def resolve_issue(self, tid: str, item: dict, factory_repos: list[str],
                       project_repos: list[str]) -> tuple[tuple[str, int] | None, str | None]:
-        """Resolve a thread's primary issue: linked issues first, then PR jflow/<N>, the run's worktree, then title."""
+        """Resolve a discovered thread's primary issue: linked issues first, then PR jflow/<N>, then title."""
         try:
             linked = self.call("list_thread_issues", {"threadId": tid})
         except T3Error:
@@ -611,12 +615,6 @@ class Bridge:
         found = pr_branch_issue(item, factory_repos, project_repos)
         if found is not None:
             return found, "pr"
-        with contextlib.suppress(identity.Broken, OSError, LookupError, TypeError, ValueError):  # no worktree any more
-            folder = Path(item["worktreePath"])
-            on = JFLOW_BRANCH_RE.match((identity.layout(folder)[0] / "HEAD").read_text().strip().removeprefix("ref: "))
-            repo = next((r for r in factory_repos if on and r.casefold() == identity.inspect(folder).repo), None)
-            if repo:
-                return (repo, int(on[1])), "worktree"
         found = title_issue(str(item.get("title") or ""), factory_repos, project_repos)
         if found is not None:
             return found, "title"
@@ -646,22 +644,8 @@ class Bridge:
         c.last_run = str(item.get("latestRunId") or item.get("activeRunId") or "") or None
         c.issue_sig = _thread_sig(item)
         c.issue_source = source
-        c.console, c.places = console, self.places(console, item, project_id, factory, issue)
-        console.shows(c)
+        c.console = console
         return c
-
-    def places(self, console, item: dict, pid: str, factory: dict, issue: tuple[str, int] | None) -> set[Path]:
-        """The git folder a thread works in, when that is its issue's repo, else the one the repo is mapped to.
-        The run its transcript is of may be there, wherever the repo is mapped to later."""
-        if issue is None:
-            return set()
-        with self.lock:
-            root = self.matched_projects.get(pid, (0, 0, None))[2]
-        for folder in (Path(str(at)) for at in (item.get("worktreePath"), root) if at):
-            with contextlib.suppress(identity.Broken, OSError, TypeError):
-                if console.h.git_origin(folder) == issue[0].casefold():
-                    return {identity.layout(folder)[-1]}
-        return set(filter(None, (console.common_dir(factory["root"], issue[0]),)))
 
     def discover_thread(self, console, item: dict, factory: dict, project_repos: list[str], project_id: str) -> T3Chat:
         """Create and track a read-free T3Chat for a discovered non-subagent factory thread."""
@@ -710,7 +694,6 @@ class Bridge:
             with c.cond:
                 changed = c.issue != issue
                 c.issue = issue
-                c.places |= self.places(c.console, item, c.project_id, c.factory, issue)
                 c.issue_source = source
                 if changed:
                     c._changed()
@@ -726,10 +709,10 @@ class Bridge:
                 return
             self._poll_project(console, pid, factory, project_repos)
 
-    def archived_summaries(self) -> list[tuple[dict, Path, set[Path]]]:
-        """Read-free summaries of settled T3 threads past page 1 of t3_thread_list, each with its root and places."""
+    def archived_summaries(self) -> list[dict]:
+        """Read-free summaries of settled T3 threads past page 1 of t3_thread_list, for /api/activity."""
         with self.lock:
-            return [(dict(summary), root, places) for _, _, summary, root, places in self.archived.values()]
+            return [dict(entry[2]) for entry in self.archived.values()]
 
     def _record_archived(self, console, item: dict, pid: str, factory: dict, project_repos: list[str]) -> str:
         tid = str(item["threadId"])
@@ -737,7 +720,7 @@ class Bridge:
         sig = _thread_sig(item)
         with self.lock:
             hit = self.archived.get(cid)
-        if hit is not None and hit[0] == pid and _thread_sig(hit[1]) == sig:
+        if hit is not None and hit[0] == pid and hit[1] == sig:
             return cid
         meta = console._factory_meta(factory)[1]
         factory_repos = meta["repos"]
@@ -754,9 +737,8 @@ class Bridge:
             "permissions": perms, "started_at": created, "updated_at": updated, "backend": "t3",
             "t3": {"threadId": tid, "url": self.link(tid)},
         }
-        places = self.places(console, item, pid, factory, issue)
         with self.lock:
-            self.archived[cid] = (pid, item, summary, factory["root"], places)
+            self.archived[cid] = (pid, sig, summary)
         return cid
 
     def _ingest_page(self, console, found: dict, pid: str, factory: dict, project_repos: list[str],
@@ -870,9 +852,6 @@ class Bridge:
                     existing = console.chats.get(cid)
                 if existing is not None or cid not in self.archived:
                     return existing
-            hit = self.archived.get(cid)
-            if hit is None or console.refuses(hit[3], hit[2]["issue"], hit[4]):
-                return None
             try:
                 items, thread, next_pos = self.read_thread(tid, -1)
             except T3NotFound:
@@ -888,9 +867,10 @@ class Bridge:
             if match is None or not console.serving.serves(match[0]):
                 return None
             factory, project_repos, _ = match
-            c = self._build_chat(console, {**hit[1], **thread}, factory, project_repos, pid)
+            c = self._build_chat(console, thread, factory, project_repos, pid)
             c.on_change = console.bump_state
-            c.hydrate(preloaded=(items, thread, next_pos))
+            c.position = next_pos
+            c.hydrate(preloaded=(items, thread))
             with console.lock:
                 if cid in console.chats:
                     return console.chats[cid]
@@ -925,12 +905,11 @@ class Bridge:
                 return str(pid)
         return None
 
-    def project(self, folder: Path, still=lambda: None) -> str:
+    def project(self, folder: Path) -> str:
         """The T3 project whose workspace root is folder, registered when T3 Code has none."""
         pid = self._find_project(folder)
         if not pid:
             key = str(folder.resolve())
-            still()
             made = self.call("t3_project_create", {"environmentId": self.environment(), "workspaceRoot": key,
                                                    "title": folder.name})
             pid = _first(made, "projectId", "id") or _first(made.get("project") or {}, "projectId", "id")
@@ -940,7 +919,7 @@ class Bridge:
                 self.projects[key] = str(pid)
         return str(pid)
 
-    def _find_issue_thread(self, folder: Path, title: str, worktree: Path | None) -> str | None:
+    def _find_issue_thread(self, folder: Path, title: str) -> str | None:
         """Newest non-subagent thread with exact title in folder's T3 project, open or settled."""
         pid = self._find_project(folder)
         if not pid:
@@ -956,7 +935,7 @@ class Bridge:
                     continue
                 if item.get("projectId") and str(item["projectId"]) != pid:
                     continue
-                if str(item.get("title") or "").strip() == title and (item.get("worktreePath") or None) == (worktree and str(worktree)):
+                if str(item.get("title") or "").strip() == title:
                     return str(item["threadId"])
             nxt = found.get("nextCursor")
             if nxt is None or nxt == "" or nxt in seen:
@@ -972,20 +951,17 @@ class Bridge:
         path = self.cfg["thread_url_template"].replace("{environmentId}", env).replace("{threadId}", thread_id)
         return self.cfg["web_url"].rstrip("/") + "/" + path.lstrip("/")
 
-    def launch(self, folder: Path, title: str, seat: dict, runtime: str, worktree: Path | None = None,
-               still=lambda: None) -> str:
-        """A new T3 thread on folder's project, in worktree when given, else its root; no turn starts.
-        `still` raises when the run is no longer the factory's: asked right before each call that makes something."""
+    def launch(self, folder: Path, title: str, seat: dict, runtime: str, worktree: Path | None = None) -> str:
+        """A new T3 thread on folder's project, in worktree when given, else its root; no turn starts."""
         provider = PROVIDER.get(seat["harness"], seat["harness"])
         selection = {"instanceId": provider, "model": seat["model"]}
         effort_key = EFFORT_OPTION.get(provider)
         if seat.get("effort") and effort_key:
             selection["options"] = [{"id": effort_key, "value": seat["effort"]}]
-        args = {"environmentId": self.environment(), "projectId": self.project(folder, still), "title": title,
+        args = {"environmentId": self.environment(), "projectId": self.project(folder), "title": title,
                 "modelSelection": selection, "runtimeMode": runtime,
                 "workspaceStrategy": {"type": "existing_worktree", "worktreePath": str(worktree)} if worktree
                 else {"type": "root"}}
-        still()
         found = self.call("t3_thread_launch", args)
         tid = _first(found, "threadId") or _first(found.get("thread") or {}, "threadId", "id")
         if not tid:
@@ -993,29 +969,24 @@ class Bridge:
         return str(tid)
 
     def open_issue(self, key: str, folder: Path, seat: dict, worktree: Path | None, issue_url: str = "",
-                   find: bool = True, *, root: Path, still) -> dict:
+                   find: bool = True) -> dict:
         """The issue run's T3 thread and its link: launched once, then reused before and after restarts. Without `find`,
         an older thread of the same title is not reused, since in a shared repo it may be another factory's."""
         with self.opening:
-            still()  # raises when the run is no longer the factory's, now that the wait is over
-            tid = self.issue_threads.get((key, root, folder, worktree))
+            tid = self.issue_threads.get(key)
             reused = tid is not None
             if not tid:
                 number = key.rsplit("#", 1)[1]
                 title = f"jflow/{number} {key}"
-                tid = self._find_issue_thread(folder, title, worktree) if find else None
-                still()
+                tid = self._find_issue_thread(folder, title) if find else None
                 if tid:
                     reused = True
-                    self.issue_threads[key, root, folder, worktree] = tid
+                    self.issue_threads[key] = tid
                 else:
-                    tid = self.launch(folder, title, seat, RUNTIME["ask"], worktree, still)
-                    self.issue_threads[key, root, folder, worktree] = tid
+                    tid = self.issue_threads[key] = self.launch(folder, title, seat, RUNTIME["ask"], worktree)
                     if issue_url:
-                        still()
                         with contextlib.suppress(T3Error):  # linking is best-effort; the thread is already open
                             self.call("link_issue", {"threadId": tid, "url": issue_url})
-            still()  # and before the page learns of it
         return {"threadId": tid, "url": self.link(tid), "reused": reused,
                 "workspace": str(worktree) if worktree else "root"}
 
@@ -1066,13 +1037,6 @@ class T3Chat(chat.Chat):
             self.watcher = threading.Thread(target=self.watch, daemon=True)
             self.watcher.start()
 
-    def act(self, name: str, **args) -> dict:
-        """A T3 Code call that changes the thread, if it may still show. A stop always ends hq web's own turns."""
-        args = {"environmentId": self.bridge.environment(), "threadId": self.thread_id, **args}
-        if self.held() and not self.stopped:
-            raise T3Error("this chat's run belongs to another factory or cannot be read, so hq web left it as it is")
-        return self.bridge.call(name, args)
-
     def waiting_for(self) -> str | None:
         if self.paused and self.run_id is not None and not self.closed:
             asked = " ".join(dict.fromkeys(t for t in self.pending.values() if t))
@@ -1092,13 +1056,13 @@ class T3Chat(chat.Chat):
                 self.due = time.monotonic() + IDLE_POLL if time.monotonic() - self.last_read_at < 0.5 else 0.0
                 self.ensure_watcher()
 
-    def hydrate(self, preloaded: tuple[list[dict], dict, int] | None = None):
+    def hydrate(self, preloaded: tuple[list[dict], dict] | None = None):
         """Load a discovered thread's history from t3_thread_read once, keeping updated_at and settled state intact."""
         with self.reading:
-            if self.loaded or self.stopped or not self.thread_id or self.held():
+            if self.loaded or self.stopped or not self.thread_id:
                 return
             if preloaded is not None:
-                items, thread, self.position = preloaded
+                items, thread = preloaded
             else:
                 try:
                     items, thread = self.read()
@@ -1164,7 +1128,8 @@ class T3Chat(chat.Chat):
                     self._changed()
                 self.bridge.track(self)
             if not self.cancelling:
-                sent = self.act("t3_thread_send", message=text)
+                sent = self.bridge.call("t3_thread_send", {"environmentId": self.bridge.environment(),
+                                                           "threadId": self.thread_id, "message": text})
                 self.last_run = str(sent.get("runId") or "") or self.last_run
                 self.follow()
         except T3Error as e:
@@ -1436,7 +1401,8 @@ class T3Chat(chat.Chat):
 
     def interrupt(self):
         with contextlib.suppress(T3Error):  # the turn ends as cancelled on the page either way
-            self.act("t3_thread_interrupt")
+            self.bridge.call("t3_thread_interrupt", {"environmentId": self.bridge.environment(),
+                                                     "threadId": self.thread_id})
 
     def close(self):
         """Settle the thread in T3 Code with t3_thread_organize, then close the chat. Busy while a turn runs; a T3Error
@@ -1446,7 +1412,8 @@ class T3Chat(chat.Chat):
                 raise chat.Busy(f"{self.id} is answering: cancel the turn or wait for it to end, then close it")
             tid = self.thread_id
         if tid:
-            self.act("t3_thread_organize", action="settle")
+            self.bridge.call("t3_thread_organize", {"environmentId": self.bridge.environment(), "threadId": tid,
+                                                    "action": "settle"})
         super().close()
 
     def stop(self):

@@ -589,8 +589,8 @@ def test_web_chats_t3_open_and_start_run_enforce_policy_and_mid_session_tighteni
     try:
         monkeypatch.setenv("HQ_T3_TOKEN", "test-t3-tok")
         found = hq_web.t3.settings(hq, t3.url, {})
-        bridge = hq_web.t3.Bridge(found, hq.redact)
-        console2 = hq_web.Console(hq, a, chat.discover(hq, perm.resolve(), [str(rest)], []), "auto", bridge)
+        monkeypatch.setattr(hq_web.t3, "CONVERSATIONS", True)  # off in hq web until #397
+        console2 = hq_web.Console(hq, a, chat.discover(hq, perm.resolve(), [str(rest)], []), "auto", found)
         srv2 = ThreadingHTTPServer(("127.0.0.1", 0), hq_web.Handler)
         srv2.console, srv2.allowed_hosts = console2, set()
         threading.Thread(target=srv2.serve_forever, daemon=True).start()

@@ -42,7 +42,8 @@ answers 503 with {code: "hq_web_stopped", error: why}:
   POST /api/chats/<id>/start {card}          Start run: settle the card, send `conductor <issue URL>` as the next turn
   POST /api/chats/<id>/permissions {mode}    set the chat's permission mode: ask, auto-read or auto
 
-With T3 Code configured (t3.py), new live chats run as T3 Code threads, and both they and issue runs open in T3 Code.
+T3 Code conversations are off until #397 (t3.CONVERSATIONS). With T3 Code configured (t3.py), a new live chat, every
+/api/t3 and /t3 request and an old T3 Code link are refused with t3.OFF, and hq web makes no request to T3 Code.
 """
 from __future__ import annotations
 
@@ -965,8 +966,10 @@ def reap(proc: subprocess.Popen):
 class Console:
     """The server's state: the local factories, the issue threads and live chats by id, and the cached feed."""
 
-    def __init__(self, h, a, factories: list[dict], default_permissions: str = "auto", bridge: t3.Bridge | None = None):
-        self.h, self.a, self.found, self.t3 = h, a, factories, bridge
+    def __init__(self, h, a, factories: list[dict], default_permissions: str = "auto", t3_settings: dict | None = None):
+        self.h, self.a, self.found = h, a, factories
+        self.t3 = t3.Bridge(t3_settings, h.redact) if t3_settings and t3.CONVERSATIONS else None
+        self.t3_off = bool(t3_settings) and self.t3 is None  # configured, but switched off (#397)
         self.serving = serving.Serving(h, factories, getattr(a, "hq", None))
         self.serving.refresh(force=True)
         self.default_permissions = default_permissions
@@ -1055,16 +1058,14 @@ class Console:
             c.stop()
 
     def shows(self, t: Timeline | chat.Chat, scan=None) -> bool:
-        """Whether a page or an event stream may have it now. Only T3 Code's chats can be of another factory's run."""
-        if not self.serving.serves(t.factory):
-            return False
-        linked = t.issue if isinstance(t, t3.T3Chat) else None
-        issue = t.id if isinstance(t, Timeline) else linked and "{}#{}".format(*linked)
-        hidden = self.refuses(t.factory["root"], issue, t.places, scan)
+        """Whether a page or an event stream may have it now. A chat needs only its factory; a run its owner too."""
+        if not self.serving.serves(t.factory) or not isinstance(t, Timeline):
+            return self.serving.serves(t.factory)
+        hidden = self.refuses(t.factory["root"], t.id, t.places, scan)
         if hidden != t.hidden:
             t.hidden = hidden
             self.bump_state()
-        return not hidden and self.threads.get(t.id, not isinstance(t, Timeline) and t) is t
+        return not hidden and self.threads.get(t.id) is t
 
     def shown_threads(self) -> list[Timeline]:
         with self.lock:
@@ -1072,7 +1073,7 @@ class Console:
 
     def shown_chats(self) -> list[chat.Chat]:
         with self.lock:
-            return [c for c in self.chats.values() if not c.hidden and self.serving.serves(c.factory)]
+            return [c for c in self.chats.values() if self.serving.serves(c.factory)]
 
     def repos(self) -> list[str]:
         return self.h.connected_repos(self.factory(None)["root"])
@@ -1135,12 +1136,10 @@ class Console:
         began = tuple(t.places) if (t := self.threads.get(f"{repo}#{number}")) else ()
         return self.h.org.current_run(self.h, root, repo, number, getattr(self.a, "hq", None), folder, began=began)
 
-    def refuses(self, root: Path, issue: str | None, places: set[Path], scan=None) -> bool:
-        """The one answer to whether the issue's run keeps hq web from showing, reading or using a thread or chat.
+    def refuses(self, root: Path, issue: str, places: set[Path], scan=None) -> bool:
+        """The one answer to whether the issue's run keeps hq web from showing, reading or using a thread.
         It looks now, in the checkout the repo is mapped to and in `places`, the git folders it came from.
         One answer about many shares a `scan`. A launch writes its record last, so it may have none."""
-        if not issue:
-            return False
         (repo, number), t = issue.split("#"), self.threads.get(issue)
         ran, mapped = bool(t and t.has_run()), self.common_dir(root, repo)
         for common in {*places, *(t.places if ran else ()), mapped} - {None}:
@@ -1355,8 +1354,7 @@ class Console:
                     known_threads[key] = t
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
-        with self.lock:
-            chats, scan = list(self.chats.values()), functools.cache(self.scan)
+        scan = functools.cache(self.scan)
         for t in [t for t in known_threads.values() if self.serving.serves(t.factory)]:
             if seen.get(t.id) == t.factory["root"] and len(t.places) == 1 and not t.hidden:
                 continue  # its only folders were just found to show
@@ -1366,8 +1364,6 @@ class Console:
                 with self.lock:
                     self.threads.pop(t.id, None)
                 t._close_ext_fd()
-        for c in chats:
-            self.shows(c, scan)
         return [t for t in self.shown_threads() if t.has_run()]
 
     def start_poller(self):
@@ -1490,15 +1486,15 @@ class Console:
 
     def _collect_sessions(self) -> tuple[list[dict], list[dict]]:
         """Redacted summaries of every conductor run and T3, live or archived chat that may show now: ask after any GitHub wait."""
-        all_threads, all_chats, scan = self.load_threads(), self.shown_chats(), functools.cache(self.scan)
+        all_threads, all_chats = self.load_threads(), self.shown_chats()
         chat_ids = {c.id for c in all_chats}
         runs = [self.h.redact_data(t.summary()) for t in all_threads]
         chats = [self.h.redact_data(c.summary()) for c in all_chats]
         if self.t3 is not None:
             chats.extend(
                 self.h.redact_data(archived)
-                for archived, root, places in self.t3.archived_summaries()
-                if archived["id"] not in chat_ids and not self.refuses(root, archived["issue"], places, scan)
+                for archived in self.t3.archived_summaries()
+                if archived["id"] not in chat_ids
             )
         return runs, chats
 
@@ -1995,6 +1991,8 @@ class Console:
         }
 
     def backend(self) -> dict:
+        if self.t3_off:
+            return {"backend": "off", "notice": t3.OFF}
         return self.t3.summary() if self.t3 else {"backend": "acp"}
 
     # ---------------------------------------------------------------- read-only views
@@ -2603,6 +2601,8 @@ class Console:
         """A chat in the factory with its first message; one opened for an issue asks for its spec unless the human
         wrote something else. With T3 Code configured, launches synchronously so errors return HTTP 502 with no orphan."""
         h = self.h
+        if self.t3_off:
+            raise h.HqError(t3.OFF)  # a direct chat never starts in its place
         mode = chat.validate_permissions(h, permissions, "permissions") if permissions else self.default_permissions
         if issue.strip():
             factory, repo, number = self.locate(issue, fid or None)
@@ -2618,21 +2618,19 @@ class Console:
             backend="t3" if self.t3 else "acp", seat=seat,
         )
         title = f"Spec {bound[0]}#{bound[1]}" if bound else " ".join(text.split())[:60]
-        still = functools.partial(self.refuse_other_run, factory["root"], *bound) if bound else lambda: None
-        still()
+        if bound:
+            self.refuse_other_run(factory["root"], *bound)
         repos = h.connected_repos(factory["root"])
         args = (factory, repos, seat, bound, title, mode)
         if self.t3:
-            tid = self.t3.launch(factory["root"], title, seat, t3.RUNTIME[mode], still=still)
+            tid = self.t3.launch(factory["root"], title, seat, t3.RUNTIME[mode])
             if bound:
-                still()
                 with contextlib.suppress(t3.T3Error):
                     self.t3.call("link_issue", {"threadId": tid, "url": f"https://github.com/{bound[0]}/issues/{bound[1]}"})
-            still()
             pid = self.t3.projects.get(str(factory["root"].resolve()))
             self.t3.register_project(factory, repos, factory["root"], pid)
             c = t3.T3Chat(self.t3, *args, thread_id=tid, project_id=pid, loaded=True)
-            c.on_change, c.console, c.places = self.bump_state, self, self.t3.places(self, {}, pid, factory, bound)
+            c.on_change, c.console = self.bump_state, self
             if bound:
                 c.issue_source = "linked"
             with self.lock:
@@ -2728,20 +2726,24 @@ class Console:
         live.start_run(card_id, check_start, self.refuse_other_run)
 
     def chat(self, cid: str) -> chat.Chat:
+        if self.t3_off and t3.thread_id_from_chat(cid):
+            raise NotFound(t3.OFF)
         with self.lock:
             existing = self.chats.get(cid)
-        if existing is not None and self.shows(existing):
+        if existing is not None and self.serving.serves(existing.factory):
             return existing
         if self.t3 is not None and existing is None:
             tid = t3.thread_id_from_chat(cid)
             if tid:
                 found = self.t3.open_thread(self, tid)
-                if found is not None and self.shows(found):
+                if found is not None:
                     return found
             raise NotFound(f"no chat {cid}")
         raise NotFound(f"no chat {cid}; chats live until hq web stops")
 
     def bridge(self) -> t3.Bridge:
+        if self.t3_off:
+            raise self.h.HqError(t3.OFF)
         if self.t3 is None:
             raise self.h.HqError("T3 Code is not configured: set --t3-url, $HQ_T3_URL or t3.url in factories.yml")
         return self.t3
@@ -2757,8 +2759,7 @@ class Console:
     def open_in_t3(self, target: str, fid: str | None) -> dict:
         """The issue run's T3 Code thread, bound to its jflow/N worktree or the repo root, with no turn; reused
         before and after an hq web restart via t3_thread_list."""
-        if self.t3 is None:
-            raise self.h.HqError("T3 Code is not configured: set --t3-url, $HQ_T3_URL or t3.url in factories.yml")
+        self.bridge()
         factory, repo, number = self.locate(target, fid)
         key = f"{repo}#{number}"
         with self.lock:
@@ -2770,7 +2771,7 @@ class Console:
         self.enforce_chat_policy(root, repo, backend="t3", seat=seat)
         return self.t3.open_issue(key, folder, seat, worktree,
                                   f"https://github.com/{repo}/issues/{number}",
-                                  find=not self.serving.is_shared(repo), root=root, still=lambda: self.refuse_other_run(root, repo, number, folder))
+                                  find=not self.serving.is_shared(repo))
 
     def issues(self) -> dict:
         def read(force: bool, stale_deps: dict[str, int] | None = None) -> _Stamped:
@@ -3243,10 +3244,9 @@ def serve(h, a):
     allowed = parse_allowed_hosts(getattr(a, "allow_host", None) or [], h)
     perms = chat.default_permissions(h, getattr(a, "chat_permissions", None))
     found = t3.settings(h, getattr(a, "t3_url", None), chat.read_factories_config(h))  # before serving: no inline token
-    bridge = t3.Bridge(found, h.redact) if found else None
     skipped: list[dict] = []
     console = Console(h, a, chat.discover(h, root, getattr(a, "factory", None) or [], skipped, getattr(a, "hq", None)),
-                      perms, bridge)
+                      perms, found)
     if console.serving.fault:
         raise h.HqError(f"hq web cannot start: {console.serving.fault}")
     console.load_threads(initial=True, wait=True)
@@ -3258,9 +3258,11 @@ def serve(h, a):
     url = f"http://{HOST}:{server.server_address[1]}/"
     console.skipped, console.url, console.allowed_hosts = skipped, url, allowed
     print(f"hq web: serving {url} (Ctrl-C stops it)", flush=True)
-    if bridge:
-        auth = bridge.creds.status()
-        print(f"hq web: live chats run in T3 Code at {bridge.summary()['endpoint']}" +
+    if console.t3_off:
+        print(f"hq web: {t3.OFF}", flush=True)
+    if console.t3:
+        auth = console.t3.creds.status()
+        print(f"hq web: live chats run in T3 Code at {console.t3.summary()['endpoint']}" +
               ("" if auth["signed_in"] else "; not signed in yet: Sign in under Settings or run `hq t3 login`"),
               flush=True)
     if not a.no_open:

@@ -1979,9 +1979,9 @@ def quiet(two_hqs):
     r = hq_cmd("conduct", "acme/shared#7", "--conductor", str(w.ws / "stub.py"), cwd=w.root, env={"STUB_GATE": ""})
     assert r.returncode == 2, r.stderr
 
-    def console(bridge=None):
+    def console(found=None):
         c = hq_web.Console(hq, argparse.Namespace(root=str(w.root), conductor=None, config=None, jflow=None),
-                           chat.discover(hq, w.root.resolve(), [], []), bridge=bridge)
+                           chat.discover(hq, w.root.resolve(), [], []), t3_settings=found)
         c.load_threads(initial=True, wait=True)
         return c
 
@@ -2032,10 +2032,11 @@ def test_a_pipe_in_an_unrelated_checkout_holds_no_request_up(two_hqs):  # A1
 def test_a_second_fault_while_hq_web_recovers_leaves_the_t3_updater_alive(quiet, monkeypatch):  # A1
     """Only the updater looks at the settings here, so it meets the repair, and then a factory it may not read."""
     monkeypatch.setenv("HQ_T3_TOKEN", test_web_t3.TOKEN)
+    monkeypatch.setattr(t3, "CONVERSATIONS", True)  # off in hq web until #397
     monkeypatch.setattr(t3, "LIST_POLL", 0.05)
     stub, second = test_web_t3.Stub(test_web_t3.TOKEN), quiet.root / "hq.yml"
     try:
-        c = quiet.console(t3.Bridge(t3.settings(hq, stub.url, {}), hq.redact))
+        c = quiet.console(t3.settings(hq, stub.url, {}))
         assert polled(c) == OWN
         refresh = c.serving.refresh
 

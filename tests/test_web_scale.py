@@ -16,7 +16,7 @@ import hq
 import hq_web
 from hq_web import chat as hq_chat
 from hq_web import t3 as hq_t3
-from t3_stub import Stub
+from t3_stub import T3_ON, Stub
 from test_web import finished, start_external, wait_until, web  # noqa: F401 - web is a pytest fixture, used by name
 from test_web_chat import chats  # noqa: F401 - chats is a pytest fixture, used by name
 
@@ -333,6 +333,7 @@ def test_old_sessions_outside_state_cap_load_metadata_and_history_acp_and_t3(cha
     # T3 mode: 25 settled threads -> oldest sits outside /api/state's cap and still loads metadata + history.
     token = "t3tok-scale-test"
     monkeypatch.setenv("HQ_T3_TOKEN", token)
+    monkeypatch.setattr("test_web.HQ", T3_ON)
     stub = Stub(token)
     try:
         pid = stub.seed_project(str(chats.root.resolve()), "inst")
@@ -369,6 +370,7 @@ def test_t3_settled_threads_past_first_list_page_stay_in_activity(chats, monkeyp
     totals, pages and search, while staying read-free until opened on demand."""
     token = "t3tok-history-130"
     monkeypatch.setenv("HQ_T3_TOKEN", token)
+    monkeypatch.setattr("test_web.HQ", T3_ON)
     stub = Stub(token)
     try:
         pid = stub.seed_project(str(chats.two.resolve()), "two")
