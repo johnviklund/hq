@@ -1358,15 +1358,18 @@ waits for the access-control decision in `PRODUCT.md`:
     owner, hq web cannot tell whose run it would show. #365 brings back a stop of only the factory or run concerned.
 - A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error.
 - **A repo belongs to one factory and one HQ.** An issue therefore runs in the one factory that connects its repo, in one
-  `jflow/<N>` worktree. Two rules hold this in hq web until #369 builds the check for all of hq:
+  `jflow/<N>` worktree. Three rules hold this in hq web until #369 builds the check for all of hq:
   - **A duplicate stops hq web.** `serving.check` finds a fault when two served factories hold the same repo. A factory
     holds each repo it connects and its own repo. Letter case does not count, and a factory with several clones or linked
     worktrees counts once. A repo that a factory of another registered HQ connects follows the rule for those factories above.
   - **A run or a chat on an issue shows as one only while its factory connects the repo.** `Console.connects` answers this
     for both. When the repo moves to another factory, the run is withheld from every page, goes on, and keeps its owner. It
     shows again once the repo is back. The new factory gets an empty issue and HTTP 409 for any action on it. The chat
-    stays in its own factory, without the issue. Its Start run card answers HTTP 409 until the repo is back. Every start in
-    hq web asks again after each wait for GitHub, the launch lock or the tools, so a repo that moves meanwhile stops it.
+    stays in its own factory, without the issue. Its Start run card answers HTTP 409 until the repo is back.
+  - **An action that waits asks again after each wait.** Start, Answer, Cancel and a chat's Start run ask both whether hq web
+    is stopped and whether the factory still connects the repo. So a stop or a move that begins meanwhile stops them too: a
+    stop answers HTTP 503 and a move HTTP 409. A launch asks for the last time in `compat.spawn`, once it has every lock.
+    This look reads the files as they are and stores nothing, so the next request still cleans up after the change.
 
   The [README](README.md#when-a-repo-is-in-two-factories-or-has-moved) has the recovery steps. A start request holds the
   issue until conductor runs, so two requests at once start one process and the second gets HTTP 409.
