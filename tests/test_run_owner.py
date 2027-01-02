@@ -1,4 +1,5 @@
 """Every run keeps its owner (#393): whose a run is, and that nothing else touches, shows or loses it."""
+import concurrent.futures
 import contextlib
 import errno
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import hq
+import hq_web
 import pytest
 import test_checkouts
 import test_strict_reads
@@ -57,12 +59,12 @@ def second_clone(box, root):  # the map that leads `root` to another clone of or
 
 
 @contextlib.contextmanager
-def meanwhile(tool, when, file, text):  # `file` appears once hq calls `tool` with the argument `when`
-    words, write = tool.read_text(), f"os.makedirs({str(file.parent)!r}, exist_ok=True); open({str(file)!r}, 'w').write({text!r})"
+def meanwhile(tool, when, file, text):  # `file` holds `text` once hq calls `tool` with the argument `when`, until the end
+    words, was, write = tool.read_text(), file.read_text() if file.exists() else None, f"os.makedirs({str(file.parent)!r}, exist_ok=True); open({str(file)!r}, 'w').write({text!r})"
     tool.write_text(words.replace("\n", f"\nimport os, sys\nif {when!r} in sys.argv: {write}\n", 1))
     yield
     tool.write_text(words)
-    file.unlink()
+    file.unlink() if was is None else file.write_text(was)
 
 
 @pytest.fixture(scope="module")
@@ -314,13 +316,11 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path, monkeypa
     assert shown(web) == {"org/demo#1": status} and web.call("POST", *action)[0] == 202
     wait_until(lambda: shown(web) == {"org/demo#1": end})
     clone[0].unlink(missing_ok=True)
-    yml = web.root / "hq.yml"
-    for file, text in (clone, (yml, (ours := yml.read_text()).replace("org/demo", "org/spare"))):  # mapped elsewhere, or not connected
+    for file, text in (clone, (yml := web.root / "hq.yml", yml.read_text().replace("org/demo", "org/spare"))):  # mapped elsewhere, or not connected
         files = kept(tmp_path)
         with meanwhile(tmp_path / "stub.py", "--help", file, text):  # after the look under the launch lock
             refusals(web, ("/api/threads", {"target": "org/demo#2"}))
             assert kept(tmp_path) == files
-        yml.write_text(ours)
     assert web.call("POST", "/api/threads", {"target": "org/demo#2"})[0] == 202
 
 
@@ -359,9 +359,18 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     test_web_chat.link_strict_hq(chats, tmp_path, monkeypatch)
     edit(tmp_path / "hq-org/org.yml", different_vendors=False)
     monkeypatch.setenv("STUB_ACP_REPLY", "Next is org/demo#7.")
-    chats.start()
+    git(chats.root, "init", "-q")
+    git(chats.root, "remote", "add", "origin", "https://github.com/org/inst.git")
+    edit(ours := chats.root / "hq.yml", vault=["F_KEY"])  # so a launch also waits for the lock on checkouts
+    chats.start("--factory", str(chats.two))
     cid = chats.call("POST", "/api/chats", {"text": "what next?"})[1]["id"]
     [card] = test_web_chat.snapshots(chats.chat_events(cid, finished(1)))
+    about = chats.call("POST", "/api/chats", {"issue": "org/demo#12"})[1]["id"]
+    chats.chat_events(about, finished(1))
+    gh, rows = tmp_path / "bin/gh", lambda: {i["id"] for i in chats.call("GET", "/api/activity?refresh=1")[1]["items"]}
+    with meanwhile(gh, "state=open", ours, ours.read_text().replace("org/demo", "org/spare")):  # the repo leaves while GitHub answers
+        assert rows() == {cid, about}
+    assert rows() == {cid, "org/demo#12"}
     start, theirs = (f"/api/chats/{cid}/start", {"card": card}), chats.checkout / ".git/jflow/7" / HQ_RECORD
     for file, text, code in ((chats.root / ".hq/repos.yml", "org/demo: /nowhere\n", 400), (theirs, json.dumps(OTHER), 409)):
         put(file.parent, {file.name: text})  # a broken map is no missing checkout
@@ -374,14 +383,34 @@ def test_a_chat_start_looks_again_after_its_github_wait(chats, tmp_path, monkeyp
     theirs.unlink()  # the issue is free again, so Start gets as far as GitHub
     asked = lambda: (tmp_path / "gh.jsonl").read_text().count('"labels"')  # noqa: E731 - asked often
     before = asked()
-    with meanwhile(tmp_path / "bin/gh", "labels", theirs, json.dumps(OTHER)):  # the label request itself changes the owner
+    with meanwhile(gh, "labels", theirs, json.dumps(OTHER)):  # the label request itself changes the owner
         refusals(chats, start)
         assert asked() == before + 1 and theirs.exists()
+    fresh, answer = ("/api/threads", {"target": "org/demo#7"}), ("/api/threads/org/demo/12/answer", {"answer": "yes"})
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#12"})[0] == 202
+    chats.events("org/demo#12", finished(1))
+    grants, both = tmp_path / "state/hq/vault/runs", (chats.two / "hq.yml", (two := (chats.two / "hq.yml").read_text()).replace("org/two", "org/demo"))
+    wait_until(lambda: not os.listdir(grants))  # that run's vault record goes after its last event
+    files = kept(tmp_path)  # a second factory connects the repo during each wait below, so hq web has stopped
+    stopped = lambda code, out: (code, out.get("code"), str(tmp_path) in json.dumps(out), kept(tmp_path) == files) == (  # noqa: E731 - used twice
+        503, "hq_web_stopped", False, True) or pytest.fail(str(out))
+    for tool, when, action in ((gh, "labels", start), (gh, "labels", fresh), (gh, "labels", answer), (tmp_path / "stub.py", "--help", fresh)):
+        with meanwhile(tool, when, *both):
+            stopped(*chats.call("POST", *action))
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        with hq.checkouts.lock(hq):
+            late = pool.submit(chats.call, "POST", *fresh)
+            wait_until(lambda: os.listdir(grants))
+            time.sleep(1)  # the launch has written its vault record, and now waits for the lock
+            both[0].write_text(both[1])
+        stopped(*late.result())
+    both[0].write_text(two)
     evs = chats.chat_events(cid, finished(1))
     assert test_web_chat.snapshots(evs)[card]["state"] == "waiting" and "conductor https" not in json.dumps(evs)
     assert len(chats.acp()) == turns and chats.call("POST", *start)[0] == 202  # allowed again, the same card starts it
     evs = chats.chat_events(cid, finished(2))
     assert test_web_chat.snapshots(evs)[card]["state"] == "started" and "conductor https" in json.dumps(evs)
+    assert [chats.call("POST", *action)[0] for action in (fresh, answer)] == [202, 202]
 
 
 def test_prune_keeps_each_record_as_it_is_or_the_worktree(factory, cli, monkeypatch):
@@ -472,6 +501,12 @@ def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypa
     web.start()
     queue = lambda: json.dumps(web.call("GET", "/api/factories/inst/queue?backlog=1")[1])  # noqa: E731 - asked often
     assert "private words" in queue() and shown(web) == {"org/demo#1": "waiting"}
+    roster, sync = (web.root / "roster.yml").read_text(), hq_web.Console.sync_issue
+    with monkeypatch.context() as m:  # hq web stops between Cancel's two reads
+        m.setattr(hq_web.Console, "sync_issue", lambda *args: (sync(*args), put(web.root, {"roster.yml": "{"}))[0])
+        assert web.call("POST", *ACTIONS[2])[0] == 503
+    put(web.root, {"roster.yml": roster})
+    refusals(web, ACTIONS[2], said="is not running")
     empty = target_repo(tmp_path / "far/demo", "org/demo")
     put(s.folder, {".jflow/one/spec.md": "## Proof\n| 1 | secret claim |\n"})
     monkeypatch.setattr(hq, "read_jsonl", lambda path, read=hq.read_jsonl: (logs.append(path), read(path))[1])

@@ -509,10 +509,12 @@ def _keep_run(h: ModuleType, undo: hosts.Undo, checkout: Path, repo: str, number
               *(folder / name for name in h.org.PINS))
 
 
-def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, run: tuple, args: list[str], **popen) -> subprocess.Popen:
+def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, run: tuple, args: list[str], look=None, **popen) -> subprocess.Popen:
     """Start conductor: the last step of a launch, after which nothing is put back. Conductor holds the issue's launch lock
-    too, so the issue stays locked while it runs, also when hq dies."""
+    too, so the issue stays locked while it runs, also when hq dies. `look()` raises when the caller may not start it any more."""
     with h.checkouts.retiring(h, refs):
+        if look:
+            look()  # here, because the lock on checkouts is the last wait
         try:
             h.org.write_context(h, *run, undo)  # whose run it is: checked again, now that no wait is left, and written
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, pass_fds=(lock_fd,), **popen)

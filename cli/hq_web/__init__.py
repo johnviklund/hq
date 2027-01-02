@@ -1033,8 +1033,9 @@ class Console:
         return any(repo.casefold() in map(str.casefold, self._factory_meta(f)[1]["repos"]) for f in self.found if f["root"] == root)
 
     def must_connect(self, root: Path, repo: str):
-        if not self.connects(root, repo):
-            raise self.h.org.NotOurs(f"the factory at {root} does not connect {repo} now, so hq web left the issue as it is")
+        """Refuse once hq web has stopped, does not serve the factory, or the factory does not connect the repo."""
+        if not (self.serving.serves_now(root) and self.connects(root, repo)):
+            raise self.h.org.NotOurs(f"hq web does not serve {repo} for the factory at {root} now, so it left the issue as it is")
 
     @property
     def factories(self) -> list[dict]:
@@ -1831,8 +1832,8 @@ class Console:
                 repos_needed[repo].add(num)
 
         gh_meta, warnings, read_at = self.activity_github(repos_needed, refresh=refresh)
-        now = {(s["id"], s["started_at"]) for part in self._collect_sessions() for s in part}
-        if not now.issuperset((s["id"], s["started_at"]) for s in (*runs, *chats)):  # one of them may not show any more
+        now = {(s["id"], s["started_at"], s.get("issue")) for part in self._collect_sessions() for s in part}
+        if not now.issuperset((s["id"], s["started_at"], s.get("issue")) for s in (*runs, *chats)):  # one of them may not show any more, or not here
             return self.activity(q=q, factory=factory, stage=stage, status=status, offset=offset, limit=limit)
 
         worktrees_by_repo: dict[tuple[Path, str], dict[int, str]] = {}
@@ -2932,8 +2933,8 @@ class Console:
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
-            self.must_connect(root, repo)  # getting it ready ran the tools, and the repo may have moved since
-            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, (root, repo, clog.parent, granted["hq"], explicit, run), args, **popen),
+            t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, (root, repo, clog.parent, granted["hq"], explicit, run), args,
+                                                    look=lambda: self.must_connect(root, repo), **popen),
                      lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)
 
@@ -3168,6 +3169,8 @@ class Handler(BaseHTTPRequestHandler):
         except c.h.policy.PolicyDenied as e:
             return self.reply(403, {"error": c.h.compat.redact_text(c.h, str(e)), "capability": e.capability})
         except c.h.org.NotOurs as e:  # the page learns nothing about the owner; the terminal does
+            if self.stopped(force=True):
+                return None
             c.serving.say(str(e))
             return self.reply(409, {"error": "this issue's run belongs to another factory, cannot be read, or has moved, so hq web left it as it is"})
         except (BadRequest, c.h.HqError) as e:

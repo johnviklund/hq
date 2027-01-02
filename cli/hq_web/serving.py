@@ -222,5 +222,13 @@ class Serving:
     def serves(self, factory: dict | None) -> bool:
         return self.fault is None and (factory is None or factory["root"] not in self.refused)
 
+    def serves_now(self, root: Path) -> bool:
+        """serves(), by the files as they are. It stores nothing, so the next refresh still reports the change and recheck
+        cleans up after it. It takes no lock either: a caller may hold that of a thread or a chat."""
+        try:
+            return root not in check(self.h, self.roots, self.hq, self.legacy)["refused"]
+        except Fault:
+            return False
+
     def is_shared(self, repo: str) -> bool:
         return repo.casefold() in self.shared
