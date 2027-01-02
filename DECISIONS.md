@@ -2,6 +2,17 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2027-01-02 — hq web refuses a repo in two factories, and a session follows its factory's repos
+- **By:** John, passed on in coordinator finding F-71ede490a6e2 on #393
+- **What:**
+  - **One factory, one HQ:** a repo belongs to exactly one of each, and settings that say otherwise are invalid.
+  - **hq web stops:** while two factories that it serves hold the same repo, all of hq web stops. The reason names the repo and both factories.
+  - **A moved repo:** a run or a chat on an issue shows as one only while its factory connects the repo. A run keeps its owner and goes on, also while it does not show.
+- **Why:** keeping two factories' sessions on one repo apart took rules on every page, for a setup that is not valid. The stop alone is not enough. When a repo moves while hq web runs, no duplicate is left, and the new factory's pages could read the old one's run with its question and history.
+- **Rejected:** grouping sessions by factory and issue, which #393 first built and then took back. Exceptions for a run's own owner. Moving a run to the new factory.
+- **Limit:** one duplicate takes down hq web for every factory. Settings cannot save during a stop, so the repair is an edit of `hq.yml` by hand. A run that is withheld can be answered only after the repo is back in its factory, and until then the new factory cannot start that issue. Finding and refusing a duplicate in every command stays with #369.
+- **See:** #369, [DESIGN.md](DESIGN.md#ui) and the recovery steps in [README.md](README.md#when-a-repo-is-in-two-factories-or-has-moved). Changes [2027-01-01 — A run keeps the owner it started with](#2027-01-01--a-run-keeps-the-owner-it-started-with), which left the factory of a repo open.
+
 ## 2027-01-02 — T3 Code conversations are off in hq web until #397
 - **By:** John, in a comment on #393
 - **What:** while T3 Code is configured, hq web shows, starts, opens and reads no T3 Code conversation, and makes no request to T3 Code. Each place that would says so in one sentence. This is a known, temporary limitation, and #397 ends it.

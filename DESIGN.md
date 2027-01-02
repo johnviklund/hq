@@ -530,7 +530,7 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
   terminal, and hides the run from every page, also while it goes on. It keeps running, and shows again once its record does.
   Its place in Queue, Activity and Inbox, its card details and its review state hide with it, also after the repo is mapped
   to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It reads the files at that moment, in
-  the mapped checkout and in each one the run came from.
+  the mapped checkout and in each one the run came from. It also withholds a run whose factory no longer connects the repo.
 - **Conversations are not covered.** The record says whose a run is, not whose a conversation is. A direct chat is the
   factory's that started it, and stays when the run of its issue changes owner. T3 Code conversations are off until #397 for
   this reason: see "T3 Code conversations are off" under [UI](#ui).
@@ -1335,8 +1335,9 @@ waits for the access-control decision in `PRODUCT.md`:
   served factory show.
 - **hq web stops as a whole** while it cannot read or trust any of: `factories.yml`, a registered HQ, a factory that it
   serves or lists, or a factory of another HQ, one that was never cloned included. For a served factory that covers
-  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. `serving.check` is the one place that
-  reads all this, and every API route, event stream and background loop goes through it.
+  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. It also stops while two served
+  factories hold the same repo, which a save in Settings can cause too. `serving.check` is the one place that reads all
+  this, and every API route, event stream and background loop goes through it.
   - At start, hq web exits 1 with the cause. Later, every API request gets HTTP 503 with the code `hq_web_stopped` and a
     fixed reason that names at most a factory's folder or an HQ. Paths and details go to the terminal. Event streams
     close, and an open page drops everything it showed, then waits.
@@ -1355,11 +1356,19 @@ waits for the access-control decision in `PRODUCT.md`:
     only for the vendor rule does not need that.
   - This is a temporary limit: one broken or missing factory takes the whole console down. Until runs record their
     owner, hq web cannot tell whose run it would show. #365 brings back a stop of only the factory or run concerned.
-- A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error. An issue
-  runs in one factory, since it has one `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
-  has a run, a request for another factory is refused. A start request holds the issue from
-  binding its factory until conductor runs, so two requests in two factories start one process and
-  the second gets HTTP 409.
+- A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error.
+- **A repo belongs to one factory and one HQ.** An issue therefore runs in the one factory that connects its repo, in one
+  `jflow/<N>` worktree. Two rules hold this in hq web until #369 builds the check for all of hq:
+  - **A duplicate stops hq web.** `serving.check` finds a fault when two served factories hold the same repo. A factory
+    holds each repo it connects and its own repo. Letter case does not count, and a factory with several clones or linked
+    worktrees counts once. A repo that a factory of another registered HQ connects follows the rule for those factories above.
+  - **A run or a chat on an issue shows as one only while its factory connects the repo.** `Console.connects` answers this
+    for both. When the repo moves to another factory, the run is withheld from every page, goes on, and keeps its owner. It
+    shows again once the repo is back. The new factory gets an empty issue and HTTP 409 for any action on it. The chat
+    stays in its own factory, without the issue.
+
+  The [README](README.md#when-a-repo-is-in-two-factories-or-has-moved) has the recovery steps. A start request holds the
+  issue until conductor runs, so two requests at once start one process and the second gets HTTP 409.
 - The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
   Home, Inbox and Activity, which span every factory; a short list of Active sessions, collapsing
   active runs and open linked chats for the same `owner/repo#N` into one row that shows the issue
