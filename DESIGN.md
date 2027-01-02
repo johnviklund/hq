@@ -521,23 +521,24 @@ The reader gives one of four answers, and one check, `enforce_run_owner`, acts o
 | `unknown` | no record proves an owner | goes on only when the host has no `hqs:` or `retired_scopes:` |
 
 - **Where it is checked.** `hq conduct`, `hq wake` before it claims or reclaims a lease, `hq worktrees prune`, and in hq web
-  Start run, Answer, Cancel, Open in T3 Code, a new chat for an issue, a message to a T3 Code chat with its Cancel and Close,
-  and a chat's Start run. Each one checks again after it has waited for GitHub, a lock or T3 Code, each time against the HQ
-  the host names then and the checkout the repo is mapped to then. hq web also checks every earlier checkout that a run it
-  still holds came from, so mapping the repo to another clone frees no run. A launch checks for the last time right before
-  conductor starts, and Open in T3 Code right before it creates a project, launches a thread or links an issue. A changed
-  checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
+  Start run, Answer, Cancel, a new chat for an issue and a chat's Start run. Each one except the new chat, which waits for
+  nothing after its check, checks again after it has waited for GitHub or a lock, each time against the HQ the host names
+  then and the checkout the repo is mapped to then. hq web also checks every earlier checkout that a run it still holds came
+  from, so mapping the repo to another clone frees no run. A launch checks for the last time right before conductor starts. A
+  changed checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
 - **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
   terminal, and hides the run from every page, also while it goes on. It keeps running, and shows again once its record does.
-  The T3 Code chats of its issue, its place in Queue, Activity and Inbox, its card details and its review state hide with
-  it, also after the repo is mapped to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It
-  reads the files at that moment, in the mapped checkout and in each one the run or the chat came from.
-- **What no check on this host closes.** A T3 Code call, a signal or a conductor start can already be under way when the
-  record changes. The session lists can show a run for up to one poll, half a second. A transcript read that has begun
-  finishes, but never shows. After a restart hq web does not know which checkout a repo was mapped to before. When the record
-  of a run that hq web started itself changes, hq web still reads that run's log and pins once: before a launch that it then
-  refuses, or when its conductor exits. It shows nothing of them. It needs them to mark the run finished, and to log whether
-  conductor took the answer.
+  Its place in Queue, Activity and Inbox, its card details and its review state hide with it, also after the repo is mapped
+  to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It reads the files at that moment, in
+  the mapped checkout and in each one the run came from.
+- **Conversations are not covered.** The record says whose a run is, not whose a conversation is. A direct chat is the
+  factory's that started it, and stays when the run of its issue changes owner. T3 Code conversations are off until #397 for
+  this reason: see "T3 Code conversations are off" under [UI](#ui).
+- **What no check on this host closes.** A signal or a conductor start can already be under way when the record changes. The
+  session lists can show a run for up to one poll, half a second. After a restart hq web does not know which checkout a repo
+  was mapped to before. When the record of a run that hq web started itself changes, hq web still reads that run's log and
+  pins once: before a launch that it then refuses, or when its conductor exits. It shows nothing of them. It needs them to
+  mark the run finished, and to log whether conductor took the answer.
 - **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
   `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
   GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.
@@ -1388,15 +1389,16 @@ waits for the access-control decision in `PRODUCT.md`:
   button in Queue, or its Active sessions row opens a `waiting` session first, then a `running`
   session with the conductor run over chat when both run, else whichever session moved last. Each
   issue row in Activity and Queue links to its other sessions, its GitHub pull request when one
-  exists, and its `jflow/<N>` worktree while present on disk (opening in T3 Code via
-  `POST /api/threads/<owner>/<repo>/<N>/t3` when configured and offering copy-path in every mode).
+  exists, and its `jflow/<N>` worktree while present on disk, with copy-path. Opening it in T3 Code, via
+  `POST /api/threads/<owner>/<repo>/<N>/t3`, is off until #397.
   Opening an older run or closed chat outside `/api/state`'s 20-item recent cap loads its metadata
   and linked sessions from `GET /api/threads/<owner>/<repo>/<N>` or `GET /api/chats/<id>` alongside
   SSE history replay. Settings
   uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
   `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
   under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
-  focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
+  focuses and opens that session on click; and the backend, which while T3 Code is configured says that its
+  conversations are off and how to choose direct chats, with no endpoint or sign-in row until #397),
   Factories (each one, where it came from, and a link to its Settings, plus skipped `org.yml`
   factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
   factory with its local checkout, its `org.yml` policy, owners and docs, and the vault names its factories get, read
@@ -1520,18 +1522,35 @@ waits for the access-control decision in `PRODUCT.md`:
   chat's Start run card waits for `ready-for-agent` the same way.
 - Direct ACP chats live in the server's memory only: no database and no transcript on disk. A reload
   replays every open direct ACP chat while the server runs, and stopping the server stops every
-  chat's ACP server. T3-backed sessions keep no database or transcript files in `hq` either; they
+  chat's ACP server. T3-backed sessions, off until #397, keep no database or transcript files in `hq` either; they
   persist in T3 Code and survive `hq web` restarts. Specs, runs and decisions a session leads to
   land in git and GitHub as before.
-- T3 Code is an optional chat backend, off unless configured; with no T3 settings, chats stay
-  direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
+- **T3 Code conversations are off in hq web until #397.** T3 Code's thread list
+  does not say which worktree a thread works in, so hq web cannot tell in every case whose conversation it would show or use.
+  The constant `CONVERSATIONS` in `cli/hq_web/t3.py` holds them back. No setting, flag or environment variable turns them on,
+  and there is no exception for a run's own owner. The code behind it has no run-owner checks, so it must stay off until #397
+  adds reliable ownership.
+  - **While T3 Code is configured,** hq web makes no request to it: no list, link lookup, transcript, launch, message, settle
+    or stop. A new chat, Open in T3 Code, Sign in, Sign out and the sign-in callback answer 400, and an old T3 Code chat link
+    404, each with the same sentence. A direct chat never starts in place of a T3 Code one. Home shows the sentence above a
+    disabled composer, and no page offers Open in T3 Code or Spec in session. Only the No spec yet card keeps its button, which
+    gets the refusal. A bad T3 Code setting still stops the start.
+  - **What goes on working:** T3 Code itself with every conversation in it, conductor inside T3 Code threads, runs, Queue,
+    Inbox, Activity, factory settings, Brain, `hq t3 login` and `hq t3 logout`, and `hq worktrees prune`, which still asks T3
+    Code which worktrees are open.
+  - **To use direct chats instead,** remove `t3.url` from `factories.yml`, or `$HQ_T3_URL` or `--t3-url`, whichever is set, and
+    restart hq web, which reads the setting once, at start. hq web never changes the configured provider by itself. Without
+    `t3.url` and `$HQ_T3_URL`, `hq worktrees prune` no longer asks T3 Code which worktrees are open. `--t3-url` belongs to hq
+    web alone, so prune never reads it.
+- The rest of this section describes the T3 Code backend as it works with the constant on, which today only the tests do.
+  Without T3 Code settings, chats are direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
   HTTP MCP endpoint. The block's keys are `url`, `web_url`, `open_mode` (`web` or `desktop`),
   `thread_url_template` (default `/threads/{environmentId}/{threadId}`), `environment_id` and
   `token_env`. The bearer token comes from the environment variable `token_env` names,
   `$HQ_T3_TOKEN` by default, when it is set; otherwise from an OAuth sign-in. An inline token, or
   credentials in the URL, stops the server before it serves, and no response, stream or error
   repeats any token.
-- `hq t3 login` and `hq t3 logout`, and Sign in and Sign out under Settings, run the MCP OAuth 2.1
+- `hq t3 login` and `hq t3 logout`, and Sign in and Sign out under Settings, which are off until #397, run the MCP OAuth 2.1
   flow against the endpoint. hq reads the protected resource metadata (RFC 9728) and the
   authorization server metadata (RFC 8414), registers itself as a public client (RFC 7591), and runs
   an authorization code grant with PKCE S256, `state`, the `resource` indicator and the `iss` check.
@@ -1568,8 +1587,7 @@ waits for the access-control decision in `PRODUCT.md`:
   replay until a new message or T3 turn reopens them; subagents and unrelated host projects return
   HTTP 404. For each discovered thread, `hq web` picks the first factory-repo entry from cached
   `list_thread_issues` so later Backlog spillovers do not hijack the thread, falling back to a
-  linked pull request's `jflow/<N>` branch, then the `jflow/<N>` branch of the worktree the thread works
-  in, and then an issue reference in the thread title. Discovery
+  linked pull request's `jflow/<N>` branch and then an issue reference in the thread title. Discovery
   starts cleanly while signed out or when T3 Code is unreachable and populates factory threads
   without a restart once OAuth sign-in succeeds.
 - A T3 session stays in sync both ways. Between hq web's turns the server reads the session's thread
@@ -1598,13 +1616,12 @@ waits for the access-control decision in `PRODUCT.md`:
   `fix` and `done` steps and tool calls inline inside the reading column by streaming the matched
   issue thread's SSE events. Matching checks `T3CODE_THREAD_ID` first and falls back to the chat's
   linked `owner/repo#N` issue, and the block settles with no active spinners when the run stops,
-  finishes or drops its lock.
-- **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
+  finishes or drops its lock. While conversations are off there is no such turn, and a stop makes no T3 Code call.
+- **Open in T3 Code**, off until #397, sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn. On later clicks and after an `hq web` restart, it
   reuses the newest non-subagent thread titled `jflow/<N> <owner/repo>#<N>`, open or settled, in the
-  repo checkout's T3 project via `t3_thread_list`, with no local mapping file. It reuses only a thread
-  in the same workspace, so a thread at the repo root is not taken for the worktree's. A link
+  repo checkout's T3 project via `t3_thread_list`, with no local mapping file. A link
   opens T3 Code's web page by default, built from `web_url` or the endpoint's origin, or
   `t3-thread://v2/` in the desktop app. Settings shows the
   backend, the endpoint host and the open mode, and a chat's composer bar names the backend with

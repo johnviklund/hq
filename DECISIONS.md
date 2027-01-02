@@ -2,13 +2,21 @@
 
 Newest first. Decisions about one business go in that business's repo. Change a decision with a new entry that links the old one; don't edit history.
 
+## 2027-01-02 — T3 Code conversations are off in hq web until #397
+- **By:** John, in a comment on #393
+- **What:** while T3 Code is configured, hq web shows, starts, opens and reads no T3 Code conversation, and makes no request to T3 Code. Each place that would says so in one sentence. This is a known, temporary limitation, and #397 ends it.
+- **Why:** T3 Code's thread list does not say which worktree a thread works in, so hq web cannot tell in every case whose conversation it is about to show or use. Each rule added in #393 left another way in.
+- **Still works:** T3 Code itself, conductor in T3 Code threads, factories and runs, Queue, Brain and direct chats. To use direct chats in hq web, remove the T3 Code setting and restart it.
+- **Rejected:** the rule that one factory on a host is enough to know the owner, and exceptions to it. An exception of any kind for a run's own owner. A setting that turns conversations on. Starting a direct chat in place of a T3 Code one, because hq web never changes a configured chat provider on its own.
+- **See:** #397 and [DESIGN.md](DESIGN.md#ui). Pauses [2026-12-02 — `hq web` can run live chats as T3 Code threads, and opens runs in T3 Code](#2026-12-02--hq-web-can-run-live-chats-as-t3-code-threads-and-opens-runs-in-t3-code).
+
 ## 2027-01-01 — A run keeps the owner it started with
 - **By:** John, in the spec for #393
 - **What:**
   - **One record, one reader:** a run's own record says which factory and HQ started it, also after pruning. The new field `hq_id` identifies an HQ without a GitHub remote. Every command and hq web ask the same function.
   - **Never changed:** a later launch keeps the recorded owner. A run that another factory or HQ started, or whose record cannot be read, is refused and left as it is.
   - **Unknown stays unknown:** a run without a provable owner may go on where no HQ is registered, and is never turned into an owned one. On a host with registered HQs it is refused, and its finished history can only be read.
-  - **One live decision in hq web:** one function says whether a run may be shown or used. It reads the record at that moment, also in the checkout the run began in when the repo is mapped to another clone since.
+  - **One live decision in hq web:** one function says whether a run may be shown or used. It reads the record at that moment, also in the checkout the run began in when the repo is mapped to another clone since. It decides about runs, not conversations: see [2027-01-02](#2027-01-02--t3-code-conversations-are-off-in-hq-web-until-397).
   - **No repository-wide prune:** setting up a worktree no longer runs `git worktree prune`.
 - **Why:** a launch overwrote the record of whoever started the run, pruning deleted it, and setting up one issue could delete another's. #385 needs to know whose a finished run was.
 - **Rejected:** taking over an unknown run, or guessing its owner from `hq.yml` `repos`. Using `hq_id` to open a vault.
