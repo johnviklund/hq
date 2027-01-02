@@ -263,6 +263,7 @@ def test_a_repo_that_moves_to_another_factory_leaves_its_sessions_behind(chats, 
     path, seven, twelve = "/api/threads/org/demo/7", *(chats.call("POST", "/api/chats", {"factory": "inst", "issue": f"org/demo#{n}"})[1]["id"] for n in (7, 12))
     for c in (seven, twelve):
         chats.chat_events(c, finished(1))
+    press = lambda c: chats.call("POST", f"/api/chats/{c}/start", {"card": next(iter(snapshots(chats.chat_events(c, finished(1)))))})[0]  # noqa: E731 - its Start run
     assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
     get = lambda path: chats.call("GET", path)[1]  # noqa: E731 - asked often
     links = lambda path: [s["id"] for s in get(path)["linked_sessions"]]  # noqa: E731 - as get
@@ -289,6 +290,8 @@ def test_a_repo_that_moves_to_another_factory_leaves_its_sessions_behind(chats, 
         move((chats.root, "org/demo", "org/spare"), (chats.two, "org/two", "org/demo"))
         withheld()
         open_page.read()  # it ends, else this times out
+    turns = len(chats.acp())
+    assert [press(seven), press(twelve)] == [409, 409] and len(chats.acp()) == turns  # two has no run on #12 yet
     assert chats.call("POST", "/api/threads", {"target": "org/demo#12"})[1]["factory"] == "two"
     gate.unlink()
     wait_until(lambda: runs() == {"org/demo#12": ("two", "waiting")})
@@ -299,7 +302,8 @@ def test_a_repo_that_moves_to_another_factory_leaves_its_sessions_behind(chats, 
 
     move((chats.two, "org/demo", "org/two"), (chats.root, "org/spare", "org/demo"))
     wait_until(lambda: runs() == {"org/demo#7": ("inst", "waiting")})  # it ended while it was withheld
-    assert links(path) == [seven] and chats.call("POST", f"{path}/answer", {"answer": "yes"})[0] == 202
+    assert links(path) == [seven] and press(seven) == 202
+    assert chats.call("POST", f"{path}/answer", {"answer": "yes"})[0] == 202
 
 
 def test_one_factory_at_several_paths_is_one_holder_of_its_repos(chats, tmp_path):

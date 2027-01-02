@@ -1032,6 +1032,10 @@ class Console:
         """Whether the factory at `root` connects the repo now. Its run or chat on an issue shows as one only while it does."""
         return any(repo.casefold() in map(str.casefold, self._factory_meta(f)[1]["repos"]) for f in self.found if f["root"] == root)
 
+    def must_connect(self, root: Path, repo: str):
+        if not self.connects(root, repo):
+            raise self.h.org.NotOurs(f"the factory at {root} does not connect {repo} now, so hq web left the issue as it is")
+
     @property
     def factories(self) -> list[dict]:
         """The factories served right now."""
@@ -1138,6 +1142,7 @@ class Console:
 
     def refuse_other_run(self, root: Path, repo: str, number: int, folder: Path | None = None):
         """The guard before hq web touches a run, and again after each wait, in the checkout `folder` that the action began in."""
+        self.must_connect(root, repo)
         began = tuple(t.places) if (t := self.threads.get(f"{repo}#{number}")) else ()
         return self.h.org.current_run(self.h, root, repo, number, getattr(self.a, "hq", None), folder, began=began)
 
@@ -2927,6 +2932,7 @@ class Console:
             # The run's vault names, as hq conduct records them; conductor gets only the record's id (#284).
             granted = h.vault.grant(h, root, repo, worktree, planned, explicit)
             env = {**env, **h.vault.start_run(h, worktree, granted, undo)}
+            self.must_connect(root, repo)  # getting it ready ran the tools, and the repo may have moved since
             t.launch(lambda **popen: h.compat.spawn(h, undo, granted["checkouts"], lock_fd, (root, repo, clog.parent, granted["hq"], explicit, run), args, **popen),
                      lambda: h.read_jsonl(clog) if clog.is_file() else [], done, answer and answer.strip(), env, lock_fd,
                      log_path=clog)

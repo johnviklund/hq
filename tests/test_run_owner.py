@@ -314,10 +314,13 @@ def test_hq_web_hides_and_refuses_a_run_of_another_owner(web, tmp_path, monkeypa
     assert shown(web) == {"org/demo#1": status} and web.call("POST", *action)[0] == 202
     wait_until(lambda: shown(web) == {"org/demo#1": end})
     clone[0].unlink(missing_ok=True)
-    files = kept(tmp_path)
-    with meanwhile(tmp_path / "stub.py", "--help", *clone):  # after the look under the launch lock
-        refusals(web, ("/api/threads", {"target": "org/demo#2"}))
-        assert kept(tmp_path) == files
+    yml = web.root / "hq.yml"
+    for file, text in (clone, (yml, (ours := yml.read_text()).replace("org/demo", "org/spare"))):  # mapped elsewhere, or not connected
+        files = kept(tmp_path)
+        with meanwhile(tmp_path / "stub.py", "--help", file, text):  # after the look under the launch lock
+            refusals(web, ("/api/threads", {"target": "org/demo#2"}))
+            assert kept(tmp_path) == files
+        yml.write_text(ours)
     assert web.call("POST", "/api/threads", {"target": "org/demo#2"})[0] == 202
 
 
