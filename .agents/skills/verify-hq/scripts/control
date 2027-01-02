@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hqverify as hv  # noqa: E402 - after the bytecode switch and path above
 import release_check as rc  # noqa: E402 - after the bytecode switch and path above
 
-SCENARIOS = ("runs", "cards", "chat", "views", "hosts", "t3", "t3-auth")
+SCENARIOS = ("runs", "cards", "chat", "views", "hosts", "t3")
 BROWSER_PY = hv.SCRIPTS / "browser.py"
 
 ROOT_HELP = """examples:
@@ -51,8 +51,7 @@ UI_HELP = """examples:
   control ui chat --out /tmp/ev       factory switch, safe Markdown, Start run gating and continuing, permission cards
   control ui views --out /tmp/ev      Inbox, Activity, Settings and the six factory views at 1440 and 390 px
   control ui hosts --out /tmp/ev      Settings with two HQs, then a missing factory that stops hq web until it is back, at both widths
-  control ui t3 --out /tmp/ev         T3-backed chat, Start run in it, Open in T3 Code against a local MCP stub
-  control ui t3-auth --out /tmp/ev    Settings signs in to an OAuth T3 stub, chats, then signs out
+  control ui t3 --out /tmp/ev         T3 Code configured but its conversations off (#397), and a run that still works
   control ui all --out /tmp/ev        every scenario in one invocation
   control ui all --dry-run            what would run, starting nothing"""
 
@@ -128,12 +127,12 @@ def cmd_ui(a) -> int:
         return hv.emit({"ok": True, "dry_run": True, "spawned": 0, "scenarios": chosen,
                         "per_scenario": hv.plan(0, True, False)["would"] + ["drive it in Chromium",
                                                                               "stop it with down"],
-                        "t3": "the t3 and t3-auth scenarios also start the local T3 MCP stub", "playwright": " ".join(runner())})
+                        "t3": "the t3 scenario also starts the local T3 MCP stub", "playwright": " ".join(runner())})
     out = hv.evidence_dir(a.out)
     results = {}
     for name in chosen:
         try:
-            inst = hv.up(0, True, "oauth" if name == "t3-auth" else name == "t3", a.browser)
+            inst = hv.up(0, True, name == "t3", a.browser)
         except hv.Fail as e:
             results[name] = {"ok": False, "error": str(e)}
             continue
