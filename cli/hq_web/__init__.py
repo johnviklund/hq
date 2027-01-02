@@ -135,7 +135,6 @@ CHAT_ITEM_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)$")
 CHAT_PATH = re.compile(r"^/api/chats/(chat_[0-9a-f]+)/(events|messages|cancel|close|permission|permissions|start)$")
 ALLOWED_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
 STATUS = {0: "finished", 2: "waiting", 130: "cancelled", 143: "cancelled"}
-one_pass = functools.partial(functools.cache, lambda read, *args: read(*args))  # look(read, *args) reads each fact once in a pass over many
 
 
 def parse_allowed_hosts(raw: list[str], h) -> set[str]:
@@ -1038,7 +1037,7 @@ class Console:
         kept for after the repair."""
         if not self.serving.refresh(force):
             return
-        gone = self.t3.withdraw(self) if self.t3 and not self.serving.fault else set()  # a kept chat needs its project after the repair
+        gone = self.t3.withdraw(self) if self.t3 else set()
         self.clear_cache()
         self.bump_state()
         if self.serving.fault:
@@ -1055,12 +1054,12 @@ class Console:
         for c in chats:
             c.stop()
 
-    def shows(self, t: Timeline | chat.Chat, look=None) -> bool:
+    def shows(self, t: Timeline | chat.Chat, scan=None) -> bool:
         """Whether a page or an event stream may have it now. Only T3 Code's chats can be of another factory's run."""
         if not self.serving.serves(t.factory):
             return False
         issue = t.id if isinstance(t, Timeline) else isinstance(t, t3.T3Chat) and t.issue and "{}#{}".format(*t.issue)
-        hidden = self.refuses(t.factory["root"], issue, t.places, look, isinstance(t, t3.T3Chat) and (t.worktree, t.project_id))
+        hidden = self.refuses(t.factory["root"], issue, t.places, scan, getattr(t, "workspace", None))
         if hidden != t.hidden:
             t.hidden = hidden
             self.bump_state()
@@ -1135,23 +1134,23 @@ class Console:
         began = [at for _, at in t.places] if (t := self.threads.get(f"{repo}#{number}")) else ()
         return self.h.org.current_run(self.h, root, repo, number, getattr(self.a, "hq", None), folder, began=began)
 
-    def refuses(self, root: Path, issue: str | None, places: set[tuple], look=None, workspace: tuple | None = None) -> bool:
-        """Whether the issue's run, or any in a T3 Code thread's `workspace`, keeps hq web from showing, reading or using a thread or
-        chat. It looks now, in the mapped checkout and in `places`, each a repo and git folder it came from. Many share a `look`, never this answer."""
-        look = look or one_pass()
-        at, runs = look(self.t3.workspace_runs, self, *(x if isinstance(x or "", str) else -1 for x in workspace), frozenset([*places, *((r, look(self.common_dir, root, r)) for r, _ in [*places])]), look) if workspace else ((), ())  # -1: no path, so it names no folder
-        places.update(at)
-        if runs is None:
+    def refuses(self, root: Path, issue: str | None, places: set[tuple], scan=None, workspace: tuple | None = None) -> bool:
+        """The one answer to whether the issue's run, or any in a T3 Code thread's `workspace`, keeps hq web from showing, reading
+        or using a thread or chat. It looks now, in the checkout the repo is mapped to and in `places`, the git folders it came
+        from, each with its repo. One answer about many shares a `scan`. A launch writes its record last, so it may have none."""
+        runs = self.t3.workspace_runs(self, *workspace, places, scan or self.scan) if workspace else ()
+        if runs is None or any(self.refuses(root, run, places, scan) for run in runs):
             return True
-        for run in {*runs, issue or None} - {None}:
-            (repo, number), t = run.split("#"), self.threads.get(run)
-            ran, mapped = bool(t and t.has_run()), look(self.common_dir, root, repo)
-            for common in {*(at for name, at in (*places, *(t.places if ran else ())) if name == repo), mapped} - {None}:
-                dirs, withheld = self.run_dirs(root, repo, int(number), common, found := look(self.scan, common))
-                if withheld or (ran and not (dirs or t.starting) and (self.serving.is_shared(repo) or int(number) in found)):  # a launch writes its record last
-                    return True
-                if dirs:
-                    places.add((repo, common))
+        if not issue:
+            return False
+        (repo, number), t = issue.split("#"), self.threads.get(issue)
+        ran, mapped = bool(t and t.has_run()), self.common_dir(root, repo)
+        for common in {*(at for name, at in (*places, *(t.places if ran else ())) if name == repo), mapped} - {None}:
+            dirs, withheld = self.run_dirs(root, repo, int(number), common, runs := (scan or self.scan)(common))
+            if withheld or (ran and not (dirs or t.starting) and (self.serving.is_shared(repo) or int(number) in runs)):
+                return True
+            if dirs:
+                places.add((repo, common))
         return False
 
     def scan(self, common: Path | None) -> dict[int, tuple[list[Path], list[Path]]] | None:
@@ -1314,7 +1313,7 @@ class Console:
         factories' checkouts shows under the first factory, as `locate` picks it."""
         seen: dict[str, tuple] = {}  # the root of the factory that an issue's run showed for, and its place
         with self.lock:
-            known_threads = dict(self.threads)
+            known_threads, chats = dict(self.threads), list(self.chats.values())
         for f in self.factories:
             f_root = f["root"]
             repos = self._factory_meta(f)[1]["repos"]
@@ -1352,21 +1351,22 @@ class Console:
                     if not any(more for _, more in chunks) and holder is None:
                         continue
                     t = self.thread(f, repo, number)
+                    t.places.add((repo, common))
                     known_threads[key] = t
                     t.sync(lambda ch=chunks, hd=holder, mt=log_mtime_ns, lp=live_path, pid=live_pid: (ch, hd, mt, lp, pid),
                            initial=initial, wait=wait, probe_sigs=probe_sigs)
-        look = one_pass()
+        scan = functools.cache(self.scan)
         for t in [t for t in known_threads.values() if self.serving.serves(t.factory)]:
             if seen.get(t.id) == (t.factory["root"], t.places) and not t.hidden:
                 continue  # its only folders were just found to show
             if t.id not in seen and t.ext_holder is not None:
                 t.sync(lambda: ([], None, 0, None, None), initial=initial, wait=wait)
-            if not self.shows(t, look) and t.proc is None and not t.starting:  # read anew when a run shows again
+            if not self.shows(t, scan) and t.proc is None and not t.starting:  # read anew when a run shows again
                 with self.lock:
                     self.threads.pop(t.id, None)
                 t._close_ext_fd()
-        for c in [*self.chats.values()]:
-            self.shows(c, look)
+        for c in chats:
+            self.shows(c, scan)
         return [t for t in self.shown_threads() if t.has_run()]
 
     def start_poller(self):
@@ -1489,15 +1489,15 @@ class Console:
 
     def _collect_sessions(self) -> tuple[list[dict], list[dict]]:
         """Redacted summaries of every conductor run and T3, live or archived chat that may show now: ask after any GitHub wait."""
-        all_threads, all_chats, look = self.load_threads(), self.shown_chats(), one_pass()
+        all_threads, all_chats, scan = self.load_threads(), self.shown_chats(), functools.cache(self.scan)
         chat_ids = {c.id for c in all_chats}
         runs = [self.h.redact_data(t.summary()) for t in all_threads]
         chats = [self.h.redact_data(c.summary()) for c in all_chats]
         if self.t3 is not None:
             chats.extend(
                 self.h.redact_data(archived)
-                for pid, item, archived, root, places in [*self.t3.archived.values()]
-                if archived["id"] not in chat_ids and not self.refuses(root, archived["issue"], places, look, (item.get("worktreePath"), pid))
+                for archived, root, workspace, places in self.t3.archived_summaries()
+                if archived["id"] not in chat_ids and not self.refuses(root, archived["issue"], places, scan, workspace)
             )
         return runs, chats
 

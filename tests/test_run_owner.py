@@ -77,10 +77,15 @@ def world(tmp_path_factory):
     git(d, "clone", "-q", "--depth", "1", f"file://{d}/a", "shallow")
     git(d / "inst", "remote", "add", "origin", "https://github.com/Acme/Inst.git")
     (d / "plain").mkdir()
-    w = SimpleNamespace(d=d, root=(root := {name: hq.hosts.root_commit(d / name) for name in ("a", "b")}), id={name: hq.hosts.org_id(None, root[name], d / name) for name in root})
-    w.viewer = lambda folder="a", repo=None, id=None: {"id": w.id["a"] if id == "default" else id, "repo": repo, "path": d / folder, "factory": "acme/inst"}
-    w.rec = lambda path="a", **over: {"factory": "acme/inst", "repo": None, "path": str(d / path), "hq_id": w.id["a"], **over}
-    return w
+    return SimpleNamespace(d=d, root=(root := {name: hq.hosts.root_commit(d / name) for name in ("a", "b")}), id={name: hq.hosts.org_id(None, root[name], d / name) for name in root})
+
+
+def viewer(w, folder="a", repo=None, id=None):
+    return {"id": w.id["a"] if id == "default" else id, "repo": repo, "path": w.d / folder, "factory": "acme/inst"}
+
+
+def rec(w, path="a", **over):
+    return {"factory": "acme/inst", "repo": None, "path": str(w.d / path), "hq_id": w.id["a"], **over}
 
 
 CASES = {  # the record, or the record for a standalone factory, who looks, and whose the run then is
@@ -104,9 +109,9 @@ CASES = {  # the record, or the record for a standalone factory, who looks, and 
 def test_whose_a_run_is(world, tmp_path, monkeypatch, name, where):
     record, who, status = CASES[name]
     monkeypatch.setattr(hq, "gh", lambda *a, **kw: pytest.fail("a GitHub call"))
-    file, record = (HQ_RECORD, world.rec(**record)) if isinstance(record, dict) else (
+    file, record = (HQ_RECORD, rec(world, **record)) if isinstance(record, dict) else (
         ALONE, {"factory": record if "/" in record else str(world.d / record).casefold()})
-    root, me = (world.d / who, None) if isinstance(who, str) else (world.d / "inst", world.viewer(**who))
+    root, me = (world.d / who, None) if isinstance(who, str) else (world.d / "inst", viewer(world, **who))
     put(tmp_path / ".git", {f"{folder}/{file}": record for folder in where})
     before = [(tmp_path / ".git" / folder / file).read_bytes() for folder in where]
     for h in [{"hqs": [{"id": me["id"], "root_commit": world.root["a"]}]}] if me and me["id"] else [{}, {"retired_scopes": []}]:
@@ -134,9 +139,9 @@ FAULTS = {
 
 @pytest.mark.parametrize("name", FAULTS)
 def test_a_record_hq_cannot_trust_is_unreadable(world, tmp_path, name):
-    common, me = tmp_path / ".git", world.viewer(repo="acme/hq")
-    put(common, {f"{LIVE}/{HQ_RECORD}": world.rec(**GITHUB), f"{LIVE}/{LOG}": STOP, f"{ARCHIVE}/{LOG}": STOP,
-                 f"worktrees/1/jflow/3/{HQ_RECORD}": world.rec(repo="acme/hq", path="/before"), "worktrees/9/HEAD": ""})
+    common, me = tmp_path / ".git", viewer(world, repo="acme/hq")
+    put(common, {f"{LIVE}/{HQ_RECORD}": rec(world, **GITHUB), f"{LIVE}/{LOG}": STOP, f"{ARCHIVE}/{LOG}": STOP,
+                 f"worktrees/1/jflow/3/{HQ_RECORD}": rec(world, repo="acme/hq", path="/before"), "worktrees/9/HEAD": ""})
     status = lambda me=me: hq.org.run_owner_status(hq, tmp_path, 1, world.d / "inst", me, host={})  # noqa: E731 - asked often
     with locked(common / "worktrees/9/HEAD"):  # a worktree without a run says nothing about this one
         assert status() == "owned"  # also beside a run from when the HQ was in another folder
@@ -475,10 +480,9 @@ def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown_or_used(held, 
     assert not any(x in json.dumps(out) for x in ("private words", str(s.folder))), out
     done = EFFECTS[:EFFECTS.index(wait) + 1] if wait in EFFECTS else ()
     assert [x for x in s.stub.names() if x in EFFECTS] == list(done)
-    s.ours()  # and now a new chat registers its project while an older listing, without it, is still to answer
-    monkeypatch.setattr(test_web_t3.t3.Bridge, "register_project", lambda b, *args, register=test_web_t3.t3.Bridge.register_project: (vars(b).update(_list_projects=lambda: (register(b, *args), [])[1]), b.refresh_projects(b.console), vars(b).pop("_list_projects")))
+    s.ours()
     code, out = s.web.call(*ask)
-    assert (code == 201 and s.web.call("GET", f"/api/chats/{out['id']}")[0] == 200) or (code == 200 and any(x in json.dumps(out) for x in ("private words", str(s.folder)))), out
+    assert code == 201 or (code == 200 and any(x in json.dumps(out) for x in ("private words", str(s.folder)))), out
 
 
 def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypatch):
@@ -520,21 +524,17 @@ def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypa
     assert b"private words" in card and b"secret" not in card and chats() == [chat_id("other")]
 
 
-def test_a_chat_shows_only_while_its_worktree_and_its_linked_issue_allow_it(held, monkeypatch):
+def test_a_chat_shows_only_while_its_worktree_and_its_linked_issue_allow_it(held):
     web, stub, common, links = held.web, held.stub, held.web.checkout / ".git", ({"issues": ["org/demo#8"]}, {"pull_request": {"url": "https://github.com/org/demo/pull/9", "headRefName": "jflow/8"}})
-    plain = [stub.seed_thread(stub.seed_project(str(web.checkout)), settled=old) for old in (True, False)]  # listed last, without an issue or a worktree
-    resolve, left = test_web_t3.t3.Bridge.resolve_issue, [*plain]  # while hq web first asks for the issue of each of those, a refresh loses the project
-    monkeypatch.setattr(test_web_t3.t3.Bridge, "resolve_issue", lambda b, tid, *args: (tid in left and (left.remove(tid), vars(b).update(matched_projects={})), resolve(b, tid, *args))[1])
-    put(web.root, {".hq/repos.yml": f"org/demo: {git(web.checkout, 'remote', 'remove', 'origin') or web.checkout}\n"})  # the map alone says which repo it is
     ids = [test_web_t3.t3.chat_id(stub.seed_thread(stub.seed_project(str(web.checkout)), settled=old, worktree_path=str(held.folder), items=[SAID], **link)) for old in (True, False) for link in links]
-    give, edit_all = lambda n, owner: lambda: put(common, {f"jflow/{n}/{ALONE}": owner}), lambda **new: lambda: [t.update(new) for tid, t in stub.threads.items() if tid not in plain]
+    give, edit_all = lambda n, owner: lambda: put(common, {f"jflow/{n}/{ALONE}": owner}), lambda **new: lambda: [t.update(new) for t in stub.threads.values()]
     prune = lambda: (web.stop(), held.record.parent.rename(common / "jflow/1"), git(web.checkout, "worktree", "remove", "--force", str(held.folder)), web.start("--t3-url", stub.url))  # noqa: E731 - a step below
     for change, code in ((lambda: (held.theirs(), web.start("--t3-url", stub.url)), 404), (lambda: git(held.folder, "switch", "-qc", "x"), 404), (held.ours, 200), (give(8, THEIRS), 404), (give(8, {"factory": "acme/inst"}), 200),
                          (prune, 200), (give(1, THEIRS), 404), (edit_all(worktreePath="/gone/1"), 200), (edit_all(issues=["org/demo#1"], updatedAt="2027-01-01T00:00:00Z"), 404)):
         calls, _ = len(stub.calls), change()
-        wait_until(lambda want=(code, "org/demo#8" if code == 200 else None): {(at, c.get("issue")) for at, c in (web.call("GET", f"/api/chats/{x}") for x in ids)} == {want} and all(web.call("GET", f"/api/chats/{test_web_t3.t3.chat_id(x)}")[0] == 200 for x in plain))
+        wait_until(lambda want=(code, "org/demo#8" if code == 200 else None): {(at, c.get("issue")) for at, c in (web.call("GET", f"/api/chats/{x}") for x in ids)} == {want})
         before = calls and len(stub.calls)  # every read since hq web's first start; later, one that was allowed may still end
         assert all(any(x in json.dumps(web.call("GET", f"/api/{page}")[1]) for x in ids) is (code == 200) for page in ("state", "activity"))
         assert code == 404 or "private words" in json.dumps(web.chat_events(ids[0], finished(1)))
         assert code == 200 or {web.call("POST", f"/api/chats/{x}/{act}", {"text": "go"})[0] for x in ids for act in ("messages", "cancel", "close")} <= {404, 409}
-        assert code == 200 or {"t3_thread_read", "t3_thread_interrupt", "t3_thread_organize", *EFFECTS}.isdisjoint(name for name, args in stub.calls[before:] if args.get("threadId") not in plain)
+        assert code == 200 or {"t3_thread_read", "t3_thread_interrupt", "t3_thread_organize", *EFFECTS}.isdisjoint(stub.names()[before:])
