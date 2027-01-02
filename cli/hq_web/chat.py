@@ -360,7 +360,7 @@ class Chat:
         self.started_at = self.updated_at = now()  # when the chat opened and when it last moved
         self.on_change = None  # optional callback notified when summary-visible state changes
         self.console = None  # the Console that shows the chat, for `held`
-        self.places: set[tuple] = set()  # each repo and the git folders its runs may be in, for Console.refuses
+        self.places: set[Path] = set()  # the git folder that a T3 Code thread works in, for Console.refuses
         self.hidden = False  # what Console.shows said last
         self.route_env: dict[str, str] = {}
         self.local_endpoint: str | None = None

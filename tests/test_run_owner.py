@@ -449,7 +449,6 @@ def test_setting_up_one_worktree_keeps_the_record_of_a_moved_one(ws):
 
 WAITING = STOP.replace("0,", '2, "reason": "The human decides: private words",')
 OPEN_T3, NEW_CHAT = ("POST", "/api/threads/org/demo/1/t3"), ("POST", "/api/chats", {"issue": "org/demo#1", "text": "go"})
-SAID = {"type": "assistant_message", "status": "completed", "itemId": "said", "text": "private words"}
 EFFECTS = ("t3_project_create", "t3_thread_launch", "link_issue", "t3_thread_send")
 
 
@@ -461,10 +460,10 @@ def held(bridge, tmp_path, monkeypatch):
     host(tmp_path, paths={"acme/inst": str(bridge.root)})
     mine, record = {"factory": "acme/inst"}, bridge.checkout / ".git/worktrees/1/jflow/1" / ALONE
     put(record.parent, {ALONE: mine, LOG: WAITING})
-    monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)  # an older settled thread is past the first page
     monkeypatch.setattr(hq, "open_items", lambda repo: ([{"number": 1, "title": "one", "labels": []}], []))
     monkeypatch.setattr(hq, "open_github_records", lambda *args, **kw: {})
-    return SimpleNamespace(web=bridge, stub=stub, folder=folder, record=record, theirs=lambda: put(record.parent, {ALONE: THEIRS}), ours=lambda: put(record.parent, {ALONE: mine}))
+    give = lambda owner: lambda: put(record.parent, {ALONE: owner})  # noqa: E731 - used twice
+    return SimpleNamespace(web=bridge, stub=stub, folder=folder, record=record, theirs=give(THEIRS), ours=give(mine))
 
 
 @pytest.mark.parametrize("wait, ask", [
@@ -487,9 +486,11 @@ def test_a_run_that_changes_hands_while_hq_web_waits_is_not_shown_or_used(held, 
 
 def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypatch):
     s, web, stub, chat_id, logs = held, held.web, held.stub, test_web_t3.t3.chat_id, []
+    monkeypatch.setattr(test_web_t3.t3, "LIST_LIMIT", 1)
     stub.seed_project(str(web.checkout), "demo", "p-demo")
     for tid, title, folder in ("old", "org/demo#1", None), ("open", "Unnamed", str(s.folder)), ("other", "org/demo#5", None), ("late", "Plain", None):  # listed newest first, one a page
-        stub.seed_thread("p-demo", tid, title=title, settled=tid == "old", worktree_path=folder, run=folder and "r1", items=[SAID])
+        said = {"type": "assistant_message", "status": "completed", "itemId": tid, "text": "private words"}
+        stub.seed_thread("p-demo", tid, title=title, settled=tid == "old", worktree_path=folder, run=folder and "r1", items=[said])
     web.start("--t3-url", stub.url)
     queue = lambda: json.dumps(web.call("GET", "/api/factories/inst/queue?backlog=1")[1])  # noqa: E731 - asked often
     chats = lambda: [x["id"] for item in web.call("GET", "/api/activity")[1]["items"] for x in item.get("sessions", []) if x["kind"] == "chat"]  # noqa: E731 - as queue
@@ -522,19 +523,3 @@ def test_what_hq_web_keeps_of_a_run_goes_with_its_owner(held, tmp_path, monkeypa
     with urllib.request.urlopen(f"{web.url}/api/threads/org/demo/1/events", timeout=10) as r:
         card = next(line for line in r if b"ACTIVITY_SNAPSHOT" in line)
     assert b"private words" in card and b"secret" not in card and chats() == [chat_id("other")]
-
-
-def test_a_chat_shows_only_while_its_worktree_and_its_linked_issue_allow_it(held):
-    web, stub, common, links = held.web, held.stub, held.web.checkout / ".git", ({"issues": ["org/demo#8"]}, {"pull_request": {"url": "https://github.com/org/demo/pull/9", "headRefName": "jflow/8"}})
-    ids = [test_web_t3.t3.chat_id(stub.seed_thread(stub.seed_project(str(web.checkout)), settled=old, worktree_path=str(held.folder), items=[SAID], **link)) for old in (True, False) for link in links]
-    give, edit_all = lambda n, owner: lambda: put(common, {f"jflow/{n}/{ALONE}": owner}), lambda **new: lambda: [t.update(new) for t in stub.threads.values()]
-    prune = lambda: (web.stop(), held.record.parent.rename(common / "jflow/1"), git(web.checkout, "worktree", "remove", "--force", str(held.folder)), web.start("--t3-url", stub.url))  # noqa: E731 - a step below
-    for change, code in ((lambda: (held.theirs(), web.start("--t3-url", stub.url)), 404), (lambda: git(held.folder, "switch", "-qc", "x"), 404), (held.ours, 200), (give(8, THEIRS), 404), (give(8, {"factory": "acme/inst"}), 200),
-                         (prune, 200), (give(1, THEIRS), 404), (edit_all(worktreePath="/gone/1"), 200), (edit_all(issues=["org/demo#1"], updatedAt="2027-01-01T00:00:00Z"), 404)):
-        calls, _ = len(stub.calls), change()
-        wait_until(lambda want=(code, "org/demo#8" if code == 200 else None): {(at, c.get("issue")) for at, c in (web.call("GET", f"/api/chats/{x}") for x in ids)} == {want})
-        before = calls and len(stub.calls)  # every read since hq web's first start; later, one that was allowed may still end
-        assert all(any(x in json.dumps(web.call("GET", f"/api/{page}")[1]) for x in ids) is (code == 200) for page in ("state", "activity"))
-        assert code == 404 or "private words" in json.dumps(web.chat_events(ids[0], finished(1)))
-        assert code == 200 or {web.call("POST", f"/api/chats/{x}/{act}", {"text": "go"})[0] for x in ids for act in ("messages", "cancel", "close")} <= {404, 409}
-        assert code == 200 or {"t3_thread_read", "t3_thread_interrupt", "t3_thread_organize", *EFFECTS}.isdisjoint(stub.names()[before:])
