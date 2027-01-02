@@ -1028,6 +1028,10 @@ class Console:
             self._factory_cache[root] = (sig, meta)
         return sig, meta
 
+    def connects(self, root: Path, repo: str) -> bool:
+        """Whether the factory at `root` connects the repo now. Its run or chat on an issue shows as one only while it does."""
+        return any(repo.casefold() in map(str.casefold, self._factory_meta(f)[1]["repos"]) for f in self.found if f["root"] == root)
+
     @property
     def factories(self) -> list[dict]:
         """The factories served right now."""
@@ -1109,7 +1113,8 @@ class Console:
                                      "to use")
             with self.lock:
                 known = self.threads.get(f"{repo}#{number}")
-            return (known.factory if known and known.factory and known.has_run() else f), repo, number
+            mine = known and known.factory and known.has_run() and self.connects(known.factory["root"], repo)
+            return (known.factory if mine else f), repo, number
         raise error or self.h.HqError("hq web serves no factory")
 
     def common_dir(self, root: Path, repo: str) -> Path | None:
@@ -1141,6 +1146,8 @@ class Console:
         It looks now, in the checkout the repo is mapped to and in `places`, the git folders it came from.
         One answer about many shares a `scan`. A launch writes its record last, so it may have none."""
         (repo, number), t = issue.split("#"), self.threads.get(issue)
+        if not self.connects(root, repo):
+            return True
         ran, mapped = bool(t and t.has_run()), self.common_dir(root, repo)
         for common in {*places, *(t.places if ran else ()), mapped} - {None}:
             runs = (scan or self.scan)(common)

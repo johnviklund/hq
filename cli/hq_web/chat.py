@@ -391,9 +391,10 @@ class Chat:
         with self.cond:
             question = self.waiting_for() if self.run_id is not None and not self.closed else None
             status = "closed" if self.closed else ("waiting" if question is not None else self.status)
+            about = self.issue and (self.console is None or self.console.connects(self.factory["root"], self.issue[0]))
             return {"id": self.id, "factory": self.factory["id"], "title": self.title,
                     "status": status, "question": question,
-                    "issue": f"{self.issue[0]}#{self.issue[1]}" if self.issue else None, "active": self.run_id is not None,
+                    "issue": f"{self.issue[0]}#{self.issue[1]}" if about else None, "active": self.run_id is not None,
                     "seat": {k: self.seat.get(k, "") for k in ("harness", "model", "vendor", "effort")},
                     "permissions": self.permissions, "started_at": self.started_at, "updated_at": self.updated_at}
 
