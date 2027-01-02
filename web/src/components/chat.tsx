@@ -60,11 +60,13 @@ export function SessionNotFound({
   const description =
     kind === "thread"
       ? `No connected factory has ${id ?? "this issue"}. Check the link or open a factory from Home.`
-      : backend?.backend === "t3"
-        ? "This session was not found in T3 Code, or it does not belong to a factory on this server."
-        : backend?.backend === "acp"
-          ? "This session was not found. Direct ACP sessions live only while hq web runs."
-          : "This session was not found."
+      : backend?.backend === "off" && id?.startsWith("chat_74333a") // the id of a T3 Code thread: "t3:" in hex
+        ? backend.notice
+        : backend?.backend === "t3"
+          ? "This session was not found in T3 Code, or it does not belong to a factory on this server."
+          : backend?.backend === "acp"
+            ? "This session was not found. Direct ACP sessions live only while hq web runs."
+            : "This session was not found."
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-4 md:p-6">
       <Empty className="max-w-md flex-none border p-8" data-testid="not-found">

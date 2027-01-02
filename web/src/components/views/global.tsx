@@ -109,7 +109,9 @@ export function GlobalSettings() {
                   help={
                     s.chat_backend.backend === "t3"
                       ? "Sessions run as T3 Code threads."
-                      : "Sessions run as ACP sessions on this machine. Set --t3-url, $HQ_T3_URL or t3.url in factories.yml to run them in T3 Code."
+                      : s.chat_backend.backend === "off"
+                        ? `${s.chat_backend.notice} The setting is --t3-url, $HQ_T3_URL or t3.url in factories.yml.`
+                        : "Sessions run as ACP sessions on this machine."
                   }
                 >
                   <span className="text-sm sm:float-right">{formatBackend(s.chat_backend).split(" · ")[0]}</span>

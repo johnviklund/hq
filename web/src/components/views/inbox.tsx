@@ -49,7 +49,7 @@ import { PageHeader, ReadAt, RefreshButton, useJSON, Warnings, type JSONState } 
 export type InboxActions = {
   onOpen: (id: string) => void
   onStart: (target: string, factory?: string) => Promise<void>
-  onSpec: (target: string, factory?: string) => Promise<void>
+  onSpec?: (target: string, factory?: string) => Promise<void>
 }
 
 type Row =
@@ -656,9 +656,11 @@ function ItemPane({
         <div className="flex flex-wrap gap-2">
           {item.kind === "issue" && !review && (
             <>
-              <Button size="sm" disabled={busy} onClick={() => act(() => actions.onSpec(issueRef(item), item.factory))}>
-                <MessageSquareIcon /> Spec in session
-              </Button>
+              {actions.onSpec && (
+                <Button size="sm" disabled={busy} onClick={() => act(() => actions.onSpec!(issueRef(item), item.factory))}>
+                  <MessageSquareIcon /> Spec in session
+                </Button>
+              )}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => actions.onStart(issueRef(item), item.factory))}>
                 <PlayIcon /> Start run
               </Button>

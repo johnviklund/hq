@@ -58,7 +58,7 @@ function Thread({
   existingChat?: ChatSummary
   onStatus: () => void
   onStart: (target: string, factory?: string) => Promise<void>
-  onSpec: (target: string, factory?: string) => Promise<void>
+  onSpec?: (target: string, factory?: string) => Promise<void>
   onOpen: (id: string) => void
 }) {
   const { path, timeline } = useThread(id, summary?.factory, factory)
@@ -184,7 +184,7 @@ function Thread({
               </EmptyMedia>
               <EmptyTitle>No conductor run for {id} yet</EmptyTitle>
               <EmptyDescription>
-                Start a conductor run on this issue, or open a live session to write or refine its spec.
+                Start a conductor run on this issue{onSpec && ", or open a live session to write or refine its spec"}.
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent className="max-w-lg">
@@ -192,9 +192,11 @@ function Thread({
                 <Button size="sm" disabled={busy !== null} onClick={() => act("start", () => onStart(id, effectiveFactory ?? undefined))}>
                   <PlayIcon /> {busy === "start" ? "Starting…" : "Start run"}
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("spec", () => onSpec(id, effectiveFactory ?? undefined))}>
-                  <MessageSquareIcon /> {busy === "spec" ? "Opening…" : "Spec in session"}
-                </Button>
+                {onSpec && (
+                  <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => act("spec", () => onSpec(id, effectiveFactory ?? undefined))}>
+                    <MessageSquareIcon /> {busy === "spec" ? "Opening…" : "Spec in session"}
+                  </Button>
+                )}
                 {existingChat && (
                   <Button size="sm" variant="outline" title={existingChat.title} onClick={() => onOpen(existingChat.id)}>
                     <MessageSquareIcon /> Open existing session
@@ -393,7 +395,8 @@ function Pages({
     [opened, effectivePermissions],
   )
   const actions = React.useMemo(() => ({ specChat }), [specChat])
-  const queueActions = React.useMemo(() => ({ onOpen: select, onStart: startIn, onSpec: specChat }), [select, startIn, specChat])
+  const onSpec = state.chat_backend?.backend === "off" ? undefined : specChat
+  const queueActions = React.useMemo(() => ({ onOpen: select, onStart: startIn, onSpec }), [select, startIn, onSpec])
   const chat = selected && selected.startsWith("chat_") ? state.chats.find((c) => c.id === selected) : undefined
   const [, viewFactory, viewName] = selected?.startsWith("f:") ? selected.split(":") : []
   const factory = state.factories.find((f) => f.id === viewFactory)
@@ -477,7 +480,7 @@ function Pages({
               existingChat={primaryIssueChat}
               onStatus={load}
               onStart={startIn}
-              onSpec={specChat}
+              onSpec={onSpec}
               onOpen={select}
             />
           ) : (
