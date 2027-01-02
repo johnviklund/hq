@@ -676,25 +676,16 @@ def test_unstarted_thread_events_stay_out_of_state_until_started(web):
     assert web.state("org/demo#30")["status"] == "waiting"
 
 
-def test_already_running_409_returns_canonical_id_and_wrong_factory_does_not(web, tmp_path, monkeypatch):
-    """Proof row 6: 409 for an already-running short repo#N or URL returns canonical id; wrong-factory 409 does not."""
+def test_already_running_409_returns_canonical_id(web, monkeypatch):
+    """Proof row 6: 409 for an already-running short repo#N or URL returns canonical id."""
     monkeypatch.setenv("STUB_SLOW", "1")
-    two = tmp_path / "work" / "two"
-    two.mkdir(parents=True)
-    (two / "hq.yml").write_text("schema_version: 1\nname: two\ngate_label: needs-human\ngate_column: Escalated\n"
-                                "jev: true\nhosted_agents: true\nrepos:\n  - org/demo\n")
-    (two / ".hq").mkdir(exist_ok=True)
-    (two / ".hq" / "repos.yml").write_text(f"org/demo: {web.checkout}\n")
-    web.start("--factory", str(two))
+    web.start()
     assert web.call("POST", "/api/threads", {"target": "org/demo#91"})[0] == 202
     web.events("org/demo#91", lambda evs: "TOOL_CALL_START" in types(evs))
 
     for target in ("demo#91", "https://github.com/org/demo/issues/91"):
         code, body = web.call("POST", "/api/threads", {"target": target, "factory": "inst"})
         assert code == 409 and body.get("id") == "org/demo#91" and "already running" in body["error"], body
-
-    code, body = web.call("POST", "/api/threads", {"target": "org/demo#91", "factory": "two"})
-    assert code == 409 and "id" not in body and "already running" not in body["error"], body
 
 
 def test_external_conduct_streams_live_tools_and_redacts_sse(web, tmp_path):  # #227 rows 3 & 6

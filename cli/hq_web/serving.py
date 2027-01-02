@@ -121,6 +121,15 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
                 out["refused"][root] = str(e)
         out["ids"][root] = h.hosts.factory_id(mine["id"] if mine else None, repo, root)
     ours = {h.main_checkout(r) for r in served if r not in out["refused"]}
+    holders: dict[str, dict[str, Path]] = {}  # the served factories that connect or are each repo; two clones of one are one
+    for root in (r for r in served if r not in out["refused"]):
+        for repo in filter(None, (repos[root], *h.connected_repos(root))):
+            holders.setdefault(repo.casefold(), {}).setdefault(h.org.factory_name(h, root, repos[root]), root)
+    for repo, by in holders.items():
+        if len(by) > 1:
+            raise Fault(f"{repo} is in more than one factory: {', '.join(sorted(r.name for r in by.values()))}. A repo belongs "
+                        "to one factory, so remove it from `repos` in the hq.yml of the others.",
+                        f"{repo} is in more than one factory; keep it in one of {', '.join(str(r / 'hq.yml') for r in by.values())}")
     for path in (*others, *out["refused"]):
         if h.main_checkout(path) not in ours:
             out["shared"] |= {r.casefold() for r in h.load_instance(path).get("repos") or []}
