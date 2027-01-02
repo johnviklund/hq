@@ -607,6 +607,9 @@ def test_proof_3_done_policy_exact_head_and_suites(tmp_path):
     d_pass = json.loads(run_cli3("org/demo#32", "--json", state=state3)[0].stdout)
     assert d_pass["state"] == "ready_for_review"
     assert d_pass["suites"]["status"] == "passed"
+    # another factory's run is no evidence
+    suites_file.with_name("hq-standalone.json").write_text('{"factory": "other/studio"}')
+    assert json.loads(run_cli3("org/demo#32", "--json", state=state3)[0].stdout)["suites"]["status"] == "missing"
 
 
 # ---------------------------------------------------------------- Proof 4: reviewer independence & writer trust

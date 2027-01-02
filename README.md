@@ -53,6 +53,13 @@ All opt-in external features start disabled in a new `hq.yml`: `jev` and `hosted
 
 A successful check prints `all check passed`. To explore the local dashboard, run `hq --root my-factory web`. A new factory starts with an empty list of projects.
 
+#### When a repo is in two factories, or has moved
+
+A repository belongs to one factory. Until [#369](https://github.com/johnviklund/hq/issues/369) adds a full check, two cases need a repair by hand:
+
+- **hq web has stopped and names a repo in two factories.** Open the `hq.yml` of one of them and remove the repo from `repos`. Do this in an editor, because Settings cannot save while hq web is stopped. hq web then comes back by itself. A save in Settings can also cause this stop, when it adds a repo that another factory has.
+- **A run disappeared after its repo moved to another factory.** Move the repo back to see, answer or cancel the run. The run keeps going and stays with its original factory. Until the repo is back, the new factory cannot start that issue. `hq conduct` refuses the run from both factories too.
+
 ### 3. Connect a shared GitHub Kanban board
 
 For GitHub work, install the [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`.
@@ -159,7 +166,7 @@ hq vault names [--repo R]                            # list the vault entry name
 hq vault set NAME [--repo R] < value                 # store or replace an entry's value from stdin
 hq vault confirm-local [DIR]                         # confirm, once and in a terminal, a checkout without a GitHub origin
 hq vault run NAME [NAME ...] -- TOOL [ARGS ...]      # start TOOL with only those entries in its environment
-hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and prune clean merged jflow/<N> worktrees
+hq worktrees prune [--dry-run] [--repo R] [--skip-t3] # archive logs and owner records, then prune clean merged jflow/<N> worktrees
 hq seats sync [--check]                              # optional fallback: write connected repos' .jflow/config.json from roster.yml
 hq board --project OWNER/N --repo O/R --number 42    # sync one issue or pull request to the Kanban board
 hq feed [--all] [--repo R] [--json]                  # active issues, pull requests and jflow runs, by column

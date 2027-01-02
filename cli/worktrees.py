@@ -9,11 +9,11 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import hosts
 import wake
 from hq_engine.settings import HqError
 
@@ -174,18 +174,7 @@ def _is_conduct_lock_held(h: ModuleType, repo: str, number: int) -> bool:
 
 
 def _has_live_conductor_lock(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
-    candidates = [common_dir / "jflow" / str(number) / "conductor.lock"]
-    if wt_git_dir is not None:
-        candidates.insert(0, wt_git_dir / "jflow" / str(number) / "conductor.lock")
-    seen: set[Path] = set()
-    for path in candidates:
-        resolved = path.resolve() if path.exists() else path
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if wake._is_flock_held(path):
-            return True
-    return False
+    return any(wake._is_flock_held(folder / "jflow" / str(number) / "conductor.lock") for folder in (wt_git_dir, common_dir) if folder)
 
 
 def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int) -> bool:
@@ -193,7 +182,7 @@ def _has_unsynced_outbox(wt_git_dir: Path | None, common_dir: Path, number: int)
     if wt_git_dir is not None:
         candidates.insert(0, wt_git_dir / "jflow" / str(number) / "outbox.jsonl")
     for path in candidates:
-        if not path.is_file():
+        if not os.path.isfile(path):
             continue
         try:
             if path.read_bytes().strip():
@@ -291,14 +280,12 @@ def _log_entry(raw_line: str) -> tuple[object, float | None, str]:
     return key, ts, text
 
 
-def archive_conductor_log(src: Path, dst: Path) -> int:
-    """Merge `src` into `dst` chronologically without losing or duplicating lines, writing atomically."""
+def archive_conductor_log(logs: list[Path], dst: Path) -> int:
+    """Merge `logs` into `dst` chronologically without losing or duplicating lines, writing atomically."""
     combined: list[tuple[float | None, int, str]] = []
     seen: set[object] = set()
     seq = 0
-    for path in (dst, src):
-        if not path.is_file():
-            continue
+    for path in logs:
         for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not raw.strip():
                 continue
@@ -312,28 +299,35 @@ def archive_conductor_log(src: Path, dst: Path) -> int:
     combined.sort(key=lambda item: (item[0] is None, item[0] if item[0] is not None else 0.0, item[1]))
     payload = "\n".join(text for _, _, text in combined) + ("\n" if combined else "")
 
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=dst.parent,
-            prefix=".conductor.jsonl.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, dst)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
+    hosts.write_text(dst, payload)
     return len(combined)
+
+
+def _archive_runs(h: ModuleType, root: Path, cand: dict, item: dict, hq: str | None, git_dir: Path, skipped: list, errors: list, dry_run=False) -> dict | None:
+    """Archive the log and the unchanged owner record of every run in the worktree, or none of them: each log's lines, or None once it is listed why."""
+    common, logs, keep = cand["common_dir"], {}, ("conductor.jsonl", h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)
+    try:
+        with h.hosts.undoing(f"archive {git_dir / 'jflow'} in {common / 'jflow'}") as undo:
+            runs = {n: h.org.current_run(h, root, cand["repo"], int(n), hq, cand["checkout"], need_hq=False)
+                    for n in {str(item["number"]), *filter(str.isdigit, h.org.folder_names(git_dir / "jflow"))}}
+            if any(busy(git_dir, common, int(n)) for n in runs for busy in (_has_live_conductor_lock, _has_unsynced_outbox)):
+                raise HqError(f"a run in {git_dir} still goes on or has unsynced writes")
+            for n, run in runs.items():
+                src, log = git_dir / "jflow" / n, common / "jflow" / n / "conductor.jsonl"
+                if run.started and all(file.parent == src and file.name not in keep for file in run.started):
+                    raise h.org.NotOurs(f"only {src} shows that the jflow/{n} run was started, and it has no log or owner record to keep")
+                if not dry_run:
+                    undo.keep(*(log.with_name(name) for name in keep))
+                if src / log.name in run.started:
+                    logs[log] = 0 if dry_run else archive_conductor_log([f for f in (log, src / log.name) if f in run.started], log)
+                for file, text in run.records.items() if not dry_run else ():
+                    if file.parent == src and log.with_name(file.name) not in run.records:
+                        hosts.write_text(log.with_name(file.name), text)
+        return logs
+    except h.org.NotOurs as exc:
+        skipped.append(_skip_record(cand["repo"], item, "run_owner", str(exc)))
+    except HqError as exc:
+        errors.append(_error_record(cand["repo"], item, "archive_failed", h.redact(str(exc))))
 
 
 # ---------------------------------------------------------------- T3 Code protection
@@ -562,6 +556,7 @@ def prune_worktrees(
     dry_run: bool = False,
     skip_t3: bool = False,
     exclude: set[tuple[str, int]] | None = None,
+    explicit_hq: str | None = None,
 ) -> dict:
     """Scan linked `jflow/<N>` worktrees in `repos`, archive logs, and remove clean merged ones."""
     excluded = exclude or set()
@@ -665,6 +660,8 @@ def prune_worktrees(
         dst_log = common_dir / "jflow" / str(number) / "conductor.jsonl"
 
         if dry_run:
+            if _archive_runs(h, root, cand, item, explicit_hq, wt_git_dir, skipped, errors, dry_run) is None:
+                continue
             src_log = (wt_git_dir / "jflow" / str(number) / "conductor.jsonl") if wt_git_dir is not None else None
             planned.append({
                 "repo": nwo,
@@ -707,19 +704,8 @@ def prune_worktrees(
                     continue
 
             # Recompute conductor.jsonl presence under the lock so newly written logs are always archived.
-            fresh_src_log = fresh_git_dir / "jflow" / str(number) / "conductor.jsonl"
-            archived_lines = 0
-            archive_path: str | None = None
-            if fresh_src_log.is_file():
-                try:
-                    if fresh_src_log.resolve() != dst_log.resolve():
-                        archived_lines = archive_conductor_log(fresh_src_log, dst_log)
-                    archive_path = str(dst_log)
-                except OSError as exc:
-                    errors.append(_error_record(
-                        nwo, item, "archive_failed", h.redact(f"failed to archive conductor.jsonl to {dst_log}: {exc}"),
-                    ))
-                    continue
+            if (archived := _archive_runs(h, root, cand, item, explicit_hq, fresh_git_dir, skipped, errors)) is None:
+                continue
 
             rm_proc = _git(checkout, "worktree", "remove", str(wt))
             if rm_proc.returncode != 0:
@@ -754,8 +740,8 @@ def prune_worktrees(
                 "worktree": str(wt),
                 "head": item["head"],
                 "merged_via": merged_via,
-                "archive": archive_path,
-                "archived_lines": archived_lines,
+                "archive": str(dst_log) if dst_log in archived else None,
+                "archived_lines": archived.get(dst_log, 0),
             })
 
     return h.redact_data({
@@ -778,10 +764,11 @@ def prune_best_effort(
     *,
     exclude: set[tuple[str, int]] | None = None,
     prefix: str = "hq",
+    explicit_hq: str | None = None,
 ) -> dict | None:
     """Automatic best-effort worktree prune for `hq conduct` and `hq wake`: warn on stderr, never fail."""
     try:
-        result = prune_worktrees(h, root, repos, dry_run=False, skip_t3=False, exclude=exclude)
+        result = prune_worktrees(h, root, repos, dry_run=False, skip_t3=False, exclude=exclude, explicit_hq=explicit_hq)
     except (h.HqError, OSError, subprocess.SubprocessError, ValueError) as exc:
         print(h.redact(f"{prefix}: worktree prune warning: {exc}"), file=sys.stderr)
         return None

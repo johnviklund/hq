@@ -53,7 +53,7 @@ with their commands, stdout, stderr, exit code, and the pytest suite in `tests/`
 - [Stop cards](cards.md): the A2UI cards for wait points, blockers, a missing spec and check results.
 - [Live chat](chat.md): factory switching, safe Markdown, Start run gating and permission cards.
 - [Views](views.md): Inbox, Activity, Settings and the six views of each factory, on desktop and phone.
-- [T3 Code](t3.md): T3-backed live chats, Open in T3 Code, and the OAuth sign-in.
+- [T3 Code](t3.md): its conversations are off in hq web until #397; what each place shows instead.
 - [Installed package](install.md): wheel build from `HEAD`, metadata check, fresh venvs on host Python and 3.9, and offline CLI and `hq web` checks.
 - [Release compatibility](release.md): three-layer offline release check across isolated Conductor and JFlow revisions, two HQ factories, stop/upgrade/resume pinning, and independent check.
 

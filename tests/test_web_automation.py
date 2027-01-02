@@ -127,7 +127,7 @@ def env_web(tmp_path, monkeypatch):
     plain.mkdir()
     (plain / "hq.yml").write_text(yaml.safe_dump({
         "schema_version": 1, "name": "plain", "gate_label": "needs-human", "gate_column": "Escalated",
-        "repos": ["org/demo"], "default_lane": "jflow", "lanes": LANES,
+        "repos": ["org/plain"], "default_lane": "jflow", "lanes": LANES,
     }, sort_keys=False))
     (plain / ".github" / "workflows").mkdir(parents=True)
     (plain / ".github" / "workflows" / "ci.yml").write_text("name: Plain CI\non: [push]\n")

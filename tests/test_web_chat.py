@@ -10,10 +10,13 @@ from pathlib import Path
 import pytest
 import yaml
 from test_conduct import HQ, branch, target_repo
-from test_web import finished, link_strict_hq, types, web  # noqa: F401 - web is a pytest fixture, used by name
+from test_org import git
+from test_web import finished, link_strict_hq, types, wait_until, web  # noqa: F401 - web is a pytest fixture, used by name
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
-from hq_web import cards, chat
+import hq
+
+from hq_web import cards, chat, serving
 
 STUB = Path(__file__).resolve().parent / "acp_stub.py"
 GH_STUB = """import json, os, sys, time
@@ -252,14 +255,64 @@ def test_seat_model_through_set_model(chats, monkeypatch):
     assert chosen["modelId"] == "m-spec"
 
 
-def test_an_issue_runs_in_one_factory(chats):
-    two = factory(chats.root.parent, "both", "org/demo")
-    chats.start("--factory", str(two))
-    assert chats.call("POST", "/api/threads", {"target": "org/demo#42"})[0] == 202
-    chats.events("org/demo#42", finished(1))
-    code, body = chats.call("POST", "/api/threads", {"target": "org/demo#42", "factory": "both"})
-    assert code == 409 and "runs in the inst factory" in body["error"]
-    assert chats.call("POST", "/api/threads", {"target": "org/demo#43", "factory": "both"})[1]["factory"] == "both"
+def test_a_repo_that_moves_to_another_factory_leaves_its_sessions_behind(chats, tmp_path, monkeypatch):
+    """inst has a live run and a chat on #7 and a chat on #12 when the repo moves to two, which then starts #12."""
+    monkeypatch.setenv("STUB_GATE", str(gate := tmp_path / "gate"))
+    gate.touch()
+    chats.start("--factory", str(chats.two))
+    path, seven, twelve = "/api/threads/org/demo/7", *(chats.call("POST", "/api/chats", {"factory": "inst", "issue": f"org/demo#{n}"})[1]["id"] for n in (7, 12))
+    for c in (seven, twelve):
+        chats.chat_events(c, finished(1))
+    press = lambda c: chats.call("POST", f"/api/chats/{c}/start", {"card": next(iter(snapshots(chats.chat_events(c, finished(1)))))})[0]  # noqa: E731 - its Start run
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#7"})[0] == 202
+    get = lambda path: chats.call("GET", path)[1]  # noqa: E731 - asked often
+    links = lambda path: [s["id"] for s in get(path)["linked_sessions"]]  # noqa: E731 - as get
+    runs = lambda: {t["id"]: (t["factory"], t["status"]) for t in get("/api/state")["threads"]}  # noqa: E731 - as get
+    wait_until(lambda: runs() == {"org/demo#7": ("inst", "running")})
+    assert links(path) == [seven] and links(f"/api/chats/{seven}") == ["org/demo#7"]  # the control
+
+    def move(*pairs):
+        for root, old, new in pairs:
+            (root / "hq.yml").write_text((root / "hq.yml").read_text().replace(old, new))
+
+    def withheld():
+        for query in ("", "?factory=two"):
+            got = get(path + query)
+            assert (got["factory"], got["status"], got["question"], got["linked_sessions"]) == ("two", "new", None, [])
+            with urllib.request.urlopen(f"{chats.url}{path}/events{query}", timeout=10) as r:
+                assert r.read() == b""
+            for action, body in (("", {"target": "org/demo#7"}), ("/org/demo/7/answer", {"answer": "yes"}), ("/org/demo/7/cancel", {})):
+                code, said = chats.call("POST", f"/api/threads{action}{query}", body)
+                assert code == 409 and "id" not in said and "another factory" in said["error"], said
+        assert chats.call("POST", "/api/chats", {"factory": "two", "issue": "org/demo#7"})[0] == 409
+
+    with urllib.request.urlopen(f"{chats.url}{path}/events?factory=inst", timeout=15) as open_page:
+        move((chats.root, "org/demo", "org/spare"), (chats.two, "org/two", "org/demo"))
+        withheld()
+        open_page.read()  # it ends, else this times out
+    turns = len(chats.acp())
+    assert [press(seven), press(twelve)] == [409, 409] and len(chats.acp()) == turns  # two has no run on #12 yet
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#12"})[1]["factory"] == "two"
+    gate.unlink()
+    wait_until(lambda: runs() == {"org/demo#12": ("two", "waiting")})
+    withheld()
+    assert links("/api/threads/org/demo/12") == links(f"/api/chats/{twelve}") == links(f"/api/chats/{seven}") == []
+    rows = {i["id"]: (i["factory"], len(i.get("sessions", []))) for i in get("/api/activity")["items"]}
+    assert rows == {"org/demo#12": ("two", 1), seven: ("inst", 0), twelve: ("inst", 0)}
+
+    move((chats.two, "org/demo", "org/two"), (chats.root, "org/spare", "org/demo"))
+    wait_until(lambda: runs() == {"org/demo#7": ("inst", "waiting")})  # it ended while it was withheld
+    assert links(path) == [seven] and press(seven) == 202
+    assert chats.call("POST", f"{path}/answer", {"answer": "yes"})[0] == 202
+
+
+def test_one_factory_at_several_paths_is_one_holder_of_its_repos(chats, tmp_path):
+    for args in (("init", "-q"), ("remote", "add", "origin", "https://github.com/org/inst.git"), ("add", "."), ("commit", "-qm", "all"),
+                 ("worktree", "add", "-q", "--detach", str(tmp_path / "linked"))):
+        git(chats.root, *args)
+    git(tmp_path, "clone", "-q", str(chats.root), "clone")
+    git(tmp_path / "clone", "remote", "set-url", "origin", "https://github.com/org/inst.git")
+    assert len(serving.check(hq, [chats.root, tmp_path / "linked", tmp_path / "clone", chats.two], None)["repos"]) == 4
 
 
 def test_permission_card_waits_for_the_pick(chats):

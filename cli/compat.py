@@ -502,19 +502,21 @@ def _rule_env(h: ModuleType, worktree: Path, number: int, config: dict) -> dict[
 
 
 def _keep_run(h: ModuleType, undo: hosts.Undo, checkout: Path, repo: str, number: int, worktree: Path) -> None:
-    """Keep each file of the run that a launch may write: its pins, configs, ceiling, conductor policy and HQ record."""
+    """Keep each file of the run that getting it ready may write: its pins, configs, ceiling and conductor policy."""
     folder = h.run_dir(worktree, number)
     undo.keep(*(find(h, checkout, repo, number, worktree=worktree, create=False)
                 for find in (h.policy.run_ceiling_path, h.policy.conductor_policy_path)),
-              *(folder / name for name in (RECORD_FILE, RULE_CONFIG, h.ROSTER_CONFIG, h.TRIAL_PIN, h.TRIAL_CONFIG,
-                                           h.org.CONTEXT_FILE, h.org.STANDALONE_FILE)))
+              *(folder / name for name in h.org.PINS))
 
 
-def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, args: list[str], **popen) -> subprocess.Popen:
+def spawn(h: ModuleType, undo: hosts.Undo, refs: list[dict], lock_fd: int, run: tuple, args: list[str], look=None, **popen) -> subprocess.Popen:
     """Start conductor: the last step of a launch, after which nothing is put back. Conductor holds the issue's launch lock
-    too, so the issue stays locked while it runs, also when hq dies."""
+    too, so the issue stays locked while it runs, also when hq dies. `look()` raises when the caller may not start it any more."""
     with h.checkouts.retiring(h, refs):
+        if look:
+            look()  # here, because the lock on checkouts is the last wait
         try:
+            h.org.write_context(h, *run, undo)  # whose run it is: checked again, now that no wait is left, and written
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, pass_fds=(lock_fd,), **popen)
         except (OSError, ValueError) as e:  # ValueError: an answer that no argument can hold
             raise h.HqError(f"cannot start conductor: {getattr(e, 'strerror', None) or e}") from None

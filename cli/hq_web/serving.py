@@ -13,7 +13,6 @@ that with a stop of only the factory or run concerned.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import sys
 import threading
@@ -56,7 +55,7 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
 
     `own` is each factory folder the selected HQ lists and `absent` why another one it lists is passed over: nothing is
     at its place, or a folder without hq.yml. `refused` says why a root or `own` folder is not served, `ids`, `repos`
-    and `names` hold each one's canonical id, owner/name and name in its runs' records, `shared` the repos that a factory
+    and `viewers` hold each one's canonical id, owner/name and org.run_viewer (none: no run of it shows), `shared` the repos that a factory
     hq web does not serve connects too, and `watch` the files that can change the answer."""
     with needs(h, "The host registry, factories.yml, cannot be read or is not valid."):
         host = h.org.read_host(h)
@@ -107,9 +106,10 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
                                     f"{f'{path or place} is not its checkout' if there else h.hosts.REASONS['missing_checkout']}")
     served = list(dict.fromkeys([*roots, *own]))
     repos = {root: usable(h, root, host, legacy) for root in served}
-    out = {"own": own, "absent": absent, "refused": {}, "ids": {}, "repos": repos, "names": {}, "shared": set()}
+    out = {"own": own, "absent": absent, "refused": {}, "ids": {}, "repos": repos, "viewers": {}, "shared": set()}
     for root, repo in repos.items():
-        out["names"][root] = h.org.factory_name(h, root, repo)
+        with contextlib.suppress(h.HqError, OSError):
+            out["viewers"][root] = h.org.run_viewer(h, root, h.org.resolve(h, root, hq, False), host)
         mine = next((o for o in orgs if repo in h.hosts.listed(o)), None)
         if registry:
             try:
@@ -121,6 +121,15 @@ def check(h: ModuleType, roots: list[Path], hq: str | None, legacy: set[Path] | 
                 out["refused"][root] = str(e)
         out["ids"][root] = h.hosts.factory_id(mine["id"] if mine else None, repo, root)
     ours = {h.main_checkout(r) for r in served if r not in out["refused"]}
+    holders: dict[str, dict[str, Path]] = {}  # the served factories that connect or are each repo; two clones of one are one
+    for root in (r for r in served if r not in out["refused"]):
+        for repo in filter(None, (repos[root], *h.connected_repos(root))):
+            holders.setdefault(repo.casefold(), {}).setdefault(h.org.factory_name(h, root, repos[root]), root)
+    for repo, by in holders.items():
+        if len(by) > 1:
+            raise Fault(f"{repo} is in more than one factory: {', '.join(sorted(r.name for r in by.values()))}. A repo belongs "
+                        "to one factory, so remove it from `repos` in the hq.yml of the others.",
+                        f"{repo} is in more than one factory; keep it in one of {', '.join(str(r / 'hq.yml') for r in by.values())}")
     for path in (*others, *out["refused"]):
         if h.main_checkout(path) not in ours:
             out["shared"] |= {r.casefold() for r in h.load_instance(path).get("repos") or []}
@@ -176,7 +185,7 @@ class Serving:
         self.h, self.roots, self.hq, self.lock = h, [f["root"] for f in factories], hq, threading.Lock()
         self.fault: Fault | None = None  # why hq web is stopped
         self.refused: dict[Path, str] = {}
-        self.names: dict[Path, str] = {}  # each root as its runs record it (org.factory_name)
+        self.viewers: dict[Path, dict] = {}
         self.shared: set[str] = set()
         self.legacy = {r for r in self.roots if h.is_legacy(r)}
         self.watch: list[Path] = []
@@ -200,8 +209,8 @@ class Serving:
                 return was[0] is None
             if self.fault:
                 self.say("the cause is fixed, so it serves again")
-            self.fault, self.refused, self.names, self.shared = None, {
-                r: why for r, why in found["refused"].items() if r in self.roots}, found["names"], found["shared"]
+            self.fault, self.refused, self.viewers, self.shared = None, {
+                r: why for r, why in found["refused"].items() if r in self.roots}, found["viewers"], found["shared"]
             self.legacy = {r for r in self.roots if self.h.is_legacy(r)}
             # The signature was taken before the read, so a change during it is read again next time.
             self.sig, self.watch, self.at = sig if found["watch"] == self.watch else None, found["watch"], time.monotonic()
@@ -213,20 +222,13 @@ class Serving:
     def serves(self, factory: dict | None) -> bool:
         return self.fault is None and (factory is None or factory["root"] not in self.refused)
 
+    def serves_now(self, root: Path) -> bool:
+        """serves(), by the files as they are. It stores nothing, so the next refresh still reports the change and recheck
+        cleans up after it. It takes no lock either: a caller may hold that of a thread or a chat."""
+        try:
+            return root not in check(self.h, self.roots, self.hq, self.legacy)["refused"]
+        except Fault:
+            return False
+
     def is_shared(self, repo: str) -> bool:
         return repo.casefold() in self.shared
-
-    def owns_run(self, root: Path, repo: str, run_dir: Path) -> bool:
-        """Whether a run in a shared repo's checkout is this factory's: the run's own record must name the factory."""
-        return not self.is_shared(repo) or self.run_factory(run_dir) == self.names[root]
-
-    def run_factory(self, run_dir: Path) -> str | None:
-        """The factory that started a run, from what org.write_context left in its folder; None when nothing says."""
-        for file in (self.h.org.CONTEXT_FILE, self.h.org.STANDALONE_FILE):
-            try:
-                data = json.loads((run_dir / file).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            name = data.get("factory") if isinstance(data, dict) else None
-            return name.casefold() if isinstance(name, str) else None
-        return None

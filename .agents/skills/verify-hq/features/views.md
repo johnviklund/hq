@@ -12,7 +12,7 @@ which edit `hq.yml` and `roster.yml`.
   session`, `Start run` and GitHub on an issue. `J`/`K` move; after an answer, `Next` (test id `inbox-next`)
   opens the next item. At 390 px the list comes first and an item opens with a back button.
 - `views-activity` every session in every factory as a timeline: newest movement first, grouped by day, with a search, factory and status filters and a count.
-- `views-settings` one page in grouped rows: Sessions (default permissions, the backend and, with T3 Code, its sign-in),
+- `views-settings` one page in grouped rows: Sessions (default permissions, the backend, and with T3 Code configured why it is off),
   Factories (each with its folder, source and a link to its Settings), HQ (the seeded HQ `acme/hq` read-only: its
   checkout, its factories with their checkouts, its policy, owners, `BRAND.md` and the `STRIPE_KEY` vault name),
   HQs on this host (test ids `host-hq` and `host-factory`: every HQ in `hq:` and `hqs:` with its factories, each with

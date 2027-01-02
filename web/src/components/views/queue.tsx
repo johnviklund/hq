@@ -64,7 +64,7 @@ type Queue = { columns: string[]; items: FeedItem[]; local_runs: LocalRun[]; err
 export type QueueActions = {
   onOpen: (id: string) => void
   onStart: (target: string, factory: string) => Promise<void>
-  onSpec: (target: string, factory: string) => Promise<void>
+  onSpec?: (target: string, factory: string) => Promise<void>
 }
 
 /** What each board column means, from the labels and pull request state `hq board` reads. */
@@ -181,16 +181,18 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
           <Button type="submit" size="sm" disabled={!target.trim() || busy !== null}>
             <PlayIcon /> {busy === "form:start" ? "Starting…" : "Start run"}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!target.trim() || busy !== null}
-            onClick={() => act("form:spec", () => actions.onSpec(target.trim(), factory.id))}
-            aria-label="Spec in session"
-          >
-            <MessageSquareIcon /> <span className="hidden sm:inline">Spec in session</span>
-          </Button>
+          {actions.onSpec && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!target.trim() || busy !== null}
+              onClick={() => act("form:spec", () => actions.onSpec!(target.trim(), factory.id))}
+              aria-label="Spec in session"
+            >
+              <MessageSquareIcon /> <span className="hidden sm:inline">Spec in session</span>
+            </Button>
+          )}
         </form>
       </div>
 
@@ -242,7 +244,7 @@ export function QueueView({ factory, state, actions }: { factory: Factory; state
                         onOpen={actions.onOpen}
                         onAct={(key, fn) => act(key, fn)}
                         onStart={() => actions.onStart(ref(i), factory.id)}
-                        onSpec={() => actions.onSpec(ref(i), factory.id)}
+                        onSpec={actions.onSpec && (() => actions.onSpec!(ref(i), factory.id))}
                       />
                     ))}
                   </ul>
@@ -326,7 +328,7 @@ function QueueRow({
   onOpen: (id: string) => void
   onAct: (key: string, fn: () => Promise<void>) => void
   onStart: () => Promise<void>
-  onSpec: () => Promise<void>
+  onSpec?: () => Promise<void>
 }) {
   const r = ref(i)
   const issue = i.kind === "issue"
@@ -492,7 +494,7 @@ function QueueRow({
               <span className="sr-only"> on {r}</span>
             </Button>
           )}
-          {primary === "spec" && (
+          {primary === "spec" && onSpec && (
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => onAct(`${r}:spec`, onSpec)}>
               <MessageSquareIcon /> {busy === `${r}:spec` ? "Opening…" : "Spec in session"}
               <span className="sr-only"> for {r}</span>
@@ -517,7 +519,7 @@ function QueueRow({
                   <PlayIcon /> Continue run
                 </DropdownMenuItem>
               )}
-              {issue && primary !== "spec" && (
+              {issue && onSpec && primary !== "spec" && (
                 <DropdownMenuItem disabled={disabled} onSelect={() => onAct(`${r}:spec`, onSpec)}>
                   <MessageSquareIcon /> Spec in session
                 </DropdownMenuItem>

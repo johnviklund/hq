@@ -20,7 +20,7 @@ import yaml
 from t3_stub import ENV, Stub
 from test_conduct import HQ, instance, offline_gh, target_repo
 from test_web import finished, types
-from test_web_chat import READY, SEAT, snapshots
+from test_web_chat import READY, SEAT, chats, snapshots, web  # noqa: F401 - chats and web are fixtures, used by name
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cli"))
 import hq
@@ -66,6 +66,7 @@ def bridge(_bridge_template, tmp_path, monkeypatch):
         monkeypatch.setenv(key, value)
     for key in ("HQ_ROOT", "HQ_T3_URL", "GH_HOST"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(t3, "CONVERSATIONS", True)  # off in hq web until #397
     monkeypatch.setattr(t3, "POLL", TEST_POLL)
     monkeypatch.setattr(t3, "IDLE_POLL", TEST_IDLE_POLL)
     monkeypatch.setattr(t3, "LIST_POLL", TEST_LIST_POLL)
@@ -109,9 +110,8 @@ def bridge(_bridge_template, tmp_path, monkeypatch):
             root = inst.resolve()
             perms = chat.default_permissions(hq, None)
             found = t3.settings(hq, t3_url, chat.read_factories_config(hq))
-            t3_bridge = t3.Bridge(found, hq.redact) if found else None
             skipped = []
-            console = hq_web.Console(hq, a, chat.discover(hq, root, [], skipped), perms, t3_bridge)
+            console = hq_web.Console(hq, a, chat.discover(hq, root, [], skipped), perms, found)
             console.load_threads(initial=True, wait=True)
             console.start_poller()
             server = hq_web.ThreadingHTTPServer((hq_web.HOST, 0), hq_web.Handler)
@@ -1488,3 +1488,51 @@ def test_t3_chat_matches_live_external_conduct_by_thread_id_and_issue_fallback(b
             if proc and proc.poll() is None:
                 proc.kill()
                 proc.wait(5)
+
+
+# ---------------------------------------------------------------- hq web as shipped: conversations are off (#397)
+
+@pytest.fixture
+def heard(monkeypatch):
+    """A T3 Code stub hq web could sign in to, and every connection it gets."""
+    monkeypatch.setenv("HQ_T3_TOKEN", TOKEN)
+    monkeypatch.delenv("HQ_T3_URL", raising=False)
+    stub, got = Stub(TOKEN), []
+    monkeypatch.setattr(stub.server, "verify_request", lambda *args: got.append(args) or True)
+    yield stub, got
+    stub.close()
+
+
+def test_t3_code_hears_nothing_while_conversations_are_off(chats, heard):  # noqa: F811 - the fixture, by name
+    stub, got = heard
+    chats.start("--t3-url", stub.url)
+    began = time.time()
+    assert t3.OFF in chats.proc.stdout.readline()
+    off = {"backend": "off", "notice": t3.OFF}
+    assert chats.call("GET", "/api/state")[1]["chat_backend"] == chats.call("GET", "/api/settings")[1]["chat_backend"] == off
+    old = f"/api/chats/{t3.chat_id('t-1')}"
+    posts = [f"{old}/{x}" for x in ("messages", "cancel", "close", "permission", "permissions", "start")]
+    for method, path, body, want in (
+            ("POST", "/api/chats", {"text": "what next?"}, 400), ("POST", "/api/chats", {"issue": "org/demo#7"}, 400),
+            ("POST", "/api/threads/org/demo/7/t3", {}, 400), ("POST", "/api/t3/login", {}, 400), ("POST", "/api/t3/logout", {}, 400),
+            ("GET", old, None, 404), ("GET", f"{old}/events", None, 404), *(("POST", path, {"text": "go"}, 404) for path in posts)):
+        code, out = chats.call(method, path, body)
+        assert (code, out["error"]) == (want, t3.OFF), path
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(f"{chats.url}/api/t3/callback?code=c&state=s", timeout=10)
+    assert e.value.code == 400 and t3.OFF in e.value.read().decode()
+    time.sleep(max(0, began + 2.5 * t3.LIST_POLL - time.time()))
+    assert chats.call("GET", "/api/state")[1]["chats"] == []
+    chats.stop()
+    assert got == [] and chats.acp() == []
+    socket.create_connection(stub.server.server_address, 10).close()
+    wait_until(lambda: len(got) == 1)  # it does hear a connection
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_runs_and_queue_work_with_t3_code_configured_or_not(chats, heard, configured):  # noqa: F811 - the fixture, by name
+    chats.start(*(("--t3-url", heard[0].url) if configured else ()))
+    assert chats.call("POST", "/api/threads", {"target": "org/demo#42"})[0] == 202
+    assert chats.events("org/demo#42", finished(1))[-1]["result"]["status"] == "waiting"
+    code, queue = chats.call("GET", "/api/factories/inst/queue?backlog=1")
+    assert code == 200 and "Ready" in queue["columns"] and heard[1] == []

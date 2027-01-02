@@ -244,7 +244,7 @@ def test_conductor_gets_only_a_run_id_and_the_access_ends_with_it(vault_ws):  # 
     ws = f1.parent.parent
     provision(f1, f2)
     first, _ = conduct(ws, f1, "acme/app#7", tool("F_KEY"))
-    second, _ = conduct(ws, f2, "acme/app#7", tool("F_KEY", "R_KEY"), ["vault", "names"])
+    second, _ = conduct(ws, f2, "acme/app#8", tool("F_KEY", "R_KEY"), ["vault", "names"])
     assert tool_runs(ws) == [{"F_KEY": sha(VALUES["f1", "F_KEY"])},
                              {"F_KEY": sha(VALUES["f2", "F_KEY"]), "R_KEY": sha(VALUES["f2", "acme/app", "R_KEY"])}]
     assert "acme/f2" in second["results"][1]["stdout"] and "acme/f1" not in second["results"][1]["stdout"]

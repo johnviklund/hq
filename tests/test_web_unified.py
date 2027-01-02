@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hq_web import t3 as hq_t3
-from t3_stub import Stub
+from t3_stub import T3_ON, Stub
 from test_web import finished, wait_until, web  # noqa: F401 - web is a pytest fixture, used by name
 from test_web_chat import chats  # noqa: F401 - chats is a pytest fixture, used by name
 from test_web_scale import _seed_finished_runs
@@ -130,6 +130,7 @@ def test_unified_stages_and_queue_enrichment(chats, tmp_path, monkeypatch):  # n
 
     token = "t3tok-unified"
     monkeypatch.setenv("HQ_T3_TOKEN", token)
+    monkeypatch.setattr("test_web.HQ", T3_ON)
     stub = Stub(token)
     open_fds = []
     try:
@@ -252,6 +253,7 @@ def test_multi_session_click_priority_and_header_links(chats, tmp_path, monkeypa
     _install_gh_stub(tmp_path, monkeypatch, seed)
     token = "t3tok-priority"
     monkeypatch.setenv("HQ_T3_TOKEN", token)
+    monkeypatch.setattr("test_web.HQ", T3_ON)
     stub = Stub(token)
     open_fds = []
     try:

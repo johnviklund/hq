@@ -396,7 +396,7 @@ export function LiveChat({
         )}
       </Header>
       {timeline.notFound ? (
-        <SessionNotFound kind="chat" backend={backend} onOpen={onOpen} />
+        <SessionNotFound kind="chat" id={id} backend={backend} onOpen={onOpen} />
       ) : (
         <Chat
           scope={{ chat: id }}

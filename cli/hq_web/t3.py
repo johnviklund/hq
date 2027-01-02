@@ -37,6 +37,11 @@ from hq_engine.settings import check_t3, factories_file, http_url
 from . import chat, t3_auth
 
 URL_ENV = "HQ_T3_URL"
+# Off until #397 (decided 2027-01-02). The code it holds back does not check whose run a conversation is about, because T3
+# Code's thread list does not say which worktree a thread works in. Never turn it on before #397 adds reliable ownership.
+CONVERSATIONS = False
+OFF = ("T3 Code conversations are temporarily off in hq web (#397). They are still in T3 Code. "
+       "To use direct chats here instead, remove the T3 Code setting and restart hq web.")
 TEMPLATE = "/threads/{environmentId}/{threadId}"
 RUNTIME = {"ask": "approval-required", "auto-read": "auto-accept-edits", "auto": "full-access"}
 RUNTIME_INV = {v: k for k, v in RUNTIME.items()}

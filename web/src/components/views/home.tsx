@@ -4,6 +4,7 @@ import * as React from "react"
 
 import { StatusIcon } from "@/components/app-sidebar"
 import { PermissionSelect, SessionComposer } from "@/components/live-chat"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -104,10 +105,15 @@ function Start({
         </h1>
         <p className="text-sm text-muted-foreground">Talk to a factory's conductor to write a spec or triage an issue.</p>
       </div>
+      {backend?.backend === "off" && (
+        <Alert data-testid="chats-off">
+          <AlertDescription>{backend.notice}</AlertDescription>
+        </Alert>
+      )}
       <SessionComposer
         key={isMobile ? "phone" : "desk"}
         autoFocus={!isMobile}
-        disabled={!factory}
+        disabled={!factory || backend?.backend === "off"}
         placeholder={chosen ? `Message ${chosen.name}'s conductor` : "Pick a factory first"}
         hint={seat && <span data-testid="chat-seat">{seat}</span>}
         onSend={async (text) => onCreated(await post<ChatSummary>("/api/chats", { factory, text, permissions }))}

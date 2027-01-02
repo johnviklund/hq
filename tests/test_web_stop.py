@@ -104,6 +104,7 @@ REGISTRY = "The host registry, factories.yml, cannot be read or is not valid."
 SELECTED = "The HQ that this host selects cannot be read or is not valid."
 OTHER_HQ = "HQ {b} cannot be read, or is not as it was registered."
 OTHER_FACTORY = "A factory of HQ {b} is missing on this host, or cannot be read."
+TWICE = "{} is in more than one factory: inst, inst2. A repo belongs to one factory, so remove it"
 CONFIG = "Factory {name}: its hq.yml is missing, cannot be read or is not valid."
 
 # What breaks, by the part of hq web that reads it: (the fault, the browser's reason, what the terminal names).
@@ -143,6 +144,8 @@ FAULTS = {
     },
     "our factories": {
         "inst broken beside inst2": (lambda w: text(w.root / "hq.yml", f"{RAW}: ["), CONFIG.format(name="inst"), "inst/hq.yml"),
+        "inst2 connects inst's repo": (lambda w: changed(w.two / "hq.yml", repos=["Org/Demo"]), TWICE.format("org/demo"), "inst2/hq.yml"),
+        "inst2 connects inst itself": (lambda w: changed(w.two / "hq.yml", repos=["org/inst"]), TWICE.format("org/inst"), "inst2/hq.yml"),
         "inst2 hq.yml locked": (lambda w: locked(w.two / "hq.yml"), "Factory inst2: ", "inst2/hq.yml"),
         "inst2 lost its hq.yml": (lambda w: text(w.two / "hq.yml", None), "Factory inst2: ", "inst2"),
         "inst2 is gone": (lambda w: gone(w.two, w.ws / "away"), "Factory inst2: ", "inst2"),
@@ -180,7 +183,7 @@ def two_hqs(hosted, monkeypatch):
     runs in acme/shared, which inst connects too: #12 waits and #13 is live. An unrelated locked folder sits beside them."""
     w = hosted
     w.org_a = w.ws / "work" / "hq-a"
-    w.two = studio(w.ws, "inst2", "org/inst2", "inst2", repos=["org/demo", "acme/shared"], hq="org/hq", jev=True)
+    w.two = studio(w.ws, "inst2", "org/inst2", "inst2", hq="org/hq", jev=True)
     (w.two / ".hq").mkdir()
     edit(w.org_a / "org.yml", factories=["org/inst", "org/inst2", "org/never", "org/empty"])
     (w.ws / "empty").mkdir()

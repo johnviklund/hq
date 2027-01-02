@@ -19,7 +19,7 @@ Three parts, each with one job, configured as versioned, deterministic code:
   instance, `hq context <repo>#<N>` finds a connected repo's checkout and steering docs, and
   `hq conduct <repo>#<N>` runs conductor in an isolated `jflow/<N>` worktree, so one session
   reaches every connected repo (#117). `hq worktrees prune` archives each finished worktree's
-  `conductor.jsonl` into `<common-git-dir>/jflow/<N>/conductor.jsonl`, removes clean merged
+  `conductor.jsonl` and [owner record](#every-run-keeps-its-owner) into `<common-git-dir>/jflow/<N>/`, removes clean merged
   `jflow/<N>` worktrees, and deletes their local branch refs while skipping dirty, unpushed,
   locked, unsynced-outbox, or open T3 Code thread worktrees; `hq conduct` and `hq wake` run it
   automatically as a best-effort pass (#257).
@@ -462,8 +462,9 @@ before they start anything, and name each broken rule. A factory that declares `
 no HQ checkout passes `hq check all` on syntax alone. `hq context` and `hq conduct` stop there and
 say how to point at the HQ. `hq context` prints `hq: <path>` and an `hq <doc>: <path>` line for each
 doc, and `--json` adds an `hq` object. `hq conduct` and hq web's run launch write the resolved HQ to
-`<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `HEAD`, policy, owners, docs and vault names.
-A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone.
+`<git-dir>/jflow/<N>/hq-context.json`: its repo, path, `hq_id`, `HEAD`, policy, owners, docs and vault names.
+A standalone factory's run gets `hq-standalone.json` there instead, which names the factory alone. Either file is the run's
+[owner record](#every-run-keeps-its-owner).
 No command writes to the HQ checkout, except that `hq vault confirm-local` leaves its
 [token](#local-checkouts) in an HQ that is not registered. Passing the HQ's docs into headless step prompts is for
 conductor and j-skills to add.
@@ -491,9 +492,66 @@ conductor and j-skills to add.
 - **Limits.** The lock and the undo cover one user, one state folder and one host. When hq itself is killed before conductor
   starts, nothing is put back: new files, or backups named `.<file>.<id>.undo`, can stay. A power cut can keep the change to
   one folder and lose another's. The state folder and the repo's git folder must allow hard links. A chat's Start run does not go
-  through `hq conduct`, so it takes no lock and can still overlap another launch of the same issue until #377. hq keeps no
-  list of who owns a run, so when someone moves a waiting worktree out of hq's folder, another clone does not see it and
-  can start a second one.
+  through `hq conduct`, so it takes no lock and can still overlap another launch of the same issue until #377. An owner record
+  is in one clone's git folder, so when someone moves a waiting worktree out of hq's folder, another clone does not see it
+  and can start a second one.
+
+### Every run keeps its owner
+
+The owner record of a run says which factory and HQ started it. No later launch, prune or host setting changes that (#393).
+`cli/org.py` holds the one reader, `run_owner_status`. It works offline, reads files alone and never guesses from `hq.yml`
+`repos`. It looks at the run's live folder, its archived one and every other numbered folder in the issue's worktree.
+
+`hq_id` identifies the HQ in the record:
+
+| HQ | `hq_id` | A run is the HQ's when |
+|---|---|---|
+| With a GitHub remote | its id under `hqs:`, else null | the record's `repo` is the same |
+| Registered, no GitHub remote | its id under `hqs:` | the id is the same, or the run is from before the registration, at the same path and root commit |
+| Not registered, no GitHub remote | an id from its root commit | the id and the `path` are both the same |
+| The same, without a commit or in a shallow clone | null | never, so its runs are `unknown` |
+
+The reader gives one of four answers, and one check, `enforce_run_owner`, acts on it:
+
+| Answer | Meaning | What hq does |
+|---|---|---|
+| `owned` | the record names this factory, by its GitHub name, and this HQ | goes on |
+| `foreign` | it names another factory or HQ, or a run under an HQ is now looked at from a standalone factory | refuses |
+| `unreadable` | a file or folder is denied, damaged, a link or not a regular file, or two records of the run disagree on any owner field | refuses |
+| `unknown` | no record proves an owner | goes on only when the host has no `hqs:` or `retired_scopes:` |
+
+- **Where it is checked.** `hq conduct`, `hq wake` before it claims or reclaims a lease, `hq worktrees prune`, and in hq web
+  Start run, Answer, Cancel, a new chat for an issue and a chat's Start run. Each one except the new chat, which waits for
+  nothing after its check, checks again after it has waited for GitHub or a lock, each time against the HQ the host names
+  then and the checkout the repo is mapped to then. hq web also checks every earlier checkout that a run it still holds came
+  from, so mapping the repo to another clone frees no run. A launch checks for the last time right before conductor starts. A
+  changed checkout is refused too. A refusal changes no file. Wake can always renew and release its own lease.
+- **Who is told.** The command line names the owner and the folder. hq web answers 409 without them, prints them in its own
+  terminal, and hides the run from every page, also while it goes on. It keeps running, and shows again once its record does.
+  Its place in Queue, Activity and Inbox, its card details and its review state hide with it, also after the repo is mapped
+  to another clone. `Console.refuses` in `cli/hq_web/__init__.py` is the one decision. It reads the files at that moment, in
+  the mapped checkout and in each one the run came from. It also withholds a run whose factory no longer connects the repo.
+- **Conversations are not covered.** The record says whose a run is, not whose a conversation is. A direct chat is the
+  factory's that started it, and stays when the run of its issue changes owner. T3 Code conversations are off until #397 for
+  this reason: see "T3 Code conversations are off" under [UI](#ui).
+- **What no check on this host closes.** A signal or a conductor start can already be under way when the record changes. The
+  session lists can show a run for up to one poll, half a second. After a restart hq web does not know which checkout a repo
+  was mapped to before. When the record of a run that hq web started itself changes, hq web still reads that run's log and
+  pins once: before a launch that it then refuses, or when its conductor exits. It shows nothing of them. It needs them to
+  mark the run finished, and to log whether conductor took the answer.
+- **An unknown run stays unknown.** When it may go on, hq leaves its record as it is. A run without a record gets one with
+  `origin_unknown: true`. A new run always gets a full record. These runs are unknown: one from before this rule without a
+  GitHub HQ, one of an HQ that moved, and every run of a standalone factory without a GitHub remote.
+- **Unrecorded history.** On a host with registered HQs, hq web still shows an unknown run, to read only, when it is archived
+  and finished. Nothing there can start, answer or cancel it.
+- **Pruning keeps the record.** `hq worktrees prune` writes the log and the record of every numbered folder in the worktree to
+  `<common-git-dir>/jflow/<N>/`, synced to disk, before it removes the worktree. It copies an unknown record as it is and
+  makes none for a run without one. On an error or a conflict it keeps both copies and the worktree, and names both folders.
+  A worktree also stays when its launch pins are the only sign that a run was started, since pruning copies no pins.
+- **A missing worktree folder stops the launch.** Setting up a worktree no longer runs `git worktree prune`, which also
+  removed the records of other issues whose folder was moved. hq names the folder and the `git worktree repair` command.
+- **It says who, and allows nothing.** `hq_id` and the root commit never open a vault scope or a credential. Those follow the
+  registered `vault_scope` and the [confirmation of a local checkout](#local-checkouts) alone.
 
 ## Vaults
 
@@ -1277,8 +1335,9 @@ waits for the access-control decision in `PRODUCT.md`:
   served factory show.
 - **hq web stops as a whole** while it cannot read or trust any of: `factories.yml`, a registered HQ, a factory that it
   serves or lists, or a factory of another HQ, one that was never cloned included. For a served factory that covers
-  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. `serving.check` is the one place that
-  reads all this, and every API route, event stream and background loop goes through it.
+  `hq.yml`, `roster.yml` or else `.jflow/config.json`, `.hq/repos.yml` and git data. It also stops while two served
+  factories hold the same repo, which a save in Settings can cause too. `serving.check` is the one place that reads all
+  this, and every API route, event stream and background loop goes through it.
   - At start, hq web exits 1 with the cause. Later, every API request gets HTTP 503 with the code `hq_web_stopped` and a
     fixed reason that names at most a factory's folder or an HQ. Paths and details go to the terminal. Event streams
     close, and an open page drops everything it showed, then waits.
@@ -1297,11 +1356,23 @@ waits for the access-control decision in `PRODUCT.md`:
     only for the vendor rule does not need that.
   - This is a temporary limit: one broken or missing factory takes the whole console down. Until runs record their
     owner, hq web cannot tell whose run it would show. #365 brings back a stop of only the factory or run concerned.
-- A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error. An issue
-  runs in one factory, since it has one `jflow/<N>` worktree: the one a request names, else the first that connects its repo. Once it
-  has a run, a request for another factory is refused. A start request holds the issue from
-  binding its factory until conductor runs, so two requests in two factories start one process and
-  the second gets HTTP 409.
+- A `factories.yml` that still has `factories:` or `brains:` stops the server with its migration error.
+- **A repo belongs to one factory and one HQ.** An issue therefore runs in the one factory that connects its repo, in one
+  `jflow/<N>` worktree. Three rules hold this in hq web until #369 builds the check for all of hq:
+  - **A duplicate stops hq web.** `serving.check` finds a fault when two served factories hold the same repo. A factory
+    holds each repo it connects and its own repo. Letter case does not count, and a factory with several clones or linked
+    worktrees counts once. A repo that a factory of another registered HQ connects follows the rule for those factories above.
+  - **A run or a chat on an issue shows as one only while its factory connects the repo.** `Console.connects` answers this
+    for both. When the repo moves to another factory, the run is withheld from every page, goes on, and keeps its owner. It
+    shows again once the repo is back. The new factory gets an empty issue and HTTP 409 for any action on it. The chat
+    stays in its own factory, without the issue. Its Start run card answers HTTP 409 until the repo is back.
+  - **An action that waits asks again after each wait.** Start, Answer, Cancel and a chat's Start run ask both whether hq web
+    is stopped and whether the factory still connects the repo. So a stop or a move that begins meanwhile stops them too: a
+    stop answers HTTP 503 and a move HTTP 409. A launch asks for the last time in `compat.spawn`, once it has every lock.
+    This look reads the files as they are and stores nothing, so the next request still cleans up after the change.
+
+  The [README](README.md#when-a-repo-is-in-two-factories-or-has-moved) has the recovery steps. A start request holds the
+  issue until conductor runs, so two requests at once start one process and the second gets HTTP 409.
 - The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
   Home, Inbox and Activity, which span every factory; a short list of Active sessions, collapsing
   active runs and open linked chats for the same `owner/repo#N` into one row that shows the issue
@@ -1331,15 +1402,16 @@ waits for the access-control decision in `PRODUCT.md`:
   button in Queue, or its Active sessions row opens a `waiting` session first, then a `running`
   session with the conductor run over chat when both run, else whichever session moved last. Each
   issue row in Activity and Queue links to its other sessions, its GitHub pull request when one
-  exists, and its `jflow/<N>` worktree while present on disk (opening in T3 Code via
-  `POST /api/threads/<owner>/<repo>/<N>/t3` when configured and offering copy-path in every mode).
+  exists, and its `jflow/<N>` worktree while present on disk, with copy-path. Opening it in T3 Code, via
+  `POST /api/threads/<owner>/<repo>/<N>/t3`, is off until #397.
   Opening an older run or closed chat outside `/api/state`'s 20-item recent cap loads its metadata
   and linked sessions from `GET /api/threads/<owner>/<repo>/<N>` or `GET /api/chats/<id>` alongside
   SSE history replay. Settings
   uses the same grouped rows as a factory's Settings: Sessions (the default permissions, saved to
   `factories.yml` at once; the opt-in Browser notifications switch stored in browser `localStorage`
   under `hq-notifications`, which notifies when a session enters `waiting` in a hidden tab and
-  focuses and opens that session on click; and the backend with its T3 Code endpoint and sign-in),
+  focuses and opens that session on click; and the backend, which while T3 Code is configured says that its
+  conversations are off and how to choose direct chats, with no endpoint or sign-in row until #397),
   Factories (each one, where it came from, and a link to its Settings, plus skipped `org.yml`
   factories), HQ (the host's HQ checkout and where it came from, its name and repo, each listed
   factory with its local checkout, its `org.yml` policy, owners and docs, and the vault names its factories get, read
@@ -1463,18 +1535,35 @@ waits for the access-control decision in `PRODUCT.md`:
   chat's Start run card waits for `ready-for-agent` the same way.
 - Direct ACP chats live in the server's memory only: no database and no transcript on disk. A reload
   replays every open direct ACP chat while the server runs, and stopping the server stops every
-  chat's ACP server. T3-backed sessions keep no database or transcript files in `hq` either; they
+  chat's ACP server. T3-backed sessions, off until #397, keep no database or transcript files in `hq` either; they
   persist in T3 Code and survive `hq web` restarts. Specs, runs and decisions a session leads to
   land in git and GitHub as before.
-- T3 Code is an optional chat backend, off unless configured; with no T3 settings, chats stay
-  direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
+- **T3 Code conversations are off in hq web until #397.** T3 Code's thread list
+  does not say which worktree a thread works in, so hq web cannot tell in every case whose conversation it would show or use.
+  The constant `CONVERSATIONS` in `cli/hq_web/t3.py` holds them back. No setting, flag or environment variable turns them on,
+  and there is no exception for a run's own owner. The code behind it has no run-owner checks, so it must stay off until #397
+  adds reliable ownership.
+  - **While T3 Code is configured,** hq web makes no request to it: no list, link lookup, transcript, launch, message, settle
+    or stop. A new chat, Open in T3 Code, Sign in, Sign out and the sign-in callback answer 400, and an old T3 Code chat link
+    404, each with the same sentence. A direct chat never starts in place of a T3 Code one. Home shows the sentence above a
+    disabled composer, and no page offers Open in T3 Code or Spec in session. Only the No spec yet card keeps its button, which
+    gets the refusal. A bad T3 Code setting still stops the start.
+  - **What goes on working:** T3 Code itself with every conversation in it, conductor inside T3 Code threads, runs, Queue,
+    Inbox, Activity, factory settings, Brain, `hq t3 login` and `hq t3 logout`, and `hq worktrees prune`, which still asks T3
+    Code which worktrees are open.
+  - **To use direct chats instead,** remove `t3.url` from `factories.yml`, or `$HQ_T3_URL` or `--t3-url`, whichever is set, and
+    restart hq web, which reads the setting once, at start. hq web never changes the configured provider by itself. Without
+    `t3.url` and `$HQ_T3_URL`, `hq worktrees prune` no longer asks T3 Code which worktrees are open. `--t3-url` belongs to hq
+    web alone, so prune never reads it.
+- The rest of this section describes the T3 Code backend as it works with the constant on, which today only the tests do.
+  Without T3 Code settings, chats are direct ACP as above. `--t3-url`, `$HQ_T3_URL` or a `t3:` block in `factories.yml` sets T3 Code's
   HTTP MCP endpoint. The block's keys are `url`, `web_url`, `open_mode` (`web` or `desktop`),
   `thread_url_template` (default `/threads/{environmentId}/{threadId}`), `environment_id` and
   `token_env`. The bearer token comes from the environment variable `token_env` names,
   `$HQ_T3_TOKEN` by default, when it is set; otherwise from an OAuth sign-in. An inline token, or
   credentials in the URL, stops the server before it serves, and no response, stream or error
   repeats any token.
-- `hq t3 login` and `hq t3 logout`, and Sign in and Sign out under Settings, run the MCP OAuth 2.1
+- `hq t3 login` and `hq t3 logout`, and Sign in and Sign out under Settings, which are off until #397, run the MCP OAuth 2.1
   flow against the endpoint. hq reads the protected resource metadata (RFC 9728) and the
   authorization server metadata (RFC 8414), registers itself as a public client (RFC 7591), and runs
   an authorization code grant with PKCE S256, `state`, the `resource` indicator and the `iss` check.
@@ -1540,8 +1629,8 @@ waits for the access-control decision in `PRODUCT.md`:
   `fix` and `done` steps and tool calls inline inside the reading column by streaming the matched
   issue thread's SSE events. Matching checks `T3CODE_THREAD_ID` first and falls back to the chat's
   linked `owner/repo#N` issue, and the block settles with no active spinners when the run stops,
-  finishes or drops its lock.
-- **Open in T3 Code** sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
+  finishes or drops its lock. While conversations are off there is no such turn, and a stop makes no T3 Code call.
+- **Open in T3 Code**, off until #397, sits in the header of each T3 chat and of each `jflow/<N>` issue run. On a
   run it launches one thread on the run's worktree, or on the repo root before a worktree exists,
   with the issue and run as a draft and no turn. On later clicks and after an `hq web` restart, it
   reuses the newest non-subagent thread titled `jflow/<N> <owner/repo>#<N>`, open or settled, in the

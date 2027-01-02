@@ -270,7 +270,8 @@ def factory(root: Path, name: str, repo: str, purpose: str, env: dict, hq: str |
     (root / ".github" / "CODEOWNERS").write_text(
         "/hq.yml       @tester\n/roster.yml   @tester\n/routing.yml  @tester\n/.github/     @tester\n")
     (root / ".github" / "workflows" / "ci.yml").write_text(f"name: {name} CI\non: [push, pull_request]\n")
-    for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]):
+    for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin", f"git@github.com:acme/{name}.git"],
+                 ["add", "."], ["commit", "-qm", "init"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, env=env)
 
 

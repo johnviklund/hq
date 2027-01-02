@@ -310,7 +310,7 @@ def test_expired_cache_waits_for_fresh_github_read(two, monkeypatch):
 
         monkeypatch.setattr(hq, "open_items", updated_open)
         with c.cache_lock:
-            for key in (("feed", "inst"), ("queue", "inst"), ("issues", "inst")):
+            for key in [k for k in c.cache if k[0] in ("feed", "queue", "issues")]:
                 c.cache[key] = (0.0, c.cache[key][1])
 
         for path in ("/api/factories/inst/queue", "/api/inbox?everyone=1", "/api/issues"):
@@ -365,7 +365,7 @@ def test_concurrent_expired_cache_reads_share_one_github_fetch(two, monkeypatch)
 
     monkeypatch.setattr(hq, "open_items", slow_open)
     with c.cache_lock:
-        c.cache[("feed", "inst")] = (0.0, c.cache[("feed", "inst")][1])
+        c.cache.update({k: (0.0, v[1]) for k, v in c.cache.items() if k[0] == "feed"})
 
     barrier = threading.Barrier(3)
     results: list[list[int]] = []
@@ -455,10 +455,9 @@ def test_settings_lists_sources_skipped_entries_and_flags(two, tmp_path, monkeyp
     assert s["overrides"]["--conductor"].endswith("stub.py") and s["overrides"]["--jflow"] is None
 
 
-def test_two_factories_starting_one_issue_launch_once(web, monkeypatch):  # noqa: F811 - the fixture, by name
+def test_two_requests_starting_one_issue_launch_once(web, monkeypatch):  # noqa: F811 - the fixture, by name
     monkeypatch.setenv("STUB_PAUSE", "1")
-    both = factory(web.root.parent, "both", "org/demo")
-    c = console(web, both)
+    c = console(web)
     made, real = [], hq.jflow_worktree
 
     def slow(*args, **kw):
@@ -468,26 +467,25 @@ def test_two_factories_starting_one_issue_launch_once(web, monkeypatch):  # noqa
     monkeypatch.setattr(hq, "jflow_worktree", slow)
     results, gate = {}, threading.Barrier(2)
 
-    def start(fid):
+    def start(n):
         gate.wait()
         try:
-            results[fid] = c.run("org/demo#7", fid=fid).factory["id"]
+            results[n] = c.run("org/demo#7").factory["id"]
         except hq_web.Busy as e:
-            results[fid] = e
-    workers = [threading.Thread(target=start, args=(f,)) for f in ("inst", "both")]
+            results[n] = e
+    workers = [threading.Thread(target=start, args=(n,)) for n in range(2)]
     for w in workers:
         w.start()
     for w in workers:
         w.join(10)
-    won = [f for f, r in results.items() if isinstance(r, str)]
-    assert len(won) == 1 and results[won[0]] == won[0] and len(made) == 1
+    assert [r for r in results.values() if isinstance(r, str)] == ["inst"] and len(made) == 1
     [lost] = [r for r in results.values() if isinstance(r, Exception)]
-    assert "runs in the" in str(lost) or "already running" in str(lost)
+    assert "already running" in str(lost)
     t = c.threads["org/demo#7"]
     deadline = time.time() + 15
     while t.proc is not None and time.time() < deadline:
         time.sleep(0.1)
-    assert [e["type"] for e in t.events].count("RUN_STARTED") == 1 and t.factory["id"] == won[0]
+    assert [e["type"] for e in t.events].count("RUN_STARTED") == 1
 
 
 def test_new_endpoints_answer_locally_only(two):

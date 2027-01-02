@@ -688,7 +688,7 @@ def hosts(s: Scenario):
     ours = org("list")["organizations"][0]
     org("register", str(work / "hq-org"), "--id", ours["id"], "--confirm-scope", ours["vault_scope"])
     hv.factory(work / "studio", "Studio", "org/demo", "ZQ-PRIVATE purpose", env)
-    git(work / "studio", "remote", "add", "origin", "https://github.com/globex/studio.git")
+    git(work / "studio", "remote", "set-url", "origin", "https://github.com/globex/studio.git")
     path = work / "hq-globex"
     path.mkdir()
     (path / "org.yml").write_text(
@@ -756,145 +756,51 @@ def hosts(s: Scenario):
 
 
 def t3(s: Scenario):
-    """T3-backed live chat, Open in T3 Code on a chat and on an issue run, Settings naming the T3 backend and
-    changing Default chat permissions, and a T3 approval pause that streams on once answered in T3 Code."""
-    page = s.page
-    base = s.inst["t3_url"].rsplit("/", 1)[0]
-    s.context.route(re.compile(rf"^{re.escape(base)}/threads/.*"),
-                    lambda r: r.fulfill(status=200, content_type="text/html", body="<title>T3 stub</title>ok"))
-    s.go("new")
-    s.attempt("Home defaults to Auto-allow all", lambda: expect(
-        page.get_by_role("combobox", name="Permissions")).to_contain_text("Auto-allow all"))
-    s.attempt("send a chat message", lambda: s.send_message("what next?"))
-    cid = s.chat_id()
-    s.attempt("the T3 thread's reply streams in", lambda: (
-        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 1: Next is org/demo#7."),
-        s.status("idle")))
-    s.attempt("the chat shows the T3 backend", lambda: expect(page.get_by_test_id("chat-backend"))
-              .to_contain_text("T3 Code"))
-    s.attempt("a second turn streams in the same thread", lambda: (
-        s.send_message("and then?"), s.status("idle"),
-        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 2: Next is org/demo#7.")))
-    calls = s.jsonl("logs/t3.jsonl")
-    sends = [a["threadId"] for n, a in calls if n == "t3_thread_send"]
-    s.check("both turns went to one T3 thread", len(sends) == 2 and len(set(sends)) == 1, sends)
-    s.capture("t3-chat")
-    start_sends_to_the_queue(s, "org/demo#7")
-    s.attempt("Start run on the card continues conductor in the same T3 thread", lambda: (
-        s.card("start").get_by_role("button", name="Start run").click(),
-        expect(page.locator('[data-role="user"]').last).to_have_text("conductor https://github.com/org/demo/issues/7"),
-        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 3: Next is org/demo#7."),
-        s.status("idle"), expect(s.card("start")).to_have_attribute("data-state", "started"),
-        expect(page.locator('[data-card="start"]')).to_have_count(1)))
-    calls = s.jsonl("logs/t3.jsonl")
-    sends = [a for n, a in calls if n == "t3_thread_send"]
-    s.check("conductor went to the chat's T3 thread, launched once",
-            [a["message"] for a in sends][-1] == "conductor https://github.com/org/demo/issues/7"
-            and len({a["threadId"] for a in sends}) == 1 and [n for n, _ in calls].count("t3_thread_launch") == 1,
-            sends)
-    s.check("the page stays on the chat with no run thread", page.url.endswith(f"#chat/{cid}")
-            and s.api("GET", "/api/state")[1]["threads"] == [], page.url)
-    s.capture("t3-started-in-chat")
-    summary = s.chat_summary(cid)
-    want_chat = (summary.get("t3") or {}).get("url")
-    s.check("the chat has a T3 link", bool(want_chat) and want_chat.startswith(base + "/threads/"), summary.get("t3"))
-    with s.context.expect_page() as popup:
-        page.get_by_test_id("open-in-t3").click()
-    tab = popup.value
-    tab.wait_for_load_state()
-    s.check("Open in T3 Code on the chat opens its thread", tab.url == want_chat, tab.url)
-    tab.close()
+    """T3 Code is configured, but its conversations are off in hq web (#397): every place says so at both widths, a run
+    still works, and the T3 stub hears nothing."""
+    page, notice = s.page, s.api("GET", "/api/state")[1]["chat_backend"].get("notice") or "no notice"
+    s.check("the notice names #397 and direct chats", "#397" in notice and "direct chats" in notice, notice)
+    old = "chat/chat_" + b"t3:t-1".hex()
+    for size in (DESKTOP, PHONE):
+        at, step = f"at {size['width']} px", f"{size['width']}"
+        page.set_viewport_size(size)
+        s.go("new")
+        s.attempt(f"Home says so above a disabled composer {at}", lambda: (
+            expect(page.get_by_test_id("chats-off")).to_have_text(notice),
+            expect(page.get_by_role("textbox", name="Your message")).to_be_disabled(),
+            expect(page.get_by_role("button", name="Send message")).to_be_disabled()))
+        s.check(f"nothing is wider than the page {at}", not too_wide(page), too_wide(page)[:5])
+        s.capture(f"{step}-home")
+        s.go(old)
+        s.attempt(f"an old T3 Code link says so {at}", lambda: expect(page.get_by_test_id("not-found")).to_contain_text(notice))
+        s.capture(f"{step}-old-link")
+        s.go("settings")
+        s.attempt(f"Settings says so, with no sign-in {at}", lambda: (
+            expect(page.locator("main")).to_contain_text("T3 Code conversations are off"),
+            expect(page.locator("main")).to_contain_text(notice), expect(page.get_by_test_id("t3-sign-in")).to_have_count(0)))
+        s.capture(f"{step}-settings")
+        s.go("f/inst/queue")
+        s.attempt(f"Queue offers Start run and no Spec in session {at}", lambda: (
+            expect(page.get_by_role("button", name="Start run").first).to_be_visible(),
+            expect(page.get_by_role("button", name="Spec in session")).to_have_count(0)))
+        s.capture(f"{step}-queue")
+    s.errors[:] = [e for e in s.errors if "404" not in e]  # the old link's answer
 
-    s.go("inbox")
-    s.attempt("start org/demo#7", lambda: (s.start_from_queue("demo#7", "org/demo/7"), s.status("waiting")))
-    with s.context.expect_page() as popup:
-        page.get_by_test_id("open-in-t3").click()
-    tab = popup.value
-    tab.wait_for_url(re.compile(r"/threads/"), timeout=TIMEOUT)
-    code, again = s.api("POST", "/api/threads/org/demo/7/t3", {})
-    s.check("Open in T3 Code on the run opens the issue's own thread",
-            code == 200 and again.get("reused") and tab.url == again.get("url") and tab.url != want_chat,
-            {"opened": tab.url, "server": again, "chat": want_chat})
-    tab.close()
-    s.capture("t3-issue-run")
-
-    s.go("settings")
-    endpoint = base.split("//", 1)[1]
-    s.attempt("Settings names the T3 backend and its endpoint",
-              lambda: (expect(page.locator("main")).to_contain_text("T3 Code"),
-                       expect(page.locator("main")).to_contain_text(endpoint)))
-    s.check("no token on the page", all(v not in page.content() for v in hv.secrets()))
-    s.capture("t3-settings")
-
-    s.attempt("Settings sets Default chat permissions to Ask each time",
-              lambda: (page.get_by_role("combobox", name="Default session permissions").click(),
-                       page.get_by_role("option", name="Ask each time").click(),
-                       expect(page.get_by_role("combobox", name="Default session permissions"))
-                       .to_contain_text("Ask each time")))
-    saved = s.scratch / "config" / "hq" / "factories.yml"
-    s.check("factories.yml holds chat_permissions: ask", s.wait_until(
-        lambda: saved.is_file() and "chat_permissions: ask" in saved.read_text()), str(saved))
-    s.capture("t3-settings-ask")
-    s.go("new")
-    s.attempt("Home now starts with Ask each time, with no restart", lambda: expect(
-        page.get_by_role("combobox", name="Permissions")).to_contain_text("Ask each time"))
-    s.attempt("a T3 approval pause shows one Open in T3 Code notice while the chat waits",
-              lambda: (s.send_message("needs approval"),
-                       expect(page.locator('[data-kind="notice"]')).to_contain_text("Run mcp_t3-code_read_issue"),
-                       expect(page.locator('[data-kind="notice"]')).to_contain_text("Open in T3 Code"),
-                       s.status("waiting")))
-    cid = s.chat_id()
-    launch = [a for n, a in s.jsonl("logs/t3.jsonl") if n == "t3_thread_launch"][-1]
-    s.check("the ask chat launched its T3 thread as approval-required",
-            launch.get("runtimeMode") == "approval-required" and s.chat_summary(cid).get("permissions") == "ask",
-            launch.get("runtimeMode"))
-    s.check("the approval is no tool call", page.locator('[data-kind="tool"]', has_text="approval").count() == 0)
-    s.capture("t3-waiting")
-    urllib.request.urlopen(urllib.request.Request(base + "/stub/answer", data=b"{}", method="POST"), timeout=5)
-    s.attempt("approving in T3 Code streams the rest of the reply in the same turn",
-              lambda: (expect(page.locator('[data-role="assistant"]').last).to_contain_text("Next is org/demo#7."),
-                       s.status("idle"), expect(page.locator('[data-kind="notice"]')).to_have_count(1)))
-    s.capture("t3-approved")
+    page.set_viewport_size(DESKTOP)
+    s.attempt("a run starts and stops at its wait point", lambda: (s.start_from_queue("demo#7", "org/demo/7"), s.status("waiting")))
+    for size in (DESKTOP, PHONE):
+        page.set_viewport_size(size)
+        s.attempt(f"the run has no Open in T3 Code at {size['width']} px", lambda: (
+            expect(s.card("approach")).to_be_visible(), expect(page.get_by_test_id("open-in-t3")).to_have_count(0)))
+        s.capture(f"{size['width']}-run")
+    s.attempt("the run is answered and finishes", lambda: (
+        s.card("approach").get_by_role("button", name="Approve: Yes").click(), s.status("finished")))
+    s.capture("run-finished")
+    s.check("T3 Code heard nothing, and no direct chat started", s.jsonl("logs/t3.jsonl") == s.jsonl("logs/acp.jsonl") == [],
+            s.jsonl("logs/t3.jsonl") + s.jsonl("logs/acp.jsonl"))
 
 
-def t3_auth(s: Scenario):
-    """Settings signs hq web in to an OAuth T3 Code stub without a restart, a chat runs, then Sign out forgets it."""
-    page = s.page
-    file = Path(s.inst["scratch"]) / "config" / "hq" / "t3-auth.json"
-    state = page.get_by_test_id("t3-auth-state")
-    s.go("settings")
-    s.attempt("Settings starts signed out", lambda: expect(state).to_have_text("Signed out"))
-    s.capture("t3-signed-out")
-    with s.context.expect_page() as popup:
-        page.get_by_test_id("t3-sign-in").click()
-    tab = popup.value
-    s.attempt("the sign-in tab comes back to hq web signed in",
-              lambda: expect(tab.locator("body")).to_contain_text("signed in to T3 Code"))
-    tab.close()
-    s.attempt("Settings shows the OAuth sign-in", lambda: expect(state).to_have_text("Signed in with OAuth"))
-    s.capture("t3-signed-in")
-    entries = json.loads(file.read_text()) if file.is_file() else {}
-    tokens = [v for e in entries.values() for k, v in e.items() if k in ("access_token", "refresh_token")]
-    s.check("the tokens are in t3-auth.json, mode 0600", bool(tokens) and file.stat().st_mode & 0o777 == 0o600,
-            sorted(entries))
-    s.go("new")
-    s.attempt("a chat streams its reply with no restart", lambda: (
-        s.send_message("what next?"), s.status("idle"),
-        expect(page.locator('[data-role="assistant"]').last).to_contain_text("Turn 1: Next is org/demo#7.")))
-    seen = page.content() + json.dumps([s.api("GET", "/api/settings"), s.api("GET", "/api/state")])
-    s.go("settings")
-    seen += page.content()
-    s.check("no token on the page or in the API", bool(tokens) and not any(t in seen for t in tokens))
-    s.attempt("Sign out signs out", lambda: (page.get_by_test_id("t3-sign-out").click(),
-                                             expect(state).to_have_text("Signed out")))
-    s.go("settings")
-    page.reload()
-    s.attempt("a reload still shows signed out", lambda: expect(state).to_have_text("Signed out"))
-    s.check("Sign out cleared t3-auth.json", json.loads(file.read_text()) == {})
-    s.capture("t3-signed-out-again")
-
-
-SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "hosts": hosts, "t3": t3, "t3-auth": t3_auth}
+SCENARIO = {"runs": runs, "cards": cards, "chat": chat, "views": views, "hosts": hosts, "t3": t3}
 
 
 def ui(pw, job: dict) -> dict:

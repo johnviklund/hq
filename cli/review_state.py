@@ -1925,7 +1925,9 @@ def _assess_pr_object(
         receipt, receipt_unv = _evaluate_receipt(
             h, repo, head_before, is_draft, pr_commits_count, comments, policy, model_map, checkout, perm_cache,
         )
-        idents = [str(n) for n in linked_issues] + [str(pr_num)]
+        me = h.org.run_viewer(h, root, h.org.resolve(h, root, explicit_hq, False))
+        idents = [str(n) for n in (*linked_issues, pr_num)  # another factory's run is no evidence here
+                  if not checkout or not h.org.run_shown(h, h.org.read_run(h, checkout, n, me), me)[1]]
         suites, suites_unv = _evaluate_suites(checkout, idents, head_before, policy, is_draft)
         checks, checks_unv = _evaluate_checks(observed_checks, checks_err, policy, is_draft)
         pr_labels = [lbl["name"] for lbl in (cur_pr.get("labels") or []) if isinstance(lbl, dict) and lbl.get("name")]

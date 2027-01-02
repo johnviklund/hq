@@ -1555,12 +1555,12 @@ def test_a_chat_starts_no_run_whose_pins_are_not_in_order(chats, tmp_path, monke
         yield
         (folder / "aside").rename(pin)
 
-    for fault, want, word in ((locked(pin), 403, "cannot be read"), (locked(folder), 403, "cannot be read"),
+    for fault, want, word in ((locked(pin), 403, "cannot be read"), (locked(folder), 409, "cannot be read"),
                               (text(pin, pin.read_text() + "\n"), 400, "changed digest"), (piped(), 400, "is missing"),
                               (missing(), 400, "is missing")):
         with fault:
             code, error, state, turns = click()
-            assert (code, state, turns) == (want, "waiting", 0) and word in error, (want, word, error)
+            assert (code, state, turns) == (want, "waiting", 0) and word in error and (want != 409 or str(tmp_path) not in error), (want, word, error)
     assert click()[::2] == (202, "started")
 
 
@@ -1613,7 +1613,7 @@ def test_a_locked_run_folder_denies_the_answer(chats):  # fault 6
     for place in (config, folder):
         with locked(place):
             code, got = answer()
-            assert code == 403 and "cannot be read" in got["error"] and str(folder) not in got["error"], got
+            assert code == (403 if place == config else 409) and "cannot be read" in got["error"] and str(folder) not in got["error"], got
             assert chats.call("GET", "/api/state")[0] == 200
             r = hq_cmd("conduct", "org/demo#7", "--dry-run", "--json", "--conductor", str(chats.root.parent.parent / "stub.py"),
                        cwd=chats.root)
@@ -1979,9 +1979,9 @@ def quiet(two_hqs):
     r = hq_cmd("conduct", "acme/shared#7", "--conductor", str(w.ws / "stub.py"), cwd=w.root, env={"STUB_GATE": ""})
     assert r.returncode == 2, r.stderr
 
-    def console(bridge=None):
+    def console(found=None):
         c = hq_web.Console(hq, argparse.Namespace(root=str(w.root), conductor=None, config=None, jflow=None),
-                           chat.discover(hq, w.root.resolve(), [], []), bridge=bridge)
+                           chat.discover(hq, w.root.resolve(), [], []), t3_settings=found)
         c.load_threads(initial=True, wait=True)
         return c
 
@@ -2001,7 +2001,7 @@ OWN = {"acme/shared#7": "waiting"}
 def test_a_repo_that_becomes_shared_keeps_the_factorys_own_run_in_view(quiet):
     with changed(quiet.studio / "hq.yml", repos=["hqs/repo"]):
         c = quiet.console()
-        assert polled(c).items() > OWN.items()  # nobody else connects the repo, so every run in it shows
+        assert polled(c) == OWN  # nobody else connects the repo now, and Studio's run in it stays Studio's
     c.recheck()
     wait_until(lambda: c.load_threads() and polled(c) == OWN)  # what hq web's poller does; a poll before it may miss the run (#358)
 
@@ -2032,10 +2032,11 @@ def test_a_pipe_in_an_unrelated_checkout_holds_no_request_up(two_hqs):  # A1
 def test_a_second_fault_while_hq_web_recovers_leaves_the_t3_updater_alive(quiet, monkeypatch):  # A1
     """Only the updater looks at the settings here, so it meets the repair, and then a factory it may not read."""
     monkeypatch.setenv("HQ_T3_TOKEN", test_web_t3.TOKEN)
+    monkeypatch.setattr(t3, "CONVERSATIONS", True)  # off in hq web until #397
     monkeypatch.setattr(t3, "LIST_POLL", 0.05)
     stub, second = test_web_t3.Stub(test_web_t3.TOKEN), quiet.root / "hq.yml"
     try:
-        c = quiet.console(t3.Bridge(t3.settings(hq, stub.url, {}), hq.redact))
+        c = quiet.console(t3.settings(hq, stub.url, {}))
         assert polled(c) == OWN
         refresh = c.serving.refresh
 
