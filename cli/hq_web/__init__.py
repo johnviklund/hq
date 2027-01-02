@@ -1302,6 +1302,14 @@ class Console:
         t.sync(lambda: self.read_issue_state(t.factory["root"], repo, number), wait=True)
         return t
 
+    def read_issue(self, target: str, fid: str | None) -> Timeline:
+        """The issue's thread for a page; one that names a factory gets an empty thread while the run is another's."""
+        factory, repo, number = self.locate(target, fid)
+        t = self.sync_issue(factory, repo, number)
+        if fid and t.factory is not factory:
+            t, t.factory = Timeline(repo, number), factory
+        return t
+
     def worktree(self, root: Path, repo: str, number: int) -> Path | None:
         """The issue's jflow/N worktree in the repo's checkout, when it may show, for its local `.jflow/` files."""
         return (found := self.repo_worktrees(root, repo).get(number)) and Path(found)
@@ -1525,7 +1533,7 @@ class Console:
         }
 
     def chat_live_run(self, chat_summary: dict) -> dict | None:
-        """Active conductor run for a T3-backed chat: match T3CODE_THREAD_ID first, else linked owner/repo#N."""
+        """Its factory's active conductor run for a T3-backed chat: match T3CODE_THREAD_ID first, else linked owner/repo#N."""
         if chat_summary.get("backend") != "t3":
             return None
         t3_tid = (chat_summary.get("t3") or {}).get("threadId")
@@ -1533,7 +1541,7 @@ class Console:
         by_issue = None
         for t in self.shown_threads():
             s = t.summary()
-            if not s["active"]:
+            if not s["active"] or s["factory"] != chat_summary["factory"]:
                 continue
             if t3_tid and s.get("t3_thread_id") == t3_tid:
                 return self.h.redact_data(s)
@@ -1541,11 +1549,11 @@ class Console:
                 by_issue = s
         return self.h.redact_data(by_issue) if by_issue is not None else None
 
-    def issue_linked_sessions(self, issue_key: str) -> list[dict]:
-        """All conductor runs and live/T3/archived chats linked to `owner/repo#N`, sorted by click priority."""
+    def issue_linked_sessions(self, factory: str, issue_key: str) -> list[dict]:
+        """One factory's conductor run and live/T3/archived chats linked to `owner/repo#N`, sorted by click priority."""
         runs, chats = self._collect_sessions()
-        sessions = [self._issue_session_entry("run", r) for r in runs if r["id"] == issue_key]
-        sessions.extend(self._issue_session_entry("chat", c) for c in chats if c.get("issue") == issue_key)
+        sessions = [self._issue_session_entry("run", r) for r in runs if (r["factory"], r["id"]) == (factory, issue_key)]
+        sessions.extend(self._issue_session_entry("chat", c) for c in chats if (c["factory"], c.get("issue")) == (factory, issue_key))
         sessions.sort(key=session_priority_key)
         return sessions
 
@@ -1770,7 +1778,7 @@ class Console:
 
     def activity(self, *, q: str = "", factory: str = "", stage: str = "", status: str = "",
                  offset: int = 0, limit: int = ACTIVITY_LIMIT, refresh: bool = False) -> dict:
-        """Paged unified activity across all factories: one row per issue (collapsing conductor runs and linked
+        """Paged unified activity across all factories: one row per factory and issue (collapsing its run and linked
         live/T3 sessions) plus unlinked chats, ordered newest movement first, with cached GitHub titles and PR
         states, live worktree links, server-side search, factory/stage filters, stage counts, and redaction."""
         if offset < 0:
@@ -1796,26 +1804,25 @@ class Console:
         words = q.strip().lower()
 
         runs, chats = self._collect_sessions()
-        grouped_runs: dict[str, dict] = {}
-        grouped_chats: dict[str, list[dict]] = collections.defaultdict(list)
+        grouped_runs: dict[tuple[str, str], dict] = {}  # by factory and issue, as everything that links sessions
+        grouped_chats: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
         unlinked_chats: list[dict] = []
         for r in runs:
-            grouped_runs[r["id"]] = r
+            grouped_runs[r["factory"], r["id"]] = r
         for c in chats:
             issue = c.get("issue")
             if isinstance(issue, str) and "#" in issue:
-                grouped_chats[issue].append(c)
+                grouped_chats[c["factory"], issue].append(c)
             else:
                 unlinked_chats.append(c)
 
-        issue_keys = set(grouped_runs) | set(grouped_chats)
         repos_needed: dict[str, set[int]] = collections.defaultdict(set)
-        issue_parts: dict[str, tuple[str, int]] = {}
-        for key in issue_keys:
+        issue_parts: dict[tuple[str, str], tuple[str, int]] = {}
+        for fid, key in set(grouped_runs) | set(grouped_chats):
             repo, num_s = key.rsplit("#", 1)
             if num_s.isdigit():
                 num = int(num_s)
-                issue_parts[key] = (repo, num)
+                issue_parts[fid, key] = (repo, num)
                 repos_needed[repo].add(num)
 
         gh_meta, warnings, read_at = self.activity_github(repos_needed, refresh=refresh)
@@ -1847,22 +1854,15 @@ class Console:
             return gate_by_factory[fid]
 
         items: list[dict] = []
-        for key, (repo, num) in issue_parts.items():
-            run = grouped_runs.get(key)
-            ichats = grouped_chats.get(key, [])
+        for (fid, key), (repo, num) in issue_parts.items():
+            run = grouped_runs.get((fid, key))
+            ichats = grouped_chats.get((fid, key), [])
             run_entry = self._issue_session_entry("run", run) if run else None
             chat_entries = [self._issue_session_entry("chat", c) for c in ichats]
             sessions = ([run_entry] if run_entry else []) + chat_entries
             sessions.sort(key=session_priority_key)
             primary = sessions[0]
-            # Factory: prefer conductor run's factory, else newest chat's factory, else repo owner.
-            fid = (run.get("factory") if run else None) or next(
-                (c.get("factory") for c in sorted(ichats, key=lambda x: _parse_ts(x.get("updated_at")), reverse=True)
-                 if c.get("factory")),
-                None,
-            )
             fobj = self._factory_for_repo(fid, repo)
-            fid = fid or (fobj["id"] if fobj else None)
             gate_label, gate_column = gate_for(fobj)
             gh_info = gh_meta.get(key)
             prs = list(gh_info["pull_requests"]) if gh_info else []
@@ -1927,7 +1927,7 @@ class Console:
                 **c,
             })
 
-        items.sort(key=lambda item: (_parse_ts(item.get("updated_at")), item["id"]), reverse=True)
+        items.sort(key=lambda item: (_parse_ts(item.get("updated_at")), item["id"], item["factory"]), reverse=True)
         total = len(items)
         issue_pat = (
             re.compile(rf"(?<![\w/]){re.escape(words)}(?!\d)")
@@ -3045,17 +3045,17 @@ class Handler(BaseHTTPRequestHandler):
             m = THREAD_ITEM_PATH.match(path)
             if m:
                 key = f"{m[1]}#{m[2]}"
-                summary = c.sync_issue(*c.locate(key, fid)).summary()
-                linked = [s for s in c.issue_linked_sessions(key) if s["id"] != key]
+                summary = c.read_issue(key, fid).summary()
+                linked = [s for s in c.issue_linked_sessions(summary["factory"], key) if s["id"] != key]
                 return self.reply(200, c.h.redact_data({**summary, "linked_sessions": linked}))
             m = THREAD_PATH.match(path)
             if m and m[3] == "events":
-                return self.stream(c.sync_issue(*c.locate(f"{m[1]}#{m[2]}", fid)))
+                return self.stream(c.read_issue(f"{m[1]}#{m[2]}", fid), c.factory(fid) if fid else None)
             m = CHAT_ITEM_PATH.match(path)
             if m:
                 summary = c.chat(m[1]).summary()
                 issue = summary.get("issue")
-                linked = [s for s in c.issue_linked_sessions(issue) if s["id"] != summary["id"]] if issue else []
+                linked = [s for s in c.issue_linked_sessions(summary["factory"], issue) if s["id"] != summary["id"]] if issue else []
                 live_run = c.chat_live_run(summary)
                 return self.reply(200, c.h.redact_data({**summary, "linked_sessions": linked, "conductor_run": live_run}))
             m = CHAT_PATH.match(path)
@@ -3175,7 +3175,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(code, f"<!doctype html><title>hq web: T3 Code sign-in</title><p>{html.escape(text)}</p>".encode(),
                    "text/html; charset=utf-8")
 
-    def stream(self, t: Timeline | chat.Chat):
+    def stream(self, t: Timeline | chat.Chat, factory: dict | None = None):
         """Server-sent events: every AG-UI event of the thread or chat so far, then each new one as it comes. A chat
         counts its watching pages, and a page that closes stops counting within GONE seconds (#192)."""
         self.send_response(200)
@@ -3199,8 +3199,8 @@ class Handler(BaseHTTPRequestHandler):
                     batch = t.events[sent:]
                 sent += len(batch)
                 self.server.console.recheck()
-                if not self.server.console.shows(t):
-                    return
+                if not self.server.console.shows(t) or (factory and t.factory is not factory):
+                    return  # also when the run moves from the factory that the page named
                 if batch or time.monotonic() - last >= KEEP_ALIVE:
                     self.wfile.write("".join(f"data: {json.dumps(redact_data(e))}\n\n" for e in batch).encode() if batch
                                      else b": keep-alive\n\n")
