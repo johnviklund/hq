@@ -1362,11 +1362,13 @@ waits for the access-control decision in `PRODUCT.md`:
   the second gets HTTP 409.
 - The page calls every conversation with a conductor a session, run or chat alike. The sidebar has
   Home, Inbox and Activity, which span every factory; a short list of Active sessions, collapsing
-  active runs and open linked chats for the same `owner/repo#N` into one row that shows the issue
-  title when known, keeps unlinked chats separate, and keeps Close when an idle chat is the issue's
-  sole active session, with a button for a new one; one folder per factory; and Settings at its
-  foot. When an issue has both a conductor run and a live session, each session's header offers a
-  link to open the other. The page opens on Home: the session composer, then Needs you (sessions
+  a factory's active run and open linked chats for the same `owner/repo#N` into one row that shows the
+  issue title when known, keeps unlinked chats separate, and keeps Close when an idle chat is that
+  factory's sole active session on the issue, with a button for a new one; one folder per factory; and Settings at its
+  foot. When a factory has both a conductor run and a live session on an issue, each session's header
+  offers a link to open the other. Sessions are linked, grouped or summarised together only when both
+  their factory and their issue are the same: two served factories that connect one repo each keep their
+  own rows, links and actions, and a request that names a factory gets no run of another one. The page opens on Home: the session composer, then Needs you (sessions
   waiting for an answer and the `hq queue` items for the logged-in GitHub user) and recent sessions.
 - Inbox is a triage split view over every factory: waiting sessions to answer (both waiting
   conductor runs and waiting live chats blocked on an ACP permission card or T3 Code approval),
@@ -1377,8 +1379,8 @@ waits for the access-control decision in `PRODUCT.md`:
   `/api/state` and `Mine` GitHub items from `/api/inbox`: the sidebar's Inbox badge and
   `document.title` (`(N) hq web`, or `hq web` at 0) always show the `Mine` count, and switching
   Inbox to Everyone never changes either. A repo GitHub fails on shows as a warning, and the rest
-  stays listed. Activity reads paged `GET /api/activity` across all factories, collapsing every
-  conductor run and linked live or T3 session for the same `owner/repo#N` into one row while
+  stays listed. Activity reads paged `GET /api/activity` across all factories, collapsing a factory's
+  conductor run and linked live or T3 sessions for the same `owner/repo#N` into one row for each factory while
   keeping unlinked chats separate, ordered newest movement first and grouped by day, with
   server-side search, factory and unified stage filters (`Spec`, `Building`, `Checking`, `Waiting on
   you`, `In review`, `Merged`, `Closed` and `Stopped`), stage counts and a Refresh button.
